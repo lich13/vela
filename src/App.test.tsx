@@ -6,7 +6,7 @@ import {
   act,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import type { ViewState, ConfigDocument } from "./types";
 import { answer, calls, deferred, mock as mocks } from "./test-bridge";
@@ -229,12 +229,18 @@ beforeEach(() => {
   );
 });
 
+/** What a dialog shows is loaded with the first one opened. */
+const openSettings = async (user: UserEvent) => {
+  await user.click(screen.getByRole("button", { name: /^设置/ }));
+  await screen.findByRole("dialog", { name: "设置" });
+};
+
 describe("settings presentation", () => {
   it("removes path controls and previews the selected theme immediately", async () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("heading", { name: "账号", level: 1 });
-    await user.click(screen.getByRole("button", { name: /^设置/ }));
+    await openSettings(user);
     expect(screen.queryByText("Codex 配置目录")).not.toBeInTheDocument();
     expect(screen.queryByText("Claude Code 配置目录")).not.toBeInTheDocument();
     expect(screen.queryByText("Codex CLI 路径")).not.toBeInTheDocument();
@@ -248,7 +254,7 @@ describe("settings presentation", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("heading", { name: "账号", level: 1 });
-    await user.click(screen.getByRole("button", { name: /^设置/ }));
+    await openSettings(user);
     await user.click(screen.getByRole("button", { name: "浅色" }));
     await user.click(screen.getByRole("button", { name: "保存设置" }));
     await waitFor(() =>
@@ -261,7 +267,7 @@ describe("settings presentation", () => {
       }),
     );
     expect(document.documentElement.dataset.theme).toBe("light");
-    await user.click(screen.getByRole("button", { name: /^设置/ }));
+    await openSettings(user);
     expect(screen.getByRole("button", { name: "浅色" })).toHaveAttribute("aria-pressed", "true");
   });
 
@@ -269,7 +275,7 @@ describe("settings presentation", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("heading", { name: "账号", level: 1 });
-    await user.click(screen.getByRole("button", { name: /^设置/ }));
+    await openSettings(user);
     await user.click(screen.getByRole("button", { name: "检查更新" }));
     expect(await screen.findByText("已是最新版本")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "GitHub" }));
@@ -296,8 +302,8 @@ describe("settings presentation", () => {
       for (const name of ["download_update", "install_update"] as const)
         answer(name, (args) => commands[name]?.(args as never));
     };
-    const openSettings = async (user: ReturnType<typeof userEvent.setup>) => {
-      await user.click(screen.getByRole("button", { name: /^设置/ }));
+    const openRelease = async (user: UserEvent) => {
+      await openSettings(user);
       await user.click(screen.getByRole("button", { name: "检查更新" }));
       await user.click(
         await screen.findByRole("button", { name: /更新到 v9\.9\.0/ }),
@@ -306,7 +312,7 @@ describe("settings presentation", () => {
     const openUpdate = async (user: ReturnType<typeof userEvent.setup>) => {
       render(<App />);
       await screen.findByRole("heading", { name: "账号", level: 1 });
-      await openSettings(user);
+      await openRelease(user);
     };
     const moved = (install: unknown) =>
       act(() => mocks.listeners.get("app-update-install")!(install));
@@ -438,7 +444,7 @@ describe("settings presentation", () => {
       await confirm(user, "下载并重新启动");
       moved({ phase: "downloading", version: "9.9.0", received: 50, total: 100 });
       await user.click(screen.getByRole("button", { name: "关闭对话框" }));
-      await user.click(screen.getByRole("button", { name: /^设置/ }));
+      await openSettings(user);
       // Open on its own, and no second download can start.
       expect(screen.getByRole("button", { name: /更新到 v9\.9\.0/ })).toHaveAttribute(
         "aria-expanded",
@@ -452,7 +458,7 @@ describe("settings presentation", () => {
         error: "下载更新失败，请检查网络后重试",
       });
       await user.click(screen.getByRole("button", { name: "关闭对话框" }));
-      await user.click(screen.getByRole("button", { name: /^设置/ }));
+      await openSettings(user);
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "下载更新失败，请检查网络后重试",
       );
@@ -471,7 +477,7 @@ describe("settings presentation", () => {
       );
       render(<App />);
       await screen.findByRole("img", { name: "新版本 v9.9.0" });
-      await user.click(screen.getByRole("button", { name: /^设置/ }));
+      await openSettings(user);
       expect(
         await screen.findByText("已下载，重新启动后完成更新"),
       ).toBeInTheDocument();
@@ -503,7 +509,7 @@ describe("settings presentation", () => {
       render(<App />);
       const dot = await screen.findByRole("img", { name: "新版本 v9.9.0" });
       expect(dot).toHaveAttribute("title", "新版本 v9.9.0");
-      await user.click(screen.getByRole("button", { name: /^设置/ }));
+      await openSettings(user);
       // The settings page has the release without checking again.
       expect(
         await screen.findByRole("button", { name: /更新到 v9\.9\.0/ }),
@@ -561,7 +567,7 @@ describe("settings presentation", () => {
       const user = userEvent.setup();
       render(<App />);
       await screen.findByRole("heading", { name: "账号", level: 1 });
-      await user.click(screen.getByRole("button", { name: /^设置/ }));
+      await openSettings(user);
       const toggle = screen.getByRole("checkbox", { name: "自动检查更新" });
       expect(toggle).toBeChecked();
       await user.click(toggle);
@@ -633,7 +639,7 @@ describe("settings presentation", () => {
         const view = render(<App />);
         try {
           await screen.findByRole("heading", { name: "账号", level: 1 });
-          await user.click(screen.getByRole("button", { name: /^设置/ }));
+          await openSettings(user);
           expect(screen.getByText("正在读取本机设置…")).toBeInTheDocument();
           expect(
             screen.queryByRole("checkbox", { name: "自动检查更新" }),
@@ -688,6 +694,7 @@ describe("user workflows", () => {
     expect(heading().getByRole("button", { name: "添加账号" })).toBeEnabled();
 
     await user.click(client("Claude Code"));
+    await screen.findByRole("group", { name: "账号导入导出" });
     expect(pressed()).toEqual([
       ["Codex", "false"],
       ["Claude Code", "true"],
@@ -707,6 +714,7 @@ describe("user workflows", () => {
     expect(screen.getByLabelText("Claude 账号列表")).toBeInTheDocument();
 
     await user.click(client("Antigravity"));
+    await screen.findByRole("group", { name: "账号导入导出" });
     expect(pressed()).toEqual([
       ["Codex", "false"],
       ["Claude Code", "false"],
@@ -727,6 +735,7 @@ describe("user workflows", () => {
 
     // pi's logins are listed and exchanged; pi signs in on its own.
     await user.click(client("pi"));
+    await screen.findByRole("group", { name: "账号导入导出" });
     expect(pressed()).toEqual([
       ["Codex", "false"],
       ["Claude Code", "false"],
@@ -766,7 +775,9 @@ describe("user workflows", () => {
         )!,
       ).getByText("删除"),
     );
-    const dialog = within(screen.getByRole("dialog", { name: "删除账号" }));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "删除账号" }),
+    );
     const close = dialog.getByRole("button", { name: "关闭对话框" });
     expect(close).toBeEnabled();
     await user.click(dialog.getByRole("button", { name: "删除账号" }));
@@ -851,7 +862,7 @@ describe("user workflows", () => {
         ).getByText("重命名"),
       );
       const input = within(
-        screen.getByRole("dialog", { name: "重命名账号" }),
+        await screen.findByRole("dialog", { name: "重命名账号" }),
       ).getByLabelText("新名称");
       await user.type(input, "（草稿）");
       return input;
@@ -1024,6 +1035,7 @@ describe("user workflows", () => {
     render(<App />);
     act(() => mocks.listeners.get("switch-state")?.(state));
     await user.click(screen.getByRole("button", { name: "添加账号" }));
+    await screen.findByRole("dialog", { name: "添加账号" });
     act(() =>
       mocks.listeners.get("login-state")?.({
         phase: "waiting",
@@ -1056,6 +1068,7 @@ describe("user workflows", () => {
       await screen.findByRole("button", { name: "切换到 工作账号" }),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "添加账号" }));
+    await screen.findByRole("dialog", { name: "添加账号" });
     expect(
       screen.queryByRole("button", { name: "API Key" }),
     ).not.toBeInTheDocument();
@@ -1277,7 +1290,7 @@ describe("user workflows", () => {
       const user = userEvent.setup();
       render(<App />);
       await screen.findByRole("heading", { name: "账号", level: 1 });
-      await user.click(screen.getByRole("button", { name: /^设置/ }));
+      await openSettings(user);
       await user.click(screen.getByRole("button", { name: "浅色" }));
       expect(document.documentElement.dataset.theme).toBe("light");
 
@@ -1337,7 +1350,7 @@ describe("user workflows", () => {
       render(<App />);
       await user.click(await screen.findByLabelText("管理 工作账号"));
       await user.click(screen.getAllByRole("button", { name: "删除" })[1]);
-      await user.click(screen.getByRole("button", { name: "删除账号" }));
+      await user.click(await screen.findByRole("button", { name: "删除账号" }));
       await send("navigate", "settings");
       expect(
         screen.queryByRole("dialog", { name: "设置" }),
@@ -1528,7 +1541,9 @@ describe("user workflows", () => {
     const u = userEvent.setup();
     render(<App />);
     await u.click(await screen.findByRole("button", { name: "添加账号" }));
-    await u.click(screen.getByRole("button", { name: "使用浏览器登录" }));
+    await u.click(
+      await screen.findByRole("button", { name: "使用浏览器登录" }),
+    );
     await u.click(await screen.findByRole("button", { name: "取消登录" }));
     expect(mocks.command).toHaveBeenCalledWith("cancel_login");
   });
@@ -1582,7 +1597,7 @@ describe("user workflows", () => {
         .map((tab) => tab.dataset.client),
     ).toEqual(["codex", "antigravity", "grok", "dsh", "pi"]);
     fireEvent.change(editor, { target: { value: 'model="draft"' } });
-    await u.click(screen.getByRole("button", { name: /^设置/ }));
+    await openSettings(u);
     const grok = await screen.findByRole("checkbox", { name: "本机 Grok" });
     await waitFor(() => expect(grok).toBeEnabled());
     await u.click(grok);
@@ -1616,7 +1631,7 @@ describe("quota and notification settings", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "账号", level: 1 });
     expect(document.querySelector(".topbar")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /^设置/ }));
+    await openSettings(user);
 
     expect(
       screen.queryByRole("checkbox", { name: "额度自动刷新" }),
@@ -1633,7 +1648,7 @@ describe("quota and notification settings", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("heading", { name: "账号", level: 1 });
-    await user.click(screen.getByRole("button", { name: /^设置/ }));
+    await openSettings(user);
     const notifications = screen.getByRole("checkbox", { name: "系统提醒" });
     const save = screen.getByRole("button", { name: "保存设置" });
     const power = screen.getByText("电源助手").closest("fieldset")!;
@@ -1747,7 +1762,7 @@ describe("window lifecycle and close draft guard", () => {
     await screen.findByRole("heading", { name: "账号", level: 1 });
 
     // Open Settings and modify theme without saving -> dirty dialog draft
-    await user.click(screen.getByRole("button", { name: /^设置/ }));
+    await openSettings(user);
     await user.click(screen.getByRole("button", { name: "浅色" }));
 
     await act(async () => {
@@ -1788,7 +1803,7 @@ describe("window lifecycle and close draft guard", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "账号", level: 1 });
 
-    await user.click(screen.getByRole("button", { name: /^设置/ }));
+    await openSettings(user);
     const settingsDialog = await screen.findByRole("dialog", { name: "设置" });
     await user.click(within(settingsDialog).getByLabelText("系统提醒"));
 

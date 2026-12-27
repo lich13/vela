@@ -3,7 +3,6 @@ import {
   useRef,
   useState,
   type Dispatch,
-  type ReactNode,
   type SetStateAction,
 } from "react";
 import iconSvg from "../assets/icon.svg";
@@ -29,7 +28,6 @@ import AppUpdate from "./AppUpdate";
 import { command, local } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { useInstance } from "./instance";
-import { ModalFrame } from "./Modal";
 import NotificationPermission from "./NotificationPermission";
 import PlatformSettings from "./PlatformSettings";
 import PowerSettings from "./PowerSettings";
@@ -44,25 +42,6 @@ import {
   type ViewState,
 } from "./types";
 import { useTransientError } from "./transient-error";
-
-/** A dialog of the accounts or of the app itself, which a click beside it closes. */
-export const AppModal = ({
-  onClose,
-  ...frame
-}: {
-  title: string;
-  busy?: boolean;
-  onClose: () => void;
-  children: ReactNode;
-}) => (
-  <ModalFrame
-    {...frame}
-    close={onClose}
-    closeLabel="关闭对话框"
-    className="modal shared-modal"
-    backdrop
-  />
-);
 
 export function AddAccount({
   onImport,

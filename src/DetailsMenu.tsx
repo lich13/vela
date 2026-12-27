@@ -5,7 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { LucideIcon } from "lucide-react";
+import { MoreHorizontal, type LucideIcon } from "lucide-react";
 
 /**
  * What a `<details>` used as a menu needs to act as one: it shuts on a press
@@ -124,3 +124,19 @@ export function MenuItem({
     </button>
   );
 }
+
+/** The menu at the end of an account's row; its children are its items. */
+export const AccountMenu = ({
+  name,
+  children,
+}: {
+  name: string;
+  children: ReactNode;
+}) => (
+  <DetailsMenu
+    label={"管理 " + name}
+    summary={<MoreHorizontal size={18} />}
+  >
+    {children}
+  </DetailsMenu>
+);

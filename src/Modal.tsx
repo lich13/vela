@@ -173,6 +173,25 @@ export function ModalFrame({
   );
 }
 
+/** A dialog of the accounts or of the app itself, which a click beside it closes. */
+export const AppModal = ({
+  onClose,
+  ...frame
+}: {
+  title: string;
+  busy?: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) => (
+  <ModalFrame
+    {...frame}
+    close={onClose}
+    closeLabel="关闭对话框"
+    className="modal shared-modal"
+    backdrop
+  />
+);
+
 export default function Modal({
   compact = false,
   className = "",

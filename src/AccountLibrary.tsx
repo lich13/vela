@@ -13,7 +13,6 @@ import {
   FileInput,
   FileOutput,
   LoaderCircle,
-  MoreHorizontal,
   Pencil,
   RefreshCw,
   Search,
@@ -22,15 +21,14 @@ import {
   Users,
 } from "lucide-react";
 import AccountCopy, { useAccountCopies } from "./AccountCopy";
-import { AppModal } from "./AppDialogs";
 import { command } from "./bridge";
 import type { EventMap } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
 import { useDirtyReport } from "./draft-report";
-import DetailsMenu, { MenuItem } from "./DetailsMenu";
+import { AccountMenu, MenuItem } from "./DetailsMenu";
 import { currentInstance } from "./instance";
 import LoadFailure from "./LoadFailure";
-import Modal from "./Modal";
+import Modal, { AppModal } from "./Modal";
 import { subscriptions } from "./subscriptions";
 import { useTransientError } from "./transient-error";
 import { errorOf } from "./types";
@@ -363,22 +361,6 @@ export function AccountRow({
     </div>
   );
 }
-
-/** The menu at the end of an account's row; its children are its items. */
-export const AccountMenu = ({
-  name,
-  children,
-}: {
-  name: string;
-  children: ReactNode;
-}) => (
-  <DetailsMenu
-    label={"管理 " + name}
-    summary={<MoreHorizontal size={18} />}
-  >
-    {children}
-  </DetailsMenu>
-);
 
 type SavedAccount = {
   id: string;

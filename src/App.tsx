@@ -46,12 +46,8 @@ import { useInstance } from "./instance";
 import { useOwnPreferences } from "./own-preferences";
 import InstanceSwitch from "./InstanceSwitch";
 import AccountCopy, { useAccountCopies } from "./AccountCopy";
-import { AccountMenu } from "./AccountLibrary";
-import { MenuItem } from "./DetailsMenu";
-import AntigravityAccounts from "./AntigravityAccounts";
-import ClaudeAccounts from "./ClaudeAccounts";
-import PiAccounts from "./PiAccounts";
-import { AccountEdit, AddAccount, AppModal, SettingsForm } from "./AppDialogs";
+import { AccountMenu, MenuItem } from "./DetailsMenu";
+import { AppModal } from "./Modal";
 import AuthSyncNotice from "./AuthSyncNotice";
 import AccountPlan from "./AccountPlan";
 import LoadFailure from "./LoadFailure";
@@ -71,11 +67,22 @@ import {
   type UpdateInfo,
 } from "./types";
 const AccountExchange = lazy(() => import("./AccountExchange"));
+/** The account pages beside Codex's own, which is the one the app opens on. */
+const accountPages = {
+  antigravity: lazy(() => import("./AntigravityAccounts")),
+  claude: lazy(() => import("./ClaudeAccounts")),
+  pi: lazy(() => import("./PiAccounts")),
+};
 const Usage = lazy(() => import("./Usage"));
 const EventLog = lazy(() => import("./EventLog"));
 const Gateway = lazy(() => import("./Gateway"));
 const FreezePanel = lazy(() => import("./FreezePanel"));
 const ConfigEditor = lazy(() => import("./ConfigEditor"));
+// What a dialog of the app shows; the three come together with the first of them.
+const dialogs = () => import("./AppDialogs");
+const AccountEdit = lazy(async () => ({ default: (await dialogs()).AccountEdit }));
+const AddAccount = lazy(async () => ({ default: (await dialogs()).AddAccount }));
+const SettingsForm = lazy(async () => ({ default: (await dialogs()).SettingsForm }));
 type Dialog =
   | "add"
   | "settings"
@@ -527,6 +534,8 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
     setAccountClient(next);
   };
   // The title and the client switch open the heading row of any client's page.
+  const AccountPage =
+    accountClient === "codex" ? null : accountPages[accountClient];
   const accountHeading = (
     <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
       <h1>账号</h1>
@@ -679,27 +688,17 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
           </Suspense>
         ) : page === "accounts" ? (
           <section className="accounts-page">
-            {accountClient === "antigravity" ? (
-              <AntigravityAccounts
-                heading={accountHeading}
-                notify={notify}
-                setError={setError}
-                onDirtyChange={draftChanged.accounts}
-              />
-            ) : accountClient === "claude" ? (
-              <ClaudeAccounts
-                heading={accountHeading}
-                notify={notify}
-                setError={setError}
-                onDirtyChange={draftChanged.accounts}
-              />
-            ) : accountClient === "pi" ? (
-              <PiAccounts
-                heading={accountHeading}
-                notify={notify}
-                setError={setError}
-                onDirtyChange={draftChanged.accounts}
-              />
+            {AccountPage ? (
+              <Suspense
+                fallback={<div className="page-heading">{accountHeading}</div>}
+              >
+                <AccountPage
+                  heading={accountHeading}
+                  notify={notify}
+                  setError={setError}
+                  onDirtyChange={draftChanged.accounts}
+                />
+              </Suspense>
             ) : (
               <>
             <div className="page-heading">
@@ -1017,87 +1016,89 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
         onDirtyChange={draftChanged.imports}
       />
       {dialog && state && (
-        <AppModal
-          title={
-            dialog === "add"
-              ? "添加账号"
-              : dialog === "settings"
-                ? "设置"
-                : dialog.action === "refresh"
-                  ? "刷新账号凭据"
-                  : dialog.action === "rename"
-                    ? "重命名账号"
-                    : "删除账号"
-          }
-          busy={editBusy}
-          onClose={() => {
-            void (async () => {
-              const needsCloseConfirm =
-                dialog === "settings"
-                  ? dialogCloseDirty.current
-                  : drafts.current.has("dialog");
-              if (
-                needsCloseConfirm &&
-                !(await confirmAction("放弃未保存的修改？"))
-              )
-                return;
-              closeDialog();
-            })();
-          }}
-        >
-          {dialog === "add" ||
-          (typeof dialog === "object" && dialog.action === "refresh") ? (
-            <AddAccount
-              onImport={() => {
-                setDialog(null);
-                setExchangeMode("import");
-              }}
-              target={typeof dialog === "object" ? dialog.account : undefined}
-              login={login}
-              setLogin={setLogin}
-              onDone={(s) => {
-                setState(s);
-                setDialog(null);
-              }}
-            />
-          ) : dialog === "settings" ? (
-            // With a server shown, the form waits for this machine's own
-            // preferences rather than starting from the server's.
-            preferences ? (
-              <SettingsForm
-                preferences={preferences}
-                onThemePreview={setThemePreview}
-                onDirtyChange={draftChanged.dialog}
-                onCloseDirtyChange={dialogCloseDraftChanged}
-                confirmPlatformChange={confirmPlatformChange}
-                appUpdate={appUpdate}
-                appInstall={appInstall}
+        <Suspense fallback={null}>
+          <AppModal
+            title={
+              dialog === "add"
+                ? "添加账号"
+                : dialog === "settings"
+                  ? "设置"
+                  : dialog.action === "refresh"
+                    ? "刷新账号凭据"
+                    : dialog.action === "rename"
+                      ? "重命名账号"
+                      : "删除账号"
+            }
+            busy={editBusy}
+            onClose={() => {
+              void (async () => {
+                const needsCloseConfirm =
+                  dialog === "settings"
+                    ? dialogCloseDirty.current
+                    : drafts.current.has("dialog");
+                if (
+                  needsCloseConfirm &&
+                  !(await confirmAction("放弃未保存的修改？"))
+                )
+                  return;
+                closeDialog();
+              })();
+            }}
+          >
+            {dialog === "add" ||
+            (typeof dialog === "object" && dialog.action === "refresh") ? (
+              <AddAccount
+                onImport={() => {
+                  setDialog(null);
+                  setExchangeMode("import");
+                }}
+                target={typeof dialog === "object" ? dialog.account : undefined}
+                login={login}
+                setLogin={setLogin}
                 onDone={(s) => {
-                  // Saved on this machine, which is not what a server's pages show.
-                  if (remote) keepPreferences(s.preferences);
-                  else setState(s);
-                  setThemePreview(null);
+                  setState(s);
                   setDialog(null);
                 }}
               />
+            ) : dialog === "settings" ? (
+              // With a server shown, the form waits for this machine's own
+              // preferences rather than starting from the server's.
+              preferences ? (
+                <SettingsForm
+                  preferences={preferences}
+                  onThemePreview={setThemePreview}
+                  onDirtyChange={draftChanged.dialog}
+                  onCloseDirtyChange={dialogCloseDraftChanged}
+                  confirmPlatformChange={confirmPlatformChange}
+                  appUpdate={appUpdate}
+                  appInstall={appInstall}
+                  onDone={(s) => {
+                    // Saved on this machine, which is not what a server's pages show.
+                    if (remote) keepPreferences(s.preferences);
+                    else setState(s);
+                    setThemePreview(null);
+                    setDialog(null);
+                  }}
+                />
+              ) : (
+                <p className="settings-update-status" role="status">
+                  正在读取本机设置…
+                </p>
+              )
             ) : (
-              <p className="settings-update-status" role="status">
-                正在读取本机设置…
-              </p>
-            )
-          ) : (
-            <AccountEdit
-              dialog={dialog}
-              busy={editBusy}
-              setBusy={setEditBusy}
-              onDirtyChange={draftChanged.dialog}
-              onDone={(s) => {
-                setState(s);
-                setDialog(null);
-              }}
-            />
-          )}
-        </AppModal>
+              <AccountEdit
+                dialog={dialog}
+                busy={editBusy}
+                setBusy={setEditBusy}
+                onDirtyChange={draftChanged.dialog}
+                onDone={(s) => {
+                  setState(s);
+                  setDialog(null);
+                }}
+              />
+            )}
+          </AppModal>
+        </Suspense>
       )}
       {copying && (
         <AccountCopy
