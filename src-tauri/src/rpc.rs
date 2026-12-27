@@ -113,6 +113,7 @@ const REPLAYABLE: &[&str] = &[
     "read_dsh_file",
     "read_previous_dsh_file",
     "preview_dsh_profile",
+    "get_dsh_deepseek_key",
     "get_provider_seen_statuses",
     "get_app_event",
     "get_app_event_raw",
@@ -241,6 +242,7 @@ commands! {
     blocking search_models_dev(query, limit);
     blocking edit_model_list(client_id, op, id, source, context, efforts, output, images);
     async dsh_official_models(refresh);
+    blocking get_dsh_deepseek_key();
     blocking read_dsh_file(profile, key);
     blocking read_previous_dsh_file(profile, key);
     async save_dsh_file(profile, key, text, expected_revision);

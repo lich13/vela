@@ -211,7 +211,7 @@ async fn serve(
                 }
                 let capabilities = json!({
                     "protocol": *fleet.protocol.lock(),
-                    "version": "0.41.0",
+                    "version": "0.65.0",
                     "commands": *fleet.commands.lock(),
                 });
                 (Some(capabilities), None)
@@ -682,7 +682,7 @@ async fn a_server_is_selected_once_it_answered_the_handshake() {
         serde_json::to_value(&selected.connection).unwrap(),
         json!({
             "status": "connected",
-            "version": "0.41.0",
+            "version": "0.65.0",
             "error": null,
             "unsupported": ["start_gateway"],
         })
@@ -797,7 +797,7 @@ async fn a_lost_connection_is_dialed_again_within_the_grace_without_ever_showing
         shown(&bench.seen),
         json!({
             "status": "connecting",
-            "version": "0.41.0",
+            "version": "0.65.0",
             "error": null,
             "unsupported": ["start_gateway"],
         })
@@ -866,7 +866,7 @@ async fn a_server_that_stays_away_is_shown_offline_after_the_grace_and_dialed_on
         shown(&bench.seen),
         json!({
             "status": "offline",
-            "version": "0.41.0",
+            "version": "0.65.0",
             "error": unreachable,
             "unsupported": ["start_gateway"],
         })
@@ -2174,7 +2174,7 @@ async fn testing_an_address_leaves_the_selection_alone() {
     let tested = bench.service.test(target(OTHER, None)).await.unwrap();
     assert_eq!(
         serde_json::to_value(&tested).unwrap(),
-        json!({"version": "0.41.0"})
+        json!({"version": "0.65.0"})
     );
     assert_eq!(
         bench.fleet.dialed.lock()[1],
@@ -2216,7 +2216,7 @@ async fn a_start_with_a_server_selected_connects_in_the_background() {
 
     settle().await;
     assert_eq!(bench.seen.take(), ["m1 connecting", "m1 connected"]);
-    assert_eq!(bench.state().connection.version.as_deref(), Some("0.41.0"));
+    assert_eq!(bench.state().connection.version.as_deref(), Some("0.65.0"));
     let answer = bench.service.call("m1", "get_state", json!({})).await;
     assert_eq!(answer.unwrap()["host"], json!(HOST));
     assert_eq!(bench.fleet.dialed(), [HOST]);

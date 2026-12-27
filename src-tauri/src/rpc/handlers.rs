@@ -402,6 +402,11 @@ pub(crate) fn edit_model_list(
         },
     )
 }
+/// DeepSeek's own key as DSH is set up with it now, told by its last
+/// characters alone.
+pub(crate) fn get_dsh_deepseek_key(r: &Runtime) -> Result<gateway::dsh::official::KeyView> {
+    Ok(gateway::dsh::official::key_view(&r.home(ClientId::Dsh)?))
+}
 pub(crate) async fn dsh_official_models(
     r: &Runtime,
     refresh: bool,

@@ -4,7 +4,6 @@ import AccountCopy, { useAccountCopies } from "./AccountCopy";
 import {
   AccountConfirm,
   AccountExport,
-  AccountMenuItem,
   AccountRename,
   AccountRow,
   AccountsEmpty,
@@ -13,6 +12,7 @@ import {
   importNotice,
   useAccountLibrary,
 } from "./AccountLibrary";
+import { MenuItem } from "./DetailsMenu";
 import { command } from "./bridge";
 import { currentInstance, useInstance } from "./instance";
 import type { PiAccountItem, PiLoginGroup } from "./bridge-contracts";
@@ -158,26 +158,26 @@ export default function PiAccounts({
           )
         }
       >
-        <AccountMenuItem
+        <MenuItem
           icon={Pencil}
           onPick={() => setDialog({ type: "rename", item })}
         >
           重命名
-        </AccountMenuItem>
+        </MenuItem>
         {item.splittable && (
-          <AccountMenuItem
+          <MenuItem
             icon={Split}
             onPick={() => setDialog({ type: "split", item })}
           >
             不是同一个账号
-          </AccountMenuItem>
+          </MenuItem>
         )}
         {copies && (
-          <AccountMenuItem icon={Copy} onPick={() => setCopying(item)}>
+          <MenuItem icon={Copy} onPick={() => setCopying(item)}>
             复制到其他实例
-          </AccountMenuItem>
+          </MenuItem>
         )}
-        <AccountMenuItem
+        <MenuItem
           icon={Trash2}
           danger
           disabled={item.current}
@@ -185,7 +185,7 @@ export default function PiAccounts({
           onPick={() => setDialog({ type: "delete", item })}
         >
           删除
-        </AccountMenuItem>
+        </MenuItem>
       </AccountRow>
     );
   };

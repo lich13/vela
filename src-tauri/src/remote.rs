@@ -874,7 +874,9 @@ impl Channel {
             serde_json::from_value::<Capabilities>(answer).map_err(|_| incompatible(None))
         });
         match capabilities {
-            Ok(capabilities) if capabilities.protocol == wire::PROTOCOL => {
+            Ok(capabilities)
+                if capabilities.protocol == wire::PROTOCOL && recent(&capabilities.version) =>
+            {
                 let route = Route {
                     alias: alias.to_string(),
                     spare,
@@ -931,6 +933,14 @@ fn neither(first: AppError, second: AppError, spare_last: bool) -> AppError {
     failure(&format!("{}；{}", first.message, second.message))
 }
 
+/// The oldest version of Vela a server may run: every command of that one is
+/// taken to be there, and only what came later is asked after by name.
+const OLDEST: semver::Version = semver::Version::new(0, 65, 0);
+
+fn recent(version: &str) -> bool {
+    semver::Version::parse(version).is_ok_and(|version| version >= OLDEST)
+}
+
 fn incompatible(capabilities: Option<&Capabilities>) -> AppError {
     let message = match capabilities {
         Some(server) if server.protocol > wire::PROTOCOL => format!(
@@ -938,7 +948,7 @@ fn incompatible(capabilities: Option<&Capabilities>) -> AppError {
             server.version
         ),
         Some(server) => format!(
-            "服务器版本不兼容（服务器为 {}），请升级服务器上的 Vela",
+            "服务器版本不兼容（服务器为 {}，最低支持 {OLDEST}），请升级服务器上的 Vela",
             server.version
         ),
         None => "服务器版本不兼容，请升级服务器上的 Vela".to_string(),

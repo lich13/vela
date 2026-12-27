@@ -26,18 +26,18 @@ impl Far {
         wire::write(&mut self.stream, &reply).await.unwrap();
     }
 
-    async fn capabilities(&mut self, protocol: u32) {
+    async fn capabilities(&mut self, protocol: u32, version: &str) {
         let request = self.next().await.unwrap();
         assert_eq!(request.command, wire::CAPABILITIES);
         self.answer(
             request.id,
-            json!({"protocol": protocol, "version": "0.41.0", "commands": ["get_state"]}),
+            json!({"protocol": protocol, "version": version, "commands": ["get_state"]}),
         )
         .await;
     }
 
     async fn greet(&mut self) {
-        self.capabilities(wire::PROTOCOL).await;
+        self.capabilities(wire::PROTOCOL, "0.65.0").await;
     }
 }
 
@@ -272,33 +272,35 @@ async fn the_handshake_asks_for_capabilities_and_reports_the_connection() {
         far
     });
     let capabilities = capabilities.unwrap();
-    assert_eq!(capabilities.version, "0.41.0");
+    assert_eq!(capabilities.version, "0.65.0");
     assert_eq!(capabilities.commands, ["get_state"]);
     assert_eq!(
         (far.alias.as_str(), far.runs),
         (HOST, Program::ServerWithSudo)
     );
     assert!(channel.is_open());
-    assert_eq!(heard.all(), ["connected 0.41.0"]);
+    assert_eq!(heard.all(), ["connected 0.65.0"]);
 
     // An open channel answers from what it has.
-    assert_eq!(channel.connect().await.unwrap().version, "0.41.0");
+    assert_eq!(channel.connect().await.unwrap().version, "0.65.0");
     assert!(dialed.try_recv().is_err());
-    assert_eq!(heard.all(), ["connected 0.41.0"]);
+    assert_eq!(heard.all(), ["connected 0.65.0"]);
 }
 
 #[tokio::test(start_paused = true)]
-async fn another_protocol_is_refused_and_the_fallback_is_not_tried() {
-    for (protocol, advice) in [
-        (wire::PROTOCOL + 1, "请升级本机的 Vela"),
-        (wire::PROTOCOL - 1, "请升级服务器上的 Vela"),
+async fn another_protocol_or_an_old_version_is_refused_and_the_fallback_is_not_tried() {
+    for (protocol, version, advice) in [
+        (wire::PROTOCOL + 1, "0.99.0", "请升级本机的 Vela"),
+        (wire::PROTOCOL - 1, "0.65.0", "请升级服务器上的 Vela"),
+        (wire::PROTOCOL, "0.64.0", "请升级服务器上的 Vela"),
+        (wire::PROTOCOL, "", "请升级服务器上的 Vela"),
     ] {
         let (dialer, mut dialed) = pipes(Plan::default());
         let heard = Arc::new(Heard::default());
         let channel = Channel::new(target(Some(SPARE)), dialer, heard.clone());
         let (answer, mut far) = tokio::join!(channel.connect(), async {
             let mut far = dialed.recv().await.unwrap();
-            far.capabilities(protocol).await;
+            far.capabilities(protocol, version).await;
             far
         });
         let error = answer.unwrap_err();
@@ -376,7 +378,7 @@ async fn only_a_call_that_says_so_is_sent_as_internal() {
         assert!(handshake.get("internal").is_none(), "{handshake}");
         far.answer(
             handshake["id"].as_u64().unwrap(),
-            json!({"protocol": wire::PROTOCOL, "version": "0.41.0", "commands": []}),
+            json!({"protocol": wire::PROTOCOL, "version": "0.65.0", "commands": []}),
         )
         .await;
         far
@@ -437,7 +439,7 @@ async fn answers_keep_their_numbers_null_and_the_servers_own_error() {
         (error.code.as_str(), error.message.as_str()),
         (code::CONFLICT, "fixture conflict")
     );
-    assert_eq!(heard.all(), ["connected 0.41.0"]);
+    assert_eq!(heard.all(), ["connected 0.65.0"]);
     assert!(dialed.try_recv().is_err());
 }
 
@@ -458,7 +460,7 @@ async fn an_event_reaches_the_listener() {
     assert_eq!(
         heard.all(),
         [
-            "connected 0.41.0",
+            "connected 0.65.0",
             r#"event gateway-state {"running":true}"#
         ]
     );
@@ -487,7 +489,7 @@ async fn the_end_fails_every_waiting_call_and_the_next_call_reconnects() {
     assert!(!channel.is_open());
     assert_eq!(
         heard.all(),
-        ["connected 0.41.0".to_string(), format!("offline {lost}")]
+        ["connected 0.65.0".to_string(), format!("offline {lost}")]
     );
 
     let (answer, _far) = tokio::join!(channel.call("third", json!({}), false), async {
@@ -501,7 +503,7 @@ async fn the_end_fails_every_waiting_call_and_the_next_call_reconnects() {
     assert_eq!(answer.unwrap(), json!("again"));
     assert!(channel.is_open());
     assert_eq!(heard.all().len(), 3);
-    assert_eq!(heard.all()[2], "connected 0.41.0");
+    assert_eq!(heard.all()[2], "connected 0.65.0");
 }
 
 #[tokio::test(start_paused = true)]
@@ -568,7 +570,7 @@ async fn a_call_gives_up_after_a_minute_and_the_connection_stays() {
         far.answer(request.id, json!("quick")).await;
     });
     assert_eq!(answer.unwrap(), json!("quick"));
-    assert_eq!(heard.all(), ["connected 0.41.0"]);
+    assert_eq!(heard.all(), ["connected 0.65.0"]);
     assert!(dialed.try_recv().is_err());
 }
 
@@ -651,7 +653,7 @@ async fn closing_fails_waiting_calls_quietly_and_for_good() {
     });
     assert_eq!(answer.unwrap_err().code, SSH);
     assert!(far.next().await.is_none());
-    assert_eq!(heard.all(), ["connected 0.41.0"]);
+    assert_eq!(heard.all(), ["connected 0.65.0"]);
     assert_eq!(
         channel
             .call("get_state", json!({}), false)
@@ -776,7 +778,7 @@ async fn of_two_aliases_that_answer_only_the_chosen_one_is_heard() {
             assert_eq!(asked.command, wire::CAPABILITIES);
             far.answer(
                 asked.id,
-                json!({"protocol": wire::PROTOCOL, "version": "0.41.0", "commands": []}),
+                json!({"protocol": wire::PROTOCOL, "version": "0.65.0", "commands": []}),
             )
             .await;
             let event = told("gateway-state", json!(far.alias));
@@ -788,7 +790,7 @@ async fn of_two_aliases_that_answer_only_the_chosen_one_is_heard() {
     // The other connection is ended, with what it told unheard.
     assert!(second.next().await.is_none());
     let chosen = [
-        "connected 0.41.0".to_string(),
+        "connected 0.65.0".to_string(),
         format!("event gateway-state \"{HOST}\""),
     ];
     assert_eq!(heard.all(), chosen);
@@ -841,7 +843,7 @@ async fn the_fallback_that_answers_first_is_the_connection_and_the_first_alias_i
     // The first alias was asked for its handshake and nothing after it.
     assert_eq!(silent.next().await.unwrap().command, wire::CAPABILITIES);
     assert!(silent.next().await.is_none());
-    assert_eq!(heard.all(), ["connected 0.41.0", "event gateway-state 1"]);
+    assert_eq!(heard.all(), ["connected 0.65.0", "event gateway-state 1"]);
 
     // It is the fallback's end that ends the channel's connection.
     drop(far.stream);
@@ -889,7 +891,7 @@ async fn a_quiet_connection_is_asked_for_a_sign_of_life_and_ended_without_one() 
         wire::write(&mut far.stream, &reply).await.unwrap();
     }
     assert!(channel.is_open());
-    assert_eq!(heard.all(), ["connected 0.41.0"]);
+    assert_eq!(heard.all(), ["connected 0.65.0"]);
 
     // Asked once more and not answered, it is ended.
     far.next().await.unwrap();
@@ -948,7 +950,7 @@ async fn a_request_under_way_is_left_to_its_own_patience() {
     assert_eq!(answer.unwrap(), json!("updated"));
     assert_eq!(started.elapsed(), long);
     assert!(channel.is_open());
-    assert_eq!(heard.all(), ["connected 0.41.0"]);
+    assert_eq!(heard.all(), ["connected 0.65.0"]);
     // Nothing else was asked of it in all that time; its quiet starts with
     // the answer.
     let asked = far.next().await.unwrap();

@@ -23,6 +23,7 @@ import { AppModal } from "./AppDialogs";
 import type { EventMap } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
 import { useDirtyReport } from "./draft-report";
+import DetailsMenu from "./DetailsMenu";
 import Modal from "./Modal";
 import { subscriptions } from "./subscriptions";
 import { useTransientError } from "./transient-error";
@@ -361,55 +362,20 @@ export function AccountRow({
 }
 
 /** The menu at the end of an account's row; its children are its items. */
-export function AccountMenu({
+export const AccountMenu = ({
   name,
   children,
 }: {
   name: string;
   children: ReactNode;
-}) {
-  return (
-    <details className="account-menu">
-      <summary aria-label={"管理 " + name}>
-        <MoreHorizontal size={18} />
-      </summary>
-      <div className="menu-popover">{children}</div>
-    </details>
-  );
-}
-
-/** One item of an account's menu, which closes the menu when picked. */
-export function AccountMenuItem({
-  icon: Icon,
-  danger = false,
-  disabled,
-  title,
-  onPick,
-  children,
-}: {
-  icon: LucideIcon;
-  danger?: boolean;
-  disabled?: boolean;
-  title?: string;
-  onPick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      className={danger ? "danger" : undefined}
-      disabled={disabled}
-      title={title}
-      onClick={(e) => {
-        e.currentTarget.closest("details")?.removeAttribute("open");
-        onPick();
-      }}
-    >
-      <Icon size={14} />
-      {children}
-    </button>
-  );
-}
+}) => (
+  <DetailsMenu
+    label={"管理 " + name}
+    summary={<MoreHorizontal size={18} />}
+  >
+    {children}
+  </DetailsMenu>
+);
 
 /** The rename form of an account, which asks before a changed name is dropped. */
 export function AccountRename<State>({

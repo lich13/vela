@@ -6,8 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Written and read by the impls below, which keep a key that is not the
+/// provider's own out of everything written.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", remote = "Self")]
 pub struct Provider {
     pub id: String,
     pub name: String,
@@ -16,6 +18,8 @@ pub struct Provider {
     #[serde(default)]
     pub base_url: String,
     /// Empty for an account provider, which sends the login it is bound to.
+    /// With `key_from` it is what that program holds as of the last look, and
+    /// empty while it holds none.
     #[serde(default)]
     pub token: String,
     pub queued: bool,
@@ -83,6 +87,45 @@ pub struct Provider {
     /// Its quota is neither asked for nor refreshed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quota_off: bool,
+    /// The program whose key the provider sends, whichever it holds at the
+    /// time. `None` is a key of the provider's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_from: Option<KeySource>,
+}
+impl Serialize for Provider {
+    /// A key followed elsewhere is never written: not to `gateway.json`, nor
+    /// into a copy for another instance.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        if self.key_from.is_none() || self.token.is_empty() {
+            return Self::serialize(self, serializer);
+        }
+        let kept = Self {
+            token: String::new(),
+            ..self.clone()
+        };
+        Self::serialize(&kept, serializer)
+    }
+}
+impl<'de> Deserialize<'de> for Provider {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let mut provider = Self::deserialize(deserializer)?;
+        if provider.key_from.is_some() {
+            provider.token.clear();
+        }
+        Ok(provider)
+    }
+}
+/// A program on this machine whose own key a provider sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeySource {
+    /// DeepSeek Harness: the key of DeepSeek's own API it is set up with.
+    Dsh,
 }
 /// A provider that is an account the user signed in to elsewhere, sent as it
 /// stands signed in there and never renewed by Vela (`super::account`).
@@ -219,6 +262,12 @@ fn default_normal_retry_seconds() -> u64 {
     DEFAULT_NORMAL_RETRY_SECONDS
 }
 impl Provider {
+    /// Whether the provider is an address and a key Vela keeps: the only
+    /// kind a client's own file can be pointed at. An account has neither,
+    /// and a key followed elsewhere is not Vela's to write down.
+    pub(super) fn stored(&self) -> bool {
+        self.kind.is_none() && self.key_from.is_none()
+    }
     /// One of the ordinary queue: it takes part, and not only in what it
     /// takes over from the others.
     pub(super) fn ordinary(&self) -> bool {
@@ -1286,6 +1335,7 @@ impl ProviderCopy {
                 account: None,
                 special_only: false,
                 quota_off: false,
+                key_from: None,
             },
             quota_access_token: None,
             endpoints: None,
@@ -2143,6 +2193,7 @@ impl Store {
                         account,
                         special_only: special_only.unwrap_or(false),
                         quota_off: quota_off.unwrap_or(false),
+                        key_from: None,
                     });
                     if self.selected.is_none() && special_only != Some(true) {
                         self.selected = Some(id);

@@ -236,6 +236,10 @@ pub struct ProviderView {
     /// How the login an account provider sends as stands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<account::AccountStatus>,
+    /// The program whose key it sends, where the key is not its own. How that
+    /// key stands is told in `account`, its last characters as the label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_from: Option<model::KeySource>,
     /// It takes no ordinary request, only what it takes over.
     pub special_only: bool,
     /// Its quota is neither asked for nor refreshed.
@@ -1517,6 +1521,7 @@ impl Gateway {
                         ),
                         kind: p.kind,
                         account: None,
+                        key_from: p.key_from,
                         special_only: p.special_only,
                         quota_off: p.quota_off,
                         direct_base_url: p
@@ -2008,10 +2013,10 @@ impl Gateway {
     /// The provider stopping writes back to the client: the selected one, or
     /// in auto mode the last to answer and otherwise the head of the queue.
     /// There may be none; stopping then puts back what the takeover replaced.
-    /// An account provider is never one: it has no address and key the
-    /// client could be pointed at.
+    /// One Vela keeps no address and key of is never it (`Provider::stored`):
+    /// there is nothing the client could be pointed at.
     fn exit_provider<'a>(store: &'a Store, last: Option<&str>) -> Option<&'a Provider> {
-        let direct = |p: &&Provider| p.kind.is_none();
+        let direct = |p: &&Provider| p.stored();
         if store.mode == "manual" {
             store
                 .providers
@@ -2528,16 +2533,15 @@ impl Gateway {
         }
         // A Codex config without a `custom` connection is only written by a
         // start: choosing a provider while stopped leaves the file alone.
-        // Nor is an account provider written there: it has no address and
-        // key the client could be pointed at. Nor is any provider written
-        // for a Claude Code that is left signed in to Anthropic.
-        let selected_account = next.selected.as_ref().is_some_and(|id| {
-            next.providers
-                .iter()
-                .any(|p| &p.id == id && p.kind.is_some())
-        });
+        // Nor is a provider written there that Vela keeps no address and key
+        // of (`Provider::stored`), nor any at all for a Claude Code that is
+        // left signed in to Anthropic.
+        let selected_elsewhere = next
+            .selected
+            .as_ref()
+            .is_some_and(|id| next.providers.iter().any(|p| &p.id == id && !p.stored()));
         let select_only = direct_select
-            && (selected_account
+            && (selected_elsewhere
                 || next.official_login
                 || (self.0.client == ClientId::Codex
                     && next.connection == codex_api::Connection::Bearer
@@ -3154,13 +3158,14 @@ impl Gateway {
                 return;
             }
             // A gateway run for pi alone has no client file to follow the
-            // answer, nor has an account provider an address to write there,
-            // nor is any written for a Claude Code left signed in to Anthropic.
+            // answer, nor is there an address and key to write there of a
+            // provider that is not `stored`, nor is any written for a Claude
+            // Code left signed in to Anthropic.
             let needs_disk =
                 s.store.mode == "auto"
                     && !s.store.pi_only
                     && !s.store.official_login
-                    && canonical.kind.is_none()
+                    && canonical.stored()
                     && !matches!(
                         self.0.client,
                         ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
@@ -3210,7 +3215,7 @@ impl Gateway {
         if s.store.mode == "auto"
             && !s.store.pi_only
             && !s.store.official_login
-            && canonical.kind.is_none()
+            && canonical.stored()
             && !matches!(
                 self.0.client,
                 ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi

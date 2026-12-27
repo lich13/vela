@@ -1,7 +1,7 @@
 use super::*;
+use crate::gateway::model::KeySource;
 use crate::gateway::routing::Requirement;
-use crate::gateway::test_support::form;
-use crate::gateway::test_support::settle;
+use crate::gateway::test_support::{form, policy_provider, settle};
 use serde_json::json;
 use std::fs;
 
@@ -1562,6 +1562,34 @@ fn a_model_mapping_takes_the_four_family_keys_and_no_other() {
             "{key}"
         );
     }
+}
+
+#[test]
+fn a_key_followed_elsewhere_is_never_written_nor_read_back() {
+    let mut provider = policy_provider("followed", false, false);
+    provider.token = "sk-followed-fixture".into();
+    // Of its own, the key is written as it is and names no source.
+    let own = serde_json::to_value(&provider).unwrap();
+    assert_eq!(own["token"], "sk-followed-fixture");
+    assert!(own.get("keyFrom").is_none());
+    assert!(provider.stored());
+
+    provider.key_from = Some(KeySource::Dsh);
+    assert!(!provider.stored());
+    let written = serde_json::to_string(&provider).unwrap();
+    assert!(!written.contains("sk-followed-fixture"));
+    let mut written: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(written["token"], "");
+    assert_eq!(written["keyFrom"], "dsh");
+    // In memory it is still what requests are sent with.
+    assert_eq!(provider.token, "sk-followed-fixture");
+    // One written there by hand is not taken for the program's.
+    written["token"] = "sk-by-hand".into();
+    let read: Provider = serde_json::from_value(written).unwrap();
+    assert_eq!(
+        (read.token.as_str(), read.key_from),
+        ("", Some(KeySource::Dsh))
+    );
 }
 
 #[test]

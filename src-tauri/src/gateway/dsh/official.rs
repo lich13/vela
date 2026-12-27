@@ -34,6 +34,53 @@ pub(in crate::gateway) fn account_token_in(raw: Option<&str>) -> Result<String> 
         .ok_or_else(|| error("请先在 DSH 登录官方账号，再刷新模型"))
 }
 
+/// DeepSeek's own key as DSH holds it, for the forms that offer to follow it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyView {
+    /// Whether there is one a provider can send.
+    pub available: bool,
+    /// Its last four characters.
+    pub masked: Option<String>,
+    pub source: Option<KeyFile>,
+    pub in_use: KeyUse,
+    /// DSH is signed in to a DeepSeek account, which is no key.
+    pub account: bool,
+    /// Why there is none, and what the user can do.
+    pub message: Option<String>,
+}
+/// The file of DSH's home the key is read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[expect(dead_code)]
+pub enum KeyFile {
+    /// `.credentials.yaml`.
+    Credentials,
+    /// `.env`.
+    Env,
+}
+/// How many of DSH's profiles start their conversations on the key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[expect(dead_code)]
+pub enum KeyUse {
+    All,
+    Some,
+    None,
+    /// The profiles do not tell.
+    Unknown,
+}
+pub fn key_view(_home: &Path) -> KeyView {
+    KeyView {
+        available: false,
+        masked: None,
+        source: None,
+        in_use: KeyUse::Unknown,
+        account: false,
+        message: Some("DSH 尚未设置 DeepSeek 官方 Key".into()),
+    }
+}
+
 fn official_token(home: &Path, store: &super::super::model::Store) -> Result<String> {
     if let Ok(token) = account_token(home) {
         return Ok(token);

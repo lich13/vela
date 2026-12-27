@@ -46,7 +46,8 @@ import { useInstance } from "./instance";
 import { useOwnPreferences } from "./own-preferences";
 import InstanceSwitch from "./InstanceSwitch";
 import AccountCopy, { useAccountCopies } from "./AccountCopy";
-import { AccountMenu, AccountMenuItem } from "./AccountLibrary";
+import { AccountMenu } from "./AccountLibrary";
+import { MenuItem } from "./DetailsMenu";
 import AntigravityAccounts from "./AntigravityAccounts";
 import ClaudeAccounts from "./ClaudeAccounts";
 import PiAccounts from "./PiAccounts";
@@ -264,28 +265,6 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
       ) || confirmAction("更改启用平台可能会丢弃当前页面未保存的修改。"),
     [],
   );
-  useEffect(() => {
-    const menus = () =>
-      document.querySelectorAll<HTMLDetailsElement>(".account-menu[open]");
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || document.querySelector("dialog[open]"))
-        return;
-      for (const menu of menus()) {
-        menu.open = false;
-        menu.querySelector<HTMLElement>("summary")?.focus();
-      }
-    };
-    const outside = (event: PointerEvent) => {
-      for (const menu of menus())
-        if (!menu.contains(event.target as Node)) menu.open = false;
-    };
-    document.addEventListener("keydown", key);
-    document.addEventListener("pointerdown", outside);
-    return () => {
-      document.removeEventListener("keydown", key);
-      document.removeEventListener("pointerdown", outside);
-    };
-  }, []);
   useEffect(() => {
     let disposed = false;
     let receivedAccountState = false;
@@ -951,24 +930,24 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
                         </button>
                       )}
                       <AccountMenu name={a.name}>
-                        <AccountMenuItem
+                        <MenuItem
                           icon={Pencil}
                           onPick={() =>
                             setDialog({ action: "rename", account: a })
                           }
                         >
                           重命名
-                        </AccountMenuItem>
+                        </MenuItem>
                         {/* Only a ChatGPT login is handed to another instance. */}
                         {copies && a.kind === "chatgpt" && (
-                          <AccountMenuItem
+                          <MenuItem
                             icon={Copy}
                             onPick={() => setCopying(a)}
                           >
                             复制到其他实例
-                          </AccountMenuItem>
+                          </MenuItem>
                         )}
-                        <AccountMenuItem
+                        <MenuItem
                           icon={Trash2}
                           danger
                           onPick={() =>
@@ -976,7 +955,7 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
                           }
                         >
                           删除
-                        </AccountMenuItem>
+                        </MenuItem>
                       </AccountMenu>
                     </div>
                   </div>

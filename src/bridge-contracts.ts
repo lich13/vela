@@ -572,6 +572,20 @@ export type DeepSeekKeyResult = {
   status: "added" | "exists" | "failed";
   message?: string | null;
 };
+/** DeepSeek's own key as DSH is set up with it, told by its last characters alone. */
+export type DshDeepSeekKey = {
+  available: boolean;
+  /** Its last four characters. */
+  masked: string | null;
+  /** The file of DSH's home it is read from: `.credentials.yaml` or `.env`. */
+  source: "credentials" | "env" | null;
+  /** How many of DSH's profiles start their conversations on it. */
+  inUse: "all" | "some" | "none" | "unknown";
+  /** DSH is signed in to a DeepSeek account, which is no key. */
+  account: boolean;
+  /** Why there is none, and what the user can do. */
+  message: string | null;
+};
 type DshBatch = {
   state: GatewayState;
   results: {
@@ -1110,6 +1124,8 @@ export type SharedCommands = {
     GatewayModels
   >;
   dsh_official_models: Call<{ refresh: boolean }, DshOfficialCatalog>;
+  /** Absent before v0.66.0, which follows no key of DSH's. */
+  get_dsh_deepseek_key: Call<None, DshDeepSeekKey>;
   read_dsh_file: Call<{ profile: string | null; key: DshFileKey }, DshFileView>;
   read_previous_dsh_file: Call<
     { profile: string | null; key: DshFileKey },
@@ -1130,6 +1146,8 @@ export type SharedCommands = {
       all: boolean;
       previewRevision: string;
       keepChosen?: boolean;
+      /** Adds DSH's own DeepSeek key as an ordinary provider that follows it, in the same change. */
+      addOfficialKey?: boolean;
     } & Revision,
     DshBatch
   >;
@@ -1164,10 +1182,20 @@ export type SharedCommands = {
   /**
    * Adds DeepSeek's own key to the gateway of each client named, as a provider
    * that takes over what DeepSeek serves of that client's special requests.
-   * One client failing leaves the others as they went. Absent before v0.65.0.
+   * One client failing leaves the others as they went. An instance without
+   * `get_dsh_deepseek_key` takes a `key` alone.
    */
   add_deepseek_key: Call<
-    { clients: ClientId[]; key: string; name?: string | null },
+    {
+      clients: ClientId[];
+      name?: string | null;
+      /** The key typed in; not with `followDsh`, one of the two. */
+      key?: string | null;
+      /** Sends whichever key DSH is set up with at the time, and keeps none. */
+      followDsh?: boolean;
+      /** Takes ordinary requests too, and not only what it takes over. */
+      ordinary?: boolean;
+    },
     DeepSeekKeyResult[]
   >;
   start_gateway: Call<
@@ -1464,6 +1492,7 @@ export const sharedCommands = names<SharedCommands>()([
   "search_models_dev",
   "edit_model_list",
   "dsh_official_models",
+  "get_dsh_deepseek_key",
   "read_dsh_file",
   "read_previous_dsh_file",
   "save_dsh_file",

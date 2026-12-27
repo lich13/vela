@@ -304,8 +304,10 @@ export type Provider = {
   abilities?: Partial<Record<ProviderAbility, ProviderAbilityState>>;
   /** An account rather than an address and a key; absent for any other provider. */
   kind?: ProviderKind;
-  /** An account provider's login as it stands. */
+  /** How the login of an account provider stands, or the key one with `keyFrom` sends, its last characters as `label`. */
   account?: AccountStatus;
+  /** Sends the key this program is set up with at the time, and has none of its own. */
+  keyFrom?: "dsh";
   /** Takes no ordinary request, only what it takes over; absent before v0.65.0, which has no such provider. */
   specialOnly?: boolean;
   /** Its quota is neither asked for nor refreshed; absent before v0.65.0, which has no such switch. */

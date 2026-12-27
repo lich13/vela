@@ -186,6 +186,7 @@ pub(crate) fn policy_provider(id: &str, handoff: bool, take: bool) -> Provider {
         account: None,
         quota_off: false,
         special_only: false,
+        key_from: None,
     }
 }
 
