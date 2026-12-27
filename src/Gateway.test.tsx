@@ -284,11 +284,11 @@ describe("gateway controls", () => {
       }),
     ).toBeInTheDocument();
     expect(
-      within(screen.getByRole("navigation", { name: "供应商设置" })).getByRole(
-        "button",
+      within(screen.getByRole("tablist", { name: "供应商设置" })).getByRole(
+        "tab",
         { name: "白名单" },
       ),
-    ).toHaveAttribute("aria-pressed", "true");
+    ).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("group", { name: "模型规则" })).toBeInTheDocument();
     expect(handled).toHaveBeenCalledTimes(1);
     rerender(
@@ -483,8 +483,8 @@ it("keeps model choices and manual entries when discovery fails and events refre
     ),
   );
   await user.click(
-    within(screen.getByRole("navigation", { name: "供应商设置" })).getByRole(
-      "button",
+    within(screen.getByRole("tablist", { name: "供应商设置" })).getByRole(
+      "tab",
       { name: "白名单" },
     ),
   );
@@ -561,7 +561,7 @@ it("refreshes authoritative configuration after a cap conflict, preserves input 
   const dialog = within(
     await screen.findByRole("dialog", { name: "编辑供应商 · api.example.com" }),
   );
-  await user.click(dialog.getByRole("button", { name: "可靠性" }));
+  await user.click(dialog.getByRole("tab", { name: "可靠性" }));
   const input = dialog.getByRole("spinbutton", { name: /^并发上限/ });
   await user.clear(input);
   await user.type(input, "12");
@@ -947,20 +947,20 @@ it.each([
       name: `编辑供应商 · ${name}`,
     });
     const nav = within(
-      within(dialog).getByRole("navigation", { name: "供应商设置" }),
+      within(dialog).getByRole("tablist", { name: "供应商设置" }),
     );
     expect(
-      nav.getAllByRole("button").map((button) => button.textContent),
+      nav.getAllByRole("tab").map((tab) => tab.textContent),
     ).toEqual(tabs);
-    expect(nav.getByRole("button", { name: "连接" })).toHaveAttribute(
-      "aria-pressed",
+    expect(nav.getByRole("tab", { name: "连接" })).toHaveAttribute(
+      "aria-selected",
       "true",
     );
     // Every tab opens inside the same dialog.
     for (const tab of tabs) {
-      await user.click(nav.getByRole("button", { name: tab }));
-      expect(nav.getByRole("button", { name: tab })).toHaveAttribute(
-        "aria-pressed",
+      await user.click(nav.getByRole("tab", { name: tab }));
+      expect(nav.getByRole("tab", { name: tab })).toHaveAttribute(
+        "aria-selected",
         "true",
       );
       expect(screen.getAllByRole("dialog")).toHaveLength(1);
@@ -977,8 +977,8 @@ it("asks of a provider that is not saved yet what it is reached by and used for 
   await pick(user, "添加", "手动填写");
   const dialog = await screen.findByRole("dialog", { name: "添加供应商" });
   expect(
-    within(within(dialog).getByRole("navigation"))
-      .getAllByRole("button")
+    within(within(dialog).getByRole("tablist"))
+      .getAllByRole("tab")
       .map((tab) => tab.textContent),
   ).toEqual(["连接", "用途"]);
   expect(within(dialog).getByLabelText("base_url")).toBeInTheDocument();
@@ -995,8 +995,8 @@ it("asks before a tab switch drops an unsaved draft", async () => {
     await screen.findByRole("dialog", { name: `编辑供应商 · ${name}` }),
   );
   const tab = (label: string) =>
-    within(dialog.getByRole("navigation", { name: "供应商设置" })).getByRole(
-      "button",
+    within(dialog.getByRole("tablist", { name: "供应商设置" })).getByRole(
+      "tab",
       { name: label },
     );
   await user.type(dialog.getByRole("textbox", { name: "名称" }), "草稿");
@@ -1012,7 +1012,7 @@ it("asks before a tab switch drops an unsaved draft", async () => {
       screen.queryByRole("dialog", { name: "确认操作" }),
     ).not.toBeInTheDocument(),
   );
-  expect(tab("连接")).toHaveAttribute("aria-pressed", "true");
+  expect(tab("连接")).toHaveAttribute("aria-selected", "true");
   expect(dialog.getByRole("textbox", { name: "名称" })).toHaveValue(
     `${name}草稿`,
   );
@@ -1024,7 +1024,7 @@ it("asks before a tab switch drops an unsaved draft", async () => {
     ),
   );
   await waitFor(() =>
-    expect(tab("端点")).toHaveAttribute("aria-pressed", "true"),
+    expect(tab("端点")).toHaveAttribute("aria-selected", "true"),
   );
   expect(calls("update_gateway")).toHaveLength(0);
 });
@@ -1057,8 +1057,8 @@ describe("saving a draft from the tab bar", () => {
       await screen.findByRole("dialog", { name: `编辑供应商 · ${name}` }),
     );
     const tab = (label: string) =>
-      within(dialog.getByRole("navigation", { name: "供应商设置" })).getByRole(
-        "button",
+      within(dialog.getByRole("tablist", { name: "供应商设置" })).getByRole(
+        "tab",
         { name: label },
       );
     return { user, dialog, tab, name };
@@ -1083,7 +1083,7 @@ describe("saving a draft from the tab bar", () => {
     ).toEqual(["", "取消", "放弃修改", "保存"]);
     await choose("保存");
     await waitFor(() =>
-      expect(tab("端点")).toHaveAttribute("aria-pressed", "true"),
+      expect(tab("端点")).toHaveAttribute("aria-selected", "true"),
     );
     expect(edits()).toEqual([
       { op: "policyProvider", id: "primary", allowedModels: ["gpt-A"] },
@@ -1105,8 +1105,8 @@ describe("saving a draft from the tab bar", () => {
       name: `编辑供应商 · ${name}草稿`,
     });
     expect(
-      within(renamed).getByRole("button", { name: "端点" }),
-    ).toHaveAttribute("aria-pressed", "true");
+      within(renamed).getByRole("tab", { name: "端点" }),
+    ).toHaveAttribute("aria-selected", "true");
     expect(edits().map((edit) => edit.op)).toEqual(["saveProvider"]);
   });
 
@@ -1125,7 +1125,7 @@ describe("saving a draft from the tab bar", () => {
     expect(await dialog.findByRole("alert")).toHaveTextContent(
       "白名单至少选择一个模型",
     );
-    expect(tab("白名单")).toHaveAttribute("aria-pressed", "true");
+    expect(tab("白名单")).toHaveAttribute("aria-selected", "true");
     expect(edits()).toEqual([]);
     await user.click(dialog.getByRole("checkbox", { name: "gpt-A" }));
     await user.click(dialog.getByRole("button", { name: "保存" }));
@@ -1143,7 +1143,7 @@ describe("saving a draft from the tab bar", () => {
     await user.click(tab("端点"));
     await choose("保存");
     expect(await dialog.findByText("设置已变化")).toBeInTheDocument();
-    expect(tab("白名单")).toHaveAttribute("aria-pressed", "true");
+    expect(tab("白名单")).toHaveAttribute("aria-selected", "true");
     failing = false;
     await user.click(dialog.getByRole("button", { name: "重试" }));
     await closed(name);
@@ -1171,8 +1171,8 @@ it("opens the model mapping tab for DSH model rules on request", async () => {
     name: `编辑供应商 · ${name}`,
   });
   expect(
-    within(dialog).getByRole("button", { name: "模型映射" }),
-  ).toHaveAttribute("aria-pressed", "true");
+    within(dialog).getByRole("tab", { name: "模型映射" }),
+  ).toHaveAttribute("aria-selected", "true");
 });
 
 it("asks where a copy goes once there is another instance, and names only the provider", async () => {
@@ -1275,7 +1275,7 @@ it("maps a Claude provider's models in the edit dialog", async () => {
   const dialog = within(
     await screen.findByRole("dialog", { name: `编辑供应商 · ${name}` }),
   );
-  await user.click(dialog.getByRole("button", { name: "模型映射" }));
+  await user.click(dialog.getByRole("tab", { name: "模型映射" }));
   await user.click(dialog.getByRole("button", { name: "添加映射" }));
   await user.type(
     dialog.getByRole("combobox", { name: "映射 1 请求模型" }),
@@ -1323,11 +1323,11 @@ it("opens the API editor on request and starts it afresh for each request", asyn
     );
   await screen.findByRole("dialog", { name: /^编辑供应商/ });
   expect(
-    within(screen.getByRole("navigation", { name: "供应商设置" })).getByRole(
-      "button",
+    within(screen.getByRole("tablist", { name: "供应商设置" })).getByRole(
+      "tab",
       { name: "连接" },
     ),
-  ).toHaveAttribute("aria-pressed", "true");
+  ).toHaveAttribute("aria-selected", "true");
   expect(address()).toHaveValue(baseUrl);
   expect(handled).toHaveBeenCalledTimes(1);
   await user.clear(address());
@@ -1448,12 +1448,12 @@ it("shows the API tab the address an endpoint swap made primary", async () => {
   const dialog = within(
     await screen.findByRole("dialog", { name: `编辑供应商 · ${name}` }),
   );
-  await user.click(dialog.getByRole("button", { name: "端点" }));
+  await user.click(dialog.getByRole("tab", { name: "端点" }));
   await user.click(
     dialog.getByRole("button", { name: "辅助端点 1 设为主端点" }),
   );
   expect(await dialog.findByText("主副端点已互换")).toBeInTheDocument();
-  await user.click(dialog.getByRole("button", { name: "连接" }));
+  await user.click(dialog.getByRole("tab", { name: "连接" }));
   expect(dialog.getByRole("textbox", { name: "base_url" })).toHaveValue(backup);
 });
 
@@ -2181,10 +2181,10 @@ it("says what a provider is used for and why what it takes over is not sent to i
   expect(screen.getByText("未入队，接管未生效")).toBeInTheDocument();
   await user.click(uses);
   const nav = within(
-    await screen.findByRole("navigation", { name: "供应商设置" }),
+    await screen.findByRole("tablist", { name: "供应商设置" }),
   );
-  expect(nav.getByRole("button", { name: "用途" })).toHaveAttribute(
-    "aria-pressed",
+  expect(nav.getByRole("tab", { name: "用途" })).toHaveAttribute(
+    "aria-selected",
     "true",
   );
 });

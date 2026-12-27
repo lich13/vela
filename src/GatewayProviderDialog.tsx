@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ClientId, GatewayAccounts, GatewayState, Provider } from "./types";
 import type { GatewayEdit } from "./bridge-contracts";
 import type { EditRevision } from "./gateway-edit";
 import Modal from "./Modal";
+import Tabs, { type Tab } from "./Tabs";
 import { confirmAction, confirmSave } from "./confirmation";
 import ProviderSettings from "./ProviderSettings";
 import ClaudeModelMapping from "./ClaudeModelMapping";
@@ -65,7 +66,10 @@ export default function GatewayDialog({
     ["reliability", "可靠性", item],
     ["endpoints", "端点", direct],
   ];
-  const tabs = listed.filter(([, , offered]) => offered);
+  const tabs = listed
+    .filter(([, , offered]) => offered)
+    .map(([id, name]): Tab<ProviderTab> => [id, name]);
+  const tabsId = useId();
   const [tab, setTab] = useState<ProviderTab>(
     tabs.some(([id]) => id === dialog.tab) ? dialog.tab! : "connection",
   );
@@ -85,7 +89,7 @@ export default function GatewayDialog({
     )
       close();
   };
-  const nav = useRef<HTMLElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   // The tab a save started from the tab bar goes on to; a form's own save
   // closes the dialog.
   const onward = useRef<ProviderTab | null>(null);
@@ -117,8 +121,7 @@ export default function GatewayDialog({
     onward.current = next;
     started.current = false;
     // The form's own button, so its validation and disabled state apply.
-    nav.current
-      ?.closest("dialog")
+    panel.current
       ?.querySelector<HTMLButtonElement>("form button.primary")
       ?.click();
     if (!started.current) onward.current = null;
@@ -150,76 +153,78 @@ export default function GatewayDialog({
       busy={busy}
       className="provider-dialog"
     >
-      <nav ref={nav} className="settings-tabs" aria-label="供应商设置">
-        {tabs.map(([id, name]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={tab === id}
-            disabled={busy}
-            onClick={() => void pick(id)}
-          >
-            {name}
-          </button>
-        ))}
-      </nav>
-      {isFormTab(tab) && (
-        <ProviderForm
-          clientId={clientId}
-          connectionMode={connectionMode}
-          item={item}
-          tab={tab}
-          onTab={setTab}
-          accounts={accounts}
-          revision={revision}
-          saved={setItem}
-          close={finish}
-          cancel={() => void leave()}
-          save={write}
-          onDirtyChange={mark}
-          onBusyChange={setBusy}
-        />
-      )}
-      {item &&
-        runtime &&
-        (tab === "whitelist" || (tab === "modelMap" && clientId === "dsh")) && (
-          <ProviderSettings
-            provider={item}
-            runtime={runtime}
+      <Tabs
+        label="供应商设置"
+        className="provider-dialog-tabs"
+        tabs={tabs}
+        shown={tab}
+        onPick={(next) => void pick(next)}
+        ids={tabsId}
+      />
+      <div
+        ref={panel}
+        id={`${tabsId}-panel`}
+        role="tabpanel"
+        aria-labelledby={`${tabsId}-${tab}`}
+      >
+        {isFormTab(tab) && (
+          <ProviderForm
             clientId={clientId}
+            connectionMode={connectionMode}
+            item={item}
+            tab={tab}
+            onTab={setTab}
+            accounts={accounts}
             revision={revision}
-            disabled={disabled}
+            saved={setItem}
             close={finish}
-            save={saving(
-              clientId === "dsh" ? "模型映射已保存" : "白名单已保存",
-            )}
+            cancel={() => void leave()}
+            save={write}
             onDirtyChange={mark}
             onBusyChange={setBusy}
           />
         )}
-      {item && tab === "modelMap" && clientId === "claude" && (
-        <ClaudeModelMapping
-          provider={item}
-          revision={revision}
-          close={finish}
-          save={saving("模型映射已保存")}
-          onDirtyChange={mark}
-          onBusyChange={setBusy}
-        />
-      )}
-      {item && runtime && tab === "endpoints" && (
-        <ProviderEndpoints
-          provider={item}
-          runtime={runtime}
-          clientId={clientId}
-          revision={revision}
-          close={finish}
-          save={saving()}
-          update={update}
-          onDirtyChange={mark}
-          onBusyChange={setBusy}
-        />
-      )}
+        {item &&
+          runtime &&
+          (tab === "whitelist" || (tab === "modelMap" && clientId === "dsh")) && (
+            <ProviderSettings
+              provider={item}
+              runtime={runtime}
+              clientId={clientId}
+              revision={revision}
+              disabled={disabled}
+              close={finish}
+              save={saving(
+                clientId === "dsh" ? "模型映射已保存" : "白名单已保存",
+              )}
+              onDirtyChange={mark}
+              onBusyChange={setBusy}
+            />
+          )}
+        {item && tab === "modelMap" && clientId === "claude" && (
+          <ClaudeModelMapping
+            provider={item}
+            revision={revision}
+            close={finish}
+            save={saving("模型映射已保存")}
+            onDirtyChange={mark}
+            onBusyChange={setBusy}
+          />
+        )}
+        {item && runtime && tab === "endpoints" && (
+          <ProviderEndpoints
+            provider={item}
+            runtime={runtime}
+            clientId={clientId}
+            revision={revision}
+            close={finish}
+            save={saving()}
+            update={update}
+            onDirtyChange={mark}
+            onBusyChange={setBusy}
+          />
+        )}
+      </div>
     </Modal>
   );
 }

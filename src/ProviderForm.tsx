@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Eye, EyeOff, LoaderCircle } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { subscriptions } from "./subscriptions";
 import { command } from "./bridge";
 import { useInstance } from "./instance";
@@ -28,6 +28,7 @@ import {
 } from "./types";
 import { useTransientError } from "./transient-error";
 import { useBusyReport, useDirtyReport } from "./draft-report";
+import SecretInput from "./SecretInput";
 import type { GatewayEdit } from "./bridge-contracts";
 import type { EditRevision } from "./gateway-edit";
 import { receivingOf, type Receiving } from "./gateway-routing";
@@ -181,41 +182,22 @@ function SecretField({
   return (
     <label>
       {label}
-      <span className="provider-token-input">
-        <input
-          required={required}
-          type={secret.shown ? "text" : "password"}
-          autoComplete="new-password"
-          spellCheck={false}
-          value={secret.value ?? value}
-          onChange={(e) => {
-            secret.edited();
-            onChange(e.target.value);
-          }}
-          placeholder={placeholder}
-        />
-        <button
-          type="button"
-          className="icon-button"
-          aria-label={`${secret.shown ? "隐藏" : "显示"}${name}`}
-          aria-pressed={secret.shown}
-          aria-busy={secret.busy}
-          disabled={kept}
-          title={
-            kept ? `服务器上保存的${name}不能在本机显示` : undefined
-          }
-          onClick={() => void secret.toggle()}
-        >
-          {secret.busy ? (
-            <LoaderCircle size={16} className="spin" aria-hidden="true" />
-          ) : secret.shown ? (
-            <EyeOff size={16} aria-hidden="true" />
-          ) : (
-            <Eye size={16} aria-hidden="true" />
-          )}
-        </button>
+      <SecretInput
+        name={name}
+        shown={secret.shown}
+        toggle={() => void secret.toggle()}
+        busy={secret.busy}
+        locked={kept ? `服务器上保存的${name}不能在本机显示` : undefined}
+        required={required}
+        value={secret.value ?? value}
+        onChange={(e) => {
+          secret.edited();
+          onChange(e.target.value);
+        }}
+        placeholder={placeholder}
+      >
         {children}
-      </span>
+      </SecretInput>
     </label>
   );
 }
@@ -803,7 +785,7 @@ export default function ProviderForm({
       !searching &&
       !(toolsOffered && takeWebFetch)
     ) {
-      refuse("uses", "请至少勾选一项用途");
+      refuse("uses", "不处理普通请求时，请至少勾选一项接管请求");
       return;
     }
     const quotaOff = !kind && !quotaAsked;

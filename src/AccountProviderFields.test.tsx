@@ -118,8 +118,8 @@ describe("account providers", () => {
     );
     expect(kindSelect()).toHaveProperty("disabled", true);
     expect(kindSelect()).toHaveValue("chatgpt_account");
-    expect(screen.queryByRole("button", { name: "端点" })).toBeNull();
-    expect(screen.getByRole("button", { name: "白名单" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "端点" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "白名单" })).toBeTruthy();
     const account = screen.getByRole("combobox", { name: /绑定账号/ });
     expect(account).toHaveValue("gone");
     expect(

@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { Eye, EyeOff } from "lucide-react";
 import { command } from "./bridge";
 import type { DeepSeekKeyResult, DshDeepSeekKey } from "./bridge-contracts";
 import { clientName } from "./ClientSelection";
 import { useInstance } from "./instance";
 import Modal from "./Modal";
+import SecretInput from "./SecretInput";
 import { errorOf, type ClientId } from "./types";
 import { useTransientError } from "./transient-error";
 
@@ -169,35 +169,20 @@ export default function DeepSeekKey({
           <div className="provider-switches">
             <label>
               DeepSeek API Key
-              <span className="provider-token-input">
-                <input
-                  required
-                  type={shown ? "text" : "password"}
-                  autoComplete="new-password"
-                  spellCheck={false}
-                  value={key}
-                  disabled={busy}
-                  onChange={(e) => {
-                    setKey(e.target.value);
-                    // Typed while DSH's was still being read: it stays the one.
-                    setSource("typed");
-                  }}
-                  placeholder="输入 Key"
-                />
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={shown ? "隐藏 Key" : "显示 Key"}
-                  aria-pressed={shown}
-                  onClick={() => setShown(!shown)}
-                >
-                  {shown ? (
-                    <EyeOff size={16} aria-hidden="true" />
-                  ) : (
-                    <Eye size={16} aria-hidden="true" />
-                  )}
-                </button>
-              </span>
+              <SecretInput
+                name=" Key"
+                shown={shown}
+                toggle={() => setShown(!shown)}
+                required
+                value={key}
+                disabled={busy}
+                onChange={(e) => {
+                  setKey(e.target.value);
+                  // Typed while DSH's was still being read: it stays the one.
+                  setSource("typed");
+                }}
+                placeholder="输入 Key"
+              />
             </label>
             {follows && !dsh?.available && (
               <small className="muted">

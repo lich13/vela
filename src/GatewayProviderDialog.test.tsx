@@ -18,8 +18,8 @@ vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 /** Shows another tab of the dialog. */
 const go = (user: ReturnType<typeof userEvent.setup>, name: string) =>
   user.click(
-    within(screen.getByRole("navigation", { name: "供应商设置" })).getByRole(
-      "button",
+    within(screen.getByRole("tablist", { name: "供应商设置" })).getByRole(
+      "tab",
       { name },
     ),
   );
@@ -1134,7 +1134,9 @@ describe("ordinary requests and quota queries", () => {
     // Told on the tab it is put right on, wherever the save was asked for.
     await go(user, "可靠性");
     await press(user);
-    expect(screen.getByRole("alert")).toHaveTextContent("请至少勾选一项用途");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "不处理普通请求时，请至少勾选一项接管请求",
+    );
     expect(save).not.toHaveBeenCalled();
     expect(box(ordinary)).not.toBeChecked();
 
@@ -1939,7 +1941,7 @@ describe("one draft over the form's tabs", () => {
     await go(user, "用途");
     await press(user);
     expect(
-      screen.getByRole("button", { name: "连接", pressed: true }),
+      screen.getByRole("tab", { name: "连接", selected: true }),
     ).toBeInTheDocument();
     expect(save).not.toHaveBeenCalled();
   });

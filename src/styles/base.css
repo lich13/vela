@@ -271,8 +271,7 @@ p {
   background: none;
 }
 
-.search input:focus,
-.model-search input:focus {
+.search input:focus {
   outline: 0;
   box-shadow: none;
 }

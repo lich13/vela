@@ -958,8 +958,7 @@
 }
 
 .model-input-row input,
-.model-input-row select,
-.model-search input {
+.model-input-row select {
   min-width: 0;
   width: 100%;
   padding: 6px 8px;
@@ -972,18 +971,10 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  padding: 4px 10px;
-  background: var(--surface);
 }
 
-.model-search input {
-  border: 0;
-  background: none;
+.model-search .search {
   flex: 1;
-  height: 28px;
-  padding: 0;
 }
 
 .model-search-results {
@@ -1411,13 +1402,12 @@
 .provider-dialog {
   width: 580px;
 }
-.provider-dialog .settings-tabs {
+.provider-dialog-tabs {
   margin: -20px -20px 18px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-subtle);
   overflow-x: auto;
-}
-.provider-dialog .settings-tabs button {
-  flex-shrink: 0;
-  white-space: nowrap;
 }
 .gateway-form.model-mapping {
   gap: 12px;
@@ -1433,7 +1423,7 @@
 }
 .model-mapping-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr) 30px;
+  grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr) 32px;
   align-items: center;
   gap: 8px;
 }

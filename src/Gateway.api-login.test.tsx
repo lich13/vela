@@ -147,11 +147,11 @@ describe("Codex API login gateway controls", () => {
 
       const addDialog = await openProviderEditor(user, "add");
       // A new provider takes every kind over; a saved one keeps its own.
-      const uses = within(addDialog).getByRole("button", { name: "用途" });
+      const uses = within(addDialog).getByRole("tab", { name: "用途" });
       await user.click(uses);
       for (const name of ["压缩请求", "辅助请求", "网络搜索"])
         expect(within(addDialog).getByRole("checkbox", { name })).toBeChecked();
-      await user.click(within(addDialog).getByRole("button", { name: "连接" }));
+      await user.click(within(addDialog).getByRole("tab", { name: "连接" }));
       expect(within(addDialog).getByLabelText(label)).toHaveAttribute(
         "type",
         "password",
@@ -166,12 +166,12 @@ describe("Codex API login gateway controls", () => {
       await user.click(within(addDialog).getByRole("button", { name: "取消" }));
 
       const editDialog = await openProviderEditor(user, "edit");
-      await user.click(within(editDialog).getByRole("button", { name: "用途" }));
+      await user.click(within(editDialog).getByRole("tab", { name: "用途" }));
       for (const name of ["压缩请求", "辅助请求", "网络搜索"])
         expect(
           within(editDialog).getByRole("checkbox", { name }),
         ).not.toBeChecked();
-      await user.click(within(editDialog).getByRole("button", { name: "连接" }));
+      await user.click(within(editDialog).getByRole("tab", { name: "连接" }));
       expect(within(editDialog).getByLabelText(label)).toHaveAttribute(
         "type",
         "password",
@@ -298,7 +298,7 @@ it("edits search policy only inside the edit dialog and discards a cancelled dra
   ).not.toBeInTheDocument();
   let dialog = await openProviderEditor(user, "edit");
   const show = (tab: string) =>
-    user.click(within(dialog).getByRole("button", { name: tab }));
+    user.click(within(dialog).getByRole("tab", { name: tab }));
   await show("用途");
   await user.click(
     within(dialog).getByRole("checkbox", { name: "网络搜索" }),
@@ -360,7 +360,7 @@ it("retains the search policy draft through a save conflict and retries with the
   render(<Gateway notify={() => {}} />);
   await screen.findByText("添加");
   const dialog = await openProviderEditor(user, "edit");
-  await user.click(within(dialog).getByRole("button", { name: "用途" }));
+  await user.click(within(dialog).getByRole("tab", { name: "用途" }));
   const initialRevision = codexState.revision;
   await user.click(
     within(dialog).getByRole("checkbox", { name: "网络搜索" }),
