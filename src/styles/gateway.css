@@ -306,8 +306,8 @@
 
 /* The name gives way before what is left of its quota does. */
 .provider-main .provider-title {
-  flex: 0 6 auto;
-  min-width: 6em;
+  flex: 0 4 auto;
+  min-width: 2em;
 }
 
 .provider-main .quota-compact {
@@ -479,6 +479,7 @@
 }
 
 .provider-actions .menu-popover {
+  color: var(--ink);
   top: 36px;
   min-width: 172px;
 }
@@ -538,8 +539,35 @@
   min-width: 0;
 }
 
+/* The form its fields and its button belong to, wherever they stand. */
 .gateway-settings > form {
-  margin-top: 12px;
+  display: none;
+}
+
+.gateway-save {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 0 0 14px;
+}
+
+.gateway-save .form-error {
+  margin: 0;
+}
+
+.failure-catalog h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.failure-all > summary {
+  color: var(--muted);
+}
+
+.failure-all > summary > .muted {
+  margin-left: 10px;
+  font-weight: 400;
 }
 
 .provider-settings {

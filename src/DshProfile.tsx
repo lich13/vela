@@ -195,6 +195,7 @@ export default function DshProfile({
         </label>
         <button
           type="button"
+          className="text-button"
           disabled={busy || catalog.loading}
           onClick={() => void catalog.refresh()}
         >

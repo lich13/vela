@@ -20,6 +20,7 @@ import { confirmAction } from "./confirmation";
 import ProviderRow, { type RowAction } from "./GatewayProviderRow";
 import SortableProviders, { type ProviderCommit } from "./SortableProviders";
 import LoadFailure from "./LoadFailure";
+import Switch from "./Switch";
 import Modal from "./Modal";
 import {
   providerRuntimeStatus,
@@ -576,28 +577,24 @@ function GatewayContent({
           </div>
           {(clientId === "codex" || clientId === "grok") && (
             <div className="model-catalog-setting">
-              <label className="check-label">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={state.modelCatalog}
-                  disabled={busy}
-                  onChange={(e) => {
-                    const enabled = e.target.checked;
-                    run(async () => {
-                      await edit({ op: "modelCatalog", enabled });
-                      notify(
-                        !enabled
-                          ? "已停止接管模型列表"
-                          : clientId === "codex"
-                            ? "已接管模型列表，重启 Codex 后生效"
-                            : "已接管模型列表",
-                      );
-                    });
-                  }}
-                />
+              <Switch
+                checked={state.modelCatalog}
+                disabled={busy}
+                onChange={(enabled) =>
+                  run(async () => {
+                    await edit({ op: "modelCatalog", enabled });
+                    notify(
+                      !enabled
+                        ? "已停止接管模型列表"
+                        : clientId === "codex"
+                          ? "已接管模型列表，重启 Codex 后生效"
+                          : "已接管模型列表",
+                    );
+                  })
+                }
+              >
                 接管模型列表
-              </label>
+              </Switch>
               {clientId === "codex" && state.modelCatalog && (
                 <label className="model-catalog-source">
                   <span>列表来源</span>
