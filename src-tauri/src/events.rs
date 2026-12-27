@@ -1082,13 +1082,19 @@ fn parse_antigravity_log_line(line: &str, fallback_secs: u64) -> Option<(u64, &s
         let year = chrono::DateTime::from_timestamp(fallback_secs as i64, 0)
             .map(|dt| dt.with_timezone(&chrono::Local).year())
             .unwrap_or(2026);
-        let ts = chrono::NaiveDate::from_ymd_opt(year, mm, dd)
-            .and_then(|d| {
-                let t = chrono::NaiveTime::parse_from_str(hms, "%H:%M:%S").ok()?;
-                chrono::Local.from_local_datetime(&d.and_time(t)).single()
-            })
-            .and_then(|dt| u64::try_from(dt.timestamp()).ok())
-            .unwrap_or(fallback_secs);
+        let written = |year| {
+            let day = chrono::NaiveDate::from_ymd_opt(year, mm, dd)?;
+            let time = chrono::NaiveTime::parse_from_str(hms, "%H:%M:%S").ok()?;
+            let at = chrono::Local.from_local_datetime(&day.and_time(time));
+            u64::try_from(at.single()?.timestamp()).ok()
+        };
+        // The line names no year. One the file's last change would come
+        // before is of the year that ended since.
+        let ts = match written(year) {
+            Some(ts) if ts > fallback_secs.saturating_add(86400) => written(year - 1),
+            ts => ts,
+        }
+        .unwrap_or(fallback_secs);
         let body = glog.split_once(']').map(|(_, b)| b.trim()).unwrap_or(glog);
         return is_actionable_antigravity_log_error(body).then_some((ts, body));
     }
@@ -2467,6 +2473,26 @@ mod categories_tests;
 #[cfg(test)]
 mod diagnostic_record_tests {
     use super::*;
+    #[test]
+    fn a_log_line_of_last_december_read_in_january_is_not_of_this_december() {
+        use chrono::TimeZone;
+        let local = |year, month, day, hour| {
+            chrono::Local
+                .with_ymd_and_hms(year, month, day, hour, 0, 0)
+                .unwrap()
+                .timestamp() as u64
+        };
+        let read =
+            |line: &str, modified: u64| parse_antigravity_log_line(line, modified).unwrap().0;
+        let line = "E1231 12:00:00.000000 1 fixture.go:1] rpc error: quota exceeded";
+        assert_eq!(
+            read(line, local(2027, 1, 2, 9)),
+            local(2026, 12, 31, 12),
+            "the line was written before the file was last"
+        );
+        // The file may be a moment behind the line, and is no reason to go back.
+        assert_eq!(read(line, local(2026, 12, 31, 11)), local(2026, 12, 31, 12));
+    }
     #[test]
     fn external_journal_identity_is_readable_but_not_executable() {
         let client: JournalClient = serde_json::from_str(r#""antigravity""#).unwrap();
