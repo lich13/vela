@@ -455,6 +455,7 @@ export async function run(
       "update_models_dev",
       "preview_dsh_profile",
       "dsh_official_models",
+      "get_dsh_deepseek_key",
       "attach_dsh_profiles",
       "read_dsh_file",
       "save_dsh_file",

@@ -1,6 +1,7 @@
 import type { FailureRule } from "./failure-policy-types";
 import type {
   DeepSeekKeyResult,
+  DshDeepSeekKey,
   GatewayModels,
   DshFileView,
   DshFileKey,
@@ -36,6 +37,26 @@ import {
   idleProvider as idle,
   piGatewayDemo as basePiGatewayDemo,
 } from "./test-fixtures";
+/** The key DSH is set up with; `?dshkey=none` has it set up with none. */
+const dshKey: DshDeepSeekKey =
+  new URLSearchParams(location.search).get("dshkey") === "none"
+    ? {
+        available: false,
+        masked: null,
+        source: null,
+        inUse: "none",
+        account: true,
+        message:
+          "DSH 只登录了 DeepSeek 账号，没有设置官方 Key；请在 DSH 中填写 Key 或在此手动输入",
+      }
+    : {
+        available: true,
+        masked: "a1b2",
+        source: "credentials",
+        inUse: "some",
+        account: false,
+        message: null,
+      };
 const healthy: Provider["health"] = {
   state: "closed",
   failures: 0,
@@ -154,13 +175,18 @@ const gateways = [
   piGatewayDemo,
 ];
 /**
- * A provider of DeepSeek's own key, kept for what it takes over, as the key's
- * entry adds one to `clientId`'s gateway.
+ * A provider of DeepSeek's own key, kept for what it takes over unless it is
+ * `ordinary` too, as the key's entry adds one to `clientId`'s gateway. One
+ * that `follows` DSH's key says how that key stands.
  */
 function deepseekProvider(
   clientId: ClientId,
   name: string,
-  id: string = crypto.randomUUID(),
+  {
+    id = crypto.randomUUID(),
+    ordinary = false,
+    follows = false,
+  }: { id?: string; ordinary?: boolean; follows?: boolean } = {},
 ): Provider {
   const baseUrl =
     clientId === "claude"
@@ -178,8 +204,21 @@ function deepseekProvider(
     baseUrl,
     preferredBaseUrl: baseUrl,
     queued: true,
-    specialOnly: true,
+    specialOnly: !ordinary,
     quotaOff: false,
+    ...(follows
+      ? {
+          keyFrom: "dsh" as const,
+          account: {
+            id: null,
+            label: dshKey.masked ?? "",
+            email: null,
+            available: dshKey.available,
+            message: dshKey.message,
+            expiresAt: null,
+          },
+        }
+      : {}),
     takeCompaction: clientId === "claude",
     takeAuxiliary: clientId === "codex" || clientId === "claude",
     auxiliarySkipsReview: clientId === "codex",
@@ -201,8 +240,10 @@ function deepseekProvider(
   };
 }
 // Codex's list shows one such provider from the start.
-gatewayDemo.providers.push(deepseekProvider("codex", "DeepSeek", "deepseek"));
-// The preview answers as an instance of v0.65.0 does: every provider says
+gatewayDemo.providers.push(
+  deepseekProvider("codex", "DeepSeek", { id: "deepseek", follows: true }),
+);
+// The preview answers as an instance of this version does: every provider says
 // whether it takes ordinary requests and whether its quota is asked for, and
 // Claude's gateway whether Claude Code is left to its own login.
 for (const gw of gateways)
@@ -576,6 +617,13 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
       warning: "默认模型仅影响新会话",
     };
   if (name === "attach_dsh_profiles") {
+    if (args.expectedRevision !== dshGatewayDemo.revision)
+      throw { code: "CONFLICT", message: "网关设置已变化，请刷新后重试" };
+    if (args.addOfficialKey)
+      dshGatewayDemo.providers.push(
+        deepseekProvider("dsh", "DeepSeek", { ordinary: true, follows: true }),
+      );
+    dshGatewayDemo.revision = crypto.randomUUID();
     dshGatewayDemo.running = true;
     dshGatewayDemo.dshProfile = args.options as GatewayState["dshProfile"];
     // Every profile is taken: the preview has no DSH to send one elsewhere in.
@@ -737,7 +785,11 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
     syncListener();
     syncLinks();
   }
+  if (name === "get_dsh_deepseek_key") return { ...dshKey };
   if (name === "add_deepseek_key") {
+    const follows = Boolean(args.followDsh);
+    if (follows === Boolean(args.key))
+      throw { code: "CONFIG", message: "请填写 Key，或选择使用 DSH 的 Key" };
     const label = String(args.name ?? "").trim() || "DeepSeek";
     return (args.clients as ClientId[]).map((clientId): DeepSeekKeyResult => {
       const gw = gateways.find((gw) => gw.clientId === clientId);
@@ -748,9 +800,14 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
           message: "该平台不能添加 DeepSeek Key",
         };
       // The preview keeps no key to compare: one such provider is the key's.
-      if (gw.providers.some((p) => p.specialOnly && isDeepSeekOfficial(p.baseUrl)))
+      if (gw.providers.some((p) => isDeepSeekOfficial(p.baseUrl)))
         return { clientId, status: "exists" };
-      gw.providers.push(deepseekProvider(clientId, label));
+      const provider = deepseekProvider(clientId, label, {
+        ordinary: Boolean(args.ordinary),
+        follows,
+      });
+      gw.providers.push(provider);
+      if (args.ordinary && !gw.selected) gw.selected = provider.id;
       gw.revision = crypto.randomUUID();
       return { clientId, status: "added" };
     });
@@ -914,6 +971,8 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
     return result;
   }
   if (name === "update_gateway") {
+    if (args.expectedRevision !== s.revision)
+      throw { code: "CONFLICT", message: "网关设置已变化，请刷新后重试" };
     const e = args.edit as Record<string, unknown>,
       id = String(e.id),
       p = s.providers.find((p) => p.id === id);
@@ -1016,7 +1075,12 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
       e.op === "saveGrokProvider" ||
       e.op === "savePiProvider"
     ) {
+      // A name left blank is the address's.
+      const name =
+        String(e.name ?? p?.name ?? "").trim() ||
+        new URL(String(e.baseUrl)).hostname;
       if (p) {
+        p.name = name;
         p.baseUrl = String(e.baseUrl);
         if (e.op === "saveGrokProvider" || e.op === "savePiProvider")
           p.protocol = e.protocol as GrokProtocol;
@@ -1114,7 +1178,7 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
             ...DEFAULT_RISK_CODES[s.clientId],
           ],
           retryIntensity: Number(e.retryIntensity ?? DEFAULT_RETRY_INTENSITY),
-          name: new URL(String(e.baseUrl)).hostname,
+          name,
           baseUrl: String(e.baseUrl),
           preferredBaseUrl: String(e.baseUrl),
           queued: true,

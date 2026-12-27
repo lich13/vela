@@ -12,11 +12,17 @@ const edit = async (clientId: string, edit: Record<string, unknown>) =>
     expectedRevision: (await gateway(clientId)).revision,
   }) as Promise<GatewayState>;
 
-it("answers as an instance of v0.65.0: DeepSeek's key, Claude's own login and DSH's routes", async () => {
+it("answers as an instance of this version: DeepSeek's key, Claude's own login and DSH's routes", async () => {
   // Codex's list holds a provider kept for what it takes over from the start.
   const codex = await gateway("codex");
   expect(codex.providers.filter((p) => p.specialOnly)).toMatchObject([
-    { name: "DeepSeek", queued: true, quotaOff: false },
+    {
+      name: "DeepSeek",
+      queued: true,
+      quotaOff: false,
+      keyFrom: "dsh",
+      account: { available: true, label: "a1b2" },
+    },
   ]);
   expect(codex.providers.every((p) => p.quotaOff === false)).toBe(true);
   // The key is added once to a platform, and a platform it cannot serve says so.
@@ -81,4 +87,41 @@ it("answers as an instance of v0.65.0: DeepSeek's key, Claude's own login and DS
     "gateway",
     "gateway",
   ]);
+});
+
+it("takes DSH's key where there is nothing else to answer, saves a name with its form and refuses a stale write", async () => {
+  expect(await run("get_dsh_deepseek_key", {})).toMatchObject({
+    available: true,
+    masked: "a1b2",
+  });
+  const before = (await gateway("grok")).revision;
+  const [added] = (await run("add_deepseek_key", {
+    clients: ["grok"],
+    followDsh: true,
+    ordinary: true,
+    name: null,
+  })) as DeepSeekKeyResult[];
+  expect(added).toEqual({ clientId: "grok", status: "added" });
+  const grok = await gateway("grok");
+  const provider = grok.providers.at(-1)!;
+  expect(provider).toMatchObject({ specialOnly: false, keyFrom: "dsh" });
+  const save = {
+    op: "saveGrokProvider",
+    id: provider.id,
+    baseUrl: provider.baseUrl,
+    protocol: provider.protocol,
+    name: "改过的名称",
+  };
+  await expect(
+    Promise.resolve().then(() =>
+      run("update_gateway", {
+        clientId: "grok",
+        edit: save,
+        expectedRevision: before,
+      }),
+    ),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  const saved = await edit("grok", save);
+  expect(saved.revision).not.toBe(grok.revision);
+  expect(saved.providers.at(-1)!.name).toBe("改过的名称");
 });
