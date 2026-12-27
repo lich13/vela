@@ -191,14 +191,12 @@ describe("gateway controls", () => {
       ).not.toBeInTheDocument(),
     );
     const edits = calls("update_gateway").map(([, args]) => args);
-    expect(edits).toHaveLength(2);
-    expect(edits[0]).toEqual({
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({
       clientId: "codex",
-      edit: { op: "renameProvider", id, name: "新的供应商" },
+      edit: { op: "saveProvider", id, name: "新的供应商" },
       expectedRevision: state.revision,
     });
-    expect(edits[1].edit).toMatchObject({ op: "saveProvider", id });
-    expect(edits[1].edit).not.toHaveProperty("name");
     await user.click(
       screen.getByRole("button", {
         name: `${state.providers[0].name} 重置熔断`,
@@ -1068,7 +1066,7 @@ describe("saving a draft from the tab bar", () => {
 
   it("opens the next tab on the provider as the save left it", async () => {
     const { user, dialog, tab, name } = await open((edit) => {
-      if (edit.op === "renameProvider")
+      if (edit.op === "saveProvider")
         state.providers[0].name = (edit as { name?: string }).name!;
     });
     await user.type(dialog.getByRole("textbox", { name: "名称" }), "草稿");
@@ -1080,10 +1078,7 @@ describe("saving a draft from the tab bar", () => {
     expect(
       within(renamed).getByRole("button", { name: "端点" }),
     ).toHaveAttribute("aria-pressed", "true");
-    expect(edits().map((edit) => edit.op)).toEqual([
-      "renameProvider",
-      "saveProvider",
-    ]);
+    expect(edits().map((edit) => edit.op)).toEqual(["saveProvider"]);
   });
 
   it("stays on the tab when its form rejects the draft, and a later save still closes", async () => {

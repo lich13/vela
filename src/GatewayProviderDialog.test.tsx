@@ -66,6 +66,69 @@ describe("Claude provider message_stop setting", () => {
   );
 });
 
+describe("saving a changed name", () => {
+  const item = claudeGatewayDemo.providers[0];
+  const open = (save: ReturnType<typeof vi.fn>) =>
+    render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId="claude"
+        connectionMode="bearer"
+        dialog={{ kind: "provider", item }}
+        revision="fixture-revision"
+        close={() => {}}
+        save={save as never}
+      />,
+    );
+  const rename = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.clear(screen.getByLabelText("名称"));
+    await user.type(screen.getByLabelText("名称"), " 新名称 ");
+  };
+
+  it("goes with the form in one write, against the revision the form was opened on", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn().mockResolvedValue(undefined);
+    open(save);
+    await rename(user);
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    // Written on its own it moved the revision on, and the form was then
+    // written over whatever another window had saved in between.
+    expect(save.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          op: "saveProvider",
+          id: item.id,
+          name: "新名称",
+        }),
+        "fixture-revision",
+      ],
+    ]);
+  });
+
+  it("reads the revision again only once told of a conflict", async () => {
+    const user = userEvent.setup();
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce({ code: "WRITE", message: "写入失败" })
+      .mockRejectedValueOnce({ code: "CONFLICT", message: "配置已变化" })
+      .mockResolvedValueOnce(undefined);
+    open(save);
+    await rename(user);
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("写入失败");
+    // Nothing was written: what another window saved since is a conflict.
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("配置已变化");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(save.mock.calls.map(([, revision]) => revision)).toEqual([
+      "fixture-revision",
+      "fixture-revision",
+      null,
+    ]);
+  });
+});
+
 describe("Claude reliability controls", () => {
   it("tracks drafts, persists independent controls and retains values after a failed save", async () => {
     const user = userEvent.setup();
@@ -116,7 +179,7 @@ describe("Claude reliability controls", () => {
         upstreamRetrySeconds: 7,
         normalRetrySeconds: 4,
       }),
-      null,
+      "fixture-revision",
     );
   });
 });

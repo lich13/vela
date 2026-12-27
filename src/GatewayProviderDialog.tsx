@@ -190,8 +190,8 @@ function ProviderApiForm({
   const [busy, setBusy] = useState(false),
     [error, setError] = useTransientError();
   useBusyReport(busy, onBusyChange);
-  // The name the gateway holds, which a retry must not rename to again.
-  const savedName = useRef(dialog.item?.name);
+  // A save failed: the button says so, and saves again.
+  const [failed, setFailed] = useState(false);
   const [name, setName] = useState(dialog.item ? dialog.item.name : ""),
     // A Claude provider's address is shown as Claude Code itself is given it.
     [baseUrl, setBaseUrl] = useState(
@@ -705,7 +705,7 @@ function ProviderApiForm({
           ...(quotaOffered && quotaOff !== Boolean(item?.quotaOff)
             ? { quotaOff }
             : {}),
-          ...(!dialog.item ? { name } : {}),
+          ...(!item ? { name } : renamed !== item.name ? { name: renamed } : {}),
           ...(kind ? { kind } : {}),
           ...(kind === "chatgpt_account" ? { account } : {}),
           ...abilities.payload,
@@ -800,23 +800,16 @@ function ProviderApiForm({
                       ? { ...search, endOnMessageStop, filterCountTokens }
                       : {}),
                   };
-        void (async () => {
-          let expected = baseline.current;
-          if (item && renamed !== savedName.current) {
-            await save(
-              { op: "renameProvider", id: item.id, name: renamed },
-              expected,
-            );
-            savedName.current = renamed;
-            // The rename advanced the revision: write against the new one.
-            expected = null;
-          }
-          await save(payload, expected);
-          close();
-        })()
+        void save(payload, baseline.current)
+          .then(close)
           .catch((e) => {
-            baseline.current = null;
-            setError(errorOf(e).message);
+            const { code, message } = errorOf(e);
+            // Told of the conflict, a retry writes over what is there by
+            // then. After any other failure nothing was written, and a
+            // change made elsewhere since is still a conflict.
+            if (code === "CONFLICT") baseline.current = null;
+            setFailed(true);
+            setError(message);
           })
           .finally(() => setBusy(false));
       }}
@@ -1432,7 +1425,7 @@ function ProviderApiForm({
         </button>
         <button className="primary" disabled={busy}>
           {busy && <LoaderCircle size={15} className="spin" />}
-          {baseline.current === null ? "重试" : "保存"}
+          {failed ? "重试" : "保存"}
         </button>
       </div>
     </form>
