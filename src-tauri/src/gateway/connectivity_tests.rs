@@ -208,6 +208,7 @@ async fn a_provider_taken_out_of_the_queue_gives_up_the_request_held_for_it() {
                 "baseUrl": provider.base_url,
                 "token": "",
                 "specialOnly": true,
+                "takeAuxiliary": true,
             })));
         } else {
             dequeue(&f);

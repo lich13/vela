@@ -3048,7 +3048,8 @@ async fn a_provider_set_as_an_older_target_cannot_keep_it_is_not_copied_there() 
     // A target that lists the command the two settings came with takes the
     // copy in as it is set, and so does this machine.
     bench.fleet.commands.lock().push("add_deepseek_key");
-    let kept = whole(json!({"specialOnly": true, "quotaOff": true}));
+    let mut kept = whole(json!({"specialOnly": true, "quotaOff": true}));
+    kept["delegate"] = json!({"auxiliary": true});
     bench
         .fleet
         .answers("export_provider_copy", Ok(kept.clone()));
