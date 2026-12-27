@@ -86,7 +86,8 @@ export default function DshProfile({
   const { supports } = useInstance();
   const keyOffered = !state.running && supports("get_dsh_deepseek_key");
   const [key, setKey] = useState<DshDeepSeekKey | null>(null);
-  // Until it is decided by hand: where nothing else would answer.
+  // Until it is decided by hand: where nothing else would answer. Taking DSH
+  // over turns the automatic mode on, so the queue alone tells.
   const [addKey, setAddKey] = useState<boolean | null>(null);
   const alone =
     !!preview &&

@@ -1018,6 +1018,81 @@ async fn a_body_this_machine_cannot_keep_is_no_fault_of_the_request() {
     g.stop().await.unwrap();
 }
 
+#[tokio::test]
+async fn a_response_this_machine_cannot_keep_is_no_fault_of_the_provider() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    let port = server(move |_| {
+        let seen = seen.clone();
+        async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            // Past what memory holds.
+            let answer = serde_json::json!({
+                "id": "resp_fixture",
+                "object": "response",
+                "status": "completed",
+                "output": [{"type": "message", "content": [
+                    {"type": "output_text", "text": "x".repeat(3 * 1024 * 1024)},
+                ]}],
+            });
+            // In pieces, as from a network: the end comes after the rest.
+            let bytes = Bytes::from(answer.to_string());
+            let pieces: Vec<_> = (0..bytes.len())
+                .step_by(64 * 1024)
+                .map(|at| bytes.slice(at..bytes.len().min(at + 64 * 1024)))
+                .map(|piece| Ok::<_, std::io::Error>(hyper::body::Frame::data(piece)))
+                .collect();
+            Response::builder()
+                .header("content-type", "application/json")
+                .body(
+                    http_body_util::StreamBody::new(futures_util::stream::iter(pieces))
+                        .map_err(|e| Box::new(e) as connector::BoxError)
+                        .boxed_unsync(),
+                )
+                .unwrap()
+        }
+    })
+    .await;
+    // Read to its first output, or whole before any of it is handed on.
+    for whole in [false, true] {
+        let (t, g) = fixture(vec![format!("http://127.0.0.1:{port}/v1")]).await;
+        let provider = g.view().providers[0].clone();
+        update(
+            &g,
+            &t,
+            test_support::form(serde_json::json!({
+                "id": provider.id,
+                "baseUrl": provider.base_url,
+                "token": "",
+                "bufferCompleteResponse": whole,
+            })),
+        );
+        start(&g, &t).await;
+        let send = || {
+            let body = br#"{"model":"gpt-fixture","stream":false,"input":"fixture"}"#;
+            let content = vec![("content-type", "application/json")];
+            request(&g, "/v1/responses", body.to_vec(), content)
+        };
+        let kept = send().await;
+        assert_eq!(kept.status(), 200, "whole: {whole}");
+        drop(kept.into_body().collect().await.unwrap());
+        std::fs::remove_dir(spool_dir(&g.0.data).unwrap()).unwrap();
+        hits.store(0, Ordering::SeqCst);
+
+        let unkept = send().await;
+        assert_eq!(unkept.status(), 500, "whole: {whole}");
+        let body = unkept.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"]["code"], code::STORE, "{body}");
+        // It is not asked again, nor is the failure held against it.
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "whole: {whole}");
+        let health = g.view().providers[0].health.clone();
+        assert_eq!(health.failures, 0, "whole: {whole}");
+        assert!(health.available, "whole: {whole}");
+        g.stop().await.unwrap();
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_request_memory_holds_is_forwarded_where_nothing_can_be_written() {

@@ -23,6 +23,8 @@ use tokio::{
 };
 use yawc::{Frame, OpCode, Options, WebSocket};
 type Failure = (u16, &'static str);
+/// This machine could not keep what the provider sent, or read it back.
+const UNKEPT: Failure = (1011, code::STORE);
 /// Internal signal, never sent to the client: the turn must restart on the
 /// provider that received the compaction handoff.
 const HANDOFF: Failure = (1999, "compaction handoff");
@@ -72,7 +74,7 @@ impl Held {
             if !whole {
                 return Err(TOO_LARGE);
             }
-            let (file, writer) = spool.file().await.map_err(|_| TOO_LARGE)?;
+            let (file, writer) = spool.file().await.map_err(|_| UNKEPT)?;
             self.spill = Some((file, writer, 0));
         }
         let Some((_, writer, written)) = &mut self.spill else {
@@ -86,13 +88,12 @@ impl Held {
         }
         let mut head = [u8::from(frame.opcode() == OpCode::Binary); 5];
         head[1..].copy_from_slice(&(payload.len() as u32).to_be_bytes());
-        writer.write_all(&head).await.map_err(|_| TOO_LARGE)?;
-        writer.write_all(payload).await.map_err(|_| TOO_LARGE)
+        writer.write_all(&head).await.map_err(|_| UNKEPT)?;
+        writer.write_all(payload).await.map_err(|_| UNKEPT)
     }
     /// Hands everything held to `client`, in the order it came.
     async fn send(&mut self, client: &Peer) -> Result<(), Failure> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        const UNREADABLE: Failure = (1011, code::UPSTREAM_BODY);
         let held = std::mem::take(self);
         for frame in held.frames {
             client.send(frame).await?;
@@ -100,20 +101,17 @@ impl Held {
         let Some((file, mut writer, written)) = held.spill else {
             return Ok(());
         };
-        writer.flush().await.map_err(|_| UNREADABLE)?;
+        writer.flush().await.map_err(|_| UNKEPT)?;
         let mut reader = tokio::io::BufReader::new(tokio::fs::File::from_std(
-            file.reopen().map_err(|_| UNREADABLE)?,
+            file.reopen().map_err(|_| UNKEPT)?,
         ));
         let mut read = 0;
         while read < written {
             let mut head = [0; 5];
-            reader.read_exact(&mut head).await.map_err(|_| UNREADABLE)?;
+            reader.read_exact(&mut head).await.map_err(|_| UNKEPT)?;
             let length = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
             let mut payload = vec![0; length];
-            reader
-                .read_exact(&mut payload)
-                .await
-                .map_err(|_| UNREADABLE)?;
+            reader.read_exact(&mut payload).await.map_err(|_| UNKEPT)?;
             read += length as u64 + 5;
             client
                 .send(if head[0] == 1 {
@@ -4369,6 +4367,18 @@ async fn session_once(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn a_turn_too_long_and_one_this_machine_cannot_keep_are_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = super::super::spool::Spool::new(dir.path().join("missing"));
+        let long = || Frame::text("x".repeat(HELD_MEMORY + 1));
+        let turn = |whole| {
+            let spool = &spool;
+            async move { Held::default().push(long(), spool, whole).await }
+        };
+        assert_eq!(turn(false).await, Err((1011, code::UPSTREAM_BODY)));
+        assert_eq!(turn(true).await, Err((1011, code::STORE)));
+    }
 
     #[tokio::test]
     async fn only_a_turn_made_with_the_clients_own_key_speaks_for_the_client() {

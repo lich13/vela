@@ -1832,6 +1832,16 @@ struct Attempt {
     rerouted: bool,
     started: Instant,
 }
+const UNKEPT_RESPONSE: &str = "本机无法暂存响应内容，请检查磁盘空间和 Vela 数据目录的权限";
+/// Why a response was not read to its end: `upstream`, unless it was this
+/// machine that could not keep it.
+fn unread(e: &BoxError, upstream: &'static str) -> &'static str {
+    if e.is::<super::spool::Unkept>() {
+        code::STORE
+    } else {
+        upstream
+    }
+}
 /// The start of an accepted response, read before anything reaches the client.
 struct Opening {
     status: StatusCode,
@@ -4052,8 +4062,8 @@ impl Exchange<'_> {
                     Err(_) => Vec::new(),
                 }
             }
-            _ => {
-                protocol.finish(Some(status.as_u16()), code::STREAM_INTERRUPTED);
+            Err(e) => {
+                protocol.finish(Some(status.as_u16()), unread(e, code::STREAM_INTERRUPTED));
                 Vec::new()
             }
         };
@@ -4221,10 +4231,9 @@ impl Exchange<'_> {
             cooldown.map(|d| d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0)));
         protocol.finish(
             Some(status.as_u16()),
-            if captured.is_ok() {
-                code::HTTP
-            } else {
-                code::STREAM_INTERRUPTED
+            match &captured {
+                Ok(_) => code::HTTP,
+                Err(e) => unread(e, code::STREAM_INTERRUPTED),
             },
         );
         let mut event = admission.permits.prepare_report(
@@ -4473,9 +4482,9 @@ impl Exchange<'_> {
                                 .boxed_unsync();
                                 preinspected = true;
                             }
-                            Err(_) => {
+                            Err(e) => {
                                 failed = true;
-                                failure_kind = code::UPSTREAM_BODY;
+                                failure_kind = unread(&e, code::UPSTREAM_BODY);
                             }
                         }
                         break;
@@ -4672,6 +4681,9 @@ impl Exchange<'_> {
             };
             protocol.timeout(phase, seconds);
         }
+        if let Err(e) = &captured {
+            failure_kind = unread(e, failure_kind);
+        }
         let complete = protocol.finish_buffer(
             status.as_u16(),
             captured.as_ref().err().map(|_| failure_kind),
@@ -4695,6 +4707,44 @@ impl Exchange<'_> {
             inspected_bytes,
             probe: matches!(quiet, Some(Quiet::Stalled | Quiet::Held)),
         }
+    }
+    /// This machine could not keep the response, of which the client has had
+    /// nothing: the provider answered and is not held to it, and another
+    /// answer would find no more room.
+    fn unkept(&mut self, attempt: Attempt, status: StatusCode) -> End {
+        let Attempt {
+            mut admission,
+            route,
+            protocol,
+            ..
+        } = attempt;
+        let event = admission.permits.prepare_report(
+            self.gateway,
+            &route,
+            self.plan.model.as_deref(),
+            Reason::RequestInterrupted,
+            self.after(Action::Returned),
+            Some(status.as_u16()),
+            self.attempted,
+            crate::events::Details {
+                phase: Some(crate::events::Phase::Response),
+                health_scope: Some(crate::events::HealthScope::Request),
+                local_code: Some(code::STORE.into()),
+                message: Some(UNKEPT_RESPONSE.into()),
+                counted_failure: Some(false),
+                ..Default::default()
+            },
+        );
+        admission.permits.neutral(self.settings);
+        self.last_error = Some(self.failover.report_failure(Some(&protocol), || {
+            super::health_settlement::publish(self.gateway, event)
+        }));
+        self.last_category = code::STORE;
+        End::reply(error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            code::STORE,
+            UNKEPT_RESPONSE,
+        ))
     }
     /// The response broke off before any output, where a replay is still safe.
     async fn interrupted(
@@ -5214,6 +5264,9 @@ impl Exchange<'_> {
             return Err(self.rejected(attempt, response).await);
         }
         let mut opening = self.opening(&mut attempt, response, stream).await;
+        if opening.failed && opening.failure_kind == code::STORE {
+            return Err(self.unkept(attempt, status));
+        }
         if attempt.route.endless()
             && !attempt.route.provider.buffer_complete_response
             && opening.ended
