@@ -2,17 +2,16 @@ import { preferredDshProfile, rememberDshProfile } from "./dsh-profile";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Save, RotateCcw, History } from "lucide-react";
 import { command, local } from "./bridge";
-import { useSaveShortcut, withLineEnds } from "./config-draft";
+import { useDraftErrors, useSaveShortcut, withLineEnds } from "./config-draft";
+import { ConfigHeading, ConfigProblems } from "./ConfigToolbar";
 import { useDirtyReport } from "./draft-report";
 import type { DshFileKey, DshFileView } from "./bridge-contracts";
-import ClientSelection from "./ClientSelection";
 import { configClients } from "./config-fields";
 import ConfigTreeSettings, {
   type ConfigTreeControl,
 } from "./ConfigTreeSettings";
 import type { ConfigTreeNode } from "./config-tree";
-import { errorOf, type ConfigClientId } from "./types";
-import { useTransientError } from "./transient-error";
+import { errorOf, type AppError, type ConfigClientId } from "./types";
 import { confirmAction } from "./confirmation";
 import Modal from "./Modal";
 import { useCodeMirrorSurface } from "./codeMirrorLoader";
@@ -64,24 +63,11 @@ export default function DshConfigEditor({
     text: string;
     tree: ConfigTreeNode;
   } | null>(null);
-  // What is wrong with the file or the draft (unreadable, YAML syntax) stays
-  // until the text changes or reads cleanly; a failed action goes after a while.
-  const [problem, setProblem] = useState("");
-  const [failure, setFailure] = useTransientError();
-  const error = failure || problem;
-  const clearErrors = useCallback(() => {
-    setProblem("");
-    setFailure("");
-  }, [setFailure]);
-  const fail = (e: unknown) => {
-    const found = errorOf(e);
-    if (found.line != null || draftCodes.includes(found.code))
-      setProblem(found.message);
-    else setFailure(found.message);
-  };
+  const { error, setProblem, setFailure, fail, clearErrors } =
+    useDraftErrors(draftCodes);
   const edit = (next: string) => {
     setText(withLineEnds(doc?.text, next));
-    setProblem("");
+    setProblem(null);
   };
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
@@ -89,7 +75,7 @@ export default function DshConfigEditor({
   const [loading, setLoading] = useState(false);
   const [previous, setPrevious] = useState<string | null>(null);
   const handleEditorLoadError = useCallback(
-    (e: unknown) => setProblem(errorOf(e).message),
+    (e: unknown) => setProblem(errorOf(e)),
     [],
   );
   const treeControlRef = useRef<ConfigTreeControl | null>(null);
@@ -120,7 +106,7 @@ export default function DshConfigEditor({
         setInitialTree({ text, tree });
         clearErrors();
       } catch (e) {
-        setProblem(errorOf(e).message);
+        setProblem(errorOf(e));
         return;
       }
     setVisual(next);
@@ -140,7 +126,7 @@ export default function DshConfigEditor({
           value.key !== "environment" &&
           value.key !== "credentials";
         let loadedTree: { text: string; tree: ConfigTreeNode } | null = null;
-        let unreadable = "";
+        let unreadable: AppError | null = null;
         if (isYaml) {
           try {
             const tree = await local.command("read_config_tree", {
@@ -149,7 +135,7 @@ export default function DshConfigEditor({
             });
             loadedTree = { text: value.text, tree };
           } catch (e) {
-            unreadable = errorOf(e).message;
+            unreadable = errorOf(e);
           }
         }
         if (!gone) {
@@ -175,7 +161,7 @@ export default function DshConfigEditor({
       .catch((e) => {
         if (!gone) {
           // Without a document there is nothing else to show, so this stays.
-          setProblem(errorOf(e).message);
+          setProblem(errorOf(e));
           setDoc(null);
         }
       })
@@ -281,39 +267,24 @@ export default function DshConfigEditor({
       setChoices(next);
       setText(next.text);
     } catch (e) {
-      setFailure(errorOf(e).message);
+      setFailure(errorOf(e));
     } finally {
       setBusy(false);
     }
   }
   return (
     <section className="config-page dsh-config-page">
-      <div className="config-heading">
-        <ClientSelection
-          visibleClients={visibleClients}
-          client="dsh"
-          select={select}
-          disabled={busy || loading}
-        />
-        {yaml && (
-          <div className="segmented" aria-label="编辑方式">
-            <button
-              aria-pressed={visual}
-              disabled={busy || loading}
-              onClick={() => void switchMode(true)}
-            >
-              可视化
-            </button>
-            <button
-              aria-pressed={!visual}
-              disabled={busy || loading}
-              onClick={() => void switchMode(false)}
-            >
-              原文
-            </button>
-          </div>
-        )}
-      </div>
+      <ConfigHeading
+        client="dsh"
+        visibleClients={visibleClients}
+        select={select}
+        busy={busy || loading}
+        modes={
+          yaml
+            ? { visual, source: "原文", pick: (next) => void switchMode(next) }
+            : null
+        }
+      />
       <div className="editor-toolbar">
         <div className="dsh-file-selectors">
           <label>
@@ -372,7 +343,7 @@ export default function DshConfigEditor({
                 key,
               })
                 .then(setPrevious)
-                .catch((e) => setFailure(errorOf(e).message))
+                .catch((e) => setFailure(errorOf(e)))
                 .finally(() => setBusy(false));
             }}
           >
@@ -395,12 +366,7 @@ export default function DshConfigEditor({
           </button>
         </div>
       </div>
-      {error && (
-        <p className="banner error" role="alert">
-          {error}
-          {dirty && "；草稿已保留"}
-        </p>
-      )}
+      <ConfigProblems error={error} kept={dirty} />
       <div className="dsh-source-editor" inert={busy}>
         {loading || !doc ? (
           (loading || !error) && <div className="empty">正在读取配置…</div>
