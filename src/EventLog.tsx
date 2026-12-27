@@ -430,10 +430,7 @@ export default function EventLog({
   } | null;
   consumed?: () => void;
 } = {}) {
-  const { key: instanceKey, knowsPi, supports } = useInstance();
-  // pi's session errors are read from v0.60.0 on, the version that links pi
-  // to other gateways: an older instance refuses them as a source.
-  const piLogs = supports("set_pi_link");
+  const { key: instanceKey } = useInstance();
   const [data, setData] = useState<EventPage>({
     items: [],
     total: 0,
@@ -450,22 +447,8 @@ export default function EventLog({
     from: "",
     to: "",
   });
-  const [picked, setOrigin] = useState<EventOrigin>("upstream");
-  // An instance without pi's errors shows no tab for them, nor is asked for them.
-  const origin: EventOrigin =
-    picked === "pi_session" && !piLogs ? "upstream" : picked;
+  const [origin, setOrigin] = useState<EventOrigin>("upstream");
   const [page, setPage] = useState(1);
-  useEffect(() => {
-    if (piLogs || picked !== "pi_session") return;
-    setOrigin("upstream");
-    setPage(1);
-  }, [piLogs, picked]);
-  // An instance from before pi lists no such client to go back from.
-  useEffect(() => {
-    if (knowsPi || filters.clientId !== "pi") return;
-    setFilters((old) => ({ ...old, clientId: "", providerId: "" }));
-    setPage(1);
-  }, [knowsPi, filters.clientId]);
   const [error, setError] = useTransientError();
   // A list that cannot be read stays reported until a read succeeds.
   const [loadError, setLoadError] = useState("");
@@ -739,7 +722,7 @@ export default function EventLog({
       </div>
       <Tabs
         label="日志来源"
-        tabs={origins.filter(([value]) => value !== "pi_session" || piLogs)}
+        tabs={origins}
         shown={origin}
         onPick={(value) => {
           setOrigin(value);
@@ -787,7 +770,7 @@ export default function EventLog({
           <option value="agy">Antigravity</option>
           <option value="grok">Grok Build</option>
           <option value="dsh">DeepSeek Harness</option>
-          {knowsPi && <option value="pi">pi</option>}
+          <option value="pi">pi</option>
         </select>
         <select
           aria-label="供应商"

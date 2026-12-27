@@ -15,10 +15,10 @@ const usageName = (id: ClientId) => (id === "agy" ? "antigravity" : id);
  * while the panel is on screen, and is not there until something is read.
  */
 export default function QuickSpeed() {
-  const { supports, state } = useInstance();
+  const { state } = useInstance();
   // The panel's own state reports what fails here; a dial has nothing to add.
   const visible = useVisible("panel-visibility", () => {});
-  const speed = useUsageSpeed(visible && supports("get_usage_speed"));
+  const speed = useUsageSpeed(visible);
   const prefs = useQuickPreferences();
   if (!speed) return null;
   return (

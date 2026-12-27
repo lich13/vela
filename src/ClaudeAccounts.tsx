@@ -14,7 +14,7 @@ import {
 } from "./AccountLibrary";
 import { MenuItem } from "./DetailsMenu";
 import { command } from "./bridge";
-import { currentInstance, useInstance } from "./instance";
+import { currentInstance } from "./instance";
 import { subscriptions } from "./subscriptions";
 import type { ClaudeAccountItem } from "./bridge-contracts";
 import { errorOf } from "./types";
@@ -35,19 +35,11 @@ export default function ClaudeAccounts({
   setError,
   onDirtyChange,
 }: Props) {
-  const { supports } = useInstance();
-  // The account file is picked, read and written on this machine for the
-  // instance shown, which takes in and hands out its document; a server too
-  // old to do so gets no import or export.
-  const exchanges =
-    supports("import_claude_account_document") &&
-    supports("export_claude_account_document");
   const { state, busy, loadError, load, attempt, run, take } =
     useAccountLibrary("claude-auth-state", read, notify, setError);
   // While the Claude gateway runs, requests go to its provider, not to the
   // account chosen here. Where stopping leaves Claude Code goes by the
-  // gateway's "官方登录": its own login, or the provider written back. An
-  // instance before v0.65.0 has no such switch and is told as it was.
+  // gateway's "官方登录": its own login, or the provider written back.
   const [gateway, setGateway] = useState<{
     running: boolean;
     officialLogin?: boolean;
@@ -58,7 +50,7 @@ export default function ClaudeAccounts({
   } | null>(null);
   const closeDialog = () => setDialog(null);
   const [exporting, setExporting] = useState(false);
-  const copies = useAccountCopies("claude");
+  const copies = useAccountCopies();
   const [copying, setCopying] = useState<ClaudeAccountItem | null>(null);
   const [search, setSearch] = useState("");
 
@@ -106,7 +98,6 @@ export default function ClaudeAccounts({
       <AccountsHeading
         heading={heading}
         client="Claude"
-        exchanges={exchanges}
         busy={busy}
         count={state ? state.accounts.length : null}
         search={search}

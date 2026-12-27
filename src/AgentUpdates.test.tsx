@@ -16,8 +16,7 @@ const machines: InstanceState["machines"] = [
 ];
 const instances = (
   active: "local" | "m1" | "m2",
-  unsupported: string[] = [],
-): InstanceState => ({ ...instanceState(active, unsupported), machines });
+): InstanceState => ({ ...instanceState(active), machines });
 
 const row = (
   client: ClientId,
@@ -487,13 +486,4 @@ it("updating all stops when the settings close", async () => {
   await act(async () => finish(result("codex", {})));
   await act(async () => {});
   expect(calls("update_agent")).toHaveLength(1);
-});
-
-it("an instance from before agent updates has no entry", async () => {
-  setInstanceState(
-    instances("m1", ["check_agent_versions", "update_agent"]),
-  );
-  render(<AgentUpdates />);
-  await act(async () => {});
-  expect(screen.queryByRole("button", { name: "Agent 更新" })).not.toBeInTheDocument();
 });

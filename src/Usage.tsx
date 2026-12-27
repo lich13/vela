@@ -232,16 +232,13 @@ async function latest<T>(
 }
 function UsageAntigravityWithSpeed({
   visible,
-  speedSupported,
   ...props
 }: Omit<ComponentProps<typeof UsageAntigravity>, "speed"> & {
   visible: boolean;
-  speedSupported: boolean;
 }) {
   const speed = useUsageSpeed(
     visible &&
       props.client === "antigravity" &&
-      speedSupported &&
       // The dials are the tracks': an instance with no account has none.
       props.stats?.accounts.some((account) => account.tracks.length > 0) ===
         true,
@@ -254,11 +251,7 @@ export default function Usage({
 }: {
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const { remote, supports, key: instanceKey, knowsPi } = useInstance();
-  // A server from before the quota had a command of its own still asks for it
-  // while it reads the statistics, and reports the failure with them.
-  const quotaApart = supports("refresh_antigravity_usage_quota");
-  const speedSupported = supports("get_usage_speed");
+  const { remote, key: instanceKey } = useInstance();
   const [billOpen, setBillOpen] = useState(false);
   const [billResult, setBillResult] = useState("");
   const [range, setRange] = useState("today"),
@@ -272,8 +265,6 @@ export default function Usage({
     [status, setStatus] = useState(""),
     [page, setPage] = useState(1);
   const [tab, setTab] = useState("requests");
-  // A server from before the curves has no command to read them with.
-  const charted = supports("get_usage_curves");
   // The curves on the page, and the time and client they were read for.
   const [curves, setCurves] = useState<{
       scope: string;
@@ -372,13 +363,7 @@ export default function Usage({
     entryKey !== "" &&
     !(keyed && (entryKey === ownEntryKey || keyOptions.includes(entryKey)));
   const activeEntryKey = keyLost ? "" : entryKey;
-  const activeTab =
-    (tab === "curves" && !charted) ||
-    (tab === "keys" && !keyed) ||
-    // An instance from before pi has no page of its own for it.
-    (tab === "pi" && !knowsPi)
-      ? "requests"
-      : tab;
+  const activeTab = tab === "keys" && !keyed ? "requests" : tab;
   const independent =
     activeTab === "antigravity" || activeTab === "claude" || activeTab === "pi";
   // The cycles come with Claude's quota, so it is read on whichever page one
@@ -446,7 +431,6 @@ export default function Usage({
     state: reading(),
   }));
   const quotaSequence = useRef(0),
-    quotaHeard = useRef(0),
     detailSequence = useRef(0);
   useEffect(
     () => () => {
@@ -608,7 +592,7 @@ export default function Usage({
     async (inTurn = false) => {
       // The round that reads them goes on to ask for the quota.
       if (inTurn && readings.stats.under) return;
-      const apart = activeTab === "antigravity" && quotaApart;
+      const apart = activeTab === "antigravity";
       // A question under way now may be answered before the statistics are
       // read, so its answer is the one waited for.
       const under = apart ? quotaAsked.get(currentInstance()) : undefined;
@@ -617,16 +601,12 @@ export default function Usage({
       if (round !== quotaSequence.current) return;
       // The history is on the page. The quota takes its time to be answered,
       // so it is asked after.
-      const heard = quotaHeard.current;
       const answer = await (under ?? askQuota());
       if (round !== quotaSequence.current) return;
+      // Periods it changed are read again where the instance tells of them.
       setAgQuotaError(answer.error);
-      // An instance that tells of the periods it saves has had them read
-      // again by now; one from before that tells of them only here.
-      if (answer.changed && heard === quotaHeard.current)
-        await readClientStats(true, inTurn);
     },
-    [readings, readClientStats, activeTab, quotaApart],
+    [readings, readClientStats, activeTab],
   );
   const loadClaudeQuota = useCallback(
     (refresh = false) =>
@@ -731,7 +711,6 @@ export default function Usage({
   const onAgQuotaEvent = useEffectEvent(
     (payload?: { changed?: boolean } | null) => {
       if (payload?.changed === false) return;
-      quotaHeard.current++;
       void readClientStats(true);
     },
   );
@@ -862,14 +841,6 @@ export default function Usage({
       // The names on the page stay as they are.
       .catch(() => {});
   }, [acceptKeys]);
-  // An instance from before pi counts nothing for it, and the page lists no
-  // such client there to go back from.
-  useEffect(() => {
-    if (!knowsPi && client === "pi") {
-      setClient("");
-      setProvider("");
-    }
-  }, [knowsPi, client]);
   useEffect(() => {
     if (!visible) return;
     let gone = false;
@@ -1159,7 +1130,7 @@ export default function Usage({
           <option value="antigravity">Antigravity</option>
           <option value="grok">Grok Build</option>
           <option value="dsh">DeepSeek Harness</option>
-          {knowsPi && <option value="pi">pi</option>}
+          <option value="pi">pi</option>
         </select>
         <select
           aria-label="用量供应商"
@@ -1273,12 +1244,12 @@ export default function Usage({
           tabs={[
             ["requests", "请求日志"],
             ["providers", "供应商", "blue"],
-            ...(charted ? [["curves", "曲线", "rose"] as const] : []),
+            ["curves", "曲线", "rose"],
             ["models", "模型", "emerald"],
             ...(keyed ? [["keys", "Key", "teal"] as const] : []),
             ["claude", "Claude Code", "blue"],
             ["antigravity", "Antigravity", "violet"],
-            ...(knowsPi ? [["pi", "pi", "fuchsia"] as const] : []),
+            ["pi", "pi", "fuchsia"],
             ["pricing", "定价", "amber"],
           ]}
           shown={activeTab}
@@ -1319,7 +1290,6 @@ export default function Usage({
           ) : (
             <UsageAntigravityWithSpeed
               visible={visible}
-              speedSupported={speedSupported}
               client={activeTab as "claude" | "antigravity"}
               stats={agStats}
               quotaError={agQuotaError}

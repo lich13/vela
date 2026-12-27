@@ -31,7 +31,6 @@ vi.mock("./CodeMirrorSurface", () => ({
 import App from "./App";
 import {
   gatewayDemo,
-  claudeGatewayDemo,
   instanceState,
   tokyo,
   viewState,
@@ -782,12 +781,12 @@ describe("user workflows", () => {
     await user.click(close);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
-  it("offers a copy to another instance for a ChatGPT account only, where there is one and this one hands its accounts out", async () => {
+  it("offers a copy to another instance for a ChatGPT account only, where there is one", async () => {
     const user = userEvent.setup();
     mocks.local.mockImplementation(async () => structuredClone(state));
     answer("copy_account", () => "updated");
-    const shown = (active: string, unsupported: string[] = []): InstanceState => ({
-      ...instanceState(active, unsupported),
+    const shown = (active: string): InstanceState => ({
+      ...instanceState(active),
       machines: [tokyo],
     });
     const items = async (name: string) =>
@@ -799,8 +798,6 @@ describe("user workflows", () => {
     const view = render(<App />);
     try {
       // This machine alone has nowhere to copy to.
-      expect(await items("个人账号")).toEqual(["重命名", "删除"]);
-      act(() => setInstanceState(shown("m1", ["export_account_documents"])));
       expect(await items("个人账号")).toEqual(["重命名", "删除"]);
       act(() => setInstanceState(shown("m1")));
       expect(await items("个人账号")).toEqual([
@@ -897,72 +894,6 @@ describe("user workflows", () => {
     expect(
       screen.queryByRole("dialog", { name: "重命名账号" }),
     ).not.toBeInTheDocument();
-  });
-  it("leaves Claude Code out of the account clients of a server that keeps no Claude accounts, and returns to it once one does", async () => {
-    const user = userEvent.setup();
-    withClientAccounts();
-    mocks.local.mockImplementation(async () => structuredClone(state));
-    const server = (unsupported: string[]): InstanceState => ({
-      ...instanceState("m1", unsupported),
-      machines: [tokyo],
-    });
-    setInstanceState(server([]));
-    const view = render(<App />);
-    try {
-      const clients = () =>
-        within(screen.getByRole("group", { name: "账号客户端" }))
-          .getAllByRole("button")
-          .map((button) => [
-            button.textContent,
-            button.getAttribute("aria-pressed"),
-          ]);
-      await screen.findByRole("heading", { name: "账号", level: 1 });
-      await user.click(screen.getByRole("button", { name: "Claude Code" }));
-      expect(await screen.findByText("Claude 工作账号")).toBeInTheDocument();
-
-      act(() =>
-        setInstanceState(
-          server([
-            "get_claude_auth_state",
-            "switch_claude_account",
-            "rename_claude_account",
-            "delete_claude_account",
-            "export_claude_account_document",
-            "import_claude_account_document",
-            // A server that old knows nothing of pi either.
-            "get_pi_auth_state",
-          ]),
-        ),
-      );
-      expect(clients()).toEqual([
-        ["Codex", "true"],
-        ["Antigravity", "false"],
-      ]);
-      expect(screen.getByLabelText("已保存账号")).toBeInTheDocument();
-      expect(
-        screen.queryByLabelText("Claude 账号列表"),
-      ).not.toBeInTheDocument();
-
-      // Codex's accounts are on screen already: the choice is not rewritten.
-      await user.click(
-        within(screen.getByRole("group", { name: "账号客户端" })).getByRole(
-          "button",
-          { name: "Codex" },
-        ),
-      );
-      act(() => setInstanceState(server([])));
-      expect(clients()).toEqual([
-        ["Codex", "false"],
-        ["Claude Code", "true"],
-        ["Antigravity", "false"],
-        ["pi", "false"],
-      ]);
-      expect(await screen.findByText("Claude 工作账号")).toBeInTheDocument();
-    } finally {
-      view.unmount();
-      setInstanceState(instanceState());
-      mocks.local.mockReset();
-    }
   });
   it("opens the four-platform freeze page below gateway and receives cross-page login notices", async () => {
     const user = userEvent.setup();

@@ -14,7 +14,7 @@ import {
 } from "./AccountLibrary";
 import { MenuItem } from "./DetailsMenu";
 import { command } from "./bridge";
-import { currentInstance, useInstance } from "./instance";
+import { currentInstance } from "./instance";
 import type { PiAccountItem, PiLoginGroup } from "./bridge-contracts";
 import type { PiQuotaAccount } from "./usage-types";
 
@@ -67,12 +67,6 @@ export default function PiAccounts({
   setError,
   onDirtyChange,
 }: Props) {
-  const { supports } = useInstance();
-  // The account file is picked, read and written on this machine for the
-  // instance shown, which takes in and hands out its document.
-  const exchanges =
-    supports("import_pi_account_document") &&
-    supports("export_pi_account_document");
   const { state, busy, loadError, load, attempt, run, take } =
     useAccountLibrary("pi-auth-state", read, notify, setError);
   const [quota, setQuota] = useState<PiQuotaAccount[]>([]);
@@ -82,7 +76,7 @@ export default function PiAccounts({
   } | null>(null);
   const closeDialog = () => setDialog(null);
   const [exporting, setExporting] = useState(false);
-  const copies = useAccountCopies("pi");
+  const copies = useAccountCopies();
   const [copying, setCopying] = useState<PiAccountItem | null>(null);
   const [search, setSearch] = useState("");
 
@@ -195,7 +189,6 @@ export default function PiAccounts({
       <AccountsHeading
         heading={heading}
         client="pi"
-        exchanges={exchanges}
         busy={busy}
         count={state ? all.length : null}
         search={search}

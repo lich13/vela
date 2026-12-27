@@ -8,23 +8,10 @@ import { useWindowDialog } from "./window-dialogs";
 
 type Client = "codex" | "claude" | "antigravity" | "pi";
 
-/** What the instance shown hands an account of each client out with. */
-const EXPORTS = {
-  codex: "export_account_documents",
-  claude: "export_claude_account_document",
-  antigravity: "export_antigravity_account_document",
-  pi: "export_pi_account_document",
-} as const;
-
-/**
- * Whether an account of `client` can be copied from the instance shown: there
- * is another instance to take it, and this one hands its accounts out.
- */
-export function useAccountCopies(client: Client) {
-  const { state, supports } = useInstance();
-  return (
-    otherInstances(state, state.active).length > 0 && supports(EXPORTS[client])
-  );
+/** Whether there is another instance an account of the one shown can go to. */
+export function useAccountCopies() {
+  const { state } = useInstance();
+  return otherInstances(state, state.active).length > 0;
 }
 
 /** What is told of a copy once the other instance has answered. */

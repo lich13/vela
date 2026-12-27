@@ -260,7 +260,6 @@ beforeEach(() => {
               cacheSavingsUsd: "0",
             },
             accounts: [],
-            quotaError: null,
             families: [],
           };
         case "refresh_antigravity_usage_quota":

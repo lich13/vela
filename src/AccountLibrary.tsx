@@ -17,7 +17,6 @@ import {
   Search,
   UserRound,
   Users,
-  type LucideIcon,
 } from "lucide-react";
 import { AppModal } from "./AppDialogs";
 import type { EventMap } from "./bridge-contracts";
@@ -164,7 +163,6 @@ export function AccountsHeading({
   heading,
   client,
   refreshLabel = `刷新 ${client} 账号`,
-  exchanges,
   busy,
   count,
   search,
@@ -178,8 +176,6 @@ export function AccountsHeading({
   /** The client as the labels name it. */
   client: string;
   refreshLabel?: string;
-  /** Whether the instance shown takes in and hands out an account file. */
-  exchanges: boolean;
   busy: boolean;
   /** How many accounts are saved, or null before they are read. */
   count: number | null;
@@ -194,36 +190,34 @@ export function AccountsHeading({
       <div className="page-heading">
         {heading}
         <div className="account-actions">
-          {exchanges && (
-            <div
-              className="exchange-button-group"
-              role="group"
-              aria-label="账号导入导出"
+          <div
+            className="exchange-button-group"
+            role="group"
+            aria-label="账号导入导出"
+          >
+            <button
+              type="button"
+              className="exchange-button"
+              aria-label={`导入 ${client} 账号`}
+              title="从 Vela 导出的文件导入账号"
+              disabled={busy || count == null}
+              onClick={onImport}
             >
-              <button
-                type="button"
-                className="exchange-button"
-                aria-label={`导入 ${client} 账号`}
-                title="从 Vela 导出的文件导入账号"
-                disabled={busy || count == null}
-                onClick={onImport}
-              >
-                <FileInput size={16} />
-                导入
-              </button>
-              <button
-                type="button"
-                className="exchange-button"
-                aria-label={`导出 ${client} 账号`}
-                title="选择账号并导出为一个文件"
-                disabled={busy || !count}
-                onClick={onExport}
-              >
-                <FileOutput size={16} />
-                导出
-              </button>
-            </div>
-          )}
+              <FileInput size={16} />
+              导入
+            </button>
+            <button
+              type="button"
+              className="exchange-button"
+              aria-label={`导出 ${client} 账号`}
+              title="选择账号并导出为一个文件"
+              disabled={busy || !count}
+              onClick={onExport}
+            >
+              <FileOutput size={16} />
+              导出
+            </button>
+          </div>
           <button
             type="button"
             className="exchange-button"

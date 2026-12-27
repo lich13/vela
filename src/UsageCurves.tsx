@@ -69,7 +69,7 @@ const byTrouble = (a: CurveProvider, b: CurveProvider) =>
  * its own always does.
  */
 function seriesOf(curves: UsageCurves, split: string[]): Series[] {
-  const groups = (curves.groups ?? []).filter(
+  const groups = curves.groups.filter(
     (group) => group.host != null && !split.includes(group.host),
   );
   const merged = new Set(groups.flatMap((group) => group.members ?? []));
@@ -86,7 +86,7 @@ function seriesOf(curves: UsageCurves, split: string[]): Series[] {
         kind: "provider" as const,
         filter: provider.id,
       })),
-    ...(curves.direct ?? []).map((direct) => ({
+    ...curves.direct.map((direct) => ({
       ...direct,
       kind: "direct" as const,
       filter: direct.id.startsWith("session:") ? "session" : direct.id,
@@ -1116,7 +1116,7 @@ export default function UsageCurvesPanel({
   // A provider shown apart from the others of its host can go back to them.
   const whole =
     chosen?.kind === "provider"
-      ? curves.groups?.find((group) => group.members?.includes(chosen.id))
+      ? curves.groups.find((group) => group.members?.includes(chosen.id))
       : undefined;
   return (
     <section className="usage-curves" aria-busy={stale}>

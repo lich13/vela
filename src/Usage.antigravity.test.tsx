@@ -256,7 +256,6 @@ function buildStats(
       cacheInputEligible: 230_000,
       cacheSavingsUsd: "0.4860",
     },
-    quotaError: null,
     accounts: [
       {
         id: "ag-oauth-1",
@@ -968,28 +967,6 @@ describe("Usage Antigravity statistics tab", () => {
     );
   });
 
-  it("reads the statistics again once the answer says the saved periods changed", async () => {
-    const answer = asking();
-    const user = userEvent.setup();
-    await open(user);
-    expect(within(periods()).getByText("配额剩余 74.5%")).toBeInTheDocument();
-    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
-    expect(calls(statsCommand)).toHaveLength(1);
-
-    const next = buildStats();
-    const window = next.accounts[0].tracks[0].burst5h;
-    window.remainingPercent = 61;
-    window.period!.remainingPercent = 61;
-    statsPayload = next;
-    await act(async () => answer({ changed: true, error: null }));
-    expect(
-      await within(periods()).findByText("配额剩余 61.0%"),
-    ).toBeInTheDocument();
-    expect(calls(statsCommand)).toHaveLength(2);
-    // What is read after a change asks for nothing again.
-    expect(calls(quotaCommand)).toHaveLength(1);
-  });
-
   it("reads the periods again when someone else saved them, and still hears its own answer", async () => {
     const answer = asking();
     const user = userEvent.setup();
@@ -1108,21 +1085,6 @@ describe("Usage Antigravity statistics tab", () => {
     );
     expect(screen.queryByText("本机的额度读取失败")).not.toBeInTheDocument();
     expect(calls(statsCommand)).toHaveLength(reads);
-  });
-
-  it("leaves the quota to a server that still asks for it while it reads the statistics", async () => {
-    act(() => setInstanceState(instances("m1", [quotaCommand])));
-    statsPayload = buildStats({ quotaError: "agy 读取额度超时，请稍后再试" });
-    const user = userEvent.setup();
-    await open(user);
-    expect(within(periods()).getByRole("alert")).toHaveTextContent(
-      "agy 读取额度超时，请稍后再试",
-    );
-    const refresh = screen.getByRole("button", { name: "刷新用量" });
-    await user.click(refresh);
-    await waitFor(() => expect(calls(statsCommand)).toHaveLength(2));
-    await waitFor(() => expect(refresh).toBeEnabled());
-    expect(calls(quotaCommand)).toHaveLength(0);
   });
 
   it("asks for the quota again after the history of each timed refresh", async () => {
@@ -1272,22 +1234,6 @@ describe("Usage Antigravity statistics tab", () => {
     await open(user);
     await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
     expect(screen.queryByRole("meter", { name: /速率$/ })).toBeNull();
-    expect(calls(speedCommand)).toHaveLength(0);
-  });
-
-  it("shows no dials for a server that cannot say how fast it spends, and asks it nothing", async () => {
-    act(() => setInstanceState(instances("m1", [speedCommand])));
-    const user = userEvent.setup();
-    await open(user);
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "Antigravity 用量账号" }),
-      "ag-oauth-1",
-    );
-    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
-    expect(within(periods()).getByText("最低剩余 74.5%")).toBeInTheDocument();
-    expect(
-      within(periods()).queryByRole("meter", { name: "Gemini 速率" }),
-    ).not.toBeInTheDocument();
     expect(calls(speedCommand)).toHaveLength(0);
   });
 });

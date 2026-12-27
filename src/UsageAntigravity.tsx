@@ -332,9 +332,9 @@ export default function UsageAntigravity({
           {/* Why the signed-in account was not read. Another account
               shows what was last read for it. */}
           {(!currentAccountId || accountId === currentAccountId) &&
-            (quotaError ?? stats.quotaError) && (
+            quotaError && (
               <p className="form-error" role="alert">
-                {quotaError ?? stats.quotaError}
+                {quotaError}
               </p>
             )}
           {account && (

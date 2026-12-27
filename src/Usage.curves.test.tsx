@@ -32,7 +32,7 @@ const names: Record<string, string> = {
 const name = (id: string) => names[id] ?? `供应商 ${id}`;
 const host = "shared.example.invalid";
 
-/** What an instance from before hosts and accounts answers with. */
+/** Three providers, no two on one host. */
 function fixture(overrides: Partial<UsageCurves> = {}): UsageCurves {
   return {
     start,
@@ -89,6 +89,8 @@ function fixture(overrides: Partial<UsageCurves> = {}): UsageCurves {
         ],
       },
     ],
+    groups: [],
+    direct: [],
     ...overrides,
   };
 }
@@ -1130,6 +1132,8 @@ describe("the curves tab of the usage page", () => {
           buckets,
         },
       ],
+      groups: [],
+      direct: [],
     };
     const { container } = panel(huge);
     expect(container.querySelector(".curve-plot")).not.toBeNull();

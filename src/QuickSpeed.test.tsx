@@ -4,7 +4,7 @@ import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import type { QuickPreferences } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
-import { instanceState, tokyo } from "./test-fixtures";
+import { instanceState } from "./test-fixtures";
 import QuickSpeed from "./QuickSpeed";
 import type { UsageSpeed } from "./usage-types";
 
@@ -167,29 +167,6 @@ it("goes by the shown instance's own list where it has one", async () => {
     "DSH 速率",
     "pi 速率",
   ]);
-
-  // An instance from before pi has no dial for it, whatever its list says.
-  act(() => setInstanceState(instanceState("m1", ["get_pi_auth_state"])));
-  await pass(0);
-  expect(platforms()).toEqual([
-    "Claude 速率",
-    "agy 速率",
-    "Grok 速率",
-    "DSH 速率",
-  ]);
-});
-
-it("is not there, and asks nothing, for an instance that cannot say how fast it spends", async () => {
-  act(() =>
-    setInstanceState({
-      ...instanceState("m1", ["get_usage_speed"]),
-      machines: [tokyo],
-    }),
-  );
-  const { container } = render(<QuickSpeed />);
-  await pass(6000);
-  expect(container).toBeEmptyDOMElement();
-  expect(asked()).toBe(0);
 });
 
 it("reads every two seconds only while the panel is on screen", async () => {

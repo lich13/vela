@@ -31,13 +31,7 @@ export default function AntigravityAccounts({
   setError,
   onDirtyChange,
 }: Props) {
-  const { remote, supports } = useInstance();
-  // The account file is picked, read and written on this machine for the
-  // instance shown, which takes in and hands out its document; a server too
-  // old to do so gets no import or export.
-  const exchanges =
-    supports("import_antigravity_account_document") &&
-    supports("export_antigravity_account_document");
+  const { remote } = useInstance();
   const { state, busy, loadError, load, attempt, run, take } =
     useAccountLibrary("antigravity-auth-state", read, notify, setError);
   const [dialog, setDialog] = useState<{
@@ -46,7 +40,7 @@ export default function AntigravityAccounts({
   } | null>(null);
   const closeDialog = () => setDialog(null);
   const [exporting, setExporting] = useState(false);
-  const copies = useAccountCopies("antigravity");
+  const copies = useAccountCopies();
   const [copying, setCopying] = useState<AntigravityAccountItem | null>(null);
   const [search, setSearch] = useState("");
 
@@ -74,7 +68,6 @@ export default function AntigravityAccounts({
         heading={heading}
         client="Antigravity"
         refreshLabel="刷新 Antigravity 认证状态"
-        exchanges={exchanges}
         busy={busy}
         count={state ? state.accounts.length : null}
         search={search}

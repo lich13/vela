@@ -6,13 +6,11 @@ import { useDirtyReport } from "./draft-report";
 import { confirmAction } from "./confirmation";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
-import { useInstance } from "./instance";
 import Modal from "./Modal";
 import Tabs from "./Tabs";
 import { errorOf, type GatewayState, type Provider } from "./types";
 import { useTransientError } from "./transient-error";
 import {
-  legacyEngine,
   type DetectionPlatform,
   type VerdictMode,
   type ProviderTestMode,
@@ -120,7 +118,6 @@ export default function ProviderTesting({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const visible = useVisible("app-visibility", (message) => setError(message));
-  const { supports } = useInstance();
   const tabsId = useId();
   const scope = { clientId: gateway.clientId, providerId: provider.id };
   const [state, setState] = useState<ProviderTestingState | null>(null);
@@ -390,24 +387,10 @@ export default function ProviderTesting({
     endpointAvailable &&
     (kind !== "connection" || !!prompt?.trim()) &&
     ((kind === "connection" && !model) || (modelAvailable && !catalogLoading));
-  // A server from before v0.64.0 says which engine a platform is set to, and
-  // runs ModelTrace unless that is LM Detector, whose settings are all this
-  // page shows and sends. Such a platform is moved over before a fingerprint
-  // test is asked of the server, or it would run what the page does not show.
-  const adoptEngine = async () => {
-    if (!platform?.engine || platform.engine === legacyEngine.engine) return;
-    await command("provider_test_set_platform", {
-      clientId: gateway.clientId,
-      platform: { ...platform, ...legacyEngine },
-    });
-  };
   const start = () =>
     perform(async () => {
       if (!(await promptState.flush())) return;
-      if (kind === "fingerprint") {
-        await adoptEngine();
-        if (!(await flushDegradedModel())) return;
-      }
+      if (kind === "fingerprint" && !(await flushDegradedModel())) return;
       const promptSnapshot = promptState.snapshot();
       const current = await command("get_gateway", {
         clientId: gateway.clientId,
@@ -448,9 +431,7 @@ export default function ProviderTesting({
       setBankRun({ busy: true });
       const run: BankRun = { busy: false };
       try {
-        const bank = await command("provider_test_update_bank", {
-          engine: legacyEngine.engine,
-        });
+        const bank = await command("provider_test_update_bank");
         setState(
           (current) =>
             current && {
@@ -574,7 +555,6 @@ export default function ProviderTesting({
           clientId: gateway.clientId,
           platform: {
             ...platform,
-            ...legacyEngine,
             verdictMode,
             degradedModelId: next,
           },
@@ -692,7 +672,7 @@ export default function ProviderTesting({
     perform(async () => {
       await command("provider_test_set_platform", {
         clientId: gateway.clientId,
-        platform: { ...next, ...legacyEngine },
+        platform: next,
       });
     }, true);
   const catalogStatus = (
@@ -1241,19 +1221,17 @@ export default function ProviderTesting({
           )}
           {tab === "bank" && (
             <>
-              {supports("provider_test_restore_bank") && (
-                <button
-                  className="secondary"
-                  disabled={
-                    busy ||
-                    state?.banks.lmDetector.updating ||
-                    state?.banks.lmDetector.source !== "cache"
-                  }
-                  onClick={() => void restoreBank()}
-                >
-                  恢复内置
-                </button>
-              )}
+              <button
+                className="secondary"
+                disabled={
+                  busy ||
+                  state?.banks.lmDetector.updating ||
+                  state?.banks.lmDetector.source !== "cache"
+                }
+                onClick={() => void restoreBank()}
+              >
+                恢复内置
+              </button>
               <button
                 className="primary"
                 disabled={busy || state?.banks.lmDetector.updating}
