@@ -1364,35 +1364,6 @@ button.exchange-button[aria-pressed="true"] {
 }
 
 /* Main-window-only shared controls moved out of base.css */
-.segments {
-  display: flex;
-  background: var(--surface-subtle);
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  gap: 4px;
-  margin-bottom: 22px;
-}
-
-.segments button {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 8px 8px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.segments button.active {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: var(--shadow-sm);
-}
-
 .toast {
   position: fixed;
   left: calc(50% + 92px);
@@ -1417,99 +1388,12 @@ button.exchange-button[aria-pressed="true"] {
 }
 
 .settings-tabs {
-  display: flex;
-  gap: 4px;
-  border-bottom: 1px solid var(--line);
-  padding: 0 20px;
+  --tone: var(--accent-blue);
+  --tone-soft: var(--accent-blue-soft);
   flex-shrink: 0;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--line);
   background: var(--surface-subtle);
-}
-
-.settings-tabs button {
-  color: var(--muted);
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  border-bottom: 2px solid transparent;
-  padding: 10px 14px;
-  min-height: 42px;
-  font-weight: 600;
-}
-
-.settings-tabs button:hover:not([aria-pressed="true"]) {
-  color: var(--ink);
-}
-
-.settings-tabs button[aria-pressed="true"] {
-  color: var(--accent-blue);
-  border-bottom-color: var(--accent-blue);
-  background: linear-gradient(
-    180deg,
-    transparent 20%,
-    var(--accent-blue-soft) 100%
-  );
-  font-weight: 600;
-}
-
-.policy-tabs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface-subtle);
-  margin: 12px 0;
-}
-
-.policy-tabs button {
-  --origin-tone: var(--accent);
-  --origin-soft: var(--accent-soft);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  padding: 6px 12px;
-  color: var(--muted);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.policy-tabs button[data-origin="upstream"] {
-  --origin-tone: var(--accent-amber);
-  --origin-soft: var(--accent-amber-soft);
-}
-
-.policy-tabs button[data-origin="gateway"] {
-  --origin-tone: var(--accent-teal);
-  --origin-soft: var(--accent-teal-soft);
-}
-
-.policy-tabs button[data-origin="antigravity"] {
-  --origin-tone: var(--accent-violet);
-  --origin-soft: var(--accent-violet-soft);
-}
-
-.policy-tabs button[data-origin="claude_code"] {
-  --origin-tone: var(--accent-blue);
-  --origin-soft: var(--accent-blue-soft);
-}
-
-.policy-tabs button:hover:not([aria-selected="true"]) {
-  color: var(--ink);
-  background: color-mix(in srgb, var(--origin-soft) 45%, var(--hover));
-}
-
-.policy-tabs button[aria-selected="true"] {
-  color: var(--origin-tone);
-  background:
-    linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--origin-soft) 68%, var(--surface)) 0%,
-      var(--surface) 100%
-    );
-  border-color: color-mix(in srgb, var(--origin-tone) 34%, var(--line));
-  box-shadow: var(--surface-highlight), var(--shadow-sm);
-  font-weight: 600;
 }
 
 .auth-sync {

@@ -13,7 +13,6 @@
 }
 .usage-heading,
 .usage-actions,
-.usage-tabs,
 .usage-pricing-toolbar,
 .usage-form-actions,
 .usage-log-controls {
@@ -208,76 +207,17 @@
 .usage-tabs {
   flex: 1;
   min-width: 0;
-  flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
-  gap: 4px;
 }
 .usage-tabs::-webkit-scrollbar {
   display: none;
 }
+.usage-tabs button {
+  padding: 0 9px;
+  font-size: 13px;
+}
 .usage-navigation > .usage-log-controls { flex: 0 0 auto; }
-.usage-tabs > button {
-  --tab-tone: var(--accent);
-  --tab-soft: var(--accent-soft);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 32px;
-  min-height: 32px;
-  border: 0;
-  border-radius: var(--radius-xs) var(--radius-xs) 0 0;
-  background: transparent;
-  color: var(--muted);
-  padding: 0 8px;
-  white-space: nowrap;
-  flex-shrink: 0;
-  border-bottom: 2px solid transparent;
-  font-weight: 600;
-  box-sizing: border-box;
-}
-.usage-tabs > button[data-tab="providers"] {
-  --tab-tone: var(--accent-blue);
-  --tab-soft: var(--accent-blue-soft);
-}
-.usage-tabs > button[data-tab="curves"] {
-  --tab-tone: var(--accent-rose);
-  --tab-soft: var(--accent-rose-soft);
-}
-.usage-tabs > button[data-tab="models"] {
-  --tab-tone: var(--accent-emerald);
-  --tab-soft: var(--accent-emerald-soft);
-}
-.usage-tabs > button[data-tab="antigravity"] {
-  --tab-tone: var(--accent-violet);
-  --tab-soft: var(--accent-violet-soft);
-}
-.usage-tabs > button[data-tab="claude"] {
-  --tab-tone: var(--accent-blue);
-  --tab-soft: var(--accent-blue-soft);
-}
-.usage-tabs > button[data-tab="pi"] {
-  --tab-tone: var(--accent-fuchsia);
-  --tab-soft: var(--accent-fuchsia-soft);
-}
-.usage-tabs > button[data-tab="keys"] {
-  --tab-tone: var(--accent-teal);
-  --tab-soft: var(--accent-teal-soft);
-}
-.usage-tabs > button[data-tab="pricing"] {
-  --tab-tone: var(--accent-amber);
-  --tab-soft: var(--accent-amber-soft);
-}
-.usage-tabs > button:hover:not([aria-selected="true"]) {
-  color: var(--ink);
-  background: color-mix(in srgb, var(--tab-soft) 42%, var(--hover));
-}
-.usage-tabs > [aria-selected="true"] {
-  border-bottom-color: var(--tab-tone);
-  background: linear-gradient(180deg, transparent 22%, var(--tab-soft) 100%);
-  color: var(--tab-tone);
-  font-weight: 600;
-}
 .usage-log-controls select,
 .usage-heading select {
   padding: 0 10px;
@@ -1403,7 +1343,6 @@
 }
 .usage-heading button,
 .usage-heading select,
-.usage-tabs button,
 .usage-pricing-toolbar button,
 .usage-pricing-toolbar input,
 .usage-pricing-toolbar summary,

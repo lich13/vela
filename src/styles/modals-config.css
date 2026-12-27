@@ -145,14 +145,9 @@
   box-shadow: none;
 }
 
-.antigravity-settings .settings-tabs button[aria-pressed="true"] {
-  color: var(--accent-violet);
-  border-bottom-color: var(--accent-violet);
-  background: linear-gradient(
-    180deg,
-    transparent 20%,
-    var(--accent-violet-soft) 100%
-  );
+.antigravity-settings .tabs {
+  --tone: var(--accent-violet);
+  --tone-soft: var(--accent-violet-soft);
 }
 
 .settings-content {
@@ -336,40 +331,18 @@
   width: 100%;
 }
 
+/* A second row under the first: it wraps, however many tables a file has. */
 .settings-subtabs {
-  display: flex;
+  --tone: var(--accent-blue);
+  --tone-soft: var(--accent-blue-soft);
   flex-wrap: wrap;
-  gap: 6px;
   padding: 4px 0 10px;
 }
 
 .settings-subtabs button {
-  min-height: 26px;
-  padding: 3px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
+  border-color: var(--line);
   overflow-wrap: anywhere;
-}
-
-.settings-subtabs button:hover:not([aria-pressed="true"]) {
-  color: var(--ink);
-  border-color: var(--line-strong);
-}
-
-.settings-subtabs button[aria-pressed="true"] {
-  color: var(--accent-blue);
-  border-color: color-mix(in srgb, var(--accent-blue) 42%, var(--line));
-  background: var(--accent-blue-soft);
-  font-weight: 600;
-}
-
-.antigravity-settings .settings-subtabs button[aria-pressed="true"] {
-  color: var(--accent-violet);
-  border-color: color-mix(in srgb, var(--accent-violet) 42%, var(--line));
-  background: var(--accent-violet-soft);
+  white-space: normal;
 }
 
 .json-node {
@@ -614,11 +587,7 @@
   }
 
   .settings-tabs {
-    padding: 0 12px;
-  }
-
-  .settings-tabs button {
-    padding: 8px 10px;
+    padding-inline: 12px;
   }
 
   .settings-content {

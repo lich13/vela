@@ -248,6 +248,95 @@ p {
   box-shadow: var(--shadow-sm);
 }
 
+/* One of a form's choices, across the form */
+.segmented.wide {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 22px;
+}
+
+.segmented.wide button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+}
+
+/* Tabs — what a page, a dialog or a form shows one at a time */
+.tabs,
+.settings-tabs {
+  --tone: var(--accent);
+  --tone-soft: var(--accent-soft);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+:is(.tabs, .settings-tabs) button {
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+:is(.tabs, .settings-tabs)
+  button:hover:not(:disabled, [aria-selected="true"], [aria-pressed="true"]) {
+  color: var(--ink);
+  background: var(--hover);
+}
+
+:is(.tabs, .settings-tabs)
+  button:is([aria-selected="true"], [aria-pressed="true"]) {
+  color: var(--tone);
+  background: var(--tone-soft);
+  border-color: color-mix(in srgb, var(--tone) 30%, var(--line));
+}
+
+[data-tone="blue"] {
+  --tone: var(--accent-blue);
+  --tone-soft: var(--accent-blue-soft);
+}
+
+[data-tone="violet"] {
+  --tone: var(--accent-violet);
+  --tone-soft: var(--accent-violet-soft);
+}
+
+[data-tone="teal"] {
+  --tone: var(--accent-teal);
+  --tone-soft: var(--accent-teal-soft);
+}
+
+[data-tone="emerald"] {
+  --tone: var(--accent-emerald);
+  --tone-soft: var(--accent-emerald-soft);
+}
+
+[data-tone="amber"] {
+  --tone: var(--accent-amber);
+  --tone-soft: var(--accent-amber-soft);
+}
+
+[data-tone="fuchsia"] {
+  --tone: var(--accent-fuchsia);
+  --tone-soft: var(--accent-fuchsia-soft);
+}
+
+[data-tone="rose"] {
+  --tone: var(--accent-rose);
+  --tone-soft: var(--accent-rose-soft);
+}
+
 /* Status pill */
 .status-pill {
   display: inline-flex;

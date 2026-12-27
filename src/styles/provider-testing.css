@@ -21,62 +21,11 @@
   overflow: hidden;
 }
 .provider-test-tabs {
-  display: flex;
-  align-items: center;
   flex: 0 0 auto;
-  gap: 6px;
   padding: 8px 20px;
   border-bottom: 1px solid var(--line);
   background: var(--surface-subtle);
   overflow-x: auto;
-}
-.provider-test-tabs button {
-  --pt-tone: var(--accent);
-  --pt-soft: var(--accent-soft);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 32px;
-  flex-shrink: 0;
-  padding: 0 14px;
-  border-radius: var(--radius-pill);
-  border: 1px solid transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease,
-    border-color 120ms ease;
-}
-.provider-test-tabs button[data-tab="fingerprint"] {
-  --pt-tone: var(--accent-violet);
-  --pt-soft: var(--accent-violet-soft);
-}
-.provider-test-tabs button[data-tab="history"] {
-  --pt-tone: var(--accent-blue);
-  --pt-soft: var(--accent-blue-soft);
-}
-.provider-test-tabs button[data-tab="detection"] {
-  --pt-tone: var(--accent-emerald);
-  --pt-soft: var(--accent-emerald-soft);
-}
-.provider-test-tabs button[data-tab="bank"] {
-  --pt-tone: var(--accent-amber);
-  --pt-soft: var(--accent-amber-soft);
-}
-.provider-test-tabs button:hover:not([aria-selected="true"]) {
-  color: var(--ink);
-  background: var(--hover);
-}
-.provider-test-tabs [aria-selected="true"] {
-  border-color: color-mix(in srgb, var(--pt-tone) 28%, var(--line));
-  background: var(--pt-soft);
-  color: var(--pt-tone);
-  font-weight: 600;
 }
 .provider-test-content {
   flex: 1;

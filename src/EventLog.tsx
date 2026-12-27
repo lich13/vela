@@ -29,6 +29,7 @@ import { readGatewayDirectory } from "./gateway-directory";
 import { currentInstance, useInstance } from "./instance";
 import { errorOf, type ClientId, type GatewayState } from "./types";
 import { useTransientError } from "./transient-error";
+import Tabs, { type Tab } from "./Tabs";
 import "./styles/event-log.css";
 
 const reasons = {
@@ -91,13 +92,13 @@ const external = (origin: EventOrigin) =>
   origin === "antigravity" ||
   origin === "claude_code" ||
   origin === "pi_session";
-const origins = {
-  upstream: "上游报错",
-  gateway: "网关内部",
-  claude_code: "Claude Code",
-  antigravity: "Antigravity",
-  pi_session: "pi",
-} as const satisfies Record<EventOrigin, string>;
+const origins: readonly Tab<EventOrigin>[] = [
+  ["upstream", "上游报错", "amber"],
+  ["gateway", "网关内部", "teal"],
+  ["claude_code", "Claude Code", "blue"],
+  ["antigravity", "Antigravity", "violet"],
+  ["pi_session", "pi", "fuchsia"],
+];
 
 export type EventRecord = {
   id: string;
@@ -736,35 +737,25 @@ export default function EventLog({
           </button>
         </div>
       </div>
-      <div className="policy-tabs" role="tablist" aria-label="日志来源">
-        {(Object.keys(origins) as EventOrigin[])
-          .filter((value) => value !== "pi_session" || piLogs)
-          .map((value) => (
-            <button
-              type="button"
-              role="tab"
-              key={value}
-              data-origin={value}
-              aria-selected={origin === value}
-              onClick={() => {
-                setOrigin(value);
-                setPage(1);
-                setFilters((old) => ({
-                  ...old,
-                  ...(external(value) ? { clientId: "", providerId: "" } : {}),
-                  reason: "",
-                  category: "",
-                  level: "",
-                  statusGroup: "",
-                }));
-                detailSequence.current++;
-                setSelected(null);
-              }}
-            >
-              {origins[value]}
-            </button>
-          ))}
-      </div>
+      <Tabs
+        label="日志来源"
+        tabs={origins.filter(([value]) => value !== "pi_session" || piLogs)}
+        shown={origin}
+        onPick={(value) => {
+          setOrigin(value);
+          setPage(1);
+          setFilters((old) => ({
+            ...old,
+            ...(external(value) ? { clientId: "", providerId: "" } : {}),
+            reason: "",
+            category: "",
+            level: "",
+            statusGroup: "",
+          }));
+          detailSequence.current++;
+          setSelected(null);
+        }}
+      />
       <div className="event-filters">
         <label>
           开始

@@ -263,7 +263,7 @@ describe("settings presentation", () => {
     );
     expect(document.documentElement.dataset.theme).toBe("light");
     await user.click(screen.getByRole("button", { name: /^设置/ }));
-    expect(screen.getByRole("button", { name: "浅色" })).toHaveClass("active");
+    expect(screen.getByRole("button", { name: "浅色" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("checks updates and opens the fixed GitHub project", async () => {

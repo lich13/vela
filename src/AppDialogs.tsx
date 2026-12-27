@@ -160,11 +160,12 @@ export function AddAccount({
   return (
     <div className="modal-content">
       {!target && (
-        <div className="segments">
+        <div className="segmented wide" role="group" aria-label="添加方式">
           {(["login", "import"] as const).map((t) => (
             <button
               key={t}
-              className={tab === t ? "active" : ""}
+              type="button"
+              aria-pressed={tab === t}
               onClick={() => setTab(t)}
             >
               {t === "login" ? "ChatGPT 登录" : "导入凭据"}
@@ -410,12 +411,16 @@ export function SettingsForm({
       }}
     >
       <label className="field">外观</label>
-      <div className="segments theme-options">
+      <div
+        className="segmented wide theme-options"
+        role="group"
+        aria-label="外观"
+      >
         {(["system", "dark", "light"] as const).map((t) => (
           <button
             key={t}
             type="button"
-            className={prefs.theme === t ? "active" : ""}
+            aria-pressed={prefs.theme === t}
             onClick={() => {
               setPrefs({ ...prefs, theme: t });
               onThemePreview(t);

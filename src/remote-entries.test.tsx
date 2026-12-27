@@ -209,7 +209,7 @@ it("a server back before it ever showed offline leaves the window with an unsave
     within(screen.getByRole("dialog", { name: "设置" })).getByRole("button", {
       name: "浅色",
     }),
-  ).toHaveClass("active");
+  ).toHaveAttribute("aria-pressed", "true");
 });
 
 it("a server that comes back leaves the window with an unsaved edit as it is, and the quick panel reads again", async () => {
@@ -229,7 +229,7 @@ it("a server that comes back leaves the window with an unsaved edit as it is, an
     within(screen.getByRole("dialog", { name: "设置" })).getByRole("button", {
       name: "浅色",
     }),
-  ).toHaveClass("active");
+  ).toHaveAttribute("aria-pressed", "true");
 
   // With the edit gone, the next return starts the window over as well.
   await userEvent.click(screen.getByRole("button", { name: "保存设置" }));

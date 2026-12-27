@@ -8,6 +8,7 @@ import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
 import { useInstance } from "./instance";
 import Modal from "./Modal";
+import Tabs from "./Tabs";
 import { errorOf, type GatewayState, type Provider } from "./types";
 import { useTransientError } from "./transient-error";
 import {
@@ -26,6 +27,13 @@ import {
 } from "./bridge-contracts";
 import "./styles/provider-testing.css";
 
+const tabs = [
+  ["connection", "连接测试"],
+  ["fingerprint", "模型指纹", "violet"],
+  ["history", "测试结果", "blue"],
+  ["detection", "定时检测", "emerald"],
+  ["bank", "指纹库", "amber"],
+] as const;
 const DEFAULT_DEGRADED_MODEL = "gpt-5.6-luna";
 type BankRun = { busy: boolean; error?: string };
 const bankResults: Record<string, string> = {
@@ -72,7 +80,7 @@ const statuses: Record<string, string> = {
   statsUnavailable: "等待调用统计",
   modelsUnavailable: "等待模型目录",
 };
-type Tab = ProviderTestKind | "history" | "detection" | "bank";
+type Tab = (typeof tabs)[number][0];
 const active = (job: ProviderTestJob) =>
   ["queued", "running"].includes(job.status);
 const date = (at: number | null | undefined) =>
@@ -461,13 +469,6 @@ export default function ProviderTesting({
       setBankRun(null);
       setNotice("已恢复内置指纹库");
     });
-  const tabs: [Tab, string][] = [
-    ["connection", "连接测试"],
-    ["fingerprint", "模型指纹"],
-    ["history", "测试结果"],
-    ["detection", "定时检测"],
-    ["bank", "指纹库"],
-  ];
   const status = state?.detectionStatus.find(
     (s) => s.providerId === provider.id,
   );
@@ -722,39 +723,14 @@ export default function ProviderTesting({
       busy={busy}
       className="provider-testing"
     >
-      <div className="provider-test-tabs" role="tablist" aria-label="测试管理">
-        {tabs.map(([id, name], index) => (
-          <button
-            key={id}
-            type="button"
-            id={`${tabsId}-${id}`}
-            data-tab={id}
-            role="tab"
-            aria-selected={tab === id}
-            aria-controls={`${tabsId}-panel`}
-            tabIndex={tab === id ? 0 : -1}
-            onClick={() => setTab(id)}
-            onKeyDown={(e) => {
-              const next =
-                e.key === "ArrowRight"
-                  ? (index + 1) % tabs.length
-                  : e.key === "ArrowLeft"
-                    ? (index + tabs.length - 1) % tabs.length
-                    : e.key === "Home"
-                      ? 0
-                      : e.key === "End"
-                        ? tabs.length - 1
-                        : null;
-              if (next == null) return;
-              e.preventDefault();
-              setTab(tabs[next][0]);
-              document.getElementById(`${tabsId}-${tabs[next][0]}`)?.focus();
-            }}
-          >
-            {name}
-          </button>
-        ))}
-      </div>
+      <Tabs
+        label="测试管理"
+        className="provider-test-tabs"
+        tabs={tabs}
+        shown={tab}
+        onPick={setTab}
+        ids={tabsId}
+      />
       <div
         className="provider-test-content"
         id={`${tabsId}-panel`}

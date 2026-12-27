@@ -11,6 +11,7 @@ import { readGatewayDirectory } from "./gateway-directory";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
 import { useDialogFocus } from "./Modal";
+import Tabs from "./Tabs";
 import { changeUsageSettings } from "./usage-settings";
 import { useUsageSpeed } from "./usage-speed";
 import type {
@@ -1266,29 +1267,23 @@ export default function Usage({
         </p>
       )}
       <div className="usage-navigation">
-        <div className="usage-tabs" role="tablist" aria-label="用量明细">
-          {[
+        <Tabs
+          label="用量明细"
+          className="usage-tabs"
+          tabs={[
             ["requests", "请求日志"],
-            ["providers", "供应商"],
-            ...(charted ? [["curves", "曲线"]] : []),
-            ["models", "模型"],
-            ...(keyed ? [["keys", "Key"]] : []),
-            ["claude", "Claude Code"],
-            ["antigravity", "Antigravity"],
-            ...(knowsPi ? [["pi", "pi"]] : []),
-            ["pricing", "定价"],
-          ].map(([id, n]) => (
-            <button
-              role="tab"
-              data-tab={id}
-              aria-selected={activeTab === id}
-              key={id}
-              onClick={() => void selectTab(id)}
-            >
-              {n}
-            </button>
-          ))}
-        </div>
+            ["providers", "供应商", "blue"],
+            ...(charted ? [["curves", "曲线", "rose"] as const] : []),
+            ["models", "模型", "emerald"],
+            ...(keyed ? [["keys", "Key", "teal"] as const] : []),
+            ["claude", "Claude Code", "blue"],
+            ["antigravity", "Antigravity", "violet"],
+            ...(knowsPi ? [["pi", "pi", "fuchsia"] as const] : []),
+            ["pricing", "定价", "amber"],
+          ]}
+          shown={activeTab}
+          onPick={(id) => void selectTab(id)}
+        />
         {activeTab === "requests" && (
           <UsageLogControls
             status={status}
