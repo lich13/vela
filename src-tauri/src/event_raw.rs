@@ -141,6 +141,55 @@ pub fn headers(values: &hyper::HeaderMap) -> Vec<Header> {
         .collect()
 }
 
+/// Headers named here say when an answer was given, how long it took or
+/// which one of many it was.
+const PER_ANSWER: [&str; 20] = [
+    "date",
+    "age",
+    "expires",
+    "set-cookie",
+    "server-timing",
+    "report-to",
+    "reporting-endpoints",
+    "cf-ray",
+    "x-amz-cf-id",
+    "x-azure-ref",
+    "x-cloud-trace-context",
+    "traceparent",
+    "tracestate",
+    "x-vercel-id",
+    "x-timer",
+    "x-runtime",
+    "x-response-time",
+    "x-process-time",
+    "x-envoy-upstream-service-time",
+    "openai-processing-ms",
+];
+
+/// Whether a header may differ between two answers that tell the same
+/// failure: the ones above, the ID of the request or of its trace, and how
+/// much of an allowance was left or when it is given again. A header that
+/// says what was refused is none of them.
+fn per_answer(name: &str) -> bool {
+    PER_ANSWER.contains(&name)
+        || [
+            "request-id",
+            "requestid",
+            "trace-id",
+            "traceid",
+            "correlation-id",
+            "logid",
+            "log-id",
+        ]
+        .iter()
+        .any(|id| name.ends_with(id))
+        || name.ends_with("-latency")
+        || name == "x-codex-credits-balance"
+        || name
+            .split('-')
+            .any(|word| matches!(word, "remaining" | "reset" | "utilization" | "percent"))
+}
+
 #[derive(Default)]
 pub struct Capture {
     memory: Vec<u8>,
@@ -393,10 +442,18 @@ impl Raw {
             self.incomplete.clone()
         }
     }
+    /// Names the error kept under `id`. The digest is the same for an answer
+    /// that differs only in what every answer brings anew, so that the
+    /// journal counts the failure once more and keeps the first answer.
     pub fn reference(&self, id: &str) -> Reference {
+        let telling: Vec<_> = self
+            .headers
+            .iter()
+            .filter(|header| !per_answer(&header.name))
+            .collect();
         let mut hash = Sha256::new();
         hash.update(self.digest().as_deref().unwrap_or_default().as_bytes());
-        hash.update(serde_json::to_vec(&self.headers).unwrap_or_default());
+        hash.update(serde_json::to_vec(&telling).unwrap_or_default());
         hash.update(self.event.as_deref().unwrap_or_default().as_bytes());
         Reference {
             id: id.into(),

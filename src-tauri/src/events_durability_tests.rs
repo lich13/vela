@@ -414,6 +414,79 @@ async fn duplicate_errors_merge_before_attachment_io_and_distinct_bodies_remain_
     );
 }
 
+#[tokio::test]
+async fn an_error_answered_again_is_one_row_though_its_headers_tell_each_answer_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut changes = service.subscribe();
+    let make = |headers: &[(&str, &str)]| {
+        let mut record = Record::new(
+            Some(ClientId::Codex),
+            Some(PROVIDER),
+            Some(MODEL),
+            Reason::RateLimit,
+            Action::Waiting,
+            Some(429),
+            None,
+        );
+        let headers = headers
+            .iter()
+            .map(|(name, value)| crate::event_raw::Header {
+                name: (*name).into(),
+                value: (*value).into(),
+                base64: false,
+            })
+            .collect();
+        record.details.raw = Some(Arc::new(crate::event_raw::Raw::bytes(
+            b"fixture error",
+            headers,
+            None,
+        )));
+        record
+    };
+    let answered = |at: &str, id: &str, left: &str, reached: &str| {
+        make(&[
+            ("content-type", "application/json"),
+            ("date", at),
+            ("x-request-id", id),
+            ("cf-ray", id),
+            ("set-cookie", id),
+            ("anthropic-ratelimit-unified-5h-reset", left),
+            ("x-ratelimit-remaining-requests", left),
+            ("x-codex-primary-used-percent", left),
+            ("x-codex-rate-limit-reached-type", reached),
+        ])
+    };
+    let first = answered("fixture first", "fixture-1", "10", "rate_limit_reached");
+    let first_id = first.id.clone();
+    service.emit(first);
+    assert!(changes.recv().await.unwrap().error.is_none());
+    service.emit(answered(
+        "fixture second",
+        "fixture-2",
+        "9",
+        "rate_limit_reached",
+    ));
+    let merged = changes.recv().await.unwrap().record.unwrap();
+    assert_eq!((merged.id.as_str(), merged.count), (first_id.as_str(), 2));
+    // What the row shows is the first answer, with every header it came with.
+    let shown = service.raw(&first_id).unwrap().unwrap().headers;
+    assert_eq!(shown.len(), 9);
+    assert_eq!(shown[1].value, "fixture first");
+
+    // A header that says what was refused still tells two failures apart.
+    let other = answered(
+        "fixture third",
+        "fixture-3",
+        "9",
+        "workspace_owner_credits_depleted",
+    );
+    let other_id = other.id.clone();
+    service.emit(other);
+    let apart = changes.recv().await.unwrap().record.unwrap();
+    assert_eq!((apart.id, apart.count), (other_id, 1));
+}
+
 #[cfg(unix)]
 use crate::event_raw::has_open_fd;
 
