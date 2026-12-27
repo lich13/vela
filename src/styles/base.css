@@ -1110,7 +1110,6 @@ p {
 
 .provider-concurrency,
 .provider-rpm,
-.provider-queue,
 .provider-takeover {
   display: inline-flex;
   align-items: center;
@@ -1127,15 +1126,8 @@ p {
   white-space: nowrap;
 }
 
-/* As wide as its longer label (four characters, the icon, padding and border),
-   so that joining or leaving the queue moves nothing beside it. */
-.provider-queue {
-  min-width: calc(4em + 36px);
-}
-
 .provider-concurrency:hover:not(:disabled),
 .provider-rpm:hover:not(:disabled),
-.provider-queue:hover:not(:disabled),
 .provider-takeover:hover:not(:disabled) {
   border-color: var(--line-strong);
   color: var(--ink);
@@ -1143,8 +1135,7 @@ p {
 
 .provider-concurrency[aria-expanded="true"],
 .provider-rpm[aria-expanded="true"],
-.provider-takeover[aria-pressed="true"],
-.provider-queue[aria-pressed="true"] {
+.provider-takeover[aria-pressed="true"] {
   color: var(--ink);
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
@@ -1160,10 +1151,6 @@ p {
 .provider-takeover[aria-pressed="true"] .policy-dot {
   background: var(--accent);
   border-color: var(--accent);
-}
-
-.provider-queue[aria-pressed="true"] svg {
-  color: var(--accent);
 }
 
 .concurrency-popover {

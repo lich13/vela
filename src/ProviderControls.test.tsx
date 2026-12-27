@@ -66,7 +66,7 @@ it("validates caps, preserves edits through runtime refresh and retries conflict
   expect(report).not.toHaveBeenCalled();
 });
 
-it("keeps authoritative queue state on failure and prevents duplicate submissions", async () => {
+it("keeps what the instance has on failure and prevents duplicate submissions", async () => {
   let reject!: (e: Error) => void;
   const commit = vi.fn(
     () =>
@@ -86,17 +86,17 @@ it("keeps authoritative queue state on failure and prevents duplicate submission
       report={report}
     />,
   );
-  const toggle = screen.getByRole("button", { name: /移出队列/ });
+  const toggle = screen.getByRole("button", { name: /新线程接管/ });
   await user.dblClick(toggle);
   expect(commit).toHaveBeenCalledTimes(1);
   expect(commit).toHaveBeenCalledWith(
-    { op: "queueProvider", id: provider.id, queued: false },
+    { op: "takeoverProvider", id: provider.id, takeNewThreads: true },
     "r1",
   );
   expect(toggle).toBeDisabled();
   reject(new Error("写入失败"));
   await waitFor(() => expect(report).toHaveBeenCalledWith("写入失败"));
-  expect(toggle).toHaveAttribute("aria-pressed", "true");
+  expect(toggle).toHaveAttribute("aria-pressed", "false");
   expect(toggle).toBeEnabled();
 });
 
@@ -384,7 +384,7 @@ it("keeps the search policy out of row controls and hides generation intake for 
   expect(screen.getByRole("button", { name: /并发上限/ })).toBeInTheDocument();
 });
 
-it("offers a provider kept for what it takes over no thread to own, and its caps and queue as any other", () => {
+it("offers a provider kept for what it takes over no thread to own, and its caps as any other", () => {
   for (const clientId of ["codex", "claude"] as const) {
     const view = render(
       <ProviderControls
@@ -402,7 +402,7 @@ it("offers a provider kept for what it takes over no thread to own, and its caps
     expect(
       screen.queryByRole("button", { name: `${provider.name} 新线程接管` }),
     ).not.toBeInTheDocument();
-    for (const name of ["并发上限", "RPM 上限", "移出队列"])
+    for (const name of ["并发上限", "RPM 上限"])
       expect(
         screen.getByRole("button", { name: `${provider.name} ${name}` }),
       ).toBeEnabled();
