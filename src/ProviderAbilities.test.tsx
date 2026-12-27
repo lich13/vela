@@ -109,11 +109,6 @@ describe("special endpoints of a provider", () => {
     },
   );
 
-  it("is not shown where the instance tells nothing of abilities", () => {
-    open("codex", {});
-    expect(section()).toBeNull();
-  });
-
   it("is not shown for a new provider", () => {
     open("codex", null);
     expect(section()).toBeNull();

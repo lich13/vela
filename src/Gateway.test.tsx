@@ -2235,7 +2235,6 @@ it("tells the requests in flight and in the minute only where there is a cap or 
 
 it("shows no quota and no refresh for a provider whose quota is switched off, and asks nothing of it", async () => {
   const [off, asked] = state.providers;
-  // The other says nothing of the switch, as an instance before it: asked.
   off.quotaOff = true;
   render(<Gateway notify={() => {}} />);
   const row = (await screen.findByText(off.name, { selector: ".provider-title" }))

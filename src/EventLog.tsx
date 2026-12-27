@@ -602,13 +602,14 @@ export default function EventLog({
       });
 
     const received = new Set<ClientId>();
-    void readGatewayDirectory({
-      allowPartial: true,
-      onItem: (item) => {
-        if (!disposed && currentInstance() === instance && !received.has(item.clientId))
-          accept(item.clientId, item.providers);
-      },
-    }).catch(() => {});
+    void readGatewayDirectory()
+      .then((items) => {
+        if (disposed || currentInstance() !== instance) return;
+        for (const item of items)
+          if (!received.has(item.clientId))
+            accept(item.clientId, item.providers);
+      })
+      .catch(() => {});
 
     const watch = events.watch;
 

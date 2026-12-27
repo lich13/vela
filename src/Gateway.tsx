@@ -337,10 +337,7 @@ function GatewayContent({
       await edit({
         op: "setPiDefault",
         model: choice?.model ?? null,
-        // Left out for pi's own node, as an instance from before links takes it.
-        ...(choice && choice.provider !== "vela"
-          ? { provider: choice.provider }
-          : {}),
+        provider: choice?.provider ?? null,
       });
       notify(piDefaultNotice(name));
     });
@@ -532,7 +529,7 @@ function GatewayContent({
             )}
           </SortableProviders>
         </div>
-        {clientId === "pi" && state.pi?.links && (
+        {clientId === "pi" && state.pi && (
           <PiLinks
             pi={state.pi}
             links={state.pi.links.filter((l) => takeover(l.clientId))}
@@ -545,7 +542,7 @@ function GatewayContent({
         )}
         <GatewayKeys
           clientId={clientId}
-          keys={state.entryKeys ?? []}
+          keys={state.entryKeys}
           revision={state.revision}
           busy={busy}
           save={edit}

@@ -387,8 +387,8 @@ export type PiLinkInfo = {
   targetRunning: boolean;
   /** Linked, but the gateway no longer has the link's key; a new one is handed out as pi's gateway next starts or stops. */
   keyMissing: boolean;
-  /** Linked, but the gateway has recorded no identity of its client's yet: pi's requests go upstream as pi's. Absent from an instance before it. */
-  identityMissing?: boolean;
+  /** Linked, but the gateway has recorded no identity of its client's yet: pi's requests go upstream as pi's. */
+  identityMissing: boolean;
 };
 export type PiGatewayInfo = {
   /** `providers.vela` in models.json: not there, ours, ours but changed outside, or someone else's. */
@@ -397,8 +397,8 @@ export type PiGatewayInfo = {
   authConflict: boolean;
   /** The models last written into the node, in order. */
   models: PiNodeModel[];
-  /** The node of the default model, pi's provider: `vela`, or a link's. Absent from an instance before links. */
-  defaultProvider?: string | null;
+  /** The node of the default model, pi's provider: `vela`, or a link's. */
+  defaultProvider: string | null;
   /** The default model Vela wrote into settings.json; null when it wrote none. */
   defaultModel: string | null;
   /** The default Vela wrote has since been changed outside. */
@@ -407,12 +407,12 @@ export type PiGatewayInfo = {
   blockComments: boolean;
   /** The pi found on this machine, or null. */
   version: string | null;
-  /** The other platforms' gateways pi may be linked to. Absent from an instance before links. */
-  links?: PiLinkInfo[];
-  /** pi's web search through the gateway; null where pi-web-access is not installed, absent from an instance before it. */
-  web?: PiWebInfo | null;
-  /** models.json's revision as read for this view, which writing the nodes again holds to; null where it cannot be read, absent from an instance before it. */
-  modelsRevision?: string | null;
+  /** The other platforms' gateways pi may be linked to. */
+  links: PiLinkInfo[];
+  /** pi's web search through the gateway; null where pi-web-access is not installed. */
+  web: PiWebInfo | null;
+  /** models.json's revision as read for this view, which writing the nodes again holds to; null where it cannot be read. */
+  modelsRevision: string | null;
 };
 /** A provider of pi-web-access's that a linked platform's gateway serves natively. */
 export type PiWebProvider = "deepseek" | "openai" | "xai" | "gemini";
@@ -441,8 +441,8 @@ export type PiWebInfo = {
   file: PiNodeState;
   /** Why the file cannot be read. */
   error: string | null;
-  /** The file's revision as read for this view, which writing it again holds to; null where it cannot be read, absent from an instance before it. */
-  revision?: string | null;
+  /** The file's revision as read for this view, which writing it again holds to; null where it cannot be read. */
+  revision: string | null;
   /** Variables the shell exports that may point pi-web-access at another file. */
   pathOverrides: string[];
   backends: PiWebBackend[];
@@ -550,11 +550,8 @@ export type GatewayState = {
   } | null;
   modelCatalogOfficialError: string | null;
   modelCatalogError: string | null;
-  /**
-   * The keys handed out besides the client's own, by name. An instance from
-   * before there were any sends none.
-   */
-  entryKeys?: EntryKey[];
+  /** The keys handed out besides the client's own, by name. */
+  entryKeys: EntryKey[];
 };
 export type StartupState = {
   launchOnBoot: boolean;

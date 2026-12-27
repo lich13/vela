@@ -185,7 +185,6 @@ export type PiImportSource = "pi" | "ccswitch";
 export type PiImportItem = {
   /** Unique within the preview. */
   id: string;
-  /** An instance before v0.60.0 also names the other platforms' gateways. */
   source: PiImportSource;
   /** CC Switch only: the app its card is for, as `Claude Code`. */
   app?: string | null;
@@ -1357,7 +1356,7 @@ export type SharedCommands = {
   /** Model IDs Claude clients asked the gateway for over the last 7 days. */
   get_claude_requested_models: Call<
     None,
-    { model: string; count: number; family?: string | null }[]
+    { model: string; count: number; family: string | null }[]
   >;
   get_usage_calculator_totals: Call<{ filter: UsageFilter }, Totals>;
   search_pricing: Call<

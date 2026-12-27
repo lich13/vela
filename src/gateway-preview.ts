@@ -321,7 +321,7 @@ syncListener();
 const identified = new Set<string>();
 /** pi's links as the other gateways stand: a node for each while pi runs. */
 function syncLinks() {
-  for (const link of piGatewayDemo.pi?.links ?? []) {
+  for (const link of piGatewayDemo.pi!.links) {
     const target = gateways.find((gw) => gw.clientId === link.clientId)!;
     const written = link.enabled && piGatewayDemo.running;
     if (target.running) identified.add(target.clientId);
@@ -350,7 +350,7 @@ function syncWeb() {
   const pi = piGatewayDemo.pi;
   if (!pi) return;
   const written = webWish.on && piGatewayDemo.running;
-  const backends = (pi.links ?? []).flatMap((link) => {
+  const backends = pi.links.flatMap((link) => {
     const backend = webProviders[link.clientId];
     if (!link.enabled || !backend) return [];
     const models =
@@ -373,6 +373,7 @@ function syncWeb() {
     path: "~/.pi/agent/web-search.json",
     file: written && backends.length > 0 ? "managed" : "absent",
     error: null,
+    revision: "preview-pi-web",
     pathOverrides: [],
     backends,
   };
@@ -395,7 +396,7 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
         gw.clientId,
         {
           providers: gw.providers.map(({ id, name }) => ({ id, name })),
-          entryKeys: structuredClone(gw.entryKeys ?? []),
+          entryKeys: structuredClone(gw.entryKeys),
         },
       ]),
     );
@@ -758,7 +759,7 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
     if (!link) throw new Error("不能把 pi 接入该平台");
     const target = gateways.find((gw) => gw.clientId === link.clientId)!;
     link.enabled = Boolean(args.enabled);
-    target.entryKeys = (target.entryKeys ?? []).filter(
+    target.entryKeys = target.entryKeys.filter(
       (k) => k.origin !== "pi",
     );
     if (link.enabled)
@@ -785,7 +786,7 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
     if (s.piOnly && link && !link.enabled) {
       link.enabled = true;
       s.entryKeys = [
-        ...(s.entryKeys ?? []).filter((k) => k.origin !== "pi"),
+        ...s.entryKeys.filter((k) => k.origin !== "pi"),
         {
           id: `pi-link-${s.clientId}-${crypto.randomUUID()}`,
           name: "pi 接入",
@@ -1023,16 +1024,16 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
         (r) => r.id !== e.id,
       );
     if (e.op === "saveEntryKey") {
-      const key = s.entryKeys?.find((k) => k.id === e.id);
+      const key = s.entryKeys.find((k) => k.id === e.id);
       if (key) key.name = String(e.name);
       else
         s.entryKeys = [
-          ...(s.entryKeys ?? []),
+          ...s.entryKeys,
           { id: crypto.randomUUID(), name: String(e.name) },
         ];
     }
     if (e.op === "deleteEntryKey")
-      s.entryKeys = s.entryKeys?.filter((k) => k.id !== e.id);
+      s.entryKeys = s.entryKeys.filter((k) => k.id !== e.id);
     if (e.op === "mode") s.mode = e.mode as "auto" | "manual";
     if (e.op === "select") {
       s.selected = id;

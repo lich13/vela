@@ -273,7 +273,7 @@ it("sets pi's default model from the node's models and takes it back", async () 
   );
   expect(mock.command).toHaveBeenLastCalledWith("update_gateway", {
     clientId: "pi",
-    edit: { op: "setPiDefault", model: "gemini-example" },
+    edit: { op: "setPiDefault", model: "gemini-example", provider: "vela" },
     expectedRevision: pi.revision,
   });
   await user.selectOptions(select, "不设置");
@@ -282,7 +282,7 @@ it("sets pi's default model from the node's models and takes it back", async () 
   );
   expect(mock.command).toHaveBeenLastCalledWith("update_gateway", {
     clientId: "pi",
-    edit: { op: "setPiDefault", model: null },
+    edit: { op: "setPiDefault", model: null, provider: null },
     expectedRevision: pi.revision,
   });
   expect(select).toHaveDisplayValue("不设置");
@@ -373,16 +373,13 @@ it("says what stands of a link beside its switch", () => {
     "vela-grok 节点被外部修改",
   ]);
   // Linked where no identity of the client's was recorded: pi's requests go
-  // as pi's. Unlinked, or from an instance that does not tell, nothing.
+  // as pi's. Unlinked, nothing.
   expect(
     piLinkNotes(linkOf("codex", { enabled: true, identityMissing: true })),
   ).toEqual([
     "尚未记录 Codex 的客户端身份，按 pi 自己的身份转发；正常启用 Codex 网关并使用一次后生效，Codex 目录还需有有效的 installation_id",
   ]);
   expect(piLinkNotes(linkOf("codex", { identityMissing: true }))).toEqual([]);
-  expect(
-    piLinkNotes(linkOf("codex", { enabled: true, identityMissing: undefined })),
-  ).toEqual([]);
 });
 
 it("links pi to another platform's gateway and takes the link back", async () => {
@@ -506,7 +503,7 @@ it("sets a model of a link's node as pi's default by its node", async () => {
   );
   expect(mock.command).toHaveBeenLastCalledWith("update_gateway", {
     clientId: "pi",
-    edit: { op: "setPiDefault", model: "gpt-example" },
+    edit: { op: "setPiDefault", model: "gpt-example", provider: "vela" },
     expectedRevision: pi.revision,
   });
 });
@@ -576,7 +573,11 @@ it("tells pi's own model whose id reads as a link's apart from it", async () => 
   );
   expect(mock.command).toHaveBeenLastCalledWith("update_gateway", {
     clientId: "pi",
-    edit: { op: "setPiDefault", model: "vela-codex/gpt-example" },
+    edit: {
+      op: "setPiDefault",
+      model: "vela-codex/gpt-example",
+      provider: "vela",
+    },
     expectedRevision: pi.revision,
   });
   expect(select).toHaveDisplayValue("vela/vela-codex/gpt-example");
@@ -631,6 +632,7 @@ const webOf = (patch: Partial<PiWebInfo> = {}): PiWebInfo => ({
   path: "~/.pi/agent/web-search.json",
   file: "absent",
   error: null,
+  revision: null,
   pathOverrides: [],
   backends: [],
   ...patch,
@@ -898,7 +900,12 @@ it("writes web-search.json again once changed outside, and hides the search with
   );
   expect(mock.command).toHaveBeenCalledWith("update_gateway", {
     clientId: "pi",
-    edit: { op: "rewritePiNode", nodes: [], models: null, web: "fixture-web-rev" },
+    edit: {
+      op: "rewritePiNode",
+      nodes: [],
+      models: pi.pi!.modelsRevision,
+      web: "fixture-web-rev",
+    },
     expectedRevision: pi.revision,
   });
   // Both changed outside: one question for both.

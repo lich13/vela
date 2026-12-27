@@ -63,8 +63,8 @@ const clock = (at: number) => {
 };
 
 /** How the provider form sets what a provider serves beyond conversations.
- *  `element` is the folded “特殊接口” block, absent where the instance tells
- *  nothing of abilities or the client asks for none; `payload` goes with the
+ *  `element` is the folded “特殊接口” block, absent for a new
+ *  provider and where the client asks for none; `payload` goes with the
  *  saved form, every ability included, those not listed as they were. */
 export function useProviderAbilities(
   clientId: ClientId,

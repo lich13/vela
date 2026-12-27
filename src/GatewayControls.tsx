@@ -245,7 +245,7 @@ export default function GatewayControls({
         await edit({
           op: "rewritePiNode",
           nodes: changed,
-          models: pi.modelsRevision ?? null,
+          models: pi.modelsRevision,
           web: web ? (pi.web?.revision ?? null) : null,
         });
         notify(done);

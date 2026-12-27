@@ -32,11 +32,10 @@ export default function GatewayKeys({
   run: (fn: () => Promise<unknown>) => void;
   notify: (text: string) => void;
 }) {
-  const { supports, takeover } = useInstance();
+  const { takeover } = useInstance();
   const [editing, setEditing] = useState<Partial<EntryKey> | null>(null);
-  // An instance from before there were keys has none to copy, and a client it
-  // cannot take over has no gateway to hand them out for.
-  if (!supports("export_gateway_key") || !takeover(clientId)) return null;
+  // A client the instance cannot take over has no gateway to hand them out for.
+  if (!takeover(clientId)) return null;
   const copy = (key: EntryKey) =>
     run(async () => {
       await command("copy_gateway_key", {

@@ -1037,9 +1037,8 @@ it("keeps the live rate above the platforms, and the same one through a change o
   expect(screen.getByRole("region", { name: "实时速率" })).toBe(card);
 });
 
-it("shows long waits immediately on reopen when background elapsed time crosses 60s and falls back on plain-object unsupported errors", async () => {
+it("shows long waits immediately on reopen when background elapsed time crosses 60s", async () => {
   const QuickWaits = (await import("./QuickWaits")).default;
-  const { readGatewayDirectory } = await import("./gateway-directory");
 
   vi.useFakeTimers();
   try {
@@ -1086,16 +1085,6 @@ it("shows long waits immediately on reopen when background elapsed time crosses 
   } finally {
     vi.useRealTimers();
   }
-
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation((name, args) =>
-    name === "get_gateway_directory"
-      ? Promise.reject({ code: "UNSUPPORTED", message: "此实例不支持该操作" })
-      : original(name, args),
-  );
-  const directory = await readGatewayDirectory();
-  expect(directory).toHaveLength(6);
-  expect(directory[0].clientId).toBe("codex");
 });
 
 it("says a Claude provider chosen with the official login on waits for the gateway", async () => {

@@ -9,7 +9,6 @@ import type {
   ClientId,
   PiGatewayInfo,
   PiLinkInfo,
-  PiWebInfo,
   PiWebProvider,
 } from "./types";
 
@@ -44,7 +43,7 @@ function DefaultModel({
 }) {
   const choices: PiDefault[] = [
     ...pi.models.map((m) => ({ provider: "vela", model: m.id })),
-    ...(pi.links ?? []).flatMap((link) =>
+    ...pi.links.flatMap((link) =>
       link.models.map((m) => ({ provider: link.nodeName, model: m.id })),
     ),
   ];
@@ -119,7 +118,7 @@ export default function PiLinks({
   search: (enabled: boolean, models: PiWebModels, model?: boolean) => void;
 }) {
   if (!links.length) return null;
-  const web: PiWebInfo | null | undefined = pi.web;
+  const { web } = pi;
   const models: PiWebModels = Object.fromEntries(
     (web?.backends ?? []).flatMap((b) => (b.model ? [[b.backend, b.model]] : [])),
   );

@@ -31,10 +31,6 @@ const server = (unsupported: string[]): InstanceState => ({
   connection: { status: "connected", version: null, error: null, unsupported },
 });
 const beforePi = ["codex", "claude", "agy", "grok", "dsh"];
-const asked = () =>
-  mock.command.mock.calls
-    .filter(([name]) => name === "get_gateway")
-    .map(([, args]) => args.clientId);
 
 beforeEach(() => {
   mock.command.mockReset();
@@ -124,38 +120,22 @@ it("knows pi on this machine and on a server that answers for it, and not on one
   expect(enabledClients(null, "local")).toEqual([...beforePi, "pi"]);
 });
 
-it("reads no gateway of pi's from an instance from before pi, in one answer or client by client", async () => {
-  setInstanceState(server(["get_pi_auth_state"]));
-  // One answer for every client: the server names five, and pi is not added.
+it("reads the names of every gateway in one answer", async () => {
+  const codex = {
+    providers: [{ id: "fixture", name: "Fixture" }],
+    entryKeys: [{ id: "key", name: "Key" }],
+  };
   mock.command.mockImplementation(async (name: string) => {
-    if (name === "get_gateway_directory")
-      return {
-        codex: { providers: [{ id: "fixture", name: "Fixture" }], entryKeys: [] },
-      };
+    if (name === "get_gateway_directory") return { codex };
     throw new Error(`Unexpected fixture command: ${name}`);
   });
-  expect((await readGatewayDirectory()).map((item) => item.clientId)).toEqual(
-    beforePi,
-  );
-
-  // An older one still, read client by client: pi's gateway is never asked for.
-  setInstanceState(server(["get_pi_auth_state", "get_gateway_directory"]));
-  mock.command.mockReset().mockImplementation(async (name: string, args) => {
-    if (name === "get_gateway")
-      return { clientId: args.clientId, providers: [], entryKeys: [] };
-    throw new Error(`Unexpected fixture command: ${name}`);
+  const directory = await readGatewayDirectory();
+  expect(directory.map((item) => item.clientId)).toEqual(GATEWAY_CLIENTS);
+  expect(directory[0]).toEqual({ clientId: "codex", ...codex });
+  expect(directory[5]).toEqual({
+    clientId: "pi",
+    providers: [],
+    entryKeys: [],
   });
-  expect((await readGatewayDirectory()).map((item) => item.clientId)).toEqual(
-    beforePi,
-  );
-  expect(asked()).toEqual(beforePi);
-
-  // One that knows pi is asked for all six.
-  setInstanceState(server(["get_gateway_directory"]));
-  mock.command.mockClear();
-  expect((await readGatewayDirectory()).map((item) => item.clientId)).toEqual([
-    ...beforePi,
-    "pi",
-  ]);
-  expect(asked()).toEqual([...beforePi, "pi"]);
+  expect(mock.command).toHaveBeenCalledTimes(1);
 });

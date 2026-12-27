@@ -90,7 +90,7 @@ export function piLinkNotes(link: PiLinkInfo): string[] {
 /** The nodes changed outside, which writing again puts back: pi's own first. */
 export const piModifiedNodes = (pi: PiGatewayInfo): string[] => [
   ...(pi.node === "modified" ? ["vela"] : []),
-  ...(pi.links ?? [])
+  ...pi.links
     .filter((link) => link.node === "modified")
     .map((link) => link.nodeName),
 ];

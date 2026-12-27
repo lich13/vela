@@ -16,10 +16,6 @@ const sources: [PiImportSource, string][] = [
   ["pi", "pi 配置"],
   ["ccswitch", "CC Switch"],
 ];
-// An instance before v0.60.0 lists the other platforms' providers too; they
-// are neither shown, chosen nor imported.
-const supported = (item: PiImportItem) =>
-  sources.some(([source]) => source === item.source);
 const badges: Partial<Record<PiImportItem["status"], string>> = {
   imported: "已导入",
   needsKey: "需填写 Key",
@@ -96,7 +92,7 @@ export default function PiImport({
       forget();
     };
   }, []);
-  const items = (preview?.items ?? []).filter(supported);
+  const items = preview?.items ?? [];
   const groups = sources
     .map(([source, label]) => ({
       source,
