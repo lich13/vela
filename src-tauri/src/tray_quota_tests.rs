@@ -1076,11 +1076,11 @@ fn tray_state_waits_for_instances_isolates_caches_and_invalidates_on_target_chan
         fallback_host: fallback.map(str::to_owned),
         use_sudo: sudo,
     };
-    let connected = |unsupported: Vec<&str>| Connection {
+    let connected = || Connection {
         status: Status::Connected,
         version: Some("0.53.0".into()),
         error: None,
-        unsupported: unsupported.into_iter().map(str::to_owned).collect(),
+        unsupported: Vec::new(),
     };
 
     // Resolve to Local first and populate a local account.
@@ -1126,7 +1126,7 @@ fn tray_state_waits_for_instances_isolates_caches_and_invalidates_on_target_chan
         revision: "r2".into(),
         active: "srv-1".into(),
         machines: vec![machine("tokyo-a", None, true)],
-        connection: connected(vec![]),
+        connection: connected(),
     };
     let t = state.apply_instances(&remote_state);
     assert!(t.redraw && t.passive_list);
@@ -1204,7 +1204,7 @@ fn tray_state_waits_for_instances_isolates_caches_and_invalidates_on_target_chan
         revision: "r4".into(),
         active: "srv-1".into(),
         machines: vec![machine("tokyo-b", None, true)],
-        connection: connected(vec![]),
+        connection: connected(),
     };
     state.apply_instances(&reconnected);
     let b_gen = state.generation;
@@ -1245,29 +1245,13 @@ fn tray_state_waits_for_instances_isolates_caches_and_invalidates_on_target_chan
         revision: "r7".into(),
         active: "srv-1".into(),
         machines: vec![machine("tokyo-c", None, true)],
-        connection: connected(vec![]),
+        connection: connected(),
     });
     let c_entries = state.entries_at(1000);
     let c_rows = texts(&c_entries);
     assert!(c_rows.iter().all(|(text, _)| !text.contains("host-b")));
 
-    // Live handshake lacking get_tray_quota displays the upgrade prompt (never local).
-    state.apply_instances(&InstanceState {
-        revision: "r8".into(),
-        active: "srv-1".into(),
-        machines: vec![machine("tokyo-c", None, true)],
-        connection: connected(vec![TRAY_QUOTA_CMD]),
-    });
-    assert_eq!(
-        texts(&state.entries_at(1000)),
-        [
-            ("实例 · Tokyo", false),
-            ("---", false),
-            (UNSUPPORTED_TRAY_QUOTA, false),
-        ]
-    );
-
-    // Offline protocol-newer error shows the actual error, NOT server-too-old or local.
+    // Offline protocol-newer error shows the actual error, NOT local.
     state.apply_instances(&InstanceState {
         revision: "r9".into(),
         active: "srv-1".into(),
@@ -1488,7 +1472,7 @@ fn remote_error_on_one_client_is_not_cleared_by_another_clients_success() {
     let gen = state.generation;
 
     // Codex fails, then Claude succeeds — Codex's error must remain visible.
-    assert!(state.set_error("srv-1", gen, Client::Codex, "Codex 超时".into(), false,));
+    assert!(state.set_error("srv-1", gen, Client::Codex, "Codex 超时".into()));
     assert!(
         state.set_accounts("srv-1", gen, Client::Claude, |accounts| {
             accounts.push(Account {
@@ -1557,7 +1541,7 @@ fn a_failure_to_read_this_machines_accounts_is_said_and_not_taken_for_nobody_sig
     };
 
     // Nothing read, and Claude's accounts could not be: that is what is said.
-    assert!(state.set_error(LOCAL, generation, Client::Claude, "无法读取".into(), false));
+    assert!(state.set_error(LOCAL, generation, Client::Claude, "无法读取".into()));
     assert_eq!(shown(&state), ["无法读取"]);
 
     // Under the accounts of another client, it is said beside Claude's name.
@@ -1740,7 +1724,7 @@ fn a_servers_failure_to_tell_pis_logins_is_said_under_pis_name() {
             ));
         })
     );
-    assert!(state.set_error("srv-1", generation, Client::Pi, "超时".into(), false));
+    assert!(state.set_error("srv-1", generation, Client::Pi, "超时".into()));
     let rows: Vec<String> = state
         .entries_at(1_700_000_000_000)
         .into_iter()

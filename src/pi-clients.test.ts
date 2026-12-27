@@ -1,44 +1,26 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import {
   desktopCommands,
   internalCommands,
   sharedCommands,
   sharedEvents,
-  type InstanceState,
 } from "./bridge-contracts";
 import { clientProtocols } from "./client-protocols";
 import { clientName, clients, quickClientName } from "./ClientSelection";
 import { configClients } from "./config-fields";
-import { enabledClients } from "./enabled-clients";
 import { readGatewayDirectory } from "./gateway-directory";
-import { instanceClients, setInstanceState } from "./instance";
 import { mock } from "./test-bridge";
 import { DEFAULT_RISK_CODES, GATEWAY_CLIENTS } from "./types";
 import { speedColors } from "./usage-speed";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
-const local: InstanceState = {
-  revision: "",
-  active: "local",
-  machines: [],
-  connection: { status: "local", version: null, error: null, unsupported: [] },
-};
-/** A server that answers every command but those named. */
-const server = (unsupported: string[]): InstanceState => ({
-  ...local,
-  active: "m1",
-  connection: { status: "connected", version: null, error: null, unsupported },
-});
-const beforePi = ["codex", "claude", "agy", "grok", "dsh"];
-
 beforeEach(() => {
   mock.command.mockReset();
 });
-afterEach(() => setInstanceState(local));
 
 it("lists pi last among the clients, under its own name, colour and protocols", () => {
-  const all = [...beforePi, "pi"];
+  const all = ["codex", "claude", "agy", "grok", "dsh", "pi"];
   expect(GATEWAY_CLIENTS).toEqual(all);
   expect(clients).toEqual(all);
   expect(configClients).toEqual([
@@ -91,33 +73,6 @@ it("names every command and event of pi's where the app and a server look for th
     expect(internalCommands).toContain(name);
   for (const name of ["pi-auth-state", "pi-quota"])
     expect(sharedEvents).toContain(name);
-});
-
-it("knows pi on this machine and on a server that answers for it, and not on one from before", () => {
-  expect(instanceClients()).toBe(GATEWAY_CLIENTS);
-  expect(enabledClients(null, "local")).toEqual([...beforePi, "pi"]);
-
-  setInstanceState(server([]));
-  expect(instanceClients()).toBe(GATEWAY_CLIENTS);
-  expect(enabledClients(null, "m1")).toEqual([...beforePi, "pi"]);
-
-  setInstanceState(server(["get_pi_auth_state"]));
-  expect(instanceClients()).toEqual(beforePi);
-  // Whatever the lists of hidden platforms say, pi is not among those shown.
-  expect(enabledClients(null, "m1")).toEqual(beforePi);
-  expect(
-    enabledClients(
-      {
-        pinned: false,
-        hiddenClients: [],
-        hiddenClientsByInstance: { m1: ["codex"] },
-      },
-      "m1",
-    ),
-  ).toEqual(["claude", "agy", "grok", "dsh"]);
-  // This machine still knows it while the server is shown.
-  expect(instanceClients("local")).toBe(GATEWAY_CLIENTS);
-  expect(enabledClients(null, "local")).toEqual([...beforePi, "pi"]);
 });
 
 it("reads the names of every gateway in one answer", async () => {

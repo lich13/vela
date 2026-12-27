@@ -23,6 +23,13 @@ use std::{
 };
 use tokio::sync::{broadcast, oneshot};
 const RETENTION: u64 = 7 * 86400;
+/// The rows kept within that time. One failure told again and again stays one
+/// row for five minutes, so five of them going on all week without a pause
+/// just reach this, while a week of ordinary use leaves some tens. What gets
+/// past is a storm of failures that each read differently, one row to each.
+const MAX_ROWS: usize = 10_000;
+/// How many rows more a storm may add before the rewrite that removes them.
+const ROW_BATCH: usize = 1_000;
 const MERGE: u64 = 300;
 use crate::storage::now_secs as now;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -1082,13 +1089,19 @@ fn parse_antigravity_log_line(line: &str, fallback_secs: u64) -> Option<(u64, &s
         let year = chrono::DateTime::from_timestamp(fallback_secs as i64, 0)
             .map(|dt| dt.with_timezone(&chrono::Local).year())
             .unwrap_or(2026);
-        let ts = chrono::NaiveDate::from_ymd_opt(year, mm, dd)
-            .and_then(|d| {
-                let t = chrono::NaiveTime::parse_from_str(hms, "%H:%M:%S").ok()?;
-                chrono::Local.from_local_datetime(&d.and_time(t)).single()
-            })
-            .and_then(|dt| u64::try_from(dt.timestamp()).ok())
-            .unwrap_or(fallback_secs);
+        let written = |year| {
+            let day = chrono::NaiveDate::from_ymd_opt(year, mm, dd)?;
+            let time = chrono::NaiveTime::parse_from_str(hms, "%H:%M:%S").ok()?;
+            let at = chrono::Local.from_local_datetime(&day.and_time(time));
+            u64::try_from(at.single()?.timestamp()).ok()
+        };
+        // The line names no year. One the file's last change would come
+        // before is of the year that ended since.
+        let ts = match written(year) {
+            Some(ts) if ts > fallback_secs.saturating_add(86400) => written(year - 1),
+            ts => ts,
+        }
+        .unwrap_or(fallback_secs);
         let body = glog.split_once(']').map(|(_, b)| b.trim()).unwrap_or(glog);
         return is_actionable_antigravity_log_error(body).then_some((ts, body));
     }
@@ -1176,22 +1189,36 @@ impl Journal {
         self.records.iter().any(|r| r.last_at < cutoff)
     }
     fn needs_write(&self, path: &Path) -> bool {
-        self.dirty || !path.exists() || self.has_older_than(now().saturating_sub(RETENTION))
+        self.dirty
+            || !path.exists()
+            || self.records.len() > MAX_ROWS
+            || self.has_older_than(now().saturating_sub(RETENTION))
     }
     /// Whether changed rows can no longer be added to the end of the file.
-    /// Rows past retention leave in batches, so a steady stream of events
-    /// does not rewrite the file for each row that ages out.
+    /// Rows past retention or too many leave in batches, so a steady stream of
+    /// events does not rewrite the file for each row that has to go.
     fn needs_rewrite(&self, path: &Path) -> bool {
         self.dirty
             || !path.exists()
             || self.superseded > self.records.len().max(SUPERSEDED_LINES)
+            || self.records.len() > MAX_ROWS + ROW_BATCH
             || self.has_older_than(now().saturating_sub(RETENTION + EXPIRY_BATCH))
     }
     fn retain_since_evicted(&mut self, cutoff: u64) -> (bool, Vec<String>) {
         let mut evicted_raw = Vec::new();
         let before = self.records.len();
+        // Beyond the most rows kept, those that ended longest ago go; of those
+        // that ended together, the ones that came first.
+        let last_out = before.checked_sub(MAX_ROWS + 1).map(|last| {
+            let ends = self.records.iter().enumerate();
+            let mut ends: Vec<_> = ends.map(|(at, r)| (r.last_at, at)).collect();
+            *ends.select_nth_unstable(last).1
+        });
+        let mut at = 0;
         self.records.retain(|r| {
-            let keep = r.last_at >= cutoff;
+            let row = (r.last_at, at);
+            at += 1;
+            let keep = r.last_at >= cutoff && last_out.is_none_or(|last| row > last);
             if !keep {
                 self.known_ids.remove(&r.id);
                 if let Some(raw) = &r.details.raw_error {
@@ -1204,6 +1231,17 @@ impl Journal {
         let known = &self.known_ids;
         self.aliases.retain(|(_, target)| known.contains(target));
         (pruned, evicted_raw)
+    }
+    /// A journal that has reached its most rows may have let go of any that
+    /// ended before the oldest it holds, and at the same second. One that has
+    /// fewer let go only of rows that are past retention by now: they were
+    /// older than each it kept, and one of those has aged out since.
+    fn full_since(&self) -> u64 {
+        if self.records.len() < MAX_ROWS {
+            return 0;
+        }
+        let oldest = self.records.iter().map(|r| r.last_at).min();
+        oldest.map_or(0, |at| at.saturating_add(1))
     }
     fn retain_since(&mut self, cutoff: u64) -> bool {
         self.retain_since_evicted(cutoff).0
@@ -2081,10 +2119,10 @@ impl Service {
         )
     }
     /// The time from which the journal holds every failed upstream attempt,
-    /// what is older having been removed by its age or by clearing the
-    /// journal; those of the rows that reach into `from..=to`; and what the
-    /// journal says went wrong with it, if anything. Rows it could not read
-    /// and events it could not take are not among them.
+    /// what is older having been removed by its age, by clearing the journal
+    /// or to make room; those of the rows that reach into `from..=to`; and
+    /// what the journal says went wrong with it, if anything. Rows it could
+    /// not read and events it could not take are not among them.
     pub fn upstream_failures(
         &self,
         from: u64,
@@ -2093,7 +2131,8 @@ impl Service {
         let j = self.journal.lock();
         let since = now()
             .saturating_sub(RETENTION)
-            .max(j.cleared.as_ref().map_or(0, |cleared| cleared.at));
+            .max(j.cleared.as_ref().map_or(0, |cleared| cleared.at))
+            .max(j.full_since());
         (
             since,
             upstream_failures(j.records.iter().map(|r| &**r), from.max(since), to),
@@ -2467,6 +2506,26 @@ mod categories_tests;
 #[cfg(test)]
 mod diagnostic_record_tests {
     use super::*;
+    #[test]
+    fn a_log_line_of_last_december_read_in_january_is_not_of_this_december() {
+        use chrono::TimeZone;
+        let local = |year, month, day, hour| {
+            chrono::Local
+                .with_ymd_and_hms(year, month, day, hour, 0, 0)
+                .unwrap()
+                .timestamp() as u64
+        };
+        let read =
+            |line: &str, modified: u64| parse_antigravity_log_line(line, modified).unwrap().0;
+        let line = "E1231 12:00:00.000000 1 fixture.go:1] rpc error: quota exceeded";
+        assert_eq!(
+            read(line, local(2027, 1, 2, 9)),
+            local(2026, 12, 31, 12),
+            "the line was written before the file was last"
+        );
+        // The file may be a moment behind the line, and is no reason to go back.
+        assert_eq!(read(line, local(2026, 12, 31, 11)), local(2026, 12, 31, 12));
+    }
     #[test]
     fn external_journal_identity_is_readable_but_not_executable() {
         let client: JournalClient = serde_json::from_str(r#""antigravity""#).unwrap();
@@ -3028,6 +3087,99 @@ mod routing_visibility_tests {
         persist(&mut journal, &path, false).unwrap();
         assert!(journal.records.is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), b"");
+    }
+
+    /// `count` rows a second apart, the last of them now.
+    fn storm(count: usize) -> Vec<Record> {
+        let began = now() - count as u64;
+        (1..=count as u64)
+            .map(|n| {
+                let mut record = Record::new(
+                    Some(ClientId::Codex),
+                    None,
+                    None,
+                    Reason::ProtocolError,
+                    Action::Returned,
+                    Some(502),
+                    None,
+                );
+                (record.first_at, record.last_at) = (began + n, began + n);
+                record
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_storm_leaves_the_latest_rows_and_the_file_is_not_written_again_for_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("diagnostics.jsonl");
+        let mut journal = Journal::default();
+        let mut rows = storm(MAX_ROWS + ROW_BATCH + 1);
+        // The first of all went on until now; the two after it ended together.
+        rows[0].last_at = now();
+        rows[2].last_at = rows[1].last_at;
+        for row in &mut rows {
+            row.details.raw_error = Some(
+                crate::event_raw::Raw::bytes(b"fixture error", vec![], None).reference(&row.id),
+            );
+        }
+        let ids: Vec<_> = rows.iter().map(|r| r.id.clone()).collect();
+        let last = rows.pop().unwrap();
+        for row in rows {
+            journal.push_record(Arc::new(row));
+        }
+        journal.aliases = [(&ids[0], "kept"), (&ids[1], "gone")]
+            .map(|(id, alias)| (alias.to_owned(), id.clone()))
+            .into();
+        std::fs::write(&path, "").unwrap();
+        // The rows may go a batch over what is kept before they are removed.
+        assert!(!journal.needs_rewrite(&path));
+        journal.push_record(Arc::new(last));
+        assert!(journal.needs_rewrite(&path));
+        let (snapshot, evicted) = journal.prepare_rewrite_evicted(&path, true).unwrap();
+        let gone = &ids[1..=ROW_BATCH + 1];
+        assert_eq!(evicted, gone);
+        let kept: Vec<_> = snapshot.records.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(kept.len(), MAX_ROWS);
+        assert_eq!(kept[0], ids[0]);
+        assert_eq!(kept[1..], ids[ROW_BATCH + 2..]);
+        assert!(!journal.known_ids.contains(&ids[1]) && journal.known_ids.contains(&ids[0]));
+        assert_eq!(journal.known_ids.len(), MAX_ROWS);
+        assert_eq!(journal.aliases, [("kept".to_owned(), ids[0].clone())]);
+        // As many as are kept is not too many.
+        assert!(!journal.needs_write(&path));
+    }
+
+    #[test]
+    fn a_journal_with_too_many_rows_is_cut_when_opened_and_tells_from_when_it_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("diagnostics.jsonl");
+        let raw_store = dir.path().join("diagnostic-errors.sqlite");
+        let mut rows = storm(MAX_ROWS + 2);
+        for at in [0, 1, 2] {
+            let raw = crate::event_raw::Raw::bytes(b"fixture error", vec![], None);
+            raw.save(&raw_store, &rows[at].id).unwrap();
+            rows[at].details.raw_error = Some(raw.reference(&rows[at].id));
+        }
+        let snapshot = JournalSnapshot {
+            cleared: None,
+            records: rows.iter().cloned().map(Arc::new).collect(),
+        };
+        write_records_stream(&path, &snapshot).unwrap();
+        let service = Service::new(dir.path());
+        assert_eq!(service.query(Filter::default()).total, MAX_ROWS);
+        let (since, _, _) = service.upstream_failures(0, u64::MAX);
+        assert_eq!(since, rows[2].last_at + 1);
+        // The raw errors leave once the file is written without their rows.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while crate::event_raw::stored(&raw_store) != 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(crate::event_raw::stored(&raw_store), 1);
+        assert!(service.raw(&rows[2].id).unwrap().is_some());
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written.lines().count(), MAX_ROWS);
+        assert!(written.contains(&rows[2].id) && !written.contains(&rows[1].id));
     }
 
     #[test]

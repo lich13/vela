@@ -22,9 +22,11 @@ export const calls = (name: string) =>
 
 type Answer = (...args: any[]) => any;
 /** The directory of the gateways a test answers `get_gateway` with, where it answers none itself. */
-const directoryOf = async (impl?: Answer) => {
+const directoryOf = async () => {
+  // Of all its answers, laid over one another: not told of as a call.
+  const answers = command.getMockImplementation();
   const gateway = async (clientId: ClientId) => {
-    const state = await impl?.("get_gateway", { clientId });
+    const state = await answers?.("get_gateway", { clientId });
     return { providers: state?.providers ?? [], entryKeys: state?.entryKeys ?? [] };
   };
   return Object.fromEntries(
@@ -41,13 +43,13 @@ const wrapCommandImpl =
   async (name: string, ...rest: unknown[]) => {
     if (name !== "get_gateway_directory") return impl?.(name, ...rest);
     try {
-      return (await impl?.(name, ...rest)) ?? (await directoryOf(impl));
+      return (await impl?.(name, ...rest)) ?? (await directoryOf());
     } catch (err) {
       if (
         err instanceof Error &&
         /^Unexpected (?:fixture )?command: /.test(err.message)
       )
-        return directoryOf(impl);
+        return directoryOf();
       throw err;
     }
   };

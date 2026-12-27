@@ -11,33 +11,24 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
-import { instanceState, tokyo, showDocument } from "./test-fixtures";
+import { answer, calls, mock } from "./test-bridge";
+import {
+  instanceState,
+  serveUsage,
+  tokyo,
+  usageDashboard,
+  usageState,
+} from "./test-fixtures";
 import type {
   AntigravityUsageStats,
   ClaudeUsageQuota,
-  Dashboard,
   UsageRecord,
   UsageSettings,
   UsageSpeed,
   UsageState,
 } from "./usage-types";
 
-const mock = vi.hoisted(() => ({
-  command: vi.fn(),
-  listeners: new Map<string, Set<(value: unknown) => void>>(),
-}));
-
-vi.mock("./bridge", () => ({
-  preview: false,
-  command: mock.command,
-  subscribe: vi.fn(async (name: string, listener: (value: unknown) => void) => {
-    const listeners = mock.listeners.get(name) ?? new Set();
-    listeners.add(listener);
-    mock.listeners.set(name, listeners);
-    return () => listeners.delete(listener);
-  }),
-}));
-
+vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: vi.fn(async () => true) }));
 
 import Usage from "./Usage";
@@ -256,7 +247,6 @@ function buildStats(
       cacheInputEligible: 230_000,
       cacheSavingsUsd: "0.4860",
     },
-    quotaError: null,
     accounts: [
       {
         id: "ag-oauth-1",
@@ -395,8 +385,6 @@ describe("Usage Antigravity statistics tab", () => {
   let speedPayload: UsageSpeed;
   /** What the next questions for the quota are answered with, in turn. */
   let quotaAnswers: (QuotaAnswer | Promise<QuotaAnswer>)[];
-  const calls = (name: string) =>
-    mock.command.mock.calls.filter(([called]) => called === name);
   const asking = () => {
     let answer!: (value: QuotaAnswer) => void;
     quotaAnswers.push(new Promise<QuotaAnswer>((done) => (answer = done)));
@@ -408,50 +396,9 @@ describe("Usage Antigravity statistics tab", () => {
   });
 
   beforeEach(() => {
-    mock.command.mockReset();
-    mock.listeners.clear();
     statsPayload = buildStats();
     speedPayload = speeding([]);
     quotaAnswers = [];
-    showDocument();
-
-    const dashboard: Dashboard = {
-      totals: {
-        requests: 15,
-        success: 15,
-        statusKnown: 0,
-        sessions: 2,
-        tokens: {
-          input: 45_000,
-          output: 30_000,
-          cacheRead: 180_000,
-          cacheWrite: 5_000,
-        },
-        cost: "1.2450",
-        unpriced: 0,
-        durationMs: 40_000,
-        measuredOutputs: 30_000,
-        generationMs: 35_000,
-      },
-      providers: [],
-      models: [],
-      detailSince: 0,
-      sources: { antigravity: 15 },
-    };
-
-    const usageState: UsageState = {
-      settings: {
-        recording: true,
-        autoSync: true,
-        refreshSeconds: 0,
-        multiplier: "1",
-        pricingModel: "response",
-      },
-      syncing: false,
-      reports: {},
-      error: null,
-    };
-
     const sampleRow: UsageRecord = {
       id: "ag-req-1",
       client: "antigravity",
@@ -499,55 +446,37 @@ describe("Usage Antigravity statistics tab", () => {
       ],
     };
 
-    mock.command.mockImplementation(
-      async (name: string) => {
-        if (name === "get_usage_dashboard") return dashboard;
-        if (name === "get_usage_state") return usageState;
-        if (name === "get_gateway") return { providers: [] };
-        if (name === "get_antigravity_auth_state")
-          return {
-            accounts: [
-              {
-                id: "ag-oauth-1",
-                name: "oauth@example.invalid",
-                current: true,
-              },
-              { id: "ag-oauth-2", name: "backup@example.invalid" },
-            ],
-          };
-        if (
-          name === "get_antigravity_usage_stats" ||
-          name === "get_claude_usage_stats"
-        )
-          return statsPayload;
-        if (name === "get_usage_speed") return speedPayload;
-        if (name === "refresh_antigravity_usage_quota")
-          return quotaAnswers.shift() ?? { changed: false, error: null };
-        if (name === "get_claude_usage_quota")
-          return {
-            account: "f***@example.invalid",
-            plan: "Max",
-            windows: [
-              {
-                id: "five_hour",
-                label: "当前 5h",
-                usedPercent: 22.5,
-                resetsAt: null,
-              },
-            ],
-            error: null,
-          };
-        if (name === "get_usage_logs") {
-          return {
-            rows: [sampleRow],
-            total: 1,
-            page: 1,
-            detailSince: 0,
-          };
-        }
-        throw new Error(`unexpected command: ${name}`);
-      },
+    serveUsage(
+      () => [sampleRow],
+      () => usageDashboard(15, { cost: "1.2450", unpriced: 0 }),
     );
+    answer("get_gateway", () => ({ providers: [] }));
+    answer("get_antigravity_auth_state", () => ({
+      accounts: [
+        { id: "ag-oauth-1", name: "oauth@example.invalid", current: true },
+        { id: "ag-oauth-2", name: "backup@example.invalid" },
+      ],
+    }));
+    answer("get_antigravity_usage_stats", () => statsPayload);
+    answer("get_claude_usage_stats", () => statsPayload);
+    answer("get_usage_speed", () => speedPayload);
+    answer(
+      "refresh_antigravity_usage_quota",
+      () => quotaAnswers.shift() ?? { changed: false, error: null },
+    );
+    answer("get_claude_usage_quota", () => ({
+      account: "f***@example.invalid",
+      plan: "Max",
+      windows: [
+        {
+          id: "five_hour",
+          label: "当前 5h",
+          usedPercent: 22.5,
+          resetsAt: null,
+        },
+      ],
+      error: null,
+    }));
   });
 
   it("locks each independent page to its client and clears incompatible filters", async () => {
@@ -587,12 +516,8 @@ describe("Usage Antigravity statistics tab", () => {
   });
 
   it("keeps local statistics usable on quota errors and stops hidden refreshes", async () => {
-    const original = mock.command.getMockImplementation()!;
-    mock.command.mockImplementation(
-      (name: string, args?: Record<string, unknown>) =>
-        name === "get_claude_usage_quota"
-          ? Promise.reject(new Error("Claude 登录已失效"))
-          : original(name, args),
+    answer("get_claude_usage_quota", () =>
+      Promise.reject(new Error("Claude 登录已失效")),
     );
     render(<Usage />);
     const user = userEvent.setup();
@@ -608,56 +533,41 @@ describe("Usage Antigravity statistics tab", () => {
     expect(mock.command).toHaveBeenCalledWith("get_claude_usage_quota", {
       refresh: true,
     });
-    const reads = () =>
-      mock.command.mock.calls.filter(
-        ([name]) => name === "get_claude_usage_quota",
-      ).length;
-    await act(async () =>
-      mock.listeners
-        .get("app-visibility")
-        ?.forEach((listener) => listener(false)),
-    );
+    const reads = () => calls("get_claude_usage_quota").length;
+    await act(async () => mock.listeners.get("app-visibility")?.(false));
     const hiddenReads = reads();
-    await act(async () =>
-      mock.listeners
-        .get("app-visibility")
-        ?.forEach((listener) => listener(true)),
-    );
+    await act(async () => mock.listeners.get("app-visibility")?.(true));
     expect(reads()).toBe(hiddenReads + 1);
   });
 
   it("asks for the Claude quota of the saved account chosen, and of the one signed in without naming it", async () => {
-    const original = mock.command.getMockImplementation()!;
     const saved = [
       { key: "claude-account-1", name: "f@example.invalid", current: true },
       { key: "claude-account-2", name: "b@example.invalid", current: false },
       { key: "claude-account-3", name: "c@example.invalid", current: false },
     ];
     let accounts = saved;
-    mock.command.mockImplementation(
-      async (name: string, args?: Record<string, unknown>) => {
-        if (name !== "get_claude_usage_quota") return original(name, args);
-        const other = args?.account === "claude-account-2";
-        return {
-          account: saved[other ? 1 : 0].name,
-          plan: "Max",
-          accountKey: saved[other ? 1 : 0].key,
-          accounts,
-          windows: other
-            ? []
-            : [
-                {
-                  id: "five_hour",
-                  label: "当前 5h",
-                  usedPercent: 22.5,
-                  resetsAt: null,
-                },
-              ],
-          error: null,
-          subscription: null,
-        } satisfies ClaudeUsageQuota;
-      },
-    );
+    answer("get_claude_usage_quota", ({ account }) => {
+      const other = account === "claude-account-2";
+      return {
+        account: saved[other ? 1 : 0].name,
+        plan: "Max",
+        accountKey: saved[other ? 1 : 0].key,
+        accounts,
+        windows: other
+          ? []
+          : [
+              {
+                id: "five_hour",
+                label: "当前 5h",
+                usedPercent: 22.5,
+                resetsAt: null,
+              },
+            ],
+        error: null,
+        subscription: null,
+      } satisfies ClaudeUsageQuota;
+    });
     render(<Usage />);
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: "Claude Code" }));
@@ -720,11 +630,7 @@ describe("Usage Antigravity statistics tab", () => {
     // Told that the accounts changed, the page reads the quota again, and
     // asks for no fresh answer from Claude.
     const reads = calls("get_claude_usage_quota").length;
-    act(() =>
-      mock.listeners
-        .get("claude-auth-state")
-        ?.forEach((listener) => listener(null)),
-    );
+    act(() => mock.listeners.get("claude-auth-state")?.(null));
     await waitFor(() =>
       expect(calls("get_claude_usage_quota")).toHaveLength(reads + 1),
     );
@@ -734,7 +640,7 @@ describe("Usage Antigravity statistics tab", () => {
     // Nothing is listened for where the quota is not shown.
     await user.click(screen.getByRole("tab", { name: "请求日志" }));
     await waitFor(() =>
-      expect(mock.listeners.get("claude-auth-state")?.size ?? 0).toBe(0),
+      expect(mock.listeners.has("claude-auth-state")).toBe(false),
     );
   });
 
@@ -891,15 +797,13 @@ describe("Usage Antigravity statistics tab", () => {
       ).length;
     const reads = statsReads();
     act(() =>
-      mock.listeners.get("antigravity-auth-state")?.forEach((listener) =>
-        listener({
-          revision: "ag-rev-2",
-          accounts: [
-            { id: "ag-oauth-1", name: "oauth@example.invalid", current: false },
-            { id: "ag-oauth-2", name: "backup@example.invalid", current: true },
-          ],
-        }),
-      ),
+      mock.listeners.get("antigravity-auth-state")?.({
+        revision: "ag-rev-2",
+        accounts: [
+          { id: "ag-oauth-1", name: "oauth@example.invalid", current: false },
+          { id: "ag-oauth-2", name: "backup@example.invalid", current: true },
+        ],
+      }),
     );
     await waitFor(() => expect(select).toHaveValue("ag-oauth-2"));
     await waitFor(() => expect(statsReads()).toBeGreaterThan(reads));
@@ -916,6 +820,15 @@ describe("Usage Antigravity statistics tab", () => {
 
   const quotaCommand = "refresh_antigravity_usage_quota";
   const statsCommand = "get_antigravity_usage_stats";
+  /** The usage settings with a refresh every five seconds. */
+  const refreshing: UsageState = {
+    ...usageState,
+    settings: { ...settings, refreshSeconds: 5 },
+  };
+  const settle = () =>
+    act(async () => {
+      for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    });
   const periods = () => screen.getByLabelText("账号周期用量");
   /** The page on the Antigravity tab with its statistics read. */
   const open = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -968,28 +881,6 @@ describe("Usage Antigravity statistics tab", () => {
     );
   });
 
-  it("reads the statistics again once the answer says the saved periods changed", async () => {
-    const answer = asking();
-    const user = userEvent.setup();
-    await open(user);
-    expect(within(periods()).getByText("配额剩余 74.5%")).toBeInTheDocument();
-    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
-    expect(calls(statsCommand)).toHaveLength(1);
-
-    const next = buildStats();
-    const window = next.accounts[0].tracks[0].burst5h;
-    window.remainingPercent = 61;
-    window.period!.remainingPercent = 61;
-    statsPayload = next;
-    await act(async () => answer({ changed: true, error: null }));
-    expect(
-      await within(periods()).findByText("配额剩余 61.0%"),
-    ).toBeInTheDocument();
-    expect(calls(statsCommand)).toHaveLength(2);
-    // What is read after a change asks for nothing again.
-    expect(calls(quotaCommand)).toHaveLength(1);
-  });
-
   it("reads the periods again when someone else saved them, and still hears its own answer", async () => {
     const answer = asking();
     const user = userEvent.setup();
@@ -1004,11 +895,7 @@ describe("Usage Antigravity statistics tab", () => {
     window.remainingPercent = 61;
     window.period!.remainingPercent = 61;
     statsPayload = next;
-    act(() =>
-      mock.listeners
-        .get("antigravity-quota")
-        ?.forEach((listener) => listener(null)),
-    );
+    act(() => mock.listeners.get("antigravity-quota")?.(null));
     expect(
       await within(periods()).findByText("配额剩余 61.0%"),
     ).toBeInTheDocument();
@@ -1026,7 +913,7 @@ describe("Usage Antigravity statistics tab", () => {
     // Nothing is listened for on another tab.
     await user.click(screen.getByRole("tab", { name: "Claude Code" }));
     await screen.findByRole("region", { name: "Claude 官方额度" });
-    expect(mock.listeners.get("antigravity-quota")?.size ?? 0).toBe(0);
+    expect(mock.listeners.has("antigravity-quota")).toBe(false);
   });
 
   it("reads the periods once where the instance told of the change its answer speaks of", async () => {
@@ -1042,11 +929,7 @@ describe("Usage Antigravity statistics tab", () => {
     window.remainingPercent = 61;
     window.period!.remainingPercent = 61;
     statsPayload = next;
-    act(() =>
-      mock.listeners
-        .get("antigravity-quota")
-        ?.forEach((listener) => listener(null)),
-    );
+    act(() => mock.listeners.get("antigravity-quota")?.(null));
     expect(
       await within(periods()).findByText("配额剩余 61.0%"),
     ).toBeInTheDocument();
@@ -1110,39 +993,9 @@ describe("Usage Antigravity statistics tab", () => {
     expect(calls(statsCommand)).toHaveLength(reads);
   });
 
-  it("leaves the quota to a server that still asks for it while it reads the statistics", async () => {
-    act(() => setInstanceState(instances("m1", [quotaCommand])));
-    statsPayload = buildStats({ quotaError: "agy 读取额度超时，请稍后再试" });
-    const user = userEvent.setup();
-    await open(user);
-    expect(within(periods()).getByRole("alert")).toHaveTextContent(
-      "agy 读取额度超时，请稍后再试",
-    );
-    const refresh = screen.getByRole("button", { name: "刷新用量" });
-    await user.click(refresh);
-    await waitFor(() => expect(calls(statsCommand)).toHaveLength(2));
-    await waitFor(() => expect(refresh).toBeEnabled());
-    expect(calls(quotaCommand)).toHaveLength(0);
-  });
-
   it("asks for the quota again after the history of each timed refresh", async () => {
     vi.useFakeTimers();
-    const original = mock.command.getMockImplementation()!;
-    mock.command.mockImplementation(
-      (name: string, args?: Record<string, unknown>) =>
-        name === "get_usage_state"
-          ? Promise.resolve({
-              settings: { ...settings, refreshSeconds: 5 },
-              syncing: false,
-              reports: {},
-              error: null,
-            })
-          : original(name, args),
-    );
-    const settle = () =>
-      act(async () => {
-        for (let turn = 0; turn < 20; turn++) await Promise.resolve();
-      });
+    answer("get_usage_state", () => refreshing);
     render(<Usage />);
     await settle();
     fireEvent.click(screen.getByRole("tab", { name: "Antigravity" }));
@@ -1162,26 +1015,14 @@ describe("Usage Antigravity statistics tab", () => {
 
   it("leaves the history under way to answer when the next timed refresh comes round", async () => {
     vi.useFakeTimers();
-    const original = mock.command.getMockImplementation()!;
+    answer("get_usage_state", () => refreshing);
     // Once the page is open the history takes longer than a refresh to read.
     let histories: ((stats: AntigravityUsageStats) => void)[] | null = null;
-    mock.command.mockImplementation(
-      (name: string, args?: Record<string, unknown>) =>
-        name === "get_usage_state"
-          ? Promise.resolve({
-              settings: { ...settings, refreshSeconds: 5 },
-              syncing: false,
-              reports: {},
-              error: null,
-            })
-          : histories && name === statsCommand
-            ? new Promise((resolve) => histories!.push(resolve))
-            : original(name, args),
+    answer(statsCommand, () =>
+      histories
+        ? new Promise((resolve) => histories!.push(resolve))
+        : statsPayload,
     );
-    const settle = () =>
-      act(async () => {
-        for (let turn = 0; turn < 20; turn++) await Promise.resolve();
-      });
     render(<Usage />);
     await settle();
     fireEvent.click(screen.getByRole("tab", { name: "Antigravity" }));
@@ -1241,20 +1082,12 @@ describe("Usage Antigravity statistics tab", () => {
     ).toBeInTheDocument();
 
     // Out of sight nothing is read, and no reading is left to go stale.
-    await act(async () =>
-      mock.listeners
-        .get("app-visibility")
-        ?.forEach((listener) => listener(false)),
-    );
+    await act(async () => mock.listeners.get("app-visibility")?.(false));
     expect(
       within(periods()).queryByRole("meter", { name: "Gemini 速率" }),
     ).not.toBeInTheDocument();
     const hidden = calls(speedCommand).length;
-    await act(async () =>
-      mock.listeners
-        .get("app-visibility")
-        ?.forEach((listener) => listener(true)),
-    );
+    await act(async () => mock.listeners.get("app-visibility")?.(true));
     expect(calls(speedCommand)).toHaveLength(hidden + 1);
     await dial("Gemini");
 
@@ -1272,22 +1105,6 @@ describe("Usage Antigravity statistics tab", () => {
     await open(user);
     await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
     expect(screen.queryByRole("meter", { name: /速率$/ })).toBeNull();
-    expect(calls(speedCommand)).toHaveLength(0);
-  });
-
-  it("shows no dials for a server that cannot say how fast it spends, and asks it nothing", async () => {
-    act(() => setInstanceState(instances("m1", [speedCommand])));
-    const user = userEvent.setup();
-    await open(user);
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "Antigravity 用量账号" }),
-      "ag-oauth-1",
-    );
-    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
-    expect(within(periods()).getByText("最低剩余 74.5%")).toBeInTheDocument();
-    expect(
-      within(periods()).queryByRole("meter", { name: "Gemini 速率" }),
-    ).not.toBeInTheDocument();
     expect(calls(speedCommand)).toHaveLength(0);
   });
 });

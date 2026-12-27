@@ -1079,7 +1079,11 @@ fn an_import_leaves_a_provider_kept_to_what_it_takes_over_and_makes_one_of_its_o
     let environment = IMPORT_ENV.replace("https://api.example.invalid/v1", &own);
     let fixture = Fixture::new(IMPORT_CONFIG, Some(&environment));
     let key = "fixture-import-api-key";
-    let add = || fixture.gateway.add_deepseek(key, "DeepSeek", &fixture.home);
+    let add = || {
+        let key = crate::gateway::deepseek::Key::Typed(key.into());
+        let gateway = &fixture.gateway;
+        gateway.add_deepseek(&key, "DeepSeek", false, &fixture.home)
+    };
     assert!(add().unwrap());
     // All that provider is: itself, how it is reached and what it takes over.
     let kept = || {

@@ -391,6 +391,7 @@ impl Gateway {
         } else {
             crate::pi_version::user_agent()
         };
+        self.follow_keys();
         let state = self.request_state();
         if expected.is_some_and(|expected| self.view_revision(&state) != expected) {
             return Err(AppError::new(
@@ -447,6 +448,9 @@ impl Gateway {
             headers.insert(header::USER_AGENT, user_agent);
             headers
         };
+        if provider.keyless() {
+            return Err(AppError::new(code::ACCOUNT, super::dsh::official::NO_KEY));
+        }
         connection.authenticate(&mut headers, &provider.token)?;
         if super::vertex::anthropic_provider(
             self.client_id(),
@@ -482,6 +486,7 @@ impl Gateway {
         })
     }
     pub(crate) fn verify_test_version(&self, id: &str, version: &str) -> Result<()> {
+        self.follow_keys();
         if self
             .request_state()
             .store
@@ -496,29 +501,5 @@ impl Gateway {
                 "供应商已修改或删除，请重新测试",
             ))
         }
-    }
-    pub(crate) fn dequeue_degraded(&self, id: &str, version: &str) -> Result<()> {
-        let mut state = self.request_state();
-        let mut next = state.store.clone();
-        let provider = next
-            .providers
-            .iter_mut()
-            .find(|p| p.id == id && p.version == version)
-            .ok_or_else(|| {
-                AppError::new(
-                    code::CONFLICT,
-                    "供应商已修改，降智标记已保留，请手动检查队列",
-                )
-            })?;
-        provider.queued = false;
-        let revision = next.persist(&self.0.data.join("gateway.json"), &state.revision)?;
-        self.replace_store(&mut state, next);
-        state.revision = revision;
-        self.0
-            .admission
-            .configure_store(&state.store, state.running);
-        drop(state);
-        self.changed();
-        Ok(())
     }
 }

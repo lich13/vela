@@ -208,6 +208,25 @@ pub(super) fn retained_fallback(
     )
 }
 
+/// Whether a request that failed at `route` stays there for its short retries:
+/// the conversation is that provider's, chosen by hand or owned where Codex is
+/// the client, given by its profile where DeepSeek Harness is, and an ordinary
+/// attempt is left. Whether the failure leaves the request to be sent again at
+/// all is the caller's to say.
+pub(super) fn stays(
+    route: &super::Route,
+    pinned: Option<&str>,
+    ownership: Option<&super::compaction::Lease>,
+    fixed_dsh: Option<&str>,
+    ordinary_attempts: usize,
+    cfg: &super::Settings,
+) -> bool {
+    let id = route.provider.id.as_str();
+    let codex = || pinned == Some(id) || ownership.is_some_and(|lease| lease.owns(id));
+    ordinary_attempts <= cfg.max_retries
+        && ((route.client_id == super::ClientId::Codex && codex()) || fixed_dsh == Some(id))
+}
+
 /// A provider that failed transiently is retried in place while it stays
 /// available, or while its closed circuit only honours an upstream Retry-After.
 pub(super) fn same_provider_delay(

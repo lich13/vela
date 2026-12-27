@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { gatewayDemo, instanceState, tokyo } from "./test-fixtures";
+import { gatewayDemo, instanceState } from "./test-fixtures";
 import { setInstanceState } from "./instance";
 import type {
   CommandParams,
@@ -421,10 +421,7 @@ it.each([
     expect(source.getByText("更新结果").nextElementSibling).toHaveTextContent(
       "检查中",
     );
-    // The engine is named for a server that still has two of them.
-    expect(calls("provider_test_update_bank").map(([, args]) => args)).toEqual([
-      { engine: "lmDetector" },
-    ]);
+    expect(calls("provider_test_update_bank")).toHaveLength(1);
     bank.checkedAt = 1_760_000_000_000;
     bank.updatedAt = result === "updated" ? bank.checkedAt : 1_750_000_000_000;
     bank.result = result;
@@ -486,7 +483,6 @@ it("says how the scoring stands to upstream's, in the bank and on a report", asy
   expect(await within(detail).findByText("兼容模式")).toBeInTheDocument();
   await user.click(screen.getByRole("tab", { name: "指纹库" }));
   const source = within(screen.getByRole("region", { name: "LM Detector" }));
-  // A server from before v0.64.0 says nothing of it.
   expect(source.queryByText("评分算法")).not.toBeInTheDocument();
   state.banks.lmDetector.compat = compat;
   await emit();
@@ -511,7 +507,7 @@ it("says how the scoring stands to upstream's, in the bank and on a report", asy
   expect(source.queryByText(/自动退队暂停/)).not.toBeInTheDocument();
 });
 
-it("restores the built-in bank where a bank was downloaded and the instance can", async () => {
+it("restores the built-in bank where a bank was downloaded", async () => {
   const user = userEvent.setup();
   const bank = states[gateway.providers[0].id].banks.lmDetector;
   Object.assign(bank, {
@@ -529,7 +525,7 @@ it("restores the built-in bank where a bank was downloaded and the instance can"
     });
     return structuredClone(bank);
   });
-  const view = open();
+  open();
   await user.click(screen.getByRole("tab", { name: "指纹库" }));
   const source = within(
     await screen.findByRole("region", { name: "LM Detector" }),
@@ -546,21 +542,6 @@ it("restores the built-in bank where a bank was downloaded and the instance can"
   // With the built-in bank in use there is nothing to go back from.
   expect(screen.getByRole("button", { name: "恢复内置" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "一键更新" })).toBeEnabled();
-  view.unmount();
-
-  // A server from before the command is offered the update alone.
-  bank.source = "cache";
-  setInstanceState({
-    ...instanceState("m1", ["provider_test_restore_bank"]),
-    machines: [tokyo],
-  });
-  open();
-  await user.click(screen.getByRole("tab", { name: "指纹库" }));
-  await screen.findByRole("region", { name: "LM Detector" });
-  expect(screen.getByRole("button", { name: "一键更新" })).toBeEnabled();
-  expect(
-    screen.queryByRole("button", { name: "恢复内置" }),
-  ).not.toBeInTheDocument();
 });
 
 it("reports a failed update until the next one, with no source to choose", async () => {
@@ -775,7 +756,7 @@ it("allows default chat without a directory but requires a cached fingerprint mo
       providerId: gateway.providers[0].id,
     }),
   });
-  // A server of this version names no engine, and none is set for the test.
+  // The test goes by the settings as they are: none is set for it.
   expect(calls("provider_test_set_platform")).toHaveLength(0);
 });
 it("reopens each test tab with the model its last manual test used", async () => {
@@ -1078,15 +1059,9 @@ it("remembers the sample count across providers and resets the optional tokenize
     screen.getByRole("combobox", { name: "采样组数" }),
     "1",
   );
-  // A server that still has ModelTrace is told which engine and given the
-  // count it checks, or it would go back to ModelTrace.
   expect(calls("provider_test_set_platform").at(-1)![1]).toEqual({
     clientId: gateway.clientId,
-    platform: {
-      lmDetectorSamples: 1,
-      engine: "lmDetector",
-      modelTraceSamples: 3,
-    },
+    platform: { lmDetectorSamples: 1 },
   });
   await waitFor(() => expect(concurrency()).toHaveLength(1));
   first.unmount();
@@ -1103,78 +1078,6 @@ it("remembers the sample count across providers and resets the optional tokenize
   expect(
     screen.queryByRole("checkbox", { name: /附加分词器/ }),
   ).not.toBeInTheDocument();
-});
-
-it("saves over the engine a server from before ModelTrace was removed still reports", async () => {
-  const user = userEvent.setup();
-  seed();
-  // What v0.63.1 answers for a platform still on ModelTrace.
-  Object.assign(states[gateway.providers[0].id].platform, {
-    engine: "modelTrace",
-    modelTraceSamples: 1,
-  });
-  open();
-  await user.click(await screen.findByRole("tab", { name: "模型指纹" }));
-  await user.selectOptions(
-    screen.getByRole("combobox", { name: "判定模式" }),
-    "relaxed",
-  );
-  expect(calls("provider_test_set_platform").at(-1)![1].platform).toEqual(
-    expect.objectContaining({ engine: "lmDetector", modelTraceSamples: 3 }),
-  );
-});
-
-it("moves a platform an older server runs ModelTrace on to LM Detector before a fingerprint test", async () => {
-  const user = userEvent.setup();
-  seed();
-  // What v0.63.1 answers for a platform still on ModelTrace, none of whose
-  // settings are changed here: it would run ModelTrace, three groups of it.
-  Object.assign(states[gateway.providers[0].id].platform, {
-    engine: "modelTrace",
-    modelTraceSamples: 3,
-    lmDetectorSamples: 1,
-  });
-  let refused = true;
-  const usual = mock.command.getMockImplementation()!;
-  answer("provider_test_set_platform", (args) => {
-    if (refused) throw new Error("fixture refused");
-    return usual("provider_test_set_platform", args);
-  });
-  open();
-  await user.click(await screen.findByRole("tab", { name: "模型指纹" }));
-  await screen.findByRole("option", { name: "Fixture (fixture-model)" });
-  await user.selectOptions(
-    screen.getByRole("combobox", { name: "测试模型" }),
-    "fixture-model",
-  );
-  expect(screen.getByRole("combobox", { name: "采样组数" })).toHaveValue("1");
-  // A server that cannot be moved over is asked for no test.
-  await user.click(screen.getByRole("button", { name: "开始测试" }));
-  expect(await screen.findByText("fixture refused")).toBeInTheDocument();
-  expect(calls("provider_test_start")).toHaveLength(0);
-  refused = false;
-  await user.click(screen.getByRole("button", { name: "开始测试" }));
-  await screen.findByRole("button", { name: "停止测试" });
-  expect(
-    mock.command.mock.calls
-      .map(([name]) => name)
-      .filter((name) => /^provider_test_(set_platform|start)$/.test(name)),
-  ).toEqual([
-    "provider_test_set_platform",
-    "provider_test_set_platform",
-    "provider_test_start",
-  ]);
-  expect(calls("provider_test_set_platform").at(-1)![1]).toEqual({
-    clientId: gateway.clientId,
-    platform: {
-      lmDetectorSamples: 1,
-      engine: "lmDetector",
-      modelTraceSamples: 3,
-    },
-  });
-  expect(calls("provider_test_start")[0][1].request).toEqual(
-    expect.objectContaining({ kind: "fingerprint", concurrency: 1 }),
-  );
 });
 
 it("orders initial, event and explicit state reads while preserving detection drafts", async () => {

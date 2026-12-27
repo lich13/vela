@@ -394,7 +394,6 @@ extension ProviderCardModel {
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         priority = try c.decodeIfPresent(String.self, forKey: .priority)
-        // A server from before either tells neither: every row is ordinary.
         specialOnly = try c.decodeIfPresent(Bool.self, forKey: .specialOnly) ?? false
         selected = try c.decodeIfPresent(Bool.self, forKey: .selected) ?? false
         selectLabel = try c.decodeIfPresent(String.self, forKey: .selectLabel) ?? "选择"
@@ -411,7 +410,7 @@ extension ProviderCardModel {
         rpmLabel = try c.decodeIfPresent(String.self, forKey: .rpmLabel) ?? "0/∞"
         maxRpm = try c.decodeIfPresent(UInt32.self, forKey: .maxRpm) ?? 0
         queued = try c.decodeIfPresent(Bool.self, forKey: .queued) ?? false
-        queueLabel = try c.decodeIfPresent(String.self, forKey: .queueLabel) ?? "加入队列"
+        queueLabel = try c.decodeIfPresent(String.self, forKey: .queueLabel) ?? "未入队"
         canMoveUp = try c.decodeIfPresent(Bool.self, forKey: .canMoveUp) ?? false
         canMoveDown = try c.decodeIfPresent(Bool.self, forKey: .canMoveDown) ?? false
         quotaOff = try c.decodeIfPresent(Bool.self, forKey: .quotaOff) ?? false
@@ -1669,12 +1668,19 @@ struct QuickProviderRowView: View {
     let provider: ProviderCardModel
     let gatewayRevision: String
     let clientId: String
+    let autoMode: Bool
     let rowDisabled: Bool
     let isDragging: Bool
     let palette: QuickPalette
     let onDragChanged: (CGFloat) -> Void
     let onDragEnded: () -> Void
     let onMoveByStep: (Int) -> Void
+
+    /// In automatic mode a provider is put to use by being queued, and one
+    /// that takes no ordinary request is in either mode. In manual mode one
+    /// of the others is chosen.
+    private var actsOnQueue: Bool { autoMode || provider.specialOnly }
+    private var inUse: Bool { actsOnQueue ? provider.queued : provider.selected }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1828,37 +1834,41 @@ struct QuickProviderRowView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 }
 
-                // Select Button: not for a provider that takes no ordinary request.
+                // Main action: the queue switch, or the choice of the one provider.
                 Button(action: {
                     store.dispatch([
-                        "op": "selectProvider",
+                        "op": actsOnQueue ? "toggleProviderQueue" : "selectProvider",
                         "id": provider.id,
                         "instanceId": store.activeInstanceId,
                         "clientId": clientId
                     ])
                 }) {
                     HStack(spacing: 3) {
-                        if provider.selected {
-                            Image(systemName: "checkmark")
+                        if inUse || actsOnQueue {
+                            Image(systemName: inUse ? "checkmark" : "plus")
                                 .font(.system(size: 10.5, weight: .bold))
                         }
-                        Text(provider.selectLabel)
+                        Text(actsOnQueue ? provider.queueLabel : provider.selectLabel)
                             .font(.system(size: 11.5, weight: .semibold))
                             .lineLimit(1)
                     }
-                    .foregroundColor(provider.selected ? palette.accent : palette.ink)
+                    .foregroundColor(inUse ? palette.accent : palette.ink)
                     .padding(.horizontal, 7)
                     .frame(height: 26)
-                    .background(Capsule().fill(provider.selected ? palette.accentSoft : palette.surfaceSubtle))
+                    .background(Capsule().fill(inUse ? palette.accentSoft : palette.surfaceSubtle))
                     .overlay(
                         Capsule()
-                            .strokeBorder(provider.selected ? palette.accent.opacity(0.42) : palette.line, lineWidth: 1)
+                            .strokeBorder(inUse ? palette.accent.opacity(0.42) : palette.line, lineWidth: 1)
                     )
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(QuickHoverButtonStyle())
-                .disabled(rowDisabled || provider.specialOnly)
-                .opacity(provider.specialOnly ? 0.42 : 1.0)
+                .disabled(rowDisabled)
+                .help(
+                    actsOnQueue
+                        ? (provider.queued ? "移出队列" : "加入队列")
+                        : "手动模式只使用所选供应商"
+                )
                 .fixedSize(horizontal: true, vertical: false)
 
                 // Reset Circuit
@@ -1952,7 +1962,7 @@ struct QuickProviderRowView: View {
                 .frame(height: 1)
                 .padding(.vertical, 7)
 
-            // Row 2: Secondary 5-control bar (nowrap, never clips in 420pt)
+            // Row 2: Secondary 4-control bar (nowrap, never clips in 420pt)
             HStack(spacing: 4) {
                 if provider.showCodexPolicies {
                     policyChip("压缩后", active: provider.handoffAfterCompaction) {
@@ -1994,18 +2004,6 @@ struct QuickProviderRowView: View {
                 }
 
                 Spacer(minLength: 0)
-
-                queueChip(
-                    title: provider.queueLabel,
-                    queued: provider.queued
-                ) {
-                    store.dispatch([
-                        "op": "toggleProviderQueue",
-                        "id": provider.id,
-                        "instanceId": store.activeInstanceId,
-                        "clientId": clientId
-                    ])
-                }
             }
         }
         .padding(.horizontal, 11)
@@ -2113,39 +2111,6 @@ struct QuickProviderRowView: View {
             .frame(height: 24)
             .background(Capsule().fill(active ? palette.accentSoft : palette.surfaceSubtle))
             .overlay(Capsule().strokeBorder(active ? palette.accent.opacity(0.38) : palette.line, lineWidth: 1))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(QuickHoverButtonStyle())
-        .disabled(rowDisabled)
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private func queueChip(title: String, queued: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            ZStack {
-                HStack(spacing: 3.5) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("加入队列")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                }
-                .hidden()
-                .accessibilityHidden(true)
-
-                HStack(spacing: 3.5) {
-                    Image(systemName: queued ? "checkmark" : "plus")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(title)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                }
-            }
-            .foregroundColor(queued ? palette.accent : palette.ink)
-            .padding(.horizontal, 6.5)
-            .frame(height: 24)
-            .background(Capsule().fill(queued ? palette.accentSoft : palette.surfaceSubtle))
-            .overlay(Capsule().strokeBorder(queued ? palette.accent.opacity(0.38) : palette.line, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(QuickHoverButtonStyle())
@@ -3206,6 +3171,7 @@ struct QuickPanelRootView: View {
                     provider: provider,
                     gatewayRevision: gateway.revision,
                     clientId: gateway.clientId,
+                    autoMode: gateway.mode == "auto",
                     rowDisabled: store.model.busy || (store.activeDrag != nil && store.activeDrag?.id != provider.id),
                     isDragging: store.activeDrag?.id == provider.id,
                     palette: palette,

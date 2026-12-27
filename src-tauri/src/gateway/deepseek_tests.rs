@@ -15,7 +15,8 @@ const VERTEX: &str =
 async fn at_effort(path: &str, level: &str, body: &Value, vertex: bool) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let body = http_body_util::Full::new(Bytes::from(body.to_string()));
-    let replay = replay::Replay::capture_progress(body, dir.path(), None)
+    let spool = crate::gateway::spool::Spool::new(dir.path().into());
+    let replay = replay::Replay::capture_progress(body, &spool, None)
         .await
         .unwrap();
     let (sent, _) = replay

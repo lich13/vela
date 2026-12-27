@@ -1,6 +1,6 @@
-import { RotateCw } from "lucide-react";
+import { AlertTriangle, RefreshCw } from "lucide-react";
 
-/** In place of a page whose first read failed: why, and a way to read again. */
+/** What stands in a page's place when its first read failed. */
 export default function LoadFailure({
   message,
   retry,
@@ -10,9 +10,10 @@ export default function LoadFailure({
 }) {
   return (
     <div className="empty" role="alert">
+      <AlertTriangle size={24} />
       <p>{message}</p>
       <button type="button" className="secondary" onClick={retry}>
-        <RotateCw size={14} />
+        <RefreshCw size={15} />
         重试
       </button>
     </div>

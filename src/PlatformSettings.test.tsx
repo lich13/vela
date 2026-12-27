@@ -156,35 +156,3 @@ it("reports a change that fails, and takes the next", async () => {
   await ready();
   expect(box("本机 Codex")).toBeChecked();
 });
-
-it("gives pi no box on an instance from before pi, and keeps the other rows theirs", async () => {
-  render(<PlatformSettings />);
-  await ready();
-  for (const row of ["本机", "东京", "书房"])
-    expect(box(`${row} pi`)).toBeChecked();
-
-  // 东京 is shown and answers none of pi's commands.
-  act(() =>
-    setInstanceState({
-      ...shown("m1"),
-      connection: {
-        status: "connected",
-        version: null,
-        error: null,
-        unsupported: ["get_pi_auth_state"],
-      },
-    }),
-  );
-  await waitFor(() =>
-    expect(screen.queryByRole("checkbox", { name: "东京 pi" })).toBeNull(),
-  );
-  expect(box("本机 pi")).toBeChecked();
-  // Only the instance shown has said what it answers.
-  expect(box("书房 pi")).toBeChecked();
-  expect(box("东京 DSH")).not.toBeChecked();
-  expect(
-    within(screen.getByRole("group", { name: "启用平台" })).getAllByRole(
-      "checkbox",
-    ),
-  ).toHaveLength(17);
-});

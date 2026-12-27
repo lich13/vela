@@ -21,7 +21,6 @@ import type {
   ConfigDocument,
   GatewaySettings,
   GatewayState,
-  GatewayListener,
   GrokModel,
   GrokProtocol,
   LoginState,
@@ -145,7 +144,7 @@ export type PiAccountItem = {
   /** Taken for a renewal of this account without proof; the login before it is kept and can be split off. */
   splittable: boolean;
   updatedAt: number;
-  /** When pi has to sign in again, estimated from when Vela first saw the sign-in (Google AI Ultra only; absent from older instances). */
+  /** When pi has to sign in again, estimated from when Vela first saw the sign-in (Google AI Ultra only). */
   signInEndsAt?: number;
 };
 export type PiLoginGroup = {
@@ -228,22 +227,7 @@ export type DetectionPlatform = {
   lmDetectorSamples: 1 | 3;
   verdictMode?: VerdictMode;
   degradedModelId?: string;
-  /**
-   * The engine the platform is set to, which only a server from before
-   * ModelTrace was removed (v0.63.1 and earlier) says.
-   */
-  engine?: string;
 };
-/**
- * What a server from before ModelTrace was removed (v0.63.1 and earlier) still
- * reads from a request: the engine to use, which it takes for ModelTrace when
- * none is named, and a sample count for that engine, which it checks. Both are
- * fixed, and a server of this version reads past them.
- */
-export const legacyEngine = {
-  engine: "lmDetector",
-  modelTraceSamples: 3,
-} as const;
 export type ProviderTestKind = "connection" | "fingerprint";
 export type ProviderAction = "settings" | "testing" | "edit";
 type ProviderTestRequest = {
@@ -383,8 +367,7 @@ type ProviderDegradation = {
  * How a build's scoring stands to upstream's for a bank's data: `exact` with
  * the very files upstream scored it with, in the SDK version the build pins
  * (`sdk`); otherwise the data is read and scored all the same. `upstreamSdk`
- * is the version the bank names, and null where it names none. A server from
- * before v0.64.0 says nothing of it.
+ * is the version the bank names, and null where it names none.
  */
 type FingerprintCompat = {
   exact: boolean;
@@ -1138,7 +1121,7 @@ export type SharedCommands = {
     { profile: string | null; key: DshFileKey } & Revision,
     DshFileView
   >;
-  /** `keepChosen` leaves a profile the user sent elsewhere in DSH where it is; an instance before v0.65.0 ignores it. */
+  /** `keepChosen` leaves a profile the user sent elsewhere in DSH where it is. */
   attach_dsh_profiles: Call<
     {
       options: DshOptions;
@@ -1249,7 +1232,7 @@ export type SharedCommands = {
   provider_test_set_platform: Call<
     {
       clientId: ClientId;
-      platform: DetectionPlatform & typeof legacyEngine;
+      platform: DetectionPlatform;
     },
     void
   >;
@@ -1280,13 +1263,10 @@ export type SharedCommands = {
     },
     ProviderTestModels
   >;
-  provider_test_update_bank: Call<
-    Pick<typeof legacyEngine, "engine">,
-    FingerprintBankState
-  >;
+  provider_test_update_bank: Call<None, FingerprintBankState>;
   /**
    * Goes back to the fingerprint bank built into the instance, deleting the
-   * one it downloaded. A server from before v0.64.0 has no such command.
+   * one it downloaded.
    */
   provider_test_restore_bank: Call<None, FingerprintBankState>;
   get_usage_state: Call<None, UsageState>;

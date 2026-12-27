@@ -10,10 +10,11 @@
 //! nor restarted. A refresh token has one holder: the login switched away
 //! from is kept here and nowhere else.
 use crate::{
+    account_store::{self, clean_label, push_span, remember_observed, ActivationSpan},
     claude_auth::Exchange,
     errors::code,
     locks::{self, DirLock, Terms},
-    runtime::{Event, Runtime},
+    runtime::{Event, PollFailure, Runtime},
     storage::{self, now_ms, AppError, Result},
 };
 use parking_lot::Mutex;
@@ -130,14 +131,6 @@ pub struct PiImport {
     pub skipped: usize,
 }
 
-/// From when an account was the one signed in for its provider.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-struct ActivationSpan {
-    /// The saved account, by its id.
-    account: String,
-    since_ms: i64,
-}
 /// What is kept for one of pi's providers.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,22 +138,13 @@ struct Book {
     /// The entry whose login the provider holds.
     #[serde(default)]
     active: Option<String>,
+    /// Which saved account was signed in when, by its id.
     #[serde(default)]
     activations: Vec<ActivationSpan>,
     /// The digests of the logins of deleted accounts. A login pi still holds
     /// is not saved again while it is the one that was deleted.
     #[serde(default)]
     observed_revisions: Vec<String>,
-}
-impl Book {
-    fn remember_observed(&mut self, digest: String) {
-        self.observed_revisions.retain(|seen| *seen != digest);
-        if self.observed_revisions.len() >= 64 {
-            let dropped = self.observed_revisions.len() - 63;
-            self.observed_revisions.drain(..dropped);
-        }
-        self.observed_revisions.push(digest);
-    }
 }
 /// An account's login as it was before one that could not be told from
 /// another account took its place.
@@ -470,37 +454,12 @@ impl Vault {
         changed
     }
 }
-fn clean_label(raw: &str) -> Result<String> {
-    let name = raw.trim();
-    if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
-        return Err(err(code::NAME, "名称需为 1–100 个字符，不能包含控制字符"));
-    }
-    Ok(name.to_owned())
-}
-
-fn unreadable_vault() -> AppError {
-    err(code::STORE, "pi 账号库无法读取，原文件已保留")
-}
 fn load_vault(file: &Path) -> Result<Vault> {
-    let Some(bytes) = storage::read_optional(file)? else {
-        return Ok(Vault {
-            schema: VAULT_SCHEMA,
-            ..Vault::default()
-        });
-    };
-    // A later version may keep what this one cannot read at all, so the
-    // version is looked at on its own.
-    let schema = serde_json::from_slice::<Value>(&bytes)
-        .ok()
-        .and_then(|vault| vault["schema"].as_u64());
-    if schema.is_some_and(|schema| schema > u64::from(VAULT_SCHEMA)) {
-        return Err(err(code::STORE_VERSION, "pi 账号库版本较新，请更新 Vela"));
-    }
-    let vault: Vault = serde_json::from_slice(&bytes).map_err(|_| unreadable_vault())?;
-    if vault.schema != VAULT_SCHEMA {
-        return Err(unreadable_vault());
-    }
-    Ok(vault)
+    let vault = account_store::load(file, "pi", VAULT_SCHEMA)?;
+    Ok(vault.unwrap_or_else(|| Vault {
+        schema: VAULT_SCHEMA,
+        ..Vault::default()
+    }))
 }
 /// The saved account, by its id and name, whose login `login` is, as
 /// `provider`'s login in pi's `auth.json` now: the account holding that very
@@ -535,17 +494,6 @@ fn save_vault(paths: &Paths, vault: &Vault) -> Result<()> {
     storage::private_dir(&paths.data_dir)?;
     let bytes = serde_json::to_vec(vault).map_err(|_| err(code::STORE, "无法保存 pi 账号库"))?;
     storage::atomic_write(&paths.vault_file(), &bytes, None)
-}
-fn push_span(spans: &mut Vec<ActivationSpan>, account: &str, at: i64) -> bool {
-    if spans.last().map(|span| span.account.as_str()) == Some(account) {
-        return false;
-    }
-    let since_ms = at.max(spans.last().map_or(0, |span| span.since_ms));
-    spans.push(ActivationSpan {
-        account: account.to_owned(),
-        since_ms,
-    });
-    true
 }
 /// Has what the timeline gave `from` since `since` be `to`'s: the login that
 /// took `from`'s place then was `to`'s all along.
@@ -1137,7 +1085,8 @@ fn delete_account_at(
         }
         let removed = vault.entries.remove(index);
         let book = vault.providers.entry(removed.provider).or_default();
-        book.remember_observed(storage::digest(removed.credential.as_bytes()));
+        let digest = storage::digest(removed.credential.as_bytes());
+        remember_observed(&mut book.observed_revisions, digest);
         if book.active.as_deref() == Some(id) {
             book.active = None;
         }
@@ -1440,8 +1389,7 @@ pub(crate) struct Watch {
     stamp: Option<String>,
     /// The state whoever watches was last told, as it was told.
     told: Option<String>,
-    /// The failure the journal was last told of.
-    failure: Option<String>,
+    failure: PollFailure,
 }
 fn poll_stamp(paths: &Paths, login: &str) -> String {
     let vault = storage::user_file_stamp(&paths.vault_file(), u64::MAX);
@@ -1500,7 +1448,7 @@ pub(crate) async fn poll(r: &Arc<Runtime>, watch: &mut Watch) {
     match polled {
         Ok(None) => {}
         Ok(Some(state)) => {
-            watch.failure = None;
+            watch.failure.over();
             let told = serde_json::to_string(&state).ok();
             if watch.told != told {
                 watch.told = told;
@@ -1510,24 +1458,12 @@ pub(crate) async fn poll(r: &Arc<Runtime>, watch: &mut Watch) {
                 r.notice(ADDED_NOTICE);
             }
         }
-        Err(error) => {
-            let failure = format!("{}:{}", error.code, error.message);
-            if watch.failure.as_ref() != Some(&failure) {
-                watch.failure = Some(failure);
-                let mut record = crate::events::Record::new(
-                    Some(crate::gateway::ClientId::Pi),
-                    None,
-                    None,
-                    crate::events::Reason::AccountSync,
-                    crate::events::Action::Stopped,
-                    None,
-                    None,
-                );
-                record.details.local_code = Some(error.code);
-                record.details.message = Some(error.message);
-                r.diagnostics.emit(record);
-            }
-        }
+        Err(error) => watch.failure.tell(
+            &r.diagnostics,
+            Some(crate::gateway::ClientId::Pi.into()),
+            crate::events::Reason::AccountSync,
+            error,
+        ),
     }
 }
 

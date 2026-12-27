@@ -73,6 +73,7 @@ async fn desktop_without_bundle_is_recognized_imported_and_shared_with_empty_pro
             &gateway.try_view().unwrap().revision,
             Some(&preview.revision),
             false,
+            false,
         )
         .await
         .unwrap();
@@ -108,6 +109,7 @@ async fn shared_overrides_restore_only_owned_fields_and_refuse_external_changes(
             true,
             &gateway.try_view().unwrap().revision,
             None,
+            false,
             false,
         )
         .await
@@ -168,6 +170,7 @@ async fn attach_all(home: &Path, gateway: &Gateway) {
             true,
             &gateway.try_view().unwrap().revision,
             None,
+            false,
             false,
         )
         .await
@@ -1404,7 +1407,7 @@ async fn a_provider_picked_in_dsh_while_no_profile_was_attached_is_not_taken_bac
             _ => {
                 let revision = gateway.try_view().unwrap().revision;
                 let result = gateway
-                    .attach_dsh_profiles(home.path(), options(), true, &revision, None, true)
+                    .attach_dsh_profiles(home.path(), options(), true, &revision, None, true, false)
                     .await
                     .unwrap();
                 assert!(result.results.iter().all(|r| r.status == "success"));
@@ -1455,6 +1458,7 @@ async fn a_sync_that_keeps_what_was_picked_in_dsh_attaches_it_without_its_defaul
                     &gateway.try_view().unwrap().revision,
                     Some(&preview.revision),
                     true,
+                    false,
                 )
                 .await
                 .unwrap();
@@ -1732,7 +1736,7 @@ async fn a_sync_that_keeps_what_was_picked_leaves_the_default_named_above_the_pr
             add_profile(home.path(), "acp");
             let revision = gateway.try_view().unwrap().revision;
             let result = gateway
-                .attach_dsh_profiles(home.path(), options(), true, &revision, None, true)
+                .attach_dsh_profiles(home.path(), options(), true, &revision, None, true, false)
                 .await
                 .unwrap();
             assert!(result.results.iter().all(|r| r.status == "success"));
@@ -1808,7 +1812,15 @@ async fn a_default_picked_above_the_profiles_while_none_was_attached_is_not_take
                 _ => {
                     let revision = gateway.try_view().unwrap().revision;
                     let result = gateway
-                        .attach_dsh_profiles(home.path(), options(), true, &revision, None, true)
+                        .attach_dsh_profiles(
+                            home.path(),
+                            options(),
+                            true,
+                            &revision,
+                            None,
+                            true,
+                            false,
+                        )
                         .await
                         .unwrap();
                     assert!(result.results.iter().all(|r| r.status == "success"));
@@ -1829,4 +1841,263 @@ async fn a_default_picked_above_the_profiles_while_none_was_attached_is_not_take
             assert!(ALL.iter().all(|profile| !routed(home.path(), profile)));
         }
     }
+}
+
+/// Attaches `profile` alone.
+async fn attach_one(home: &Path, gateway: &Gateway, profile: &str) -> Batch {
+    let options = Options {
+        profile: profile.into(),
+        ..options()
+    };
+    let revision = gateway.try_view().unwrap().revision;
+    gateway
+        .attach_dsh_profiles(home, options, false, &revision, None, false, false)
+        .await
+        .unwrap()
+}
+/// The files the profiles share, as they stand.
+fn shared_files(home: &Path) -> [Option<String>; 4] {
+    [".env", ".credentials.yaml", PATCH, "settings.yaml"]
+        .map(|file| fs::read_to_string(home.join(file)).ok())
+}
+fn remove_profile(home: &Path, profile: &str) {
+    fs::remove_dir_all(home.join("profiles").join(profile)).unwrap();
+}
+
+#[tokio::test]
+async fn a_profile_deleted_while_attached_holds_up_neither_the_stop_nor_the_others() {
+    let (home, parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    remove_profile(home.path(), "desktop");
+    // What is saved meanwhile is still written to the profiles there are.
+    let id = gateway.view().providers[0].id.clone();
+    let mapping = ModelMapping(BTreeMap::from([(
+        models::FLASH.into(),
+        Some("fixture-model".into()),
+    )]));
+    gateway
+        .edit(
+            crate::gateway::Edit::DshModelsProvider { id, mapping },
+            &gateway.view().revision,
+            home.path(),
+        )
+        .unwrap();
+    // A profile that is there and cannot be read is not taken for gone.
+    let manifest = home.path().join("profiles/web/package.json");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::remove_file(&manifest).unwrap();
+    assert!(gateway.stop_dsh(false).await.is_err());
+    assert!(active(&gateway).contains(&"web".to_owned()));
+    fs::write(&manifest, text).unwrap();
+
+    // Vela starts again after a crash: the others come back attached.
+    let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+    gateway.resume(home.path()).await.unwrap();
+    assert_eq!(active(&gateway), ["headless", "web"]);
+    remove_profile(home.path(), "headless");
+    let view = gateway
+        .set_pi_only(true, &gateway.view().revision, home.path())
+        .await
+        .unwrap();
+    assert!(view.pi_only && active(&gateway).is_empty());
+    assert!(!routed(home.path(), "web"));
+    for text in shared_files(home.path()).into_iter().flatten() {
+        assert!(!text.contains(KEY) && !text.contains(ROUTE), "{text}");
+    }
+    gateway
+        .set_pi_only(false, &view.revision, home.path())
+        .await
+        .unwrap();
+    // One deleted while the gateway was off is not attached again.
+    let mut batch = attach_one(home.path(), &gateway, "web").await;
+    fs::create_dir_all(home.path().join("profiles/extra")).unwrap();
+    fs::write(
+        home.path().join("profiles/extra/package.json"),
+        r#"{"dsh":{"profile":{"bundles":["fixture-missing-bundle"]}}}"#,
+    )
+    .unwrap();
+    assert_eq!(batch.results[0].status, "success");
+    batch = attach_one(home.path(), &gateway, "extra").await;
+    assert_eq!(batch.results[0].status, "success");
+    gateway.stop_dsh(false).await.unwrap();
+    remove_profile(home.path(), "extra");
+    gateway
+        .start(&gateway.view().revision, home.path())
+        .await
+        .unwrap();
+    assert_eq!(active(&gateway), ["web"]);
+    gateway.stop_dsh(false).await.unwrap();
+}
+
+#[tokio::test]
+async fn deleting_the_only_attached_profile_still_gives_the_shared_files_back() {
+    for quit in [false, true] {
+        let (home, parent, gateway) = fixture();
+        fs::write(home.path().join(".env"), "FIXTURE_OTHER=kept\n").unwrap();
+        fs::write(home.path().join(PATCH), DESKTOP).unwrap();
+        fs::write(
+            home.path().join("settings.yaml"),
+            "agent-default-model: {provider: relay, model: fixture-model}\nunrelated: keep\n",
+        )
+        .unwrap();
+        assert_eq!(
+            attach_one(home.path(), &gateway, "desktop").await.results[0].status,
+            "success"
+        );
+        for text in shared_files(home.path()) {
+            let text = text.unwrap();
+            assert!(text.contains(KEY) || text.contains(ROUTE), "{text}");
+        }
+        remove_profile(home.path(), "desktop");
+        assert!(!gateway.stop_dsh(quit).await.unwrap().running);
+        let given_back = |home: &Path| {
+            let [env, credentials, patch, settings] = shared_files(home).map(Option::unwrap);
+            assert_eq!(env, "FIXTURE_OTHER=kept\n");
+            assert!(credentials.contains("fixture-provider-secret") && !credentials.contains(KEY));
+            assert!(
+                patch.contains("another:") && !patch.contains(ROUTE),
+                "{patch}"
+            );
+            assert!(settings.contains("unrelated: keep") && !settings.contains(ROUTE));
+        };
+        given_back(home.path());
+        // Nothing is left to come back to.
+        assert!(!desired(&gateway));
+        let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+        gateway.resume(home.path()).await.unwrap();
+        assert!(!gateway.view().running);
+        given_back(home.path());
+        // The rest can be attached as ever.
+        assert_eq!(
+            attach_one(home.path(), &gateway, "web").await.results[0].status,
+            "success"
+        );
+        gateway.stop_dsh(false).await.unwrap();
+        given_back(home.path());
+    }
+
+    // What the user changed of the shared files since is theirs.
+    let (home, parent, gateway) = fixture();
+    attach_one(home.path(), &gateway, "desktop").await;
+    let token = gateway.0.inner.lock().store.local_token.clone();
+    let environment = home.path().join(".env");
+    let changed = fs::read_to_string(&environment)
+        .unwrap()
+        .replace(&token, "fixture-external-key");
+    fs::write(&environment, &changed).unwrap();
+    remove_profile(home.path(), "desktop");
+    // Vela starts again after a crash, and says why DSH is not taken over.
+    let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+    let error = gateway.resume(home.path()).await.err().unwrap();
+    assert!(error.message.contains("profile"), "{}", error.message);
+    assert!(!gateway.view().running && !desired(&gateway));
+    let [env, credentials, ..] = shared_files(home.path()).map(Option::unwrap_or_default);
+    assert_eq!(env, changed);
+    assert!(!credentials.contains(KEY));
+    gateway.resume(home.path()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_profile_that_cannot_be_read_is_told_of_beside_those_that_can() {
+    let (home, _parent, gateway) = fixture();
+    let manifest = home.path().join("profiles/desktop/package.json");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, "{").unwrap();
+    fs::write(patch_path(home.path(), "headless"), DESKTOP).unwrap();
+    // The one asked for is broken: it is told, and another can be picked.
+    let preview = gateway.preview_dsh(home.path(), None).unwrap();
+    assert_eq!(preview.profile.as_deref(), Some("desktop"));
+    assert_eq!(preview.profiles, ["desktop", "headless", "web"]);
+    let broken = |preview: &Preview| {
+        let told = preview.providers.iter().find(|p| p.profile == "desktop");
+        let told = told.unwrap();
+        assert_eq!(told.name, "desktop");
+        assert_eq!(told.error.as_deref(), Some("DSH profile manifest 无效"));
+        assert!(preview
+            .providers
+            .iter()
+            .any(|p| p.profile == "headless" && p.name == "Fixture Relay" && p.error.is_none()));
+    };
+    broken(&preview);
+    let preview = gateway.preview_dsh(home.path(), Some("headless")).unwrap();
+    assert_eq!(preview.profile.as_deref(), Some("headless"));
+    broken(&preview);
+    // Attaching them all still checks every one of them first.
+    let attach = |all| {
+        let options = Options {
+            profile: "headless".into(),
+            ..options()
+        };
+        let revision = gateway.try_view().unwrap().revision;
+        let (home, gateway) = (home.path(), &gateway);
+        async move {
+            gateway
+                .attach_dsh_profiles(home, options, all, &revision, None, false, false)
+                .await
+        }
+    };
+    assert!(attach(true).await.is_err());
+    assert!(active(&gateway).is_empty() && !routed(home.path(), "web"));
+    let batch = attach(false).await.unwrap();
+    assert_eq!(batch.results[0].status, "success");
+    assert_eq!(batch.state.providers[0].name, "Fixture Relay");
+    fs::write(&manifest, text).unwrap();
+    gateway.stop_dsh(false).await.unwrap();
+}
+
+#[tokio::test]
+async fn importing_beside_a_provider_kept_to_what_it_takes_over_makes_one_that_answers() {
+    let (home, _parent, gateway) = fixture();
+    let edit = |form: serde_json::Value| {
+        let revision = gateway.view().revision;
+        gateway
+            .edit(
+                serde_json::from_value(form).unwrap(),
+                &revision,
+                home.path(),
+            )
+            .unwrap()
+    };
+    edit(serde_json::json!({
+        "op": "saveDshProvider", "id": null, "baseUrl": "https://relay.example.invalid/v1",
+        "token": "fixture-provider-secret", "protocol": "chat_completions",
+        "takeWebSearch": true, "specialOnly": true,
+    }));
+    let batch = attach_one(home.path(), &gateway, "desktop").await;
+    let providers = &batch.state.providers;
+    assert_eq!(providers.len(), 2);
+    assert!(providers[0].special_only && !providers[1].special_only);
+    assert_eq!(providers[1].name, "Fixture Relay");
+    gateway.stop_dsh(false).await.unwrap();
+    // The ordinary one made then is what the next attach finds.
+    let batch = attach_one(home.path(), &gateway, "desktop").await;
+    assert_eq!(batch.state.providers.len(), 2);
+    gateway.stop_dsh(false).await.unwrap();
+}
+
+#[tokio::test]
+async fn dsh_s_own_route_to_deepseek_needs_no_protocol_of_its_own() {
+    let (home, _parent, gateway) = fixture();
+    let route = |more: &str| {
+        let text = format!(
+            "- id: llm-pi-ai\n  config: {{providers: {{deepseek: {{apiKeyEnv: FIXTURE_KEY{more}, models: [{{id: {}}}]}}}}}}\n",
+            models::FLASH
+        );
+        fs::write(patch_path(home.path(), "desktop"), text).unwrap();
+        gateway.preview_dsh(home.path(), None).unwrap().providers
+    };
+    // One that says it speaks another protocol still does.
+    let found = route(", api: anthropic-messages");
+    assert_eq!(
+        found[0].error.as_deref(),
+        Some("请将供应商协议改为 Chat Completions")
+    );
+    let found = route("");
+    assert_eq!((found.len(), found[0].name.as_str()), (1, "deepseek"));
+    assert_eq!(found[0].error, None);
+    let batch = attach_one(home.path(), &gateway, "desktop").await;
+    let provider = &batch.state.providers[0];
+    assert_eq!(provider.base_url, "https://api.deepseek.com/v1");
+    assert!(!provider.special_only);
+    gateway.stop_dsh(false).await.unwrap();
 }

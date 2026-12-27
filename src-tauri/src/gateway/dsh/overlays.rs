@@ -210,3 +210,30 @@ pub(super) fn restore(snapshot: &Snapshot, input: &mut Input) -> Result<()> {
     }
     Ok(())
 }
+
+/// The files above the profiles as `restore` leaves them, each where what the
+/// gateway wrote into it still stands.
+pub(super) fn restored(home: &Path, snapshot: &Snapshot) -> Result<Vec<(PathBuf, Change)>> {
+    let mut files = vec![];
+    for (file, written, settings) in [
+        (PATCH, &snapshot.home_patch, false),
+        ("settings.yaml", &snapshot.settings, true),
+    ] {
+        let path = home.join(file);
+        let (Some(written), Some(raw)) = (written, text(&path)?) else {
+            continue;
+        };
+        match reconcile(&raw, written, settings, true) {
+            Ok(after) => files.push((
+                path,
+                Change {
+                    before: Some(raw),
+                    after,
+                },
+            )),
+            Err(error) if error.code == code::CONFLICT => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(files)
+}

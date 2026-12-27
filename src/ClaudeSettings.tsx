@@ -83,7 +83,7 @@ function Switch({
 }) {
   return (
     <span
-      className="config-switch"
+      className="switch config-switch"
       data-state={!unset ? undefined : on === undefined ? "unknown" : "default"}
     >
       <input
@@ -755,7 +755,7 @@ export function SubTabs({
   onPick: (index: number) => void;
 }) {
   return (
-    <nav className="settings-subtabs" aria-label={label}>
+    <nav className="tabs settings-subtabs" aria-label={label}>
       {tabs.map((tab, i) => (
         <button
           key={i}
@@ -1115,7 +1115,7 @@ export function GroupTabs<Group extends string>({
   onPick: (group: Group) => void;
 }) {
   return (
-    <nav className="settings-tabs" aria-label={label}>
+    <nav className="tabs settings-tabs" aria-label={label}>
       {groups.map((g) => (
         <button key={g} aria-pressed={shown === g} onClick={() => onPick(g)}>
           {g}

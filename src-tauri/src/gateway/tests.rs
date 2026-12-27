@@ -455,7 +455,7 @@ async fn unknown_paths_query_duplicate_headers_and_original_payloads() {
         .lock()
         .iter()
         .all(|(path, headers, _)| path == "/sub/v1/future/path?x=1&x=2&raw=%2F" && *headers == 2));
-    assert_eq!(std::fs::read_dir(g.0.spool.path()).unwrap().count(), 0);
+    assert!(g.0.spool.files().is_empty());
     g.stop().await.unwrap();
     assert_eq!(
         std::fs::read_to_string(t.path().join("auth.json")).unwrap(),
@@ -971,7 +971,69 @@ async fn compressed_and_spooled_json_replay_exactly_across_failover() {
             vec![digest.clone(), digest]
         );
     }
-    assert_eq!(std::fs::read_dir(g.0.spool.path()).unwrap().count(), 0);
+    assert!(g.0.spool.files().is_empty());
+    g.stop().await.unwrap();
+}
+
+/// The directory the gateway's bodies too long for memory are put in.
+fn spool_dir(data: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(data)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("gateway-spool-")
+        })
+}
+
+#[tokio::test]
+async fn a_body_this_machine_cannot_keep_is_no_fault_of_the_request() {
+    let port = server(|r| async {
+        let bytes = r.into_body().collect().await.unwrap().to_bytes();
+        Response::new(full(format!("{} bytes", bytes.len())))
+    })
+    .await;
+    let (t, g) = fixture(vec![format!("http://127.0.0.1:{port}/v1")]).await;
+    start(&g, &t).await;
+    let send = |length: usize| {
+        let content = vec![("content-type", "application/octet-stream")];
+        request(&g, "/v1/future", vec![7; length], content)
+    };
+    // What memory holds makes no directory.
+    assert_eq!(send(16).await.status(), 200);
+    assert_eq!(spool_dir(&g.0.data), None);
+    const LONG: usize = 3 * 1024 * 1024;
+    assert_eq!(send(LONG).await.status(), 200);
+
+    // The directory is gone, as after a disk was cleaned or filled.
+    std::fs::remove_dir(spool_dir(&g.0.data).unwrap()).unwrap();
+    let refused = send(LONG).await;
+    assert_eq!(refused.status(), 500);
+    let body = refused.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["error"]["code"], code::STORE, "{body}");
+    // Nothing else depends on it.
+    assert_eq!(send(16).await.status(), 200);
+    assert_eq!(g.view().providers[0].health.failures, 0);
+    g.stop().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_request_memory_holds_is_forwarded_where_nothing_can_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let port = server(|_| async { Response::new(full("answered")) }).await;
+    let (t, g) = fixture(vec![format!("http://127.0.0.1:{port}/v1")]).await;
+    start(&g, &t).await;
+    let permit =
+        |mode| std::fs::set_permissions(&g.0.data, std::fs::Permissions::from_mode(mode)).unwrap();
+    permit(0o500);
+    let content = vec![("content-type", "application/octet-stream")];
+    let response = request(&g, "/v1/future", vec![7; 16], content).await;
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    permit(0o700);
+    assert_eq!((status.as_u16(), body.as_ref()), (200, &b"answered"[..]));
     g.stop().await.unwrap();
 }
 

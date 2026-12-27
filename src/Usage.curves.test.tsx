@@ -12,8 +12,8 @@ import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageCurves, UsageFilter } from "./usage-types";
 
-import { calls, mock } from "./test-bridge";
-import { showDocument } from "./test-fixtures";
+import { answer as reply, calls, mock } from "./test-bridge";
+import { serveUsage, usageDashboard } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
@@ -32,7 +32,7 @@ const names: Record<string, string> = {
 const name = (id: string) => names[id] ?? `供应商 ${id}`;
 const host = "shared.example.invalid";
 
-/** What an instance from before hosts and accounts answers with. */
+/** Three providers, no two on one host. */
 function fixture(overrides: Partial<UsageCurves> = {}): UsageCurves {
   return {
     start,
@@ -89,6 +89,8 @@ function fixture(overrides: Partial<UsageCurves> = {}): UsageCurves {
         ],
       },
     ],
+    groups: [],
+    direct: [],
     ...overrides,
   };
 }
@@ -626,59 +628,27 @@ describe("the curves tab of the usage page", () => {
   beforeEach(() => {
     answer = () => fixture();
     settings = { recording: true, refreshSeconds: 0 };
-    mock.command.mockReset();
     mock.confirm.mockReset();
-    mock.listeners.clear();
-    showDocument();
-    mock.command.mockImplementation(
-      async (command: string, args: Record<string, unknown> = {}) => {
-        switch (command) {
-          case "get_gateway":
-            return {
-              clientId: args.clientId,
-              providers:
-                args.clientId === "codex"
-                  ? Object.entries(names).map(([id, name]) => ({ id, name }))
-                  : [],
-            };
-          case "get_usage_dashboard":
-            return {
-              totals: {
-                requests: 0,
-                attempts: 0,
-                success: 0,
-                statusKnown: 0,
-                sessions: 0,
-                tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                cost: "0",
-                unpriced: 0,
-                durationMs: 0,
-                measuredOutputs: 0,
-                generationMs: 0,
-                firstTokenSumMs: 0,
-                firstTokenSamples: 0,
-                cacheReadEligible: 0,
-                cacheInputEligible: 0,
-              },
-              providers: [],
-              models: [],
-              detailSince: 0,
-              sources: {},
-            };
-          case "get_usage_logs":
-            return { rows: [], total: 0, page: 1, detailSince: 0 };
-          case "get_usage_state":
-            return state();
-          case "set_usage_settings":
-            settings = args.settings as typeof settings;
-            return state();
-          case "get_usage_curves":
-            return answer();
-          default:
-            throw new Error(`Unexpected fixture command: ${command}`);
-        }
-      },
+    serveUsage(
+      () => [],
+      () =>
+        usageDashboard(0, {
+          tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        }),
     );
+    reply("get_gateway", ({ clientId }) => ({
+      clientId,
+      providers:
+        clientId === "codex"
+          ? Object.entries(names).map(([id, name]) => ({ id, name }))
+          : [],
+    }));
+    reply("get_usage_state", state);
+    reply("set_usage_settings", (args) => {
+      settings = args.settings;
+      return state();
+    });
+    reply("get_usage_curves", () => answer());
   });
 
   it("reads every provider's curves once and chooses among them without asking again", async () => {
@@ -1130,6 +1100,8 @@ describe("the curves tab of the usage page", () => {
           buckets,
         },
       ],
+      groups: [],
+      direct: [],
     };
     const { container } = panel(huge);
     expect(container.querySelector(".curve-plot")).not.toBeNull();

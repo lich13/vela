@@ -18,10 +18,9 @@ import {
 } from "./usage-types";
 import { answer, mock } from "./test-bridge";
 import {
+  serveUsage,
   usageAttempt,
   usageRecord,
-  usageState,
-  showDocument,
 } from "./test-fixtures";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
@@ -98,36 +97,11 @@ function page(filter: UsageFilter = {}): UsagePage {
 }
 
 beforeEach(() => {
-  mock.command.mockReset();
-  mock.listeners.clear();
-  showDocument();
-  mock.command.mockImplementation(
-    async (name: string, args: Record<string, unknown> = {}) => {
-      const filter = args.filter as UsageFilter | undefined;
-      switch (name) {
-        case "get_gateway":
-          return {
-            providers: [{ id: "fixture-provider", name: "Fixture Provider" }],
-          };
-        case "get_usage_state":
-          return structuredClone(usageState);
-        case "get_usage_dashboard":
-          return dashboard(filter?.source);
-        case "get_usage_logs":
-          return page(filter);
-        case "get_usage_detail":
-          return record(
-            String(args.id).endsWith("sessions")
-              ? "sessions"
-              : String(args.id).endsWith("proxy")
-                ? "proxy"
-                : undefined,
-          );
-        default:
-          throw new Error(`Unexpected fixture command: ${name}`);
-      }
-    },
+  serveUsage(
+    () => [record()],
+    () => dashboard(),
   );
+  answer("get_usage_logs", ({ filter }) => page(filter));
 });
 
 describe("decimal compact quantities", () => {

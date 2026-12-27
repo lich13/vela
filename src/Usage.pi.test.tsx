@@ -1,12 +1,9 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { InstanceState } from "./bridge-contracts";
-import { setInstanceState } from "./instance";
+import { beforeEach, expect, it, vi } from "vitest";
 import { answer, calls, mock } from "./test-bridge";
 import {
   detailValue,
-  instanceState,
   serveUsage,
   usageAttempt,
   usageDashboard,
@@ -45,7 +42,6 @@ const stats: PiUsageStats = {
     cacheSavingsUsd: "0.1",
   },
   accounts: [],
-  quotaError: null,
   providers: [
     {
       ...group,
@@ -155,21 +151,6 @@ const quota: PiUsageQuota = {
     }),
   ],
 };
-const local = instanceState();
-/** A server that answers every command but those named. */
-const server = (unsupported: string[]): InstanceState => ({
-  ...instanceState("m1", unsupported),
-  machines: [
-    {
-      id: "m1",
-      name: "Fixture server",
-      kind: "linux",
-      sshHost: "fixture-host",
-      fallbackHost: null,
-      useSudo: false,
-    },
-  ],
-});
 const clients = () => screen.getByLabelText("用量客户端");
 
 beforeEach(() => {
@@ -182,7 +163,6 @@ beforeEach(() => {
   answer("sync_usage", () => structuredClone(usageState));
   mock.confirm.mockResolvedValue(true);
 });
-afterEach(() => act(() => setInstanceState(local)));
 
 it("gives pi a page of its own, read by pi's own command under the page's filters", async () => {
   const user = userEvent.setup();
@@ -217,27 +197,6 @@ it("gives pi a page of its own, read by pi's own command under the page's filter
   ).toBe("pi");
   for (const other of ["get_claude_usage_stats", "get_antigravity_usage_stats"])
     expect(calls(other)).toHaveLength(0);
-});
-
-it("has no page for pi, and no pi among the clients, on an instance from before pi", async () => {
-  const user = userEvent.setup();
-  render(<Usage />);
-  await screen.findByRole("option", { name: "Fixture Provider" });
-  await user.click(screen.getByRole("tab", { name: "pi" }));
-  await screen.findByRole("region", { name: "供应商分布" });
-  const before = calls("get_pi_usage_stats").length;
-
-  act(() => setInstanceState(server(["get_pi_auth_state"])));
-  await waitFor(() =>
-    expect(screen.queryByRole("tab", { name: "pi" })).toBeNull(),
-  );
-  expect(screen.getByRole("tab", { name: "请求日志" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  await waitFor(() => expect(clients()).toHaveValue(""));
-  expect(within(clients()).queryByRole("option", { name: "pi" })).toBeNull();
-  expect(calls("get_pi_usage_stats")).toHaveLength(before);
 });
 
 it("shows each login's quota under its provider and reads it again when pi's quotas change", async () => {

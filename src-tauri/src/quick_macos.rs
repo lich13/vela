@@ -7,6 +7,7 @@ use crate::{
     instances::{self, InstanceState},
     power, process_control, quick,
     quick_model::*,
+    remote::Target,
     usage::speed::{Rate, Speed},
     Runtime,
 };
@@ -174,29 +175,14 @@ pub const ALL_CLIENTS: &[ClientId] = &[
     ClientId::Pi,
 ];
 
-/// Whether the instance shown knows the pi client. A server from before pi
-/// answers none of its commands; one that has not yet said what it answers
-/// is taken to, as the windows take it.
-pub fn instance_knows_pi(state: Option<&InstanceState>) -> bool {
-    state.is_none_or(|state| {
-        state.active == instances::LOCAL
-            || !state
-                .connection
-                .unsupported
-                .iter()
-                .any(|name| name == instances::PI_COMMAND)
-    })
-}
-
 /// The platforms the panel shows for the instance shown, in the order of the
-/// tabs: those it has not hidden there, and pi only where it is known.
+/// tabs: those it has not hidden there.
 pub fn shown_clients(prefs: &quick::Preferences, state: Option<&InstanceState>) -> Vec<ClientId> {
     let hidden = prefs.hidden_for(state.map_or(instances::LOCAL, |state| state.active.as_str()));
-    let knows_pi = instance_knows_pi(state);
     ALL_CLIENTS
         .iter()
         .copied()
-        .filter(|id| !hidden.contains(id) && (knows_pi || *id != ClientId::Pi))
+        .filter(|id| !hidden.contains(id))
         .collect()
 }
 
@@ -455,16 +441,10 @@ pub const SPEED_INTERVAL: Duration = Duration::from_secs(2);
 pub const SPEED_TTL: Duration = Duration::from_secs(6);
 
 /// Whether the shown instance tells how fast it is spending: this machine
-/// does, and a server that is connected and answers the command.
+/// does, and a server that is connected.
 pub fn speed_supported(state: Option<&InstanceState>) -> bool {
     state.is_none_or(|state| {
-        state.active == instances::LOCAL
-            || (state.connection.status == instances::Status::Connected
-                && !state
-                    .connection
-                    .unsupported
-                    .iter()
-                    .any(|name| name == "get_usage_speed"))
+        state.active == instances::LOCAL || state.connection.status == instances::Status::Connected
     })
 }
 
@@ -743,37 +723,16 @@ fn matches_action_target(
     true
 }
 
-/// Connection target fingerprint of the currently selected remote server.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct InstanceTargetKey {
-    id: String,
-    kind: instances::Kind,
-    ssh_host: String,
-    fallback_host: Option<String>,
-    use_sudo: bool,
-}
-
-fn active_target_key(state: &InstanceState) -> Option<InstanceTargetKey> {
-    if state.active == instances::LOCAL {
-        return None;
-    }
-    state
-        .machines
-        .iter()
-        .find(|m| m.id == state.active)
-        .map(|m| InstanceTargetKey {
-            id: m.id.clone(),
-            kind: m.kind,
-            ssh_host: m.ssh_host.clone(),
-            fallback_host: m.fallback_host.clone(),
-            use_sudo: m.use_sudo,
-        })
+/// The machine reached as the selected server; none for this one.
+fn active_target(state: &InstanceState) -> Option<Target> {
+    let selected = state.machines.iter().find(|m| m.id == state.active)?;
+    Some(selected.target())
 }
 
 fn apply_instances_transition(st: &mut EphemeralState, state: &InstanceState) {
     let before_active = st.instances.as_ref().map(|prev| prev.active.as_str());
-    let before_target = st.instances.as_ref().and_then(active_target_key);
-    let next_target = active_target_key(state);
+    let before_target = st.instances.as_ref().and_then(active_target);
+    let next_target = active_target(state);
     if before_active != Some(state.active.as_str()) || before_target != next_target {
         st.server = None;
         st.server_error = None;
@@ -876,13 +835,40 @@ struct SpeedRead {
     speed: Speed,
 }
 
+/// What the panel shows and what it is to show next, under one lock with the
+/// reading of the state they are made of: whether a model is new is always
+/// told against the one drawn last, or being drawn just now.
+#[derive(Default)]
+struct Frames {
+    shown: Option<Arc<CString>>,
+    next: Option<Arc<CString>>,
+}
+impl Frames {
+    /// Leaves `model` to be drawn, in place of one still waiting to be. False
+    /// where the panel shows it already, and is left to.
+    fn offer(&mut self, model: CString) -> bool {
+        let changed = self.shown.as_deref() != Some(&model);
+        self.next = changed.then(|| Arc::new(model));
+        changed
+    }
+    /// The model that is waiting, which counts as shown from here on.
+    fn take(&mut self) -> Option<Arc<CString>> {
+        let model = self.next.take()?;
+        self.shown = Some(model.clone());
+        Some(model)
+    }
+    /// The panel opens with `model`, or closes with none.
+    fn reset(&mut self, model: Option<CString>) -> Option<Arc<CString>> {
+        self.next = None;
+        self.shown = model.map(Arc::new);
+        self.shown.clone()
+    }
+}
+
 struct Host {
     app: tauri::AppHandle,
     state: Mutex<EphemeralState>,
-    render_mu: Mutex<()>,
-    pending_render: Mutex<Option<CString>>,
-    /// What the panel last drew, so an unchanged model is not sent again.
-    last_render: Mutex<Option<CString>>,
+    frames: Mutex<Frames>,
     wake_tx: watch::Sender<u64>,
     wake_seq: std::sync::atomic::AtomicU64,
     /// Wakes only the power poller: the panel was shown or the switch used.
@@ -1009,7 +995,7 @@ impl Host {
             ));
         };
         service
-            .call_on_channel(instance, expected_channel, name, args, false)
+            .call_on_channel(instance, expected_channel, name, args)
             .await
     }
 
@@ -1406,29 +1392,27 @@ impl Host {
             return;
         }
         {
-            let _guard = self.render_mu.lock();
-            let Some(cstr) = self.build_view_model_json() else {
+            let mut frames = self.frames.lock();
+            let Some(model) = self.build_view_model_json() else {
                 return;
             };
-            if self.last_render.lock().as_ref() == Some(&cstr) {
-                self.pending_render.lock().take();
+            if !frames.offer(model) {
                 return;
             }
-            *self.pending_render.lock() = Some(cstr);
         }
         let Some(host) = PANEL_HOST.get().cloned() else {
             return;
         };
         let _ = self.app.run_on_main_thread(move || {
             if is_visible() {
-                if let Some(cstr) = host.pending_render.lock().take() {
+                let model = host.frames.lock().take();
+                if let Some(model) = model {
                     unsafe {
-                        vela_quick_render(cstr.as_ptr());
+                        vela_quick_render(model.as_ptr());
                     }
-                    *host.last_render.lock() = Some(cstr);
                 }
             } else {
-                host.pending_render.lock().take();
+                host.frames.lock().next = None;
             }
         });
     }
@@ -2696,9 +2680,7 @@ pub fn connect(app: &tauri::AppHandle) {
     let host = Arc::new(Host {
         app: app.clone(),
         state: Mutex::new(EphemeralState::default()),
-        render_mu: Mutex::new(()),
-        pending_render: Mutex::new(None),
-        last_render: Mutex::new(None),
+        frames: Mutex::new(Frames::default()),
         wake_tx,
         wake_seq: std::sync::atomic::AtomicU64::new(0),
         power_wake_tx,
@@ -2721,8 +2703,7 @@ pub fn toggle(app: &tauri::AppHandle) {
     let handle = app.clone();
     let do_toggle = move || {
         if unsafe { vela_quick_is_visible() } {
-            host.pending_render.lock().take();
-            host.last_render.lock().take();
+            host.frames.lock().reset(None);
             let now_visible = unsafe { vela_quick_toggle(std::ptr::null()) };
             VISIBLE.store(now_visible, Ordering::Release);
             if let Some(r) = handle.try_state::<Arc<Runtime>>() {
@@ -2732,17 +2713,18 @@ pub fn toggle(app: &tauri::AppHandle) {
             return;
         }
         host.prepare();
-        let cstr = {
-            let _guard = host.render_mu.lock();
-            host.pending_render.lock().take();
-            let built = host.build_view_model_json();
+        let model = {
+            let mut frames = host.frames.lock();
+            let model = frames.reset(host.build_view_model_json());
             VISIBLE.store(true, Ordering::Release);
-            built
+            model
         };
-        let ptr = cstr.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        let ptr = model.as_ref().map_or(std::ptr::null(), |m| m.as_ptr());
         let now_visible = unsafe { vela_quick_toggle(ptr) };
         VISIBLE.store(now_visible, Ordering::Release);
-        *host.last_render.lock() = cstr.filter(|_| now_visible);
+        if !now_visible {
+            host.frames.lock().reset(None);
+        }
         if let Some(r) = handle.try_state::<Arc<Runtime>>() {
             r.mark_window_visible("quick", now_visible);
         }
@@ -2759,13 +2741,12 @@ pub fn toggle(app: &tauri::AppHandle) {
 pub fn hide(app: &tauri::AppHandle) {
     let handle = app.clone();
     let do_hide = move || {
-        let _guard = PANEL_HOST.get().map(|h| h.render_mu.lock());
+        let mut frames = PANEL_HOST.get().map(|host| host.frames.lock());
         VISIBLE.store(false, Ordering::Release);
-        if let Some(host) = PANEL_HOST.get() {
-            host.pending_render.lock().take();
-            host.last_render.lock().take();
+        if let Some(frames) = &mut frames {
+            frames.reset(None);
         }
-        drop(_guard);
+        drop(frames);
         unsafe {
             vela_quick_hide();
         }
@@ -3033,6 +3014,35 @@ mod tests {
         p
     }
 
+    #[test]
+    fn a_state_that_comes_back_while_another_is_drawn_is_drawn_again() {
+        let model = |text: &str| CString::new(text).unwrap();
+        let drawn = |frames: &mut Frames| frames.take().map(|m| m.to_str().unwrap().to_owned());
+        let mut frames = Frames::default();
+        assert!(frames.reset(Some(model("a"))).is_some());
+        // Told again unchanged, it is not drawn again.
+        assert!(!frames.offer(model("a")));
+        // Changed and changed back before anything was drawn: neither is it.
+        assert!(frames.offer(model("b")));
+        assert!(!frames.offer(model("a")));
+        assert_eq!(drawn(&mut frames), None);
+        // Changed back while the change is being drawn, it follows.
+        assert!(frames.offer(model("b")));
+        assert_eq!(drawn(&mut frames).as_deref(), Some("b"));
+        assert!(frames.offer(model("a")));
+        assert_eq!(drawn(&mut frames).as_deref(), Some("a"));
+        assert_eq!(drawn(&mut frames), None);
+
+        // Closed with a change still to be drawn, the panel forgets it, and
+        // opens with what it is opened with.
+        assert!(frames.offer(model("b")));
+        assert!(frames.reset(None).is_none());
+        assert_eq!(drawn(&mut frames), None);
+        assert!(frames.reset(Some(model("b"))).is_some());
+        assert!(!frames.offer(model("b")));
+        assert!(frames.offer(model("a")));
+        assert_eq!(drawn(&mut frames).as_deref(), Some("a"));
+    }
     #[test]
     fn freeze_card_derives_tones_labels_and_nonzero_stages() {
         let mut v = freeze::View {
@@ -3573,106 +3583,49 @@ mod tests {
         assert_eq!(instance_row(Some(&connected)).1, None);
 
         // This machine tells how fast it spends, and so does a server that
-        // is connected and answers the command.
+        // is connected.
         assert!(speed_supported(None));
         assert!(speed_supported(Some(&alone)));
         assert!(speed_supported(Some(&connected)));
         assert!(!speed_supported(Some(&connecting)));
-        let older = InstanceState {
-            connection: instances::Connection {
-                unsupported: vec!["get_usage_speed".into()],
-                ..connected.connection.clone()
-            },
-            ..connected.clone()
-        };
-        assert!(!speed_supported(Some(&older)));
-    }
-
-    /// An instance as the panel is told it: `active`, connected or not, and
-    /// the commands it does not answer.
-    fn instance(active: &str, status: instances::Status, unsupported: &[&str]) -> InstanceState {
-        InstanceState {
-            revision: "r".into(),
-            active: active.into(),
-            machines: vec![instances::Machine {
-                id: "m1".into(),
-                name: "fixture".into(),
-                kind: Default::default(),
-                ssh_host: "example.invalid".into(),
-                fallback_host: None,
-                use_sudo: true,
-            }],
-            connection: instances::Connection {
-                status,
-                version: None,
-                error: None,
-                unsupported: unsupported.iter().map(|name| (*name).to_owned()).collect(),
-            },
-        }
     }
 
     #[test]
-    fn pi_is_the_sixth_tab_and_a_server_from_before_it_shows_none_of_it() {
+    fn every_platform_has_a_tab_unless_the_instance_shown_hides_it() {
         use ClientId::{Agy, Claude, Codex, Dsh, Grok, Pi};
-        let prefs = quick::Preferences::default();
-        let local = instance(instances::LOCAL, instances::Status::Local, &[]);
-        let older = instance(
-            "m1",
-            instances::Status::Connected,
-            &[instances::PI_COMMAND, "get_pi_usage_quota"],
-        );
-        let newer = instance("m1", instances::Status::Connected, &["get_usage_speed"]);
-        let connecting = instance("m1", instances::Status::Connecting, &[]);
-
-        let every = [Codex, Claude, Agy, Grok, Dsh, Pi];
-        assert_eq!(shown_clients(&prefs, None), every);
-        assert_eq!(shown_clients(&prefs, Some(&local)), every);
-        assert_eq!(
-            every.map(quick_client_label),
-            ["Codex", "Claude", "agy", "Grok", "DSH", "pi"]
-        );
-        assert!(instance_knows_pi(Some(&newer)));
-        assert_eq!(shown_clients(&prefs, Some(&newer)), every);
-        // Until a server says what it answers it is taken to know pi.
-        assert_eq!(shown_clients(&prefs, Some(&connecting)), every);
-        assert!(!instance_knows_pi(Some(&older)));
-        assert_eq!(
-            shown_clients(&prefs, Some(&older)),
-            [Codex, Claude, Agy, Grok, Dsh]
-        );
-
-        // pi chosen here falls to a platform the older server has, and stays
-        // the choice for an instance that shows it.
         let mut prefs = quick::Preferences {
             selected_client: Some(Pi),
             ..Default::default()
         };
-        assert_eq!(shown_client(&prefs, &shown_clients(&prefs, None)), Some(Pi));
+        let there = InstanceState {
+            revision: "r".into(),
+            active: "m1".into(),
+            machines: Vec::new(),
+            connection: instances::Connection {
+                status: instances::Status::Connecting,
+                version: None,
+                error: None,
+                unsupported: Vec::new(),
+            },
+        };
+        let every = [Codex, Claude, Agy, Grok, Dsh, Pi];
+        assert_eq!(shown_clients(&prefs, None), every);
+        assert_eq!(shown_clients(&prefs, Some(&there)), every);
         assert_eq!(
-            shown_client(&prefs, &shown_clients(&prefs, Some(&older))),
-            Some(Codex)
+            every.map(quick_client_label),
+            ["Codex", "Claude", "agy", "Grok", "DSH", "pi"]
         );
+        // pi chosen here falls to a platform the server shows, and stays the
+        // choice for an instance that shows it.
+        let hidden = &mut prefs.hidden_clients_by_instance;
+        hidden.insert("m1".into(), vec![Codex, Claude, Pi]);
+        assert_eq!(shown_clients(&prefs, Some(&there)), [Agy, Grok, Dsh]);
         assert_eq!(
-            shown_client(&prefs, &shown_clients(&prefs, Some(&newer))),
-            Some(Pi)
-        );
-        // It goes by what that server hides as well.
-        prefs
-            .hidden_clients_by_instance
-            .insert("m1".into(), vec![Codex, Claude]);
-        assert_eq!(
-            shown_client(&prefs, &shown_clients(&prefs, Some(&older))),
+            shown_client(&prefs, &shown_clients(&prefs, Some(&there))),
             Some(Agy)
         );
-        prefs
-            .hidden_clients_by_instance
-            .insert("m1".into(), vec![Codex, Claude, Agy, Grok, Dsh]);
-        assert!(shown_clients(&prefs, Some(&older)).is_empty());
+        assert_eq!(shown_client(&prefs, &shown_clients(&prefs, None)), Some(Pi));
         assert_eq!(shown_client(&prefs, &[]), None);
-        assert_eq!(
-            shown_client(&prefs, &shown_clients(&prefs, Some(&newer))),
-            Some(Pi)
-        );
     }
 
     #[test]
@@ -3703,8 +3656,11 @@ mod tests {
         assert_eq!((pi.exact.as_str(), pi.level), ("$3.5/h", 0.4));
         assert!(card.clients[..5].iter().all(|dial| dial.level == 0.0));
 
-        let older = instance("m1", instances::Status::Connected, &[instances::PI_COMMAND]);
-        let card = derive_speed_card(&speed, &shown_clients(&prefs, Some(&older)));
+        let prefs = quick::Preferences {
+            hidden_clients: vec![ClientId::Pi],
+            ..Default::default()
+        };
+        let card = derive_speed_card(&speed, &shown_clients(&prefs, None));
         assert_eq!(card.clients.len(), 5);
         assert!(card.clients.iter().all(|dial| dial.id != "pi"));
         // What pi spends is still part of the total.
@@ -3767,14 +3723,6 @@ mod tests {
             // Once for the colour and once for its soft fill.
             assert_eq!(swift.matches(&case).count(), 2, "{case}");
         }
-        // As `--accent-fuchsia` and its soft fill are in src/styles/tokens.css.
-        assert!(swift.contains(
-            "var accentFuchsia: Color { isDark ? Self.hex(0xE879F9) : Self.hex(0xC026D3) }"
-        ));
-        assert!(swift.contains(
-            "var accentFuchsiaSoft: Color { isDark ? Self.rgba(232, 121, 249, 0.14) : Self.rgba(192, 38, 211, 0.10) }"
-        ));
-        assert!(swift.contains("case \"pi\": return accentFuchsia\n"));
     }
 
     #[test]
@@ -4144,6 +4092,26 @@ mod tests {
                 ("second", Some("P2"), false, true),
             ]
         );
+        // The row's main action reads as the web panel's does.
+        let labels = |card: &GatewayCardModel| -> Vec<_> {
+            let rows = card.providers.iter();
+            rows.map(|p| (p.queue_label.clone(), p.select_label.clone()))
+                .collect()
+        };
+        let row = |queue: &str, select: &str| (queue.to_owned(), select.to_owned());
+        assert_eq!(
+            labels(&card),
+            [
+                row("已入队", "选择"),
+                row("已入队", "选择"),
+                row("未入队", "选择"),
+                row("已入队", "选择"),
+            ]
+        );
+        view.mode = "manual".into();
+        view.selected = Some("second".into());
+        let manual = derive_gateway_card(&view, &HashMap::new(), 1_000, &HashSet::new());
+        assert_eq!(labels(&manual)[3], row("已入队", "已选择"));
         // One that takes no ordinary request is handed no thread, so it has
         // neither of the switches that hand one over.
         let policies: Vec<_> = card

@@ -59,29 +59,6 @@
   border-right: 1px solid var(--line);
   background: color-mix(in srgb, var(--surface-subtle) 46%, transparent);
 }
-.curve-find {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--muted);
-}
-.curve-find:focus-within {
-  border-color: var(--accent);
-}
-.curve-find > input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  padding: 0;
-  background: transparent;
-  font: inherit;
-}
 .curve-none {
   margin: 8px 4px 4px;
   color: var(--muted);
@@ -90,7 +67,7 @@
 }
 .curve-picks {
   position: absolute;
-  inset: 46px 8px 8px;
+  inset: 48px 8px 8px;
   margin: 0;
   padding: 0;
   overflow-y: auto;

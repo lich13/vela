@@ -12,24 +12,24 @@ import type {
   Attempt,
   Dashboard,
   Group,
-  PricingConfig,
   PricingView,
   Totals,
-  UsageFilter,
   UsageRecord,
-  UsageSettings,
   UsageState,
 } from "./usage-types";
 
-import { calls, mock } from "./test-bridge";
+import { answer, calls, mock } from "./test-bridge";
 import {
   cancelDialog,
   detailValue,
-  searchPricing,
+  keepUsage,
+  pricingView,
+  serveUsage,
   usageAttempt,
   usageRecord,
-  showDocument,
+  usageState,
 } from "./test-fixtures";
+import { renderUsage } from "./test-usage";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
@@ -112,10 +112,8 @@ let state: UsageState;
 let pricing: PricingView;
 
 beforeEach(() => {
-  mock.command.mockReset();
   mock.confirm.mockReset();
   mock.confirm.mockResolvedValue(true);
-  mock.listeners.clear();
   dashboard = {
     totals: totals(),
     providers: [],
@@ -124,93 +122,26 @@ beforeEach(() => {
     sources: { proxy: 1, codex: 2 },
   };
   records = [record()];
-  state = {
-    settings: {
-      recording: true,
-      autoSync: true,
-      refreshSeconds: 0,
-      multiplier: "1",
-      pricingModel: "response",
+  state = usageState;
+  pricing = pricingView({
+    "fixture-priced": {
+      input_cost_per_token: "0.000001",
+      output_cost_per_token: "0.000002",
     },
-    syncing: false,
-    reports: {},
-    error: null,
-  };
-  pricing = {
-    config: {
-      autoUpdate: true,
-      selected: null,
-      excluded: [],
-      fixed: {},
-      aliases: {},
-      providerMappings: [],
-    },
-    models: {
-      "fixture-priced": {
-        input_cost_per_token: "0.000001",
-        output_cost_per_token: "0.000002",
-      },
-    },
-    version: "fixture-price-version",
-    source: "Fixture prices",
-    checkedAt: null,
-    updatedAt: null,
-    error: null,
-    syncing: false,
-    revision: "fixture-pricing-1",
-  };
-  showDocument();
-  mock.command.mockImplementation(
-    async (name: string, args: Record<string, unknown> = {}) => {
-      switch (name) {
-        case "get_gateway":
-          return {
-            clientId: args.clientId,
-            providers: args.clientId === "codex" ? fixtureProviders : [],
-          };
-        case "get_usage_dashboard":
-          return structuredClone(dashboard);
-        case "get_usage_logs": {
-          const page = (args.filter as UsageFilter).page ?? 1;
-          return {
-            rows: structuredClone(records.slice((page - 1) * 20, page * 20)),
-            total: records.length,
-            page,
-            detailSince: 0,
-          };
-        }
-        case "get_usage_detail":
-          return structuredClone(records.find((row) => row.id === args.id));
-        case "get_usage_state":
-        case "sync_usage":
-          return structuredClone(state);
-        case "set_usage_settings":
-          state = {
-            ...state,
-            settings: structuredClone(args.settings as UsageSettings),
-          };
-          return structuredClone(state);
-        case "search_pricing":
-          return searchPricing(pricing, args);
-        case "get_pricing":
-          return structuredClone(pricing);
-        case "configure_pricing": {
-          if (args.expectedRevision !== pricing.revision)
-            throw new Error("Fixture pricing revision conflict");
-          const config = structuredClone(args.config as PricingConfig);
-          pricing = {
-            ...pricing,
-            config,
-            models: { ...pricing.models, ...config.fixed },
-            revision: "fixture-pricing-2",
-          };
-          return structuredClone(pricing);
-        }
-        default:
-          throw new Error(`Unexpected fixture command: ${name}`);
-      }
-    },
+  });
+  pricing.config.providerMappings = [];
+  serveUsage(
+    () => records,
+    () => structuredClone(dashboard),
   );
+  keepUsage(
+    () => ({ state, pricing }),
+    (next) => ({ state, pricing } = next),
+  );
+  answer("get_gateway", ({ clientId }) => ({
+    clientId,
+    providers: clientId === "codex" ? fixtureProviders : [],
+  }));
 });
 
 function metric(label: string) {
@@ -227,15 +158,6 @@ function rowNames() {
   return bodyRows().map(
     (row) => within(row).getAllByRole("cell")[0].textContent,
   );
-}
-
-async function renderUsage() {
-  const view = render(<Usage />);
-  await waitFor(() => {
-    expect(bodyRows()).toHaveLength(Math.min(20, records.length));
-    expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled();
-  });
-  return view;
 }
 
 async function openBilling() {
@@ -363,7 +285,7 @@ describe("usage overview", () => {
         attempts: [attempt({ operation: "web_fetch", stream: false })],
       }),
     ];
-    await renderUsage();
+    await renderUsage(records.length);
     const operation = screen.getByRole("combobox", { name: "请求类型" });
     expect(
       within(operation)
@@ -1074,7 +996,7 @@ describe("billing settings", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
     expect(calls("configure_pricing")[0][1]).toMatchObject({
-      expectedRevision: "fixture-pricing-1",
+      expectedRevision: "fixture-revision-1",
       config: {
         fixed: {
           "fixture-priced": {

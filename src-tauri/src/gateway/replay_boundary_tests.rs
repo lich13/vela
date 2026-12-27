@@ -1,10 +1,9 @@
-use super::replay::Replay;
+use super::{replay::Replay, spool::Spool};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Body, Frame};
 use std::{
     fs, io,
-    path::Path,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -24,11 +23,11 @@ fn fixture_bytes(length: usize) -> Bytes {
     )
 }
 
-fn entries(path: &Path) -> Vec<std::path::PathBuf> {
-    fs::read_dir(path)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect()
+/// A spool under a directory of its own.
+fn spool() -> (tempfile::TempDir, Spool) {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path().into());
+    (dir, spool)
 }
 
 struct ErrorAfterFirst {
@@ -76,32 +75,32 @@ impl Body for PendingAfterFirst {
 #[tokio::test]
 async fn replay_uses_memory_at_two_mib_and_spools_one_byte_above() {
     for (length, expected_files) in [(TWO_MIB, 0), (TWO_MIB + 1, 1)] {
-        let fixture = tempdir().unwrap();
+        let (_dir, spool) = spool();
         let payload = fixture_bytes(length);
-        let replay = Replay::capture_progress(Full::new(payload.clone()), fixture.path(), None)
+        let replay = Replay::capture_progress(Full::new(payload.clone()), &spool, None)
             .await
             .unwrap();
 
         assert_eq!(replay.length, length as u64);
-        assert_eq!(entries(fixture.path()).len(), expected_files);
+        assert_eq!(spool.files().len(), expected_files);
         let actual = replay.body().collect().await.unwrap().to_bytes();
         assert_eq!(actual, payload);
 
         drop(replay);
-        assert!(entries(fixture.path()).is_empty());
+        assert!(spool.files().is_empty());
     }
 }
 
 #[tokio::test]
 async fn legal_sixty_five_mib_request_is_spooled_and_round_trips_exact_bytes() {
-    let fixture = tempdir().unwrap();
+    let (_dir, spool) = spool();
     let payload = fixture_bytes(LARGE_LEGAL_REQUEST);
-    let replay = Replay::capture_progress(Full::new(payload.clone()), fixture.path(), None)
+    let replay = Replay::capture_progress(Full::new(payload.clone()), &spool, None)
         .await
         .unwrap();
 
     assert_eq!(replay.length, LARGE_LEGAL_REQUEST as u64);
-    let files = entries(fixture.path());
+    let files = spool.files();
     assert_eq!(
         files.len(),
         1,
@@ -125,45 +124,45 @@ async fn legal_sixty_five_mib_request_is_spooled_and_round_trips_exact_bytes() {
 
     drop(replay);
     assert!(
-        entries(fixture.path()).is_empty(),
+        spool.files().is_empty(),
         "spool file should be removed after replay drop"
     );
 }
 
 #[tokio::test]
 async fn body_error_after_spooling_cleans_the_partial_spool_file() {
-    let fixture = tempdir().unwrap();
+    let (_dir, spool) = spool();
     let body = ErrorAfterFirst {
         first: Some(fixture_bytes(TWO_MIB + 1)),
     };
 
-    let result = Replay::capture_progress(body, fixture.path(), None).await;
+    let result = Replay::capture_progress(body, &spool, None).await;
 
     assert!(result.is_err());
-    assert!(entries(fixture.path()).is_empty());
+    assert!(spool.files().is_empty());
 }
 
 #[tokio::test]
 async fn cancelling_capture_while_waiting_after_spooling_cleans_the_spool_file() {
-    let fixture = tempdir().unwrap();
+    let (_dir, spool) = spool();
     let pending = Arc::new(Notify::new());
     let body = PendingAfterFirst {
         first: Some(fixture_bytes(TWO_MIB + 1)),
         pending: pending.clone(),
     };
-    let spool_dir = fixture.path().to_path_buf();
+    let spooling = spool.clone();
     let capture =
-        tokio::spawn(async move { Replay::capture_progress(body, &spool_dir, None).await });
+        tokio::spawn(async move { Replay::capture_progress(body, &spooling, None).await });
 
     tokio::time::timeout(Duration::from_secs(5), pending.notified())
         .await
         .expect("capture did not reach the pending body frame");
-    assert_eq!(entries(fixture.path()).len(), 1);
+    assert_eq!(spool.files().len(), 1);
 
     capture.abort();
     match capture.await {
         Err(error) => assert!(error.is_cancelled()),
         Ok(_) => panic!("capture unexpectedly completed after abort"),
     }
-    assert!(entries(fixture.path()).is_empty());
+    assert!(spool.files().is_empty());
 }

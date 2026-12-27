@@ -98,7 +98,7 @@ pub(super) fn pair(client: ClientId, pair: &Pair, store: &Store, ports: &[u16]) 
     let candidates: Vec<_> = store
         .providers
         .iter()
-        .filter(|p| comparable(client, &p.base_url).as_deref() == Some(&base))
+        .filter(|p| p.stored() && comparable(client, &p.base_url).as_deref() == Some(&base))
         .collect();
     let matched: Vec<_> = candidates
         .iter()

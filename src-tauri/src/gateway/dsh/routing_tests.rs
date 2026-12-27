@@ -35,6 +35,7 @@ fn discovers_all_profiles_deduplicates_connections_and_preserves_manual_mapping(
         &super::shared_profile_tests::options(),
         &mut store,
         43721,
+        None,
     )
     .unwrap();
     assert_eq!(store.providers.len(), 3);
@@ -67,6 +68,7 @@ fn discovers_all_profiles_deduplicates_connections_and_preserves_manual_mapping(
         &super::shared_profile_tests::options(),
         &mut store,
         43721,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -109,6 +111,7 @@ fn incompatible_protocol_is_explained_and_ambiguous_mapping_is_left_empty() {
         &super::shared_profile_tests::options(),
         &mut store,
         43721,
+        None,
     )
     .unwrap();
     assert!(store.providers.is_empty());

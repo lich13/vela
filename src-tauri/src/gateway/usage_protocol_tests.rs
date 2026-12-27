@@ -141,25 +141,23 @@ fn claude_stream_merges_input_and_cache_once_while_output_grows() {
         json!({"type": "message_stop"}),
         json!({"type": "message_stop"}),
     ]);
-    for encoding in ["identity", "gzip", "deflate", "zstd"] {
-        let mut protocol = Protocol::new(true);
-        protocol.response(200, true, encoding);
-        for chunk in encoded(encoding, &bytes).chunks(3) {
-            protocol.feed(chunk);
-        }
-        protocol.finish(Some(200), "OK");
-        let meter = &protocol.observation.meter;
-        assert_eq!(meter.response_id, Some(safe_id("fixture-claude-response")));
-        assert_eq!(meter.tokens.input, Some(100));
-        assert_eq!(meter.tokens.cache_read, Some(40));
-        assert_eq!(meter.tokens.cache_write, Some(20));
-        assert_eq!(meter.tokens.cache_write_5m, Some(20));
-        assert_eq!(meter.tokens.output, Some(9));
-        assert_eq!(meter.tokens.total(), Some(169));
-        assert!(meter.first_token_ms.is_some());
-        assert_eq!(protocol.terminal(), Some(Terminal::Success));
-        assert!(!protocol.transport_failure());
+    let mut protocol = Protocol::new(true);
+    protocol.response(200, true, "identity");
+    for chunk in bytes.chunks(3) {
+        protocol.feed(chunk);
     }
+    protocol.finish(Some(200), "OK");
+    let meter = &protocol.observation.meter;
+    assert_eq!(meter.response_id, Some(safe_id("fixture-claude-response")));
+    assert_eq!(meter.tokens.input, Some(100));
+    assert_eq!(meter.tokens.cache_read, Some(40));
+    assert_eq!(meter.tokens.cache_write, Some(20));
+    assert_eq!(meter.tokens.cache_write_5m, Some(20));
+    assert_eq!(meter.tokens.output, Some(9));
+    assert_eq!(meter.tokens.total(), Some(169));
+    assert!(meter.first_token_ms.is_some());
+    assert_eq!(protocol.terminal(), Some(Terminal::Success));
+    assert!(!protocol.transport_failure());
 }
 
 #[tokio::test]

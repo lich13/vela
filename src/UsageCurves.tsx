@@ -69,7 +69,7 @@ const byTrouble = (a: CurveProvider, b: CurveProvider) =>
  * its own always does.
  */
 function seriesOf(curves: UsageCurves, split: string[]): Series[] {
-  const groups = (curves.groups ?? []).filter(
+  const groups = curves.groups.filter(
     (group) => group.host != null && !split.includes(group.host),
   );
   const merged = new Set(groups.flatMap((group) => group.members ?? []));
@@ -86,7 +86,7 @@ function seriesOf(curves: UsageCurves, split: string[]): Series[] {
         kind: "provider" as const,
         filter: provider.id,
       })),
-    ...(curves.direct ?? []).map((direct) => ({
+    ...curves.direct.map((direct) => ({
       ...direct,
       kind: "direct" as const,
       filter: direct.id.startsWith("session:") ? "session" : direct.id,
@@ -1025,8 +1025,8 @@ export default function UsageCurvesPanel({
   name: (id: string) => string;
   /** A row was chosen: which, and what the page's provider filter is with it. */
   onSelect: (id: string, filter: string) => void;
-  /** The hosts to show apart from now on, and the row to go to. */
-  onPart: (split: string[], id: string, filter: string) => void;
+  /** A host whose providers are from now on shown `apart`, or together again, and the row to go to. */
+  onPart: (host: string, apart: boolean, id: string, filter: string) => void;
 }) {
   const [find, setFind] = useState("");
   const [table, setTable] = useState(false);
@@ -1116,12 +1116,12 @@ export default function UsageCurvesPanel({
   // A provider shown apart from the others of its host can go back to them.
   const whole =
     chosen?.kind === "provider"
-      ? curves.groups?.find((group) => group.members?.includes(chosen.id))
+      ? curves.groups.find((group) => group.members?.includes(chosen.id))
       : undefined;
   return (
     <section className="usage-curves" aria-busy={stale}>
       <aside className="curve-rail" aria-label="供应商">
-        <label className="curve-find">
+        <label className="search">
           <Search size={14} aria-hidden="true" />
           <input
             type="search"
@@ -1193,7 +1193,8 @@ export default function UsageCurvesPanel({
                           )
                           .sort(byTrouble)[0];
                         onPart(
-                          [...split, chosen.host as string].sort(),
+                          chosen.host as string,
+                          true,
                           first?.id ?? "",
                           first?.id ?? "",
                         );
@@ -1207,11 +1208,7 @@ export default function UsageCurvesPanel({
                       type="button"
                       className="curve-part"
                       onClick={() =>
-                        onPart(
-                          split.filter((host) => host !== whole.host),
-                          whole.id,
-                          "",
-                        )
+                        onPart(whole.host as string, false, whole.id, "")
                       }
                     >
                       合并同域

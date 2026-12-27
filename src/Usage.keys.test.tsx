@@ -86,7 +86,6 @@ beforeEach(() => {
 });
 
 it("says nothing of keys until the instance hands one out or has counted one", async () => {
-  // An instance from before there were keys, then one that hands none out.
   for (const handedOut of [undefined, {}]) {
     serve(handedOut);
     const page = render(<Usage />);

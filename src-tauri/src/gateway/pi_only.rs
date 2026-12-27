@@ -100,17 +100,7 @@ impl Gateway {
                 || {
                     s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
                     self.replace_store(&mut s, next);
-                    {
-                        let editable = s.editable_mut();
-                        editable.home = Some(home.to_owned());
-                        editable.running = true;
-                    }
-                    s.last_successful = None;
-                    s.shutdown = Some(watch::channel(false).0);
-                    s.error = None;
-                    self.0.admission.configure_store(&s.store, true);
-                    self.0.compaction.provider_names(&s.store.providers);
-                    self.wake_endpoint_prober();
+                    self.began(&mut s, home);
                     Ok(())
                 },
             )?;

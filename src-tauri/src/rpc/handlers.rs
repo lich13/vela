@@ -8,10 +8,10 @@ use crate::{
     gateway::ClientId,
     models_dev, official,
     runtime::Runtime,
-    storage::{AppError, Result},
+    storage::{self, AppError, Result},
     usage,
 };
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 pub(crate) fn get_state(r: &Runtime) -> Result<ViewState> {
     r.state()
@@ -50,6 +50,30 @@ pub(crate) async fn use_official_account(
     expected_auth_revision: String,
     expected_config_revision: String,
 ) -> Result<ViewState> {
+    let switch = |auth_revision: &str| {
+        r.core
+            .lock()
+            .switch_account(&account_id, auth_revision)
+            .map(|_| ())
+    };
+    use_official_account_by(
+        r,
+        &account_id,
+        &expected_auth_revision,
+        &expected_config_revision,
+        switch,
+    )
+    .await
+}
+/// `switch` writes the account's login over the auth.json at the revision it
+/// is given.
+pub(super) async fn use_official_account_by(
+    r: &Runtime,
+    account_id: &str,
+    expected_auth_revision: &str,
+    expected_config_revision: &str,
+    switch: impl FnOnce(&str) -> Result<()>,
+) -> Result<ViewState> {
     let _official_guard = r.official_tx.lock().await;
     r.refuse_if_leaving()?;
     let state = r.state()?;
@@ -65,7 +89,7 @@ pub(crate) async fn use_official_account(
         ));
     }
     if state.official_mode.enabled {
-        if state.official_mode.account_id.as_deref() == Some(account_id.as_str()) {
+        if state.official_mode.account_id.as_deref() == Some(account_id) {
             return Ok(state);
         }
         return Err(AppError::new(
@@ -79,30 +103,105 @@ pub(crate) async fn use_official_account(
             "请先处理 Codex 网关的恢复事务",
         ));
     }
-    let gateway_was_running = r.gateway.try_view()?.running;
-    if gateway_was_running {
-        r.gateway.stop_checked(None).await?;
-    }
     let home = r.home(ClientId::Codex)?;
+    // What would refuse the switch is told while the gateway still runs.
     let config_revision = r.gateway.read_config(&home)?.revision;
-    if !gateway_was_running
-        && config_revision != expected_config_revision
-        && !expected_config_revision.is_empty()
-    {
+    if config_revision != expected_config_revision && !expected_config_revision.is_empty() {
         return Err(AppError::new(
             code::CONFLICT,
             "Codex 配置已变化，请刷新后重试",
         ));
     }
-    official::enable_with_switch(&r.data, &home, &account_id, &config_revision, || {
-        r.core
-            .lock()
-            .switch_account(&account_id, &expected_auth_revision)
-            .map(|_| ())
-    })?;
+    r.core
+        .lock()
+        .check_switch(account_id, expected_auth_revision)?;
+    official::check(&r.data, &home, &config_revision)?;
+    if !r.gateway.try_view()?.running {
+        official::enable_with_switch(&r.data, &home, account_id, &config_revision, || {
+            switch(expected_auth_revision)
+        })?;
+    } else {
+        let kept_key = gateway::manages_auth(&r.data, &home);
+        let before = storage::read_user_optional(&home.join("auth.json"))?;
+        r.gateway.stop_checked(None).await?;
+        // The stop put back the key the gateway kept in auth.json. Any other
+        // change was not its doing, and is not written over.
+        let left = CodexFiles::read(&home)?;
+        if left.auth != before
+            && !(kept_key && apart_from_key(&left.auth) == apart_from_key(&before))
+        {
+            let _ = r.refresh();
+            return Err(AppError::new(
+                code::CONFLICT,
+                "停用网关期间账号文件已被其他程序修改，未切换账号，网关保持停用",
+            ));
+        }
+        let enabled = official::enable_with_switch(
+            &r.data,
+            &home,
+            account_id,
+            &storage::revision(left.config.as_deref()),
+            || switch(&storage::revision(left.auth.as_deref())),
+        );
+        if let Err(error) = enabled {
+            let error = resume_after_failed_switch(r, &home, &left, error).await;
+            let _ = r.refresh();
+            return Err(error);
+        }
+    }
     let next = r.refresh()?;
     r.notice("官方账号已启用，请重新打开 Codex");
     Ok(next)
+}
+/// The two files of Codex's that using the official account writes.
+#[derive(PartialEq)]
+struct CodexFiles {
+    config: Option<Vec<u8>>,
+    auth: Option<Vec<u8>>,
+}
+impl CodexFiles {
+    fn read(home: &Path) -> Result<Self> {
+        Ok(Self {
+            config: storage::read_user_optional(&home.join("config.toml"))?,
+            auth: storage::read_user_optional(&home.join("auth.json"))?,
+        })
+    }
+}
+/// What an auth.json holds besides the API key and the mode that goes with
+/// one, which are all a gateway changes in it.
+fn apart_from_key(auth: &Option<Vec<u8>>) -> Option<serde_json::Value> {
+    let mut value: serde_json::Value = serde_json::from_slice(auth.as_deref()?).ok()?;
+    let fields = value.as_object_mut()?;
+    fields.remove("auth_mode");
+    fields.remove("OPENAI_API_KEY");
+    Some(value)
+}
+/// Has the gateway that was stopped for the switch take Codex over again,
+/// now that the switch failed with `error`; what became of it is told with
+/// the failure. It does only where Codex's files are as the stop left them:
+/// over a switch left half done it would take over neither connection.
+async fn resume_after_failed_switch(
+    r: &Runtime,
+    home: &Path,
+    left: &CodexFiles,
+    error: AppError,
+) -> AppError {
+    let restored = !official::blocks_gateway(&r.data)
+        && CodexFiles::read(home).is_ok_and(|files| files == *left);
+    let outcome = if !restored {
+        "登录或配置未能完全还原，网关保持停用，请检查后再启用".to_owned()
+    } else {
+        // `start_gateway_for` would wait for the lock the caller holds.
+        match r
+            .gateway
+            .start_checked(&r.gateway.revision(), home, None)
+            .await
+        {
+            Ok(_) => "网关已恢复运行".to_owned(),
+            Err(e) => format!("网关未能恢复运行：{}", e.message),
+        }
+    };
+    AppError::new(&error.code, &format!("{}；{outcome}", error.message))
 }
 pub(crate) async fn disable_official_account(r: &Runtime) -> Result<ViewState> {
     let _official_guard = r.official_tx.lock().await;
@@ -429,6 +528,7 @@ pub(crate) async fn attach_dsh_profiles(
     expected_revision: String,
     preview_revision: String,
     keep_chosen: Option<bool>,
+    add_official_key: Option<bool>,
 ) -> Result<gateway::dsh::Batch> {
     r.dsh
         .attach_dsh_profiles(
@@ -438,6 +538,7 @@ pub(crate) async fn attach_dsh_profiles(
             &expected_revision,
             Some(&preview_revision),
             keep_chosen.unwrap_or(false),
+            add_official_key.unwrap_or(false),
         )
         .await
         .map_err(|e| r.config_failure(ClientId::Dsh, e))
@@ -676,24 +777,40 @@ pub(crate) struct DeepSeekKeyResult {
     message: Option<String>,
 }
 /// Adds DeepSeek's own key to the gateway of each of `clients`, as a provider
-/// that takes over what DeepSeek serves of that client's special requests.
-/// Answers how it went for each: `added`, `exists` or `failed`. A key or a
-/// name that cannot be kept fails the call; one client's failure leaves the
-/// others' providers as they were added.
+/// that takes over what DeepSeek serves of that client's special requests, and
+/// with `ordinary` its ordinary requests too. The key is `key`, or with
+/// `follow_dsh` the one DSH holds at the time. Answers how it went for each:
+/// `added`, `exists` or `failed`. A key or a name that cannot be kept fails
+/// the call; one client's failure leaves the others' providers as they were
+/// added.
 pub(crate) async fn add_deepseek_key(
     r: &Runtime,
     clients: Vec<ClientId>,
-    key: String,
+    key: Option<String>,
     name: Option<String>,
+    follow_dsh: Option<bool>,
+    ordinary: Option<bool>,
 ) -> Result<Vec<DeepSeekKeyResult>> {
-    let (key, name) = gateway::Gateway::deepseek_entry(&key, name.as_deref())?;
+    let follow = follow_dsh.unwrap_or(false);
+    let (key, name) = gateway::Gateway::deepseek_entry(key.as_deref(), follow, name.as_deref())?;
+    if follow {
+        let view = get_dsh_deepseek_key(r)?;
+        if let Some(message) = view.message {
+            return Err(AppError::new(code::TOKEN, &message));
+        }
+        r.dsh.observe_home(&r.home(ClientId::Dsh)?);
+    }
+    let ordinary = ordinary.unwrap_or(false);
     let _official_guard = r.official_tx.lock().await;
     let results = clients
         .into_iter()
         .map(|client_id| {
             let added = r
                 .home(client_id)
-                .and_then(|home| r.gateway(client_id).add_deepseek(&key, &name, &home))
+                .and_then(|home| {
+                    r.gateway(client_id)
+                        .add_deepseek(&key, &name, ordinary, &home)
+                })
                 .map_err(|e| r.config_failure(client_id, e));
             let (status, message) = match added {
                 Ok(true) => ("added", None),

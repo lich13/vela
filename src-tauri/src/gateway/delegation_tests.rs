@@ -378,6 +378,7 @@ fn special(f: &Fixture, index: usize) {
         index,
         DelegateEdit {
             special_only: Some(true),
+            take_auxiliary: Some(true),
             ..Default::default()
         },
     ));

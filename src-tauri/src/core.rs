@@ -731,7 +731,12 @@ impl Core {
     fn persist(&mut self) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(&self.store)
             .map_err(|_| AppError::new(code::STORE, "无法保存账号库"))?;
-        storage::atomic_write(&self.data_dir.join("accounts.json"), &bytes, None)?;
+        storage::atomic_write_bounded(
+            &self.data_dir.join("accounts.json"),
+            &bytes,
+            None,
+            exchange::VAULT_LIMIT,
+        )?;
         self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
@@ -1337,13 +1342,9 @@ impl Core {
         });
         self.revision = self.revision.wrapping_add(1);
     }
-    pub fn switch_account(&mut self, id: &str, expected: &str) -> Result<ViewState> {
-        if crate::gateway::manages_auth(&self.data_dir, &self.home()) {
-            return Err(AppError::new(
-                code::GATEWAY_ACTIVE,
-                "请先关闭普通 API 网关并处理恢复事务，再切换账号",
-            ));
-        }
+    /// The login of the saved account `id`, to be written over an auth.json
+    /// at the revision `expected`.
+    fn login_to_switch(&mut self, id: &str, expected: &str) -> Result<String> {
         let state = self.state()?;
         if state.auth_revision != expected {
             return Err(AppError::new(
@@ -1358,7 +1359,21 @@ impl Core {
             .find(|p| p.id == id)
             .ok_or_else(|| AppError::new(code::ACCOUNT, "账号不存在"))?;
         auth_info(&profile.auth)?;
-        let raw = profile.auth.clone();
+        Ok(profile.auth.clone())
+    }
+    /// Whether `switch_account` could switch now, were no gateway managing
+    /// auth.json.
+    pub fn check_switch(&mut self, id: &str, expected: &str) -> Result<()> {
+        self.login_to_switch(id, expected).map(|_| ())
+    }
+    pub fn switch_account(&mut self, id: &str, expected: &str) -> Result<ViewState> {
+        if crate::gateway::manages_auth(&self.data_dir, &self.home()) {
+            return Err(AppError::new(
+                code::GATEWAY_ACTIVE,
+                "请先关闭普通 API 网关并处理恢复事务，再切换账号",
+            ));
+        }
+        let raw = self.login_to_switch(id, expected)?;
         let path = self.home().join("auth.json");
         let previous = storage::read_user_optional(&path)?;
         if storage::revision(previous.as_deref()) != expected {
@@ -1507,6 +1522,51 @@ mod tests {
     }
     fn oauth(subject: &str, refresh: &str) -> String {
         json!({"auth_mode":"chatgpt","tokens":{"account_id":"workspace","id_token":jwt(subject),"access_token":jwt(subject),"refresh_token":refresh},"future":{"keep":true}}).to_string()
+    }
+    #[test]
+    fn a_vault_as_large_as_an_import_may_leave_can_still_be_written() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("codex");
+        std::fs::create_dir(&home).unwrap();
+        let data = t.path().join("data");
+        let mut core = Core::new(data.clone(), home.clone()).unwrap();
+        let id = core.add_api_key("fixture", "sk-test").unwrap();
+        core.store
+            .extensions
+            .insert("fixture".into(), "x".repeat(17 * 1024 * 1024).into());
+        core.rename(&id, "renamed").unwrap();
+        let reopened = Core::new(data, home).unwrap();
+        assert_eq!(reopened.store.profiles[0].name, "renamed");
+    }
+    #[test]
+    fn one_saved_account_that_makes_no_sense_leaves_the_others_and_the_login_readable() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("codex");
+        std::fs::create_dir(&home).unwrap();
+        let data = t.path().join("data");
+        let mut core = Core::new(data.clone(), home.clone()).unwrap();
+        let broken = core.add_api_key("broken", "sk-broken").unwrap();
+        let kept = core.add_api_key("kept", "sk-kept").unwrap();
+        core.store.profiles[0].auth = "{}".into();
+        core.persist().unwrap();
+        std::fs::write(
+            home.join("auth.json"),
+            json!({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-kept"}).to_string(),
+        )
+        .unwrap();
+        let mut core = Core::new(data, home).unwrap();
+        let state = core.state().unwrap();
+        let listed: Vec<_> = state
+            .accounts
+            .iter()
+            .map(|account| (account.id.as_str(), account.current))
+            .collect();
+        assert_eq!(listed, [(broken.as_str(), false), (kept.as_str(), true)]);
+        // Choosing it says what is wrong with it.
+        let error = core
+            .switch_account(&broken, &state.auth_revision)
+            .unwrap_err();
+        assert_eq!(error.code, code::AUTH);
     }
     #[test]
     fn a_quota_is_asked_with_the_saved_logins_and_with_the_one_codex_holds_that_is_not_saved() {

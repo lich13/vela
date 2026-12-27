@@ -3,6 +3,7 @@ import Modal from "./Modal";
 import TemplateChoice, { type PreparedTemplate } from "./TemplateChoice";
 import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
+import { useWindowDialog } from "./window-dialogs";
 import { currentInstance } from "./instance";
 import { errorOf, type ViewState } from "./types";
 import { useTransientError } from "./transient-error";
@@ -27,6 +28,7 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
   const [stale, setStale] = useState(false);
   const isDirty = preview !== null || template !== null;
   useDirtyReport(isDirty, onDirtyChange);
+  useWindowDialog(close, busy);
   const token = useRef<string | null>(null), templateToken = useRef<string | null>(null);
   const mounted = useRef(true), started = useRef(false), submitting = useRef(false);
   const perform = async (work: () => Promise<void>) => {

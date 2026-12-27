@@ -354,8 +354,6 @@ export type AntigravityUsageStats = {
     name: string;
     tracks: AntigravityQuotaTrack[];
   }[];
-  /** Sent by servers before v0.63.0; the quota now comes on its own. */
-  quotaError?: string | null;
   providers?: AntigravityProviderGroup[];
   families: AntigravityFamilyGroup[];
 };
@@ -413,8 +411,7 @@ export type PiQuotaAccount = TrayQuotaAccount & {
 };
 export type PiUsageQuota = { accounts: PiQuotaAccount[] };
 /**
- * One of the periods Claude counts an account's use over. An instance from
- * before v0.58 says only how much is used and when it resets.
+ * One of the periods Claude counts an account's use over.
  */
 export type ClaudeQuotaWindow = {
   id: string;
@@ -484,7 +481,7 @@ export type Dashboard = {
   models: Group[];
   /**
    * By gateway key, `ownEntryKey` for the client's own; of every key,
-   * whichever one the filter names. An older instance sends none.
+   * whichever one the filter names.
    */
   entryKeys?: Group[];
   detailSince: number;
@@ -585,15 +582,14 @@ export type UsageCurves = {
   providers: CurveProvider[];
   /**
    * One row for each host that two or more of `providers` share, summed over
-   * them. An instance from before them has none.
+   * them.
    */
-  groups?: CurveProvider[];
+  groups: CurveProvider[];
   /**
    * What did not pass through a gateway: an account a client signed in with,
-   * or a client's sessions that belong to none. An instance from before them
-   * has none.
+   * or a client's sessions that belong to none.
    */
-  direct?: CurveProvider[];
+  direct: CurveProvider[];
 };
 /** How fast something is spending right now. */
 export type UsageRate = {

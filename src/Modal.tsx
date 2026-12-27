@@ -85,42 +85,118 @@ export function useDialogFocus({
   const onMouseDown = (e: MouseEvent<HTMLDialogElement>) => {
     backdropDown.current = e.target === e.currentTarget;
   };
-  const onBackdropClick = (
-    e: MouseEvent<HTMLDialogElement>,
-    outsideOnly = false,
-  ) => {
+  const onClick = (e: MouseEvent<HTMLDialogElement>) => {
     const startedOnBackdrop = backdropDown.current;
     backdropDown.current = false;
     if (!startedOnBackdrop || e.target !== e.currentTarget || busy) return;
-    if (outsideOnly) {
-      const r = e.currentTarget.getBoundingClientRect();
-      if (e.clientX >= r.left) return;
-    }
-    onClose();
+    // A press on the dialog's own padding has the dialog for its target too.
+    const r = e.currentTarget.getBoundingClientRect();
+    if (
+      e.clientX < r.left ||
+      e.clientX > r.right ||
+      e.clientY < r.top ||
+      e.clientY > r.bottom
+    )
+      onClose();
   };
   return {
     ref,
     heading,
-    onKeyDown,
-    onCancel,
-    onMouseDown,
-    onBackdropClick,
-    onCompositionStart: () => {
-      composing.current = true;
+    /** What every dialog element takes. */
+    dialog: {
+      ref,
+      onKeyDown,
+      onCancel,
+      onCompositionStart: () => {
+        composing.current = true;
+      },
+      onCompositionEnd: () => {
+        composing.current = false;
+        compositionEndedAt.current = performance.now();
+      },
     },
-    onCompositionEnd: () => {
-      composing.current = false;
-      compositionEndedAt.current = performance.now();
-    },
+    /** What one that a click beside it closes takes as well. */
+    backdrop: { onMouseDown, onClick },
   };
 }
-export default function Modal({
+
+/** A dialog in the middle of the window, under a title with a close button. */
+export function ModalFrame({
   title,
   close,
+  closeLabel = "关闭",
   busy = false,
+  backdrop = false,
+  className,
+  children,
+}: {
+  title: string;
+  close: () => void;
+  closeLabel?: string;
+  /** A request is out: the dialog stays open until it is answered. */
+  busy?: boolean;
+  /** A click beside the dialog closes it too. */
+  backdrop?: boolean;
+  className: string;
+  children: ReactNode;
+}) {
+  const frame = useDialogFocus({ busy, onClose: close });
+  const { ref, heading } = frame;
+  const titleId = useId();
+  useEffect(() => {
+    if (!ref.current?.contains(document.activeElement))
+      heading.current?.focus();
+  }, [busy]);
+  return (
+    <dialog
+      {...frame.dialog}
+      {...(backdrop && frame.backdrop)}
+      className={className}
+      aria-labelledby={titleId}
+      aria-busy={busy}
+    >
+      <div className="modal-heading">
+        <h2 ref={heading} id={titleId} tabIndex={-1}>
+          {title}
+        </h2>
+        <button
+          className="icon-button"
+          aria-label={closeLabel}
+          disabled={busy}
+          onClick={close}
+        >
+          <X size={18} />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
+
+/** A dialog of the accounts or of the app itself, which a click beside it closes. */
+export const AppModal = ({
+  onClose,
+  ...frame
+}: {
+  title: string;
+  busy?: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) => (
+  <ModalFrame
+    {...frame}
+    close={onClose}
+    closeLabel="关闭对话框"
+    className="modal shared-modal"
+    backdrop
+  />
+);
+
+export default function Modal({
   compact = false,
   className = "",
   children,
+  ...frame
 }: {
   title: string;
   close: () => void;
@@ -129,44 +205,12 @@ export default function Modal({
   className?: string;
   children: ReactNode;
 }) {
-  const {
-    ref,
-    heading,
-    onKeyDown,
-    onCancel,
-    onCompositionStart,
-    onCompositionEnd,
-  } = useDialogFocus({ busy, onClose: close });
-  const titleId = useId();
-  useEffect(() => {
-    if (!ref.current?.contains(document.activeElement))
-      heading.current?.focus();
-  }, [busy]);
   return (
-    <dialog
-      ref={ref}
+    <ModalFrame
+      {...frame}
       className={`modal gateway-modal shared-modal${compact ? " compact-modal" : ""}${className ? ` ${className}` : ""}`}
-      aria-labelledby={titleId}
-      aria-busy={busy}
-      onKeyDown={onKeyDown}
-      onCancel={onCancel}
-      onCompositionStart={onCompositionStart}
-      onCompositionEnd={onCompositionEnd}
     >
-      <div className="modal-heading">
-        <h2 ref={heading} id={titleId} tabIndex={-1}>
-          {title}
-        </h2>
-        <button
-          className="icon-button"
-          aria-label="关闭"
-          disabled={busy}
-          onClick={close}
-        >
-          <X size={18} />
-        </button>
-      </div>
       <div className="modal-body">{children}</div>
-    </dialog>
+    </ModalFrame>
   );
 }

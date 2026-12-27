@@ -1,11 +1,11 @@
 // 覆盖流式生成的用量、结束状态与重复终态。
 //! v0.19 usage observation regressions. Fixtures contain no user data.
 use super::protocol::{Observer, Protocol, Terminal};
+use crate::gateway::test_support::encoded;
 use crate::usage::{
     model::{safe_id, Filter, Record},
     Service,
 };
-use flate2::{write::GzEncoder, Compression};
 use serde_json::json;
 use std::{io::Write, time::Duration};
 
@@ -30,28 +30,6 @@ async fn one_record(service: &Service) -> Record {
     })
     .await
     .expect("fixture usage record was not written")
-}
-
-fn encode(payload: &[u8], encoding: &str) -> Vec<u8> {
-    match encoding {
-        "gzip" => {
-            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
-            encoder.write_all(payload).unwrap();
-            encoder.finish().unwrap()
-        }
-        "deflate" => {
-            let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), Compression::fast());
-            encoder.write_all(payload).unwrap();
-            encoder.finish().unwrap()
-        }
-        "br" => {
-            let mut encoder = brotli::CompressorWriter::new(Vec::new(), 4096, 5, 22);
-            encoder.write_all(payload).unwrap();
-            encoder.into_inner()
-        }
-        "zstd" => zstd::stream::encode_all(payload, 1).unwrap(),
-        _ => payload.to_vec(),
-    }
 }
 
 fn feed_fragmented(protocol: &mut Protocol, bytes: &[u8], size: usize) {
@@ -119,11 +97,8 @@ async fn projected_usage_survives_json_compressed_sse_and_websocket() {
             } else {
                 value.to_string()
             };
-            let encoded = encode(
-                payload.as_bytes(),
-                if stream { encoding } else { "identity" },
-            );
-            feed_fragmented(&mut protocol, &encoded, 3);
+            let encoding = if stream { encoding } else { "identity" };
+            feed_fragmented(&mut protocol, &encoded(encoding, payload.as_bytes()), 3);
         }
         protocol.finish(Some(200), "OK");
         let m = &protocol.observation.meter;
@@ -204,61 +179,6 @@ async fn event_only_sse_fields_drive_meter_terminal_and_usage_without_final_newl
     assert_eq!(attempt.tokens.input, Some(17));
     assert_eq!(attempt.tokens.output, Some(0));
     assert!(attempt.first_token_ms.is_some());
-}
-
-#[tokio::test]
-async fn fragmented_multiline_sse_keeps_fields_and_compressed_variants_record_usage() {
-    let payload = concat!(
-        "event: response.created\r\n",
-        "data: {\"response\":{\"id\":\"fixture-compressed-response\",\"model\":\"fixture-compressed-model\"}}\r\n",
-        "\r\n",
-        "event: response.completed\r\n",
-        "data: {\"response\":{\"id\":\"fixture-compressed-response\",\"model\":\"fixture-compressed-model\",\"usage\":{\"input_tokens\":100,\r\n",
-        "data: \"output_tokens\":0}}}\r\n",
-        "\r\n"
-    )
-    .as_bytes()
-    .to_vec();
-
-    for encoding in ["gzip", "deflate", "zstd", "br"] {
-        let dir = tempfile::tempdir().unwrap();
-        let service = Service::new(dir.path());
-        let trace = service.begin("codex", Some("fixture-request-model"));
-        let mut protocol = Protocol::new(true);
-        protocol.attach_usage(trace.attempt("fixture-provider", true, "http"));
-        protocol.response(200, true, encoding);
-        let encoded = encode(&payload, encoding);
-        feed_fragmented(&mut protocol, &encoded, 3);
-        protocol.finish(Some(200), "OK");
-        assert_eq!(
-            protocol.observation.terminal,
-            Some(Terminal::Success),
-            "{encoding}"
-        );
-        assert_eq!(
-            protocol.observation.meter.tokens.input,
-            Some(100),
-            "{encoding}"
-        );
-        assert_eq!(
-            protocol.observation.meter.tokens.output,
-            Some(0),
-            "{encoding}"
-        );
-        drop(protocol);
-        drop(trace);
-
-        let row = one_record(&service).await;
-        assert!(row.completed, "{encoding}");
-        let attempt = row.final_attempt().unwrap();
-        assert_eq!(
-            attempt.response_id,
-            Some(safe_id("fixture-compressed-response")),
-            "{encoding}"
-        );
-        assert_eq!(attempt.tokens.input, Some(100), "{encoding}");
-        assert_eq!(attempt.tokens.output, Some(0), "{encoding}");
-    }
 }
 
 #[test]

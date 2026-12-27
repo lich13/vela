@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Moon, SquarePower, X } from "lucide-react";
 import { command } from "./bridge";
 import type { PowerState } from "./PowerSettings";
+import Switch from "./Switch";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
 export default function QuickControls({
@@ -112,18 +113,14 @@ export default function QuickControls({
       )}
       {(state?.supported || readError) && (
         <div className="quick-power">
-          <label>
+          <Switch
+            checked={state?.enabled ?? false}
+            disabled={powerBusy || !!readError || !state}
+            onChange={() => void toggle()}
+          >
             <Moon size={14} />
             合盖不休眠
-            <input
-              aria-label="合盖不休眠"
-              type="checkbox"
-              role="switch"
-              checked={state?.enabled ?? false}
-              disabled={powerBusy || !!readError || !state}
-              onChange={() => void toggle()}
-            />
-          </label>
+          </Switch>
           {readError && <span role="alert">{readError}</span>}
         </div>
       )}

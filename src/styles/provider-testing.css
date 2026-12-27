@@ -21,62 +21,11 @@
   overflow: hidden;
 }
 .provider-test-tabs {
-  display: flex;
-  align-items: center;
   flex: 0 0 auto;
-  gap: 6px;
   padding: 8px 20px;
   border-bottom: 1px solid var(--line);
   background: var(--surface-subtle);
   overflow-x: auto;
-}
-.provider-test-tabs button {
-  --pt-tone: var(--accent);
-  --pt-soft: var(--accent-soft);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 32px;
-  flex-shrink: 0;
-  padding: 0 14px;
-  border-radius: var(--radius-pill);
-  border: 1px solid transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease,
-    border-color 120ms ease;
-}
-.provider-test-tabs button[data-tab="fingerprint"] {
-  --pt-tone: var(--accent-violet);
-  --pt-soft: var(--accent-violet-soft);
-}
-.provider-test-tabs button[data-tab="history"] {
-  --pt-tone: var(--accent-blue);
-  --pt-soft: var(--accent-blue-soft);
-}
-.provider-test-tabs button[data-tab="detection"] {
-  --pt-tone: var(--accent-emerald);
-  --pt-soft: var(--accent-emerald-soft);
-}
-.provider-test-tabs button[data-tab="bank"] {
-  --pt-tone: var(--accent-amber);
-  --pt-soft: var(--accent-amber-soft);
-}
-.provider-test-tabs button:hover:not([aria-selected="true"]) {
-  color: var(--ink);
-  background: var(--hover);
-}
-.provider-test-tabs [aria-selected="true"] {
-  border-color: color-mix(in srgb, var(--pt-tone) 28%, var(--line));
-  background: var(--pt-soft);
-  color: var(--pt-tone);
-  font-weight: 600;
 }
 .provider-test-content {
   flex: 1;
@@ -122,35 +71,10 @@
 .provider-test-content select,
 .provider-test-content textarea {
   width: 100%;
-  min-width: 0;
-  height: 36px;
-  margin: 0;
-  padding: 0 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
-}
-.provider-test-content input:not([type="checkbox"]):hover:not(:disabled),
-.provider-test-content select:hover:not(:disabled),
-.provider-test-content textarea:hover:not(:disabled) {
-  border-color: var(--line-strong);
-}
-.provider-test-content input:not([type="checkbox"]):focus,
-.provider-test-content select:focus,
-.provider-test-content textarea:focus {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
 }
 .provider-test-content textarea {
-  height: auto;
   min-height: 92px;
   max-height: 220px;
-  padding: 8px 11px;
   resize: vertical;
 }
 .provider-test-prompt {
@@ -386,7 +310,9 @@
   font-size: 13px;
   line-height: 20px;
 }
-.provider-test-groups {
+.provider-test-groups,
+.provider-test-bank,
+.provider-test-ranking {
   margin-top: 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
@@ -401,7 +327,8 @@
   gap: 8px;
   padding: 9px 14px;
 }
-.provider-test-group-head {
+.provider-test-group-head,
+.provider-test-ranking > div:first-child {
   background: var(--surface-subtle);
   color: var(--muted);
   font-size: 12px;
@@ -488,13 +415,6 @@
 .provider-test-diagnostics > summary {
   cursor: pointer;
   font-weight: 600;
-}
-.provider-test-bank {
-  margin-top: 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  overflow: hidden;
 }
 .provider-test-bank-head {
   padding: 9px 14px;
@@ -614,13 +534,6 @@
   align-self: start;
   margin-top: 0;
 }
-.provider-test-ranking {
-  margin-top: 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  overflow: hidden;
-}
 .provider-test-ranking > div {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 76px 128px;
@@ -631,12 +544,6 @@
 }
 .provider-test-ranking > div:last-child {
   border-bottom: none;
-}
-.provider-test-ranking > div:first-child {
-  background: var(--surface-subtle);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
 }
 .provider-test-ranking > div > span {
   min-width: 0;

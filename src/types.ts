@@ -274,7 +274,7 @@ export type Provider = {
   auxiliaryModel: string;
   /** Replaces the reasoning effort an auxiliary request asked for; "" keeps it. */
   auxiliaryEffort: string;
-  /** Codex: of the auxiliary requests, the review of a command about to run is left to the others; absent before v0.65.0. */
+  /** Codex: of the auxiliary requests, the review of a command about to run is left to the others. */
   auxiliarySkipsReview?: boolean;
   /** Codex, Claude, Antigravity, Grok and DSH: this provider serves the searches the client's web search tool sends. */
   takeWebSearch: boolean;
@@ -300,7 +300,7 @@ export type Provider = {
   modelMap: Record<string, string>;
   /** Messages protocol only: how the key is sent upstream. null means the protocol's default (`x-api-key`). */
   messagesAuth: "apiKey" | "bearer" | null;
-  /** Every ability and how the provider stands toward it; absent from instances before v0.60.0. */
+  /** Every ability and how the provider stands toward it. */
   abilities?: Partial<Record<ProviderAbility, ProviderAbilityState>>;
   /** An account rather than an address and a key; absent for any other provider. */
   kind?: ProviderKind;
@@ -308,9 +308,9 @@ export type Provider = {
   account?: AccountStatus;
   /** Sends the key this program is set up with at the time, and has none of its own. */
   keyFrom?: "dsh";
-  /** Takes no ordinary request, only what it takes over; absent before v0.65.0, which has no such provider. */
+  /** Takes no ordinary request, only what it takes over. */
   specialOnly?: boolean;
-  /** Its quota is neither asked for nor refreshed; absent before v0.65.0, which has no such switch. */
+  /** Its quota is neither asked for nor refreshed. */
   quotaOff?: boolean;
   /** Claude: the address as Claude Code itself is given it, where that is not `baseUrl`. */
   directBaseUrl?: string;
@@ -479,13 +479,13 @@ export type GatewayState = {
   revision: string;
   /** The gateway runs as the client's own, having taken it over. */
   running: boolean;
-  /** The gateway runs for pi alone; an instance before v0.60.0 says nothing. */
+  /** The gateway runs for pi alone. */
   piOnly?: boolean;
-  /** Codex and DSH: what may be added as an account provider; absent before v0.60.0. */
+  /** Codex and DSH: what may be added as an account provider. */
   accounts?: GatewayAccounts;
-  /** Claude only: Claude Code is left signed in to Anthropic wherever the gateway does not hold it; absent before v0.65.0. */
+  /** Claude only: Claude Code is left signed in to Anthropic wherever the gateway does not hold it. */
   officialLogin?: boolean;
-  /** DSH only: where each profile sends a new conversation; absent before v0.65.0. */
+  /** DSH only: where each profile sends a new conversation. */
   dshRoutes?: DshProfileCurrent[];
   address: string;
   mode: "manual" | "auto";
@@ -535,7 +535,7 @@ export type GatewayState = {
    * What stopped the client coming back as it was left when its instance
    * started, until its gateway is started or stopped again. It is told on the
    * client's own page and, for a moment, in its tab of the quick panel: no
-   * error of the whole app. An instance before v0.64.0 says nothing.
+   * error of the whole app.
    */
   resumeError?: string | null;
   recoveryPending: boolean;
@@ -575,7 +575,7 @@ export type ProviderQuota = {
   providerId: string;
   version: string;
   state: "idle" | "loading" | "ok" | "unsupported" | "error";
-  /** `deepseek` is DeepSeek's own balance, read with the provider's key; an instance before v0.65.0 sends none. */
+  /** `deepseek` is DeepSeek's own balance, read with the provider's key. */
   source: "sub2api" | "newapi" | "deepseek" | null;
   checkedAt: number | null;
   successAt: number | null;

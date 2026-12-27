@@ -1528,3 +1528,167 @@ async fn shared_wait_budget_stops_capacity_backoff_and_releases_admission() {
     assert_eq!(g.0.admission.counts().0.values().sum::<usize>(), 0);
     g.stop().await.unwrap();
 }
+
+/// Leaves the provider at `index` limited until it is reset by hand, as a
+/// Retry-After no clock can hold does.
+fn limit_without_end(g: &Gateway, index: usize) {
+    use crate::events::{Action, Reason, Record};
+    let view = g.view();
+    let id = &view.providers[index].id;
+    let mut permit = g.route(id).unwrap().provider_circuit.acquire().unwrap();
+    permit.set_failure_event(Record::new(
+        Some(ClientId::Codex),
+        Some(id),
+        Some("fixture-model"),
+        Reason::RateLimit,
+        Action::Returned,
+        Some(429),
+        Some(1),
+    ));
+    permit.finish(
+        circuit::Outcome::CapacityLimited(Some(Duration::from_secs(u64::MAX))),
+        &view.settings,
+    );
+    let health = &g.view().providers[index].health;
+    assert_eq!(health.retry_in, circuit::Health::UNBOUNDED);
+    assert!(routing::capacity_cooling(health));
+}
+
+#[tokio::test]
+async fn an_owner_limited_until_it_is_reset_is_told_as_cooling_and_not_as_a_full_queue() {
+    let owner = server(|_| async { Response::new(full("fixture-owner")) }).await;
+    let backup = server(|_| async { Response::new(full("fixture-backup")) }).await;
+    let (t, g) = fixture(vec![
+        format!("http://127.0.0.1:{owner}/v1"),
+        format!("http://127.0.0.1:{backup}/v1"),
+    ])
+    .await;
+    configure(&g, &t, 0);
+    start(&g, &t).await;
+    let send = || {
+        request(
+            &g,
+            "/v1/responses",
+            br#"{"model":"fixture-model","input":[{"role":"user","content":"fixture"}]}"#.to_vec(),
+            vec![("content-type", "application/json"), ("session_id", THREAD)],
+        )
+    };
+    assert_eq!(send().await.status(), 200);
+    limit_without_end(&g, 0);
+    let refused = tokio::time::timeout(REQUEST_WAIT, send()).await.unwrap();
+    assert_eq!(refused.status(), 503);
+    assert_eq!(refused.headers()["retry-after"], "1");
+    let body = refused.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body["error"]["code"],
+        code::PROVIDERS_COOLING_DOWN,
+        "{body}"
+    );
+
+    // A request already waiting is sent as soon as the provider is reset.
+    let mut settings = g.view().settings;
+    settings.queue_seconds = 30;
+    update(&g, &t, Edit::Settings { settings });
+    let reset = async {
+        until(|| g.view().waiting_requests == 1).await;
+        let id = g.view().providers[0].id.clone();
+        update(&g, &t, Edit::Reset { id });
+    };
+    let (answered, ()) = tokio::time::timeout(REQUEST_WAIT, async { tokio::join!(send(), reset) })
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), 200);
+    assert_eq!(
+        answered.into_body().collect().await.unwrap().to_bytes(),
+        "fixture-owner"
+    );
+    g.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_owner_limited_until_it_is_reset_is_told_as_cooling_over_a_websocket_too() {
+    // On the thread's own connection, and on one opened after the limit.
+    for reopened in [false, true] {
+        let (port, seen) = native_server(0, |_connection, mut socket, seen| async move {
+            capture_request(&mut socket, &seen).await;
+            complete_native(socket).await;
+        })
+        .await;
+        let (t, g) = fixture(vec![format!("http://127.0.0.1:{port}/v1")]).await;
+        configure(&g, &t, 0);
+        start(&g, &t).await;
+        let connect = || crate::gateway::test_support::loopback::ws_client(&g, THREAD);
+        let create = || yawc::Frame::text(CREATE.to_owned());
+        let mut client = connect().await;
+        client.send(create()).await.unwrap();
+        assert_eq!(next_ws(&mut client).await.unwrap().as_str(), CREATED);
+        assert_eq!(next_ws(&mut client).await.unwrap().as_str(), COMPLETED);
+        until(|| g.view().providers[0].active_requests == 0).await;
+        limit_without_end(&g, 0);
+        if reopened {
+            client = connect().await;
+        }
+        client.send(create()).await.unwrap();
+        let closed = next_ws(&mut client).await.unwrap();
+        assert_eq!(closed.opcode(), yawc::OpCode::Close, "{reopened}");
+        assert_eq!(closed.close_code().map(u16::from), Some(1013));
+        assert_eq!(
+            closed.close_reason().unwrap().unwrap(),
+            "providers cooling down; retry later",
+            "{reopened}"
+        );
+        assert_eq!(seen.frames.lock().len(), 1);
+        g.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_websocket_turn_limited_without_end_is_told_as_cooling() {
+    const ENDLESS: &str = r#"{"type":"error","error":{"code":"rate_limit_exceeded","message":"selected model is at capacity. please try a different model.","status":429,"retry_after":18446744073709551615}}"#;
+    for handshake in [true, false] {
+        let port = server(move |mut request| async move {
+            if handshake {
+                return Response::builder()
+                    .status(429)
+                    .header("content-type", "application/json")
+                    .header("retry-after", "18446744073709551615")
+                    .body(full(CAPACITY_EVENT))
+                    .unwrap();
+            }
+            let (response, upgrade) = yawc::WebSocket::upgrade_with_options(
+                &mut request,
+                yawc::Options::default().with_balanced_compression(),
+            )
+            .unwrap();
+            tokio::spawn(async move {
+                let mut socket = upgrade.await.unwrap();
+                next_ws(&mut socket).await.unwrap();
+                let _ = socket.send(yawc::Frame::text(ENDLESS.to_owned())).await;
+                let _ = next_ws(&mut socket).await;
+            });
+            response.map(|_| replay::empty())
+        })
+        .await;
+        let (t, g) = fixture(vec![format!("http://127.0.0.1:{port}/v1")]).await;
+        configure(&g, &t, 0);
+        start(&g, &t).await;
+        let mut client = concurrency::responses_client(&g).await;
+        client
+            .send(yawc::Frame::text(CREATE.to_owned()))
+            .await
+            .unwrap();
+        let closed = loop {
+            let frame = next_ws(&mut client).await.unwrap();
+            if frame.opcode() == yawc::OpCode::Close {
+                break frame;
+            }
+        };
+        assert_eq!(
+            closed.close_reason().unwrap().unwrap(),
+            "providers cooling down; retry later",
+            "{handshake}"
+        );
+        g.stop().await.unwrap();
+    }
+}

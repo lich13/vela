@@ -31,6 +31,7 @@ async fn saved_routes_keep_capabilities_budget_and_only_owned_snapshot_fields() 
             &gateway.view().revision,
             None,
             false,
+            false,
         )
         .await
         .unwrap();

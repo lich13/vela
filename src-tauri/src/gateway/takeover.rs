@@ -638,7 +638,7 @@ fn grok_snapshot(
         s.providers
             .iter()
             .find(|p| {
-                provider_pair.is_some_and(|pair| {
+                provider_pair.filter(|_| p.stored()).is_some_and(|pair| {
                     pair.base_url.as_deref() == Some(&p.base_url)
                         && pair.token.as_deref() == Some(&p.token)
                 })

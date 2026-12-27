@@ -339,7 +339,7 @@ fn a_chatgpt_account_sends_the_saved_login_it_is_bound_to_and_never_renews_it() 
 fn a_deepseek_account_sends_dshs_own_login_never_a_key_and_stops_once_turned_away() {
     let home = tempfile::tempdir().unwrap();
     let logins = Arc::new(Logins::default());
-    let source = Source::of(
+    let mut source = Source::of(
         &account(ProviderKind::DeepseekAccount, None),
         home.path(),
         Some(home.path()),
@@ -363,6 +363,8 @@ fn a_deepseek_account_sends_dshs_own_login_never_a_key_and_stops_once_turned_awa
     );
     assert!(deepseek(&logins).available);
     // Answers that say nothing of the login leave it.
+    let login = source.login().unwrap();
+    source.sent(&login);
     source.answered(500, None);
     source.answered(400, Some("40001"));
     assert!(source.login().is_ok());
@@ -375,20 +377,27 @@ fn a_deepseek_account_sends_dshs_own_login_never_a_key_and_stops_once_turned_awa
         deepseek_token(&source.login().unwrap()),
         "fixture-account-token-again"
     );
-    // So does its code 40003.
+    // An answer to what was sent before leaves the login DSH holds now.
+    source.answered(401, None);
+    assert!(source.login().is_ok());
+    // So does its code 40003 end the one that was sent.
+    let login = source.login().unwrap();
+    source.sent(&login);
     source.answered(400, Some("40003"));
     assert_eq!(source.login().err(), Some(DEEPSEEK_SIGNED_OUT));
     // A ChatGPT login ends only with its time.
     let dir = tempfile::tempdir().unwrap();
     let later = now() + 3600;
     save_vault(dir.path(), &[("first", "alpha", later)]);
-    let chatgpt = Source::of(
+    let mut chatgpt = Source::of(
         &account(ProviderKind::ChatgptAccount, Some("first")),
         dir.path(),
         None,
         &logins,
     )
     .unwrap();
+    let login = chatgpt.login().unwrap();
+    chatgpt.sent(&login);
     chatgpt.answered(401, Some("40003"));
     assert!(chatgpt.login().is_ok());
 }
@@ -396,18 +405,18 @@ fn a_deepseek_account_sends_dshs_own_login_never_a_key_and_stops_once_turned_awa
 /// What a vendor or a relay was sent: its path and query, and the headers
 /// that tell whose it was.
 #[derive(Clone, Debug, Default)]
-struct Sent {
+pub(in crate::gateway) struct Sent {
     path: String,
-    authorization: Option<String>,
+    pub(in crate::gateway) authorization: Option<String>,
     account_id: Option<String>,
     originator: Option<String>,
     metadata: Option<String>,
-    websocket: bool,
+    pub(in crate::gateway) websocket: bool,
 }
-type Log = Arc<parking_lot::Mutex<Vec<Sent>>>;
+pub(in crate::gateway) type Log = Arc<parking_lot::Mutex<Vec<Sent>>>;
 /// An upstream that answers Responses over HTTP and over WebSocket, and
 /// keeps what it was sent.
-async fn upstream() -> (LoopbackServer, Log) {
+pub(in crate::gateway) async fn upstream() -> (LoopbackServer, Log) {
     let log = Log::default();
     let seen = log.clone();
     let server = server_in_scope(move |mut request, tasks| {
@@ -466,7 +475,11 @@ async fn upstream() -> (LoopbackServer, Log) {
 fn local_token(gateway: &Gateway) -> String {
     gateway.0.inner.lock().store.local_token.clone()
 }
-async fn post(gateway: &Gateway, path: &str, extra: &[(&str, &str)]) -> reqwest::Response {
+pub(in crate::gateway) async fn post(
+    gateway: &Gateway,
+    path: &str,
+    extra: &[(&str, &str)],
+) -> reqwest::Response {
     let mut request = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(15))
@@ -492,7 +505,7 @@ async fn next_event(socket: &mut yawc::TcpWebSocket) -> yawc::Frame {
         }
     }
 }
-async fn turn(socket: &mut yawc::TcpWebSocket) {
+pub(in crate::gateway) async fn turn(socket: &mut yawc::TcpWebSocket) {
     socket.send(yawc::Frame::text(CREATE)).await.unwrap();
     for event in [CREATED, COMPLETED] {
         assert_eq!(
@@ -501,7 +514,7 @@ async fn turn(socket: &mut yawc::TcpWebSocket) {
         );
     }
 }
-async fn refused_for_its_account(socket: &mut yawc::TcpWebSocket) {
+pub(in crate::gateway) async fn refused_for_its_account(socket: &mut yawc::TcpWebSocket) {
     socket.send(yawc::Frame::text(CREATE)).await.unwrap();
     let closed = next_event(socket).await;
     assert_eq!(closed.opcode(), yawc::OpCode::Close);

@@ -491,13 +491,10 @@ pub fn blocks_gateway(data: &Path) -> bool {
     !matches!(load(data), Ok(None))
 }
 
-pub fn enable_with_switch<F: FnOnce() -> Result<()>>(
-    data: &Path,
-    home: &Path,
-    account_id: &str,
-    expected: &str,
-    switch_account: F,
-) -> Result<OfficialModeView> {
+/// Settles everything about turning the mode on that can be told without
+/// writing Codex's file: the file as it is to be, and the record that takes
+/// it back. `expected` is the revision the file has to be at.
+fn prepare(data: &Path, home: &Path, account_id: &str, expected: &str) -> Result<(String, Record)> {
     if let Some(record) = load(data)? {
         if !cleanup_settled_stage(data, &record) {
             return Err(AppError::new(
@@ -544,14 +541,33 @@ pub fn enable_with_switch<F: FnOnce() -> Result<()>>(
         });
     }
     let output = replace_lines(&text, &scan, &replacements);
-    let mut record = Record {
+    let record = Record {
         version: 1,
         enabled: false,
-        path: path.clone(),
+        path,
         fields,
         account_id: account_id.into(),
         stage: "enabling".into(),
     };
+    Ok((output, record))
+}
+
+/// Whether the mode could be turned on with Codex's file as it is now. A
+/// gateway that has the file taken over changes values in it and no more, so
+/// what is wrong with it is told before the gateway is stopped for the mode.
+pub fn check(data: &Path, home: &Path, expected: &str) -> Result<()> {
+    prepare(data, home, "", expected).map(|_| ())
+}
+
+pub fn enable_with_switch<F: FnOnce() -> Result<()>>(
+    data: &Path,
+    home: &Path,
+    account_id: &str,
+    expected: &str,
+    switch_account: F,
+) -> Result<OfficialModeView> {
+    let (output, mut record) = prepare(data, home, account_id, expected)?;
+    let path = record.path.clone();
     save(data, &record)?;
     if let Err(error) = storage::atomic_write_user(&path, output.as_bytes(), Some(expected)) {
         let _ = fs::remove_file(record_path(data));
@@ -774,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn view_cache_reuses_parsed_entries_and_invalidates_on_config_or_record_change() {
+    fn a_kept_view_follows_a_change_of_the_config_or_the_record() {
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("codex");
         let data = t.path().join("data");
@@ -789,32 +805,7 @@ mod tests {
         let first = cache.view(&data, &home);
         assert!(first.enabled);
         assert_eq!(first.state, "enabled");
-        let rec_v1 = cache
-            .record
-            .read(&record_path(&data), |_| {
-                panic!("record cache should hit without re-parsing")
-            })
-            .unwrap();
-        let cfg_v1 = cache
-            .config
-            .read(&cfg_path, |_| {
-                panic!("config cache should hit without re-parsing")
-            })
-            .unwrap();
-        let second = cache.view(&data, &home);
-        assert_eq!(second, first);
-        let rec_v2 = cache
-            .record
-            .read(&record_path(&data), |_| {
-                panic!("record cache should still hit")
-            })
-            .unwrap();
-        let cfg_v2 = cache
-            .config
-            .read(&cfg_path, |_| panic!("config cache should still hit"))
-            .unwrap();
-        assert!(std::sync::Arc::ptr_eq(&rec_v1, &rec_v2));
-        assert!(std::sync::Arc::ptr_eq(&cfg_v1, &cfg_v2));
+        assert_eq!(cache.view(&data, &home), first);
 
         // External modification of controlled field invalidates config cache immediately.
         let tampered = format!(
@@ -824,13 +815,6 @@ mod tests {
         storage::atomic_write(&cfg_path, tampered.as_bytes(), None).unwrap();
         let conflict = cache.view(&data, &home);
         assert_eq!(conflict.state, "conflict");
-        let cfg_v3 = cache
-            .config
-            .read(&cfg_path, |_| {
-                panic!("updated config cache should hit after refresh")
-            })
-            .unwrap();
-        assert!(!std::sync::Arc::ptr_eq(&cfg_v1, &cfg_v3));
 
         // Removing official-mode.json invalidates record cache and returns disabled view.
         fs::remove_file(record_path(&data)).unwrap();

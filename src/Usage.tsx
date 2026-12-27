@@ -11,6 +11,8 @@ import { readGatewayDirectory } from "./gateway-directory";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
 import { useDialogFocus } from "./Modal";
+import Tabs from "./Tabs";
+import { changeUsageSettings } from "./usage-settings";
 import { useUsageSpeed } from "./usage-speed";
 import type {
   AntigravityAuthState,
@@ -230,16 +232,13 @@ async function latest<T>(
 }
 function UsageAntigravityWithSpeed({
   visible,
-  speedSupported,
   ...props
 }: Omit<ComponentProps<typeof UsageAntigravity>, "speed"> & {
   visible: boolean;
-  speedSupported: boolean;
 }) {
   const speed = useUsageSpeed(
     visible &&
       props.client === "antigravity" &&
-      speedSupported &&
       // The dials are the tracks': an instance with no account has none.
       props.stats?.accounts.some((account) => account.tracks.length > 0) ===
         true,
@@ -252,11 +251,7 @@ export default function Usage({
 }: {
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const { remote, supports, key: instanceKey, knowsPi } = useInstance();
-  // A server from before the quota had a command of its own still asks for it
-  // while it reads the statistics, and reports the failure with them.
-  const quotaApart = supports("refresh_antigravity_usage_quota");
-  const speedSupported = supports("get_usage_speed");
+  const { remote, key: instanceKey } = useInstance();
   const [billOpen, setBillOpen] = useState(false);
   const [billResult, setBillResult] = useState("");
   const [range, setRange] = useState("today"),
@@ -270,8 +265,6 @@ export default function Usage({
     [status, setStatus] = useState(""),
     [page, setPage] = useState(1);
   const [tab, setTab] = useState("requests");
-  // A server from before the curves has no command to read them with.
-  const charted = supports("get_usage_curves");
   // The curves on the page, and the time and client they were read for.
   const [curves, setCurves] = useState<{
       scope: string;
@@ -370,13 +363,7 @@ export default function Usage({
     entryKey !== "" &&
     !(keyed && (entryKey === ownEntryKey || keyOptions.includes(entryKey)));
   const activeEntryKey = keyLost ? "" : entryKey;
-  const activeTab =
-    (tab === "curves" && !charted) ||
-    (tab === "keys" && !keyed) ||
-    // An instance from before pi has no page of its own for it.
-    (tab === "pi" && !knowsPi)
-      ? "requests"
-      : tab;
+  const activeTab = tab === "keys" && !keyed ? "requests" : tab;
   const independent =
     activeTab === "antigravity" || activeTab === "claude" || activeTab === "pi";
   // The cycles come with Claude's quota, so it is read on whichever page one
@@ -444,7 +431,6 @@ export default function Usage({
     state: reading(),
   }));
   const quotaSequence = useRef(0),
-    quotaHeard = useRef(0),
     detailSequence = useRef(0);
   useEffect(
     () => () => {
@@ -606,7 +592,7 @@ export default function Usage({
     async (inTurn = false) => {
       // The round that reads them goes on to ask for the quota.
       if (inTurn && readings.stats.under) return;
-      const apart = activeTab === "antigravity" && quotaApart;
+      const apart = activeTab === "antigravity";
       // A question under way now may be answered before the statistics are
       // read, so its answer is the one waited for.
       const under = apart ? quotaAsked.get(currentInstance()) : undefined;
@@ -615,16 +601,12 @@ export default function Usage({
       if (round !== quotaSequence.current) return;
       // The history is on the page. The quota takes its time to be answered,
       // so it is asked after.
-      const heard = quotaHeard.current;
       const answer = await (under ?? askQuota());
       if (round !== quotaSequence.current) return;
+      // Periods it changed are read again where the instance tells of them.
       setAgQuotaError(answer.error);
-      // An instance that tells of the periods it saves has had them read
-      // again by now; one from before that tells of them only here.
-      if (answer.changed && heard === quotaHeard.current)
-        await readClientStats(true, inTurn);
     },
-    [readings, readClientStats, activeTab, quotaApart],
+    [readings, readClientStats, activeTab],
   );
   const loadClaudeQuota = useCallback(
     (refresh = false) =>
@@ -729,7 +711,6 @@ export default function Usage({
   const onAgQuotaEvent = useEffectEvent(
     (payload?: { changed?: boolean } | null) => {
       if (payload?.changed === false) return;
-      quotaHeard.current++;
       void readClientStats(true);
     },
   );
@@ -860,14 +841,6 @@ export default function Usage({
       // The names on the page stay as they are.
       .catch(() => {});
   }, [acceptKeys]);
-  // An instance from before pi counts nothing for it, and the page lists no
-  // such client there to go back from.
-  useEffect(() => {
-    if (!knowsPi && client === "pi") {
-      setClient("");
-      setProvider("");
-    }
-  }, [knowsPi, client]);
   useEffect(() => {
     if (!visible) return;
     let gone = false;
@@ -931,6 +904,18 @@ export default function Usage({
     );
     return () => clearInterval(t);
   }, [visible, state?.settings.refreshSeconds, load]);
+  /** Resolves to whether the instance has kept the change. */
+  const changeSettings = (change: Parameters<typeof changeUsageSettings>[0]) =>
+    changeUsageSettings(change).then(
+      (next) => {
+        setState(next);
+        return true;
+      },
+      (e) => {
+        setError(errorOf(e).message);
+        return false;
+      },
+    );
   const choose = <T extends string>(setter: (s: T) => void, value: T) => {
     setter(value);
     resetPages();
@@ -1037,16 +1022,10 @@ export default function Usage({
           <select
             aria-label="用量刷新频率"
             value={state?.settings.refreshSeconds ?? 30}
+            disabled={!state}
             onChange={(e) => {
-              if (state)
-                void command("set_usage_settings", {
-                  settings: {
-                    ...state.settings,
-                    refreshSeconds: Number(e.target.value),
-                  },
-                })
-                  .then(setState)
-                  .catch((e) => setError(errorOf(e).message));
+              const refreshSeconds = Number(e.target.value);
+              void changeSettings(() => ({ refreshSeconds }));
             }}
           >
             {[0, 5, 10, 30, 60].map((n) => (
@@ -1151,7 +1130,7 @@ export default function Usage({
           <option value="antigravity">Antigravity</option>
           <option value="grok">Grok Build</option>
           <option value="dsh">DeepSeek Harness</option>
-          {knowsPi && <option value="pi">pi</option>}
+          <option value="pi">pi</option>
         </select>
         <select
           aria-label="用量供应商"
@@ -1259,39 +1238,29 @@ export default function Usage({
         </p>
       )}
       <div className="usage-navigation">
-        <div className="usage-tabs" role="tablist" aria-label="用量明细">
-          {[
+        <Tabs
+          label="用量明细"
+          className="usage-tabs"
+          tabs={[
             ["requests", "请求日志"],
-            ["providers", "供应商"],
-            ...(charted ? [["curves", "曲线"]] : []),
-            ["models", "模型"],
-            ...(keyed ? [["keys", "Key"]] : []),
-            ["claude", "Claude Code"],
-            ["antigravity", "Antigravity"],
-            ...(knowsPi ? [["pi", "pi"]] : []),
-            ["pricing", "定价"],
-          ].map(([id, n]) => (
-            <button
-              role="tab"
-              data-tab={id}
-              aria-selected={activeTab === id}
-              key={id}
-              onClick={() => void selectTab(id)}
-            >
-              {n}
-            </button>
-          ))}
-        </div>
+            ["providers", "供应商", "blue"],
+            ["curves", "曲线", "rose"],
+            ["models", "模型", "emerald"],
+            ...(keyed ? [["keys", "Key", "teal"] as const] : []),
+            ["claude", "Claude Code", "blue"],
+            ["antigravity", "Antigravity", "violet"],
+            ["pi", "pi", "fuchsia"],
+            ["pricing", "定价", "amber"],
+          ]}
+          shown={activeTab}
+          onPick={(id) => void selectTab(id)}
+        />
         {activeTab === "requests" && (
           <UsageLogControls
             status={status}
             onStatusChange={(value) => choose(setStatus, value)}
             settings={state?.settings}
-            save={(settings) => {
-              void command("set_usage_settings", { settings })
-                .then(setState)
-                .catch((e) => setError(errorOf(e).message));
-            }}
+            change={(change) => void changeSettings(change)}
           />
         )}
       </div>
@@ -1321,7 +1290,6 @@ export default function Usage({
           ) : (
             <UsageAntigravityWithSpeed
               visible={visible}
-              speedSupported={speedSupported}
               client={activeTab as "claude" | "antigravity"}
               stats={agStats}
               quotaError={agQuotaError}
@@ -1353,19 +1321,17 @@ export default function Usage({
               setCurvePick(id);
               choose(setProvider, filter);
             }}
-            onPart={(split, id, filter) => {
+            onPart={(host, apart, id, filter) => {
               // The rows change once the instance has kept the choice, and the
               // row to go to is among them only then.
-              if (state)
-                void command("set_usage_settings", {
-                  settings: { ...state.settings, curveSplit: split },
-                })
-                  .then((next) => {
-                    setState(next);
-                    setCurvePick(id);
-                    choose(setProvider, filter);
-                  })
-                  .catch((e) => setError(errorOf(e).message));
+              void changeSettings(({ curveSplit = [] }) => {
+                const rest = curveSplit.filter((other) => other !== host);
+                return { curveSplit: apart ? [...rest, host].sort() : rest };
+              }).then((kept) => {
+                if (!kept) return;
+                setCurvePick(id);
+                choose(setProvider, filter);
+              });
             }}
           />
         </Suspense>
@@ -1522,26 +1488,18 @@ function TimeRange({
     // The months before this one open on the one in force.
     [pastOpen, setPastOpen] = useState(range.startsWith(`${currentCycle}:`)),
     [error, setError] = useTransientError();
-  const {
-    ref,
-    onKeyDown,
-    onCancel,
-    onMouseDown,
-    onCompositionStart,
-    onCompositionEnd,
-  } = useDialogFocus({ onClose: close });
-  const backdropDown = useRef(false);
+  const { ref, dialog, backdrop } = useDialogFocus({ onClose: close });
   const customExpanded = draft.range === "custom";
   // A cycle is listed with its bounds beside its name.
   const wide = customExpanded || cycles != null || chosen != null;
   const listed = pastOpen ? (cycles?.past.length ?? 0) : 0;
   useEffect(() => {
-    const dialog = ref.current;
-    if (dialog && anchor) {
+    const placed = ref.current;
+    if (placed && anchor) {
       const rect = anchor.getBoundingClientRect();
       const width = wide ? 316 : 196;
-      dialog.style.left = `${Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))}px`;
-      dialog.style.top = `${Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - dialog.offsetHeight - 12))}px`;
+      placed.style.left = `${Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))}px`;
+      placed.style.top = `${Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - placed.offsetHeight - 12))}px`;
     }
     // Placed again as it grows taller, to stay within the window.
   }, [anchor, wide, customExpanded, listed, ref]);
@@ -1612,31 +1570,10 @@ function TimeRange({
   };
   return (
     <dialog
-      ref={ref}
+      {...dialog}
+      {...backdrop}
       className={`usage-range-dialog${wide ? " custom-open" : ""}`}
       aria-label="选择时间范围"
-      onKeyDown={onKeyDown}
-      onCancel={onCancel}
-      onCompositionStart={onCompositionStart}
-      onCompositionEnd={onCompositionEnd}
-      onMouseDown={(e) => {
-        onMouseDown(e);
-        backdropDown.current = e.target === ref.current;
-      }}
-      onClick={(e) => {
-        const startedOnBackdrop = backdropDown.current;
-        backdropDown.current = false;
-        if (startedOnBackdrop && e.target === ref.current) {
-          const r = e.currentTarget.getBoundingClientRect();
-          if (
-            e.clientX < r.left ||
-            e.clientX > r.right ||
-            e.clientY < r.top ||
-            e.clientY > r.bottom
-          )
-            close();
-        }
-      }}
     >
       <div className="usage-range-menu" role="group" aria-label="时间范围选项">
         {ranges.filter(([v]) => v !== "custom").map(preset)}

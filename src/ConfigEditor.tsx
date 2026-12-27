@@ -1,6 +1,5 @@
 import { subscriptions } from "./subscriptions";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
-import { Save, RotateCcw, Eye, EyeOff, Braces, History } from "lucide-react";
 import { command, local } from "./bridge";
 import {
   errorOf,
@@ -16,10 +15,12 @@ import {
   withLineEnds,
 } from "./config-draft";
 import { useDirtyReport } from "./draft-report";
-import ClientSelection, {
-  clientName,
-  useClientSelection,
-} from "./ClientSelection";
+import { clientName, useClientSelection } from "./ClientSelection";
+import {
+  ConfigHeading,
+  ConfigProblems,
+  DraftTools,
+} from "./ConfigToolbar";
 import type { ConfigTreeControl } from "./ConfigTreeSettings";
 import type { ConfigTreeNode } from "./config-tree";
 import { formatJson, get, type Json } from "./claude-settings";
@@ -417,6 +418,18 @@ function EditorContent({
     setText(withLineEnds(doc?.text, value));
     clearErrors();
   };
+  const restore = () => {
+    treeControlRef.current?.discard();
+    void (
+      cli
+        ? command("read_previous_antigravity_cli_config")
+        : clientId === "antigravity"
+          ? command("read_previous_antigravity_config")
+          : command("read_previous_config", { clientId })
+    )
+      .then(update)
+      .catch((e) => setFailure(errorOf(e)));
+  };
   const preview = useChangesPreview(doc?.text, text, setProblem);
   const source = (
     <div className="editor-body">
@@ -438,42 +451,22 @@ function EditorContent({
   );
   return (
     <section className="config-page">
-      <div className="config-heading">
-        <ClientSelection
-          visibleClients={visibleClients}
-          client={clientId}
-          select={select}
-          disabled={busy}
-        />
-        <div className="inline">
-          {!doc?.missing && (
-            <div className="segmented" aria-label="编辑方式">
-              <button
-                aria-pressed={visual}
-                onClick={() => void switchMode(true)}
-                disabled={busy}
-              >
-                可视化
-              </button>
-              <button
-                aria-pressed={!visual}
-                onClick={() => void switchMode(false)}
-                disabled={busy}
-              >
-                {jsonDualMode ? "JSON" : "原文"}
-              </button>
-            </div>
-          )}
-          <button
-            className="primary"
-            disabled={!dirty || busy}
-            onClick={() => void save()}
-          >
-            <Save size={15} />
-            {busy ? "保存中…" : "保存"}
-          </button>
-        </div>
-      </div>
+      <ConfigHeading
+        client={clientId}
+        visibleClients={visibleClients}
+        select={select}
+        busy={busy}
+        save={dirty ? () => void save() : null}
+        modes={
+          doc?.missing
+            ? null
+            : {
+                visual,
+                source: jsonDualMode ? "JSON" : "原文",
+                pick: (next) => void switchMode(next),
+              }
+        }
+      />
       <div className="editor-toolbar">
         {clientId === "antigravity" ? (
           <label className="config-file" title={doc?.path}>
@@ -504,13 +497,13 @@ function EditorContent({
         <div className="inline">
           {dirty && <span className="status amber">未保存</span>}
           {jsonDualMode && dirty && preview.button}
-          {jsonDualMode && !visual && (
-            <>
-              <button
-                className="icon-button"
-                aria-label="格式化 JSON"
-                title="格式化 JSON"
-                onClick={() => {
+          <DraftTools
+            dirty={dirty}
+            busy={busy}
+            json={
+              jsonDualMode &&
+              !visual && {
+                format: () => {
                   try {
                     // A draft that does not parse is left as it is.
                     get(text, []);
@@ -518,75 +511,22 @@ function EditorContent({
                   } catch (e) {
                     setProblem(errorOf(e));
                   }
-                }}
-              >
-                <Braces size={16} />
-              </button>
-              <button
-                className="icon-button"
-                aria-label={revealed ? "隐藏敏感值" : "显示敏感值"}
-                title={revealed ? "隐藏敏感值" : "显示敏感值"}
-                onClick={() => setRevealed(!revealed)}
-              >
-                {revealed ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-            </>
-          )}
-          <button
-            className="icon-button"
-            aria-label="恢复上次配置"
-            title="恢复上次配置"
-            disabled={!doc?.canRestore || doc.missing || busy}
-            onClick={async () => {
-              if (
-                dirty &&
-                !(await confirmAction("恢复上次配置会替换当前草稿。", "恢复"))
-              )
-                return;
-              treeControlRef.current?.discard();
-              void (
-                cli
-                  ? command("read_previous_antigravity_cli_config")
-                  : clientId === "antigravity"
-                    ? command("read_previous_antigravity_config")
-                    : command("read_previous_config", { clientId })
-              )
-                .then(update)
-                .catch((e) => setFailure(errorOf(e)));
-            }}
-          >
-            <History size={16} />
-          </button>
-          <button
-            className="icon-button"
-            aria-label={dirty ? "撤销草稿并重新读取" : "重新读取配置"}
-            title={dirty ? "撤销草稿并重新读取" : "重新读取配置"}
-            disabled={busy}
-            onClick={async () => {
-              if (
-                !dirty ||
-                (await confirmAction("重新读取会丢弃未保存的草稿。"))
-              )
-                void load();
-            }}
-          >
-            <RotateCcw size={16} />
-          </button>
+                },
+                revealed,
+                reveal: setRevealed,
+              }
+            }
+            restore={doc?.canRestore && !doc.missing ? restore : null}
+            reread={() => void load()}
+          />
         </div>
       </div>
-      {conflict && error?.code !== "CONFLICT" && (
-        <div className="banner warning" role="alert">
-          配置文件已被其他操作修改（如网关接管），草稿已保留。请重新读取后合并。
-        </div>
-      )}
-      {error && (
-        <div className="banner error" role="alert">
-          {error.message}
-          {error.line ? `（第 ${error.line} 行）` : ""}
-        </div>
-      )}
+      <ConfigProblems
+        changed={conflict && "配置文件已被其他操作修改（如网关接管）"}
+        error={error}
+      />
       {!doc ? (
-        <div className="empty">正在读取配置…</div>
+        !error && <div className="empty">正在读取配置…</div>
       ) : doc.missing ? (
         <div className="empty">
           尚未找到 Antigravity CLI 配置文件，首次运行 agy 后生成

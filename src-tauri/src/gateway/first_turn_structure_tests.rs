@@ -23,7 +23,8 @@ use std::{path::Path, sync::Arc, time::Duration};
 use crate::usage::model::RoutingInput;
 
 async fn inspect_bytes(bytes: Vec<u8>, encoding: &str, dir: &Path) -> RequestHints {
-    let captured = replay::Replay::capture_progress(Full::new(Bytes::from(bytes)), dir, None)
+    let spool = super::spool::Spool::new(dir.into());
+    let captured = replay::Replay::capture_progress(Full::new(Bytes::from(bytes)), &spool, None)
         .await
         .unwrap();
     captured

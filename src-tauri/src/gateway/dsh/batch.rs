@@ -41,6 +41,7 @@ mod tests {
                 None,
                 profiles,
                 inputs,
+                Import::Found,
                 false,
             )
             .await
@@ -84,6 +85,11 @@ impl Gateway {
                 return Err(conflict());
             }
             let mut next = s.store.clone();
+            if let Some(saved) = settle_gone(&self.0.data, home, &mut next, &s.revision)? {
+                s.revision = saved;
+                self.replace_store(&mut s, next.clone());
+                revision = self.view_revision(&s);
+            }
             let detached = settle_detached(home, &mut next)?;
             // A profile that left by the user's choice, or was pointed
             // elsewhere in DSH while it was not attached, comes back
@@ -106,13 +112,17 @@ impl Gateway {
                 .ok_or_else(|| AppError::new(code::CONFLICT, "DSH 接入配置已变更，请重试"))?;
             check_owned(&owned, &input)?;
         }
+        let first = |index| match index {
+            0 => Import::Found,
+            _ => Import::Nothing,
+        };
         for (index, profile) in profiles.values().enumerate() {
             let mut options = profile.options.clone();
             if profile.active {
                 options.model = None;
             }
             revision = self
-                .attach_dsh_locked(home, options, &revision, None, index == 0, false)
+                .attach_dsh_locked(home, options, &revision, None, first(index), false)
                 .await?
                 .revision;
         }
@@ -124,7 +134,10 @@ impl Gateway {
     /// brought up to date and the default left where they pointed it. A
     /// default they pointed elsewhere in a file above the profiles is all
     /// the profiles': one attached beside those kept is made the default in
-    /// its own patch alone.
+    /// its own patch alone. With `official_key` DSH's own key of DeepSeek's is
+    /// added as a provider that follows it, in the change that attaches the
+    /// first profile; a profile kept as the user left it asks for none.
+    #[allow(clippy::too_many_arguments)]
     pub async fn attach_dsh_profiles(
         &self,
         home: &Path,
@@ -133,6 +146,7 @@ impl Gateway {
         expected: &str,
         preview: Option<&str>,
         keep_chosen: bool,
+        official_key: bool,
     ) -> Result<Batch> {
         let _listener = self.0.registry.lifecycle.lock().await;
         let _lifecycle = self.0.lifecycle.lock().await;
@@ -150,7 +164,12 @@ impl Gateway {
         // Validate every existing profile before changing the first participant.
         let port = self.0.registry.listener.view().port;
         let mut store = self.0.inner.lock().store.clone();
-        import_selection(home, &options, &mut store, port)?;
+        let import = if official_key && !keep_chosen {
+            Import::FoundAndKey
+        } else {
+            Import::Found
+        };
+        self.take_in(home, &options, &mut store, port, import)?;
         store.settings.port = port;
         let models = models::for_store(&store);
         let own: Vec<String> = store
@@ -210,11 +229,14 @@ impl Gateway {
             )?;
             inputs.push((input.dir.join(PATCH), input.patch.before, input.layers));
         }
-        self.apply_dsh_profiles(home, expected, preview, profiles, inputs, keep_above)
-            .await
+        self.apply_dsh_profiles(
+            home, expected, preview, profiles, inputs, import, keep_above,
+        )
+        .await
     }
-    /// Attaches each of `profiles` as its own options say, with `keep_above`
-    /// as `attach_dsh_locked` has it.
+    /// Attaches each of `profiles` as its own options say, `import` with the
+    /// first, with `keep_above` as `attach_dsh_locked` has it.
+    #[allow(clippy::too_many_arguments)]
     async fn apply_dsh_profiles(
         &self,
         home: &Path,
@@ -222,6 +244,7 @@ impl Gateway {
         preview: Option<&str>,
         profiles: Vec<Options>,
         inputs: Vec<ProfileInput>,
+        import: Import,
         keep_above: bool,
     ) -> Result<Batch> {
         let mut results = vec![];
@@ -260,7 +283,7 @@ impl Gateway {
                         current,
                         &revision,
                         if index == 0 { preview } else { None },
-                        index == 0,
+                        if index == 0 { import } else { Import::Nothing },
                         keep_above,
                     )
                     .await

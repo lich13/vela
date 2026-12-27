@@ -343,13 +343,55 @@ it("表单的修改还在写入草稿时连按两次保存，只保存一次", a
   const user = userEvent.setup();
   await user.click(await screen.findByRole("switch", { name: "enabled" }));
   await waitFor(() => expect(gate.open).toBeDefined());
-  await user.click(screen.getByRole("button", { name: "保存" }));
-  await user.click(screen.getByRole("button", { name: "保存" }));
+  const save = screen.getByRole("button", { name: "保存" });
+  await user.click(save);
+  await user.click(save);
   await act(async () => gate.open!());
   await waitFor(() => expect(screen.queryByText(/未保存/)).toBeNull());
   expect(calls("save_dsh_file")).toHaveLength(1);
   expect(doc.text).toBe("enabled: true\n");
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it.each(["可视化", "原文"])("locks the %s view while a save is out, and Mod+S saves once wherever the focus is", async (view) => {
+  doc.text = "enabled: false\n";
+  withTree();
+  let answerSave!: () => void;
+  answer("save_dsh_file", async (args) => {
+    await new Promise<void>((resolve) => (answerSave = resolve));
+    doc = { ...doc, text: args.text, revision: `${doc.revision}+` };
+    return doc;
+  });
+  mount();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("switch", { name: "enabled" }));
+  await user.click(screen.getByRole("button", { name: view }));
+  const editor = () =>
+    view === "原文"
+      ? screen.getByRole("textbox", { name: "DSH 配置内容" })
+      : screen.getByRole("switch", { name: "enabled" });
+  await waitFor(() => expect(editor()).toBeInTheDocument());
+  await screen.findByText(/未保存/);
+  act(() => editor().focus());
+  // With CapsLock on the key is the capital.
+  await user.keyboard("{Meta>}S{/Meta}");
+  await user.keyboard("{Meta>}s{/Meta}");
+  await waitFor(() => expect(calls("save_dsh_file")).toHaveLength(1));
+  const lock = document.querySelector(".dsh-source-editor")!;
+  expect(lock).toHaveAttribute("inert");
+  await act(async () => answerSave());
+  await waitFor(() => expect(lock).not.toHaveAttribute("inert"));
+  expect(screen.queryByText(/未保存/)).toBeNull();
+  expect(editor()).toHaveFocus();
+
+  // Outside the editor, and outside the page's section.
+  await user.click(screen.getByRole("button", { name: "可视化" }));
+  await user.click(await screen.findByRole("switch", { name: "enabled" }));
+  await screen.findByText(/未保存/);
+  act(() => (document.activeElement as HTMLElement).blur());
+  await user.keyboard("{Meta>}s{/Meta}");
+  await waitFor(() => expect(calls("save_dsh_file")).toHaveLength(2));
+  await act(async () => answerSave());
 });
 
 it("does not enable CodeMirror and reads config tree once when opening valid visual YAML", async () => {

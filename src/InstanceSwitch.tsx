@@ -1,5 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import { Suspense, lazy, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronsUpDown,
@@ -8,6 +7,7 @@ import {
   Settings2,
 } from "lucide-react";
 import { command } from "./bridge";
+import DetailsMenu, { MenuItem } from "./DetailsMenu";
 import { setInstanceState, useInstance } from "./instance";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
@@ -77,10 +77,7 @@ const statusLabel = {
 
 type Select = ReturnType<typeof useInstanceSelect>;
 
-/**
- * The instances as a menu under the current one. It closes itself, as the
- * quick panel has none of the main window's menu handling.
- */
+/** The instances as a menu under the current one. */
 function InstanceMenu({
   state,
   remote,
@@ -89,56 +86,36 @@ function InstanceMenu({
   options,
   children,
 }: Pick<Select, "state" | "remote" | "pending" | "select" | "options"> & {
-  /** What follows the instances in the menu; `close` shuts it. */
-  children?: (close: () => void) => ReactNode;
+  /** What follows the instances in the menu. */
+  children?: ReactNode;
 }) {
-  const menu = useRef<HTMLDetailsElement>(null);
-  const close = () => menu.current?.removeAttribute("open");
-  useEffect(() => {
-    const outside = (event: PointerEvent) => {
-      if (!menu.current?.contains(event.target as Node)) close();
-    };
-    document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
-  }, []);
   const current =
     options.find((o) => o.id === state.active)?.name ?? state.active;
   return (
-    <details
-      ref={menu}
+    <DetailsMenu
       className="instance-menu"
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || !menu.current?.open) return;
-        // The quick panel hides on an Escape nobody took.
-        event.preventDefault();
-        close();
-        menu.current.querySelector<HTMLElement>("summary")?.focus();
-      }}
+      label={`当前实例：${current}`}
+      summary={
+        <>
+          {remote ? <Server size={15} /> : <Monitor size={15} />}
+          <span>{current}</span>
+          <ChevronsUpDown size={13} />
+        </>
+      }
     >
-      <summary aria-label={`当前实例：${current}`}>
-        {remote ? <Server size={15} /> : <Monitor size={15} />}
-        <span>{current}</span>
-        <ChevronsUpDown size={13} />
-      </summary>
-      <div className="menu-popover">
-        {options.map(({ id, name }) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={id === state.active}
-            disabled={pending !== null}
-            onClick={() => {
-              close();
-              void select(id);
-            }}
-          >
-            <span>{name}</span>
-            {id === state.active && <Check size={13} />}
-          </button>
-        ))}
-        {children?.(close)}
-      </div>
-    </details>
+      {options.map(({ id, name }) => (
+        <MenuItem
+          key={id}
+          pressed={id === state.active}
+          disabled={pending !== null}
+          onPick={() => void select(id)}
+        >
+          <span>{name}</span>
+          {id === state.active && <Check size={13} />}
+        </MenuItem>
+      ))}
+      {children}
+    </DetailsMenu>
   );
 }
 
@@ -158,19 +135,9 @@ export default function InstanceSwitch({
   return (
     <div className="instance-switch">
       <InstanceMenu {...instances}>
-        {(close) => (
-          <button
-            type="button"
-            className="instance-manage"
-            onClick={() => {
-              close();
-              setManaging(true);
-            }}
-          >
-            <Settings2 size={14} />
-            管理实例
-          </button>
-        )}
+        <MenuItem icon={Settings2} onPick={() => setManaging(true)}>
+          管理实例
+        </MenuItem>
       </InstanceMenu>
       {status !== "local" && (
         <div className="instance-status">
