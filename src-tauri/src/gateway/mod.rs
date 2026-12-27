@@ -1321,13 +1321,16 @@ impl Gateway {
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.0.events.subscribe()
     }
+    /// Whether a circuit counts down to when it may recover. One that only a
+    /// reset opens has no end to count down to.
     pub fn has_health_wait(&self) -> bool {
         let state = self.0.inner.lock();
-        state.circuits.values().any(|c| c.health().retry_in > 0)
+        let counts = |c: &Circuit| c.health().retry_seconds().is_some_and(|left| left > 0);
+        state.circuits.values().any(counts)
             || state
                 .model_circuits
                 .values()
-                .any(|models| models.circuits().iter().any(|c| c.health().retry_in > 0))
+                .any(|models| models.circuits().iter().any(counts))
     }
     fn changed(&self) {
         let _ = self.0.events.send(());

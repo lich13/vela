@@ -405,11 +405,13 @@ impl Runtime {
                 // it, while a circuit counts down or a request is
                 // receiving its response. Only a web panel needs the
                 // latter: the native one refreshes itself. Nobody watching
-                // needs it either. Finding out reads no view: `refresh`
-                // reads the one it tells.
+                // needs either: what there is to report was announced.
+                // Finding out reads no view: `refresh` reads the one it
+                // tells.
                 let ticking = |attentive: bool| {
-                    g.has_health_wait()
-                        || (cfg!(not(target_os = "macos")) && attentive && g.receiving_response())
+                    attentive
+                        && (g.has_health_wait()
+                            || (cfg!(not(target_os = "macos")) && g.receiving_response()))
                 };
                 let refresh = |attentive: bool| {
                     g.report_diagnostics();
