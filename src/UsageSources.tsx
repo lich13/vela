@@ -94,7 +94,7 @@ export default function Sources({
         <button
           disabled={busy || state.syncing}
           onClick={() =>
-            void confirmAction("重建 Codex 会话用量？网关记录会保留。", "重建").then(
+            void confirmAction("重建 Codex 会话用量？网关记录和会话文件已清理的记录会保留。", "重建").then(
               (ok) => {
                 if (ok) return run("sync_usage", { rebuild: "codex" });
               },
@@ -107,7 +107,7 @@ export default function Sources({
           disabled={busy || state.syncing}
           onClick={() =>
             void confirmAction(
-              "重建 Claude Code 会话用量？网关记录会保留。",
+              "重建 Claude Code 会话用量？网关记录和会话文件已清理的记录会保留。",
               "重建",
             ).then((ok) => {
               if (ok) return run("sync_usage", { rebuild: "claude" });
@@ -120,7 +120,7 @@ export default function Sources({
           disabled={busy || state.syncing}
           onClick={() =>
             void confirmAction(
-              "重建 Grok Build 轮次汇总？网关记录会保留。",
+              "重建 Grok Build 轮次汇总？网关记录和会话文件已清理的记录会保留。",
               "重建",
             ).then((ok) => {
               if (ok) return run("sync_usage", { rebuild: "grok" });
@@ -132,7 +132,7 @@ export default function Sources({
         <button
           disabled={busy || state.syncing}
           onClick={() =>
-            void confirmAction("重建 pi 会话用量？网关记录会保留。", "重建").then(
+            void confirmAction("重建 pi 会话用量？网关记录和会话文件已清理的记录会保留。", "重建").then(
               (ok) => {
                 if (ok) return run("sync_usage", { rebuild: "pi" });
               },
