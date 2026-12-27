@@ -23,14 +23,13 @@ import {
   RefreshCw,
   Sun,
   UserRound,
-  X,
 } from "lucide-react";
 import AgentUpdates from "./AgentUpdates";
 import AppUpdate from "./AppUpdate";
 import { command, local } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { useInstance } from "./instance";
-import { useDialogFocus } from "./Modal";
+import { ModalFrame } from "./Modal";
 import NotificationPermission from "./NotificationPermission";
 import PlatformSettings from "./PlatformSettings";
 import PowerSettings from "./PowerSettings";
@@ -46,58 +45,24 @@ import {
 } from "./types";
 import { useTransientError } from "./transient-error";
 
-export function AppModal({
-  title,
-  busy = false,
+/** A dialog of the accounts or of the app itself, which a click beside it closes. */
+export const AppModal = ({
   onClose,
-  children,
+  ...frame
 }: {
   title: string;
-  /** A request is out: the dialog stays open until it is answered. */
   busy?: boolean;
   onClose: () => void;
   children: ReactNode;
-}) {
-  const {
-    ref,
-    heading,
-    onKeyDown,
-    onCancel,
-    onMouseDown,
-    onBackdropClick,
-    onCompositionStart,
-    onCompositionEnd,
-  } = useDialogFocus({ busy, onClose });
-  return (
-    <dialog
-      ref={ref}
-      className="modal shared-modal"
-      aria-label={title}
-      aria-busy={busy || undefined}
-      onKeyDown={onKeyDown}
-      onCancel={onCancel}
-      onCompositionStart={onCompositionStart}
-      onCompositionEnd={onCompositionEnd}
-      onMouseDown={onMouseDown}
-      onClick={(e) => onBackdropClick(e)}
-    >
-      <div className="modal-heading">
-        <h2 ref={heading} tabIndex={-1}>
-          {title}
-        </h2>
-        <button
-          className="icon-button"
-          aria-label="关闭对话框"
-          disabled={busy}
-          onClick={onClose}
-        >
-          <X size={18} />
-        </button>
-      </div>
-      {children}
-    </dialog>
-  );
-}
+}) => (
+  <ModalFrame
+    {...frame}
+    close={onClose}
+    closeLabel="关闭对话框"
+    className="modal shared-modal"
+    backdrop
+  />
+);
 
 export function AddAccount({
   onImport,

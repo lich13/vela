@@ -1488,26 +1488,18 @@ function TimeRange({
     // The months before this one open on the one in force.
     [pastOpen, setPastOpen] = useState(range.startsWith(`${currentCycle}:`)),
     [error, setError] = useTransientError();
-  const {
-    ref,
-    onKeyDown,
-    onCancel,
-    onMouseDown,
-    onCompositionStart,
-    onCompositionEnd,
-  } = useDialogFocus({ onClose: close });
-  const backdropDown = useRef(false);
+  const { ref, dialog, backdrop } = useDialogFocus({ onClose: close });
   const customExpanded = draft.range === "custom";
   // A cycle is listed with its bounds beside its name.
   const wide = customExpanded || cycles != null || chosen != null;
   const listed = pastOpen ? (cycles?.past.length ?? 0) : 0;
   useEffect(() => {
-    const dialog = ref.current;
-    if (dialog && anchor) {
+    const placed = ref.current;
+    if (placed && anchor) {
       const rect = anchor.getBoundingClientRect();
       const width = wide ? 316 : 196;
-      dialog.style.left = `${Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))}px`;
-      dialog.style.top = `${Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - dialog.offsetHeight - 12))}px`;
+      placed.style.left = `${Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))}px`;
+      placed.style.top = `${Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - placed.offsetHeight - 12))}px`;
     }
     // Placed again as it grows taller, to stay within the window.
   }, [anchor, wide, customExpanded, listed, ref]);
@@ -1578,31 +1570,10 @@ function TimeRange({
   };
   return (
     <dialog
-      ref={ref}
+      {...dialog}
+      {...backdrop}
       className={`usage-range-dialog${wide ? " custom-open" : ""}`}
       aria-label="选择时间范围"
-      onKeyDown={onKeyDown}
-      onCancel={onCancel}
-      onCompositionStart={onCompositionStart}
-      onCompositionEnd={onCompositionEnd}
-      onMouseDown={(e) => {
-        onMouseDown(e);
-        backdropDown.current = e.target === ref.current;
-      }}
-      onClick={(e) => {
-        const startedOnBackdrop = backdropDown.current;
-        backdropDown.current = false;
-        if (startedOnBackdrop && e.target === ref.current) {
-          const r = e.currentTarget.getBoundingClientRect();
-          if (
-            e.clientX < r.left ||
-            e.clientX > r.right ||
-            e.clientY < r.top ||
-            e.clientY > r.bottom
-          )
-            close();
-        }
-      }}
     >
       <div className="usage-range-menu" role="group" aria-label="时间范围选项">
         {ranges.filter(([v]) => v !== "custom").map(preset)}
