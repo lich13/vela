@@ -204,6 +204,11 @@ export default function DeepSeekKey({
               setOrdinary,
               "只接特殊请求（默认）",
             )}
+            {!ordinary && (
+              <small className="muted">
+                承接压缩、辅助、搜索等请求，不处理普通对话
+              </small>
+            )}
             {option(
               "deepseek-key-use",
               true,
@@ -211,11 +216,11 @@ export default function DeepSeekKey({
               setOrdinary,
               "也接普通对话",
             )}
-            <small className="muted">
-              {ordinary
-                ? "加入自动队列，与其他供应商一起处理普通对话，也承接压缩、辅助、搜索等请求"
-                : "承接压缩、辅助、搜索等请求，不处理普通对话"}
-            </small>
+            {ordinary && (
+              <small className="muted">
+                加入自动队列，与其他供应商一起处理普通对话，也承接压缩、辅助、搜索等请求
+              </small>
+            )}
           </div>
         ) : (
           <p className="muted confirmation-message">

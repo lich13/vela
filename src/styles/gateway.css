@@ -788,7 +788,8 @@
   gap: 5px;
   align-items: center;
   justify-content: center;
-  padding: 5px 9px;
+  min-height: 32px;
+  padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius-xs);
   background: var(--surface-subtle);

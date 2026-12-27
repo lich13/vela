@@ -156,7 +156,7 @@ function StandardProviderSettings({
         </button>
       </div>
       <div className="model-search">
-        <label className="search">
+        <div className="search">
           <Search size={15} />
           <input
             aria-label="搜索模型"
@@ -164,7 +164,7 @@ function StandardProviderSettings({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-        </label>
+        </div>
         <button
           type="button"
           className="icon-button"
