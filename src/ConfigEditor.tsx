@@ -586,7 +586,7 @@ function EditorContent({
         </div>
       )}
       {!doc ? (
-        <div className="empty">正在读取配置…</div>
+        !error && <div className="empty">正在读取配置…</div>
       ) : doc.missing ? (
         <div className="empty">
           尚未找到 Antigravity CLI 配置文件，首次运行 agy 后生成

@@ -2,7 +2,7 @@ import { preferredDshProfile, rememberDshProfile } from "./dsh-profile";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Save, RotateCcw, History } from "lucide-react";
 import { command, local } from "./bridge";
-import { withLineEnds } from "./config-draft";
+import { useSaveShortcut, withLineEnds } from "./config-draft";
 import { useDirtyReport } from "./draft-report";
 import type { DshFileKey, DshFileView } from "./bridge-contracts";
 import ClientSelection from "./ClientSelection";
@@ -85,6 +85,7 @@ export default function DshConfigEditor({
   };
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
+  const refocus = useRef<HTMLElement | null>(null);
   const [loading, setLoading] = useState(false);
   const [previous, setPrevious] = useState<string | null>(null);
   const handleEditorLoadError = useCallback(
@@ -211,6 +212,10 @@ export default function DshConfigEditor({
     // Taken before the first wait: a second save started meanwhile would send
     // the revision this one is about to replace.
     saving.current = true;
+    // The editor takes nothing more in while this is out, as what the file
+    // comes back with replaces the draft; it gives the focus up with that.
+    const focused = document.activeElement;
+    if (!restore) setBusy(true);
     try {
       let currentText = text;
       if (!restore && treeControlRef.current) {
@@ -231,7 +236,7 @@ export default function DshConfigEditor({
       if (restore) {
         treeControlRef.current?.discard();
       }
-      setBusy(true);
+      if (restore) setBusy(true);
       clearErrors();
       const args = {
         profile: profile || null,
@@ -251,9 +256,16 @@ export default function DshConfigEditor({
       fail(e);
     } finally {
       saving.current = false;
+      refocus.current = focused instanceof HTMLElement ? focused : null;
       setBusy(false);
     }
   }
+  useEffect(() => {
+    if (busy) return;
+    if (document.activeElement === document.body) refocus.current?.focus();
+    refocus.current = null;
+  }, [busy]);
+  useSaveShortcut(dirty && !busy && !loading, () => void save());
   async function reload() {
     if (dirty && !(await confirmAction("重新读取会丢弃未保存草稿。"))) return;
     treeControlRef.current?.discard();
@@ -275,15 +287,7 @@ export default function DshConfigEditor({
     }
   }
   return (
-    <section
-      className="config-page dsh-config-page"
-      onKeyDown={(e) => {
-        if ((e.metaKey || e.ctrlKey) && e.key === "s") {
-          e.preventDefault();
-          if (dirty) void save();
-        }
-      }}
-    >
+    <section className="config-page dsh-config-page">
       <div className="config-heading">
         <ClientSelection
           visibleClients={visibleClients}
@@ -397,9 +401,9 @@ export default function DshConfigEditor({
           {dirty && "；草稿已保留"}
         </p>
       )}
-      <div className="dsh-source-editor">
+      <div className="dsh-source-editor" inert={busy}>
         {loading || !doc ? (
-          <div className="empty">正在读取配置…</div>
+          (loading || !error) && <div className="empty">正在读取配置…</div>
         ) : yaml && visual ? (
           <ConfigTreeSettings
             format="yaml"
