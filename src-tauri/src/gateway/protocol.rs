@@ -1553,10 +1553,7 @@ impl Protocol {
         }
     }
     fn observe_routing_fault(&self) {
-        let mut error = self.observation.error.clone();
-        // Progress is not another cause. All retained fields here describe the
-        // bounded protocol error, never the forwarded body or an old attempt.
-        error.last_progress_ms = None;
+        let error = &self.observation.error;
         let has_error = error.upstream_code.is_some()
             || error.upstream_reason.is_some()
             || error.upstream_type.is_some()
@@ -1588,18 +1585,19 @@ impl Protocol {
             || unspecified
             || self.routing_tail_failure
         {
-            {
-                let mut reports = self.fault_reports.lock();
-                reports.observe(RoutingFault {
-                    protocol_sequence: self.observation.fault_sequence,
-                    error,
-                    status,
-                    incomplete: self.observation.incomplete,
-                    transport: self.transport_failure,
-                    unspecified,
-                    tail_failure: self.routing_tail_failure,
-                });
-            }
+            // Progress is not another cause. All retained fields here describe the
+            // bounded protocol error, never the forwarded body or an old attempt.
+            let mut error = error.clone();
+            error.last_progress_ms = None;
+            self.fault_reports.lock().observe(RoutingFault {
+                protocol_sequence: self.observation.fault_sequence,
+                error,
+                status,
+                incomplete: self.observation.incomplete,
+                transport: self.transport_failure,
+                unspecified,
+                tail_failure: self.routing_tail_failure,
+            });
         }
     }
     pub(super) fn associate_failure(&self, generation: u64) {
