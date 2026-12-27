@@ -1175,7 +1175,6 @@ pub struct Snapshot {
     pub error: Option<String>,
     /// What stopped the client coming back as it was left when the instance
     /// started: shown for a moment in the client's tab, and no lasting error.
-    /// An older instance says nothing of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_error: Option<String>,
     /// What turning the gateway on or off is checked against.

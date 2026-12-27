@@ -48,7 +48,6 @@ const CELLS: usize = 8;
 const DRAWN: usize = 12;
 const READING: &str = "读取中…";
 const NOBODY: &str = "没有已登录的官方账号";
-const UNSUPPORTED_TRAY_QUOTA: &str = "当前实例版本过低，升级后支持";
 const OFFLINE_TRAY_QUOTA: &str = "实例未连接，打开菜单时重连";
 const TRAY_QUOTA_CMD: &str = "get_tray_quota";
 /// What a named track heading starts with in plain text.
@@ -507,7 +506,6 @@ enum ActiveTarget {
         name: String,
         status: instances::Status,
         conn_error: Option<String>,
-        lacks_tray_quota: bool,
         reached: Target,
     },
 }
@@ -645,18 +643,11 @@ impl TrayState {
         let next = if state.active == instances::LOCAL {
             ActiveTarget::Local
         } else if let Some(machine) = state.machines.iter().find(|m| m.id == state.active) {
-            let lacks_tray_quota = state.connection.status == instances::Status::Connected
-                && state
-                    .connection
-                    .unsupported
-                    .iter()
-                    .any(|cmd| cmd == TRAY_QUOTA_CMD);
             ActiveTarget::Remote {
                 id: machine.id.clone(),
                 name: machine.name.clone(),
                 status: state.connection.status,
                 conn_error: state.connection.error.clone(),
-                lacks_tray_quota,
                 reached: machine.target(),
             }
         } else {
@@ -691,7 +682,6 @@ impl TrayState {
                 ActiveTarget::Remote {
                     id: next_id,
                     status: instances::Status::Connected,
-                    lacks_tray_quota: false,
                     ..
                 },
             ) if prev_id == next_id && *prev_status != instances::Status::Connected
@@ -714,7 +704,6 @@ impl TrayState {
             ActiveTarget::Local => target_switched,
             ActiveTarget::Remote {
                 status: instances::Status::Connected,
-                lacks_tray_quota: false,
                 ..
             } => target_switched || just_connected_remote,
             _ => false,
@@ -728,15 +717,7 @@ impl TrayState {
     fn begin_reading(&mut self, client: Client, ask: bool) -> Option<(String, u64)> {
         let instance = match &self.target {
             ActiveTarget::Local => instances::LOCAL.to_owned(),
-            ActiveTarget::Remote {
-                id,
-                status,
-                lacks_tray_quota,
-                ..
-            } => {
-                if *status == instances::Status::Connected && *lacks_tray_quota {
-                    return None;
-                }
+            ActiveTarget::Remote { id, status, .. } => {
                 if !ask && *status != instances::Status::Connected {
                     return None;
                 }
@@ -781,26 +762,13 @@ impl TrayState {
         generation: u64,
         client: Client,
         error: String,
-        unsupported_live: bool,
     ) -> bool {
         if !self.matches(instance, generation) {
             return false;
         }
-        if unsupported_live {
-            if let ActiveTarget::Remote {
-                lacks_tray_quota, ..
-            } = &mut self.target
-            {
-                *lacks_tray_quota = true;
-            }
-            if let Some(cache) = self.caches.get_mut(instance) {
-                cache.errors = Default::default();
-            }
-        } else {
-            let cache = self.caches.entry(instance.to_owned()).or_default();
-            cache.errors[client as usize] = Some(error);
-            cache.loaded = true;
-        }
+        let cache = self.caches.entry(instance.to_owned()).or_default();
+        cache.errors[client as usize] = Some(error);
+        cache.loaded = true;
         true
     }
 
@@ -841,7 +809,6 @@ impl TrayState {
                 name,
                 status,
                 conn_error,
-                lacks_tray_quota,
                 ..
             } => {
                 let header_title = Title {
@@ -859,14 +826,6 @@ impl TrayState {
                     }),
                     Entry::Separator,
                 ];
-                if *status == instances::Status::Connected && *lacks_tray_quota {
-                    rows.push(Entry::Row(Row {
-                        text: UNSUPPORTED_TRAY_QUOTA.into(),
-                        enabled: false,
-                        style: Style::Plain,
-                    }));
-                    return rows;
-                }
                 let cache = self.caches.get(id);
                 let accounts = cache
                     .map(|cache| cache.accounts.concat())
@@ -1233,7 +1192,6 @@ impl Tray {
                 ActiveTarget::Remote {
                     id,
                     status: instances::Status::Connected,
-                    lacks_tray_quota: false,
                     ..
                 } if id == instance => Some((id.clone(), state.generation)),
                 _ => None,
@@ -1334,17 +1292,11 @@ impl Tray {
         if error.code == code::STALE {
             return;
         }
-        let unsupported_live = error.code == code::UNSUPPORTED
-            && self
-                .instances
-                .is_command_unsupported_live(instance, TRAY_QUOTA_CMD);
-        if self.state.lock().set_error(
-            instance,
-            generation,
-            client,
-            error.message,
-            unsupported_live,
-        ) {
+        if self
+            .state
+            .lock()
+            .set_error(instance, generation, client, error.message)
+        {
             self.schedule_draw();
         }
     }
@@ -1366,7 +1318,7 @@ impl Tray {
         }
         let (channel, raw) = self
             .instances
-            .call_on_channel(instance, expected_channel, TRAY_QUOTA_CMD, args, true)
+            .call_on_channel(instance, expected_channel, TRAY_QUOTA_CMD, args)
             .await?;
         let resp = serde_json::from_value(raw)
             .map_err(|_| crate::storage::AppError::new(code::JSON, "远端额度响应无法解析"))?;
@@ -1590,25 +1542,10 @@ impl Tray {
         }
     }
 
-    /// A server from before pi is not asked, and its failing to answer for
-    /// pi is no failure: it has none of pi's logins to tell.
     async fn pi(self: &Arc<Self>, instance: &str, generation: u64) {
-        let before_pi = || {
-            self.instances
-                .is_command_unsupported_live(instance, instances::PI_COMMAND)
-        };
-        let told = if before_pi() {
-            Ok(Vec::new())
-        } else {
-            match self.quota(instance, None, Client::Pi, true).await {
-                Ok((_, told)) => Ok(told.accounts),
-                Err(_) if before_pi() => Ok(Vec::new()),
-                Err(error) => Err(error),
-            }
-        };
-        match told {
-            Ok(told) => self.set(instance, generation, Client::Pi, |accounts| {
-                apply_pi(accounts, told);
+        match self.quota(instance, None, Client::Pi, true).await {
+            Ok((_, told)) => self.set(instance, generation, Client::Pi, |accounts| {
+                apply_pi(accounts, told.accounts);
             }),
             Err(error) => self.record_error(instance, generation, Client::Pi, error),
         }

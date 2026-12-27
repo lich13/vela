@@ -175,29 +175,14 @@ pub const ALL_CLIENTS: &[ClientId] = &[
     ClientId::Pi,
 ];
 
-/// Whether the instance shown knows the pi client. A server from before pi
-/// answers none of its commands; one that has not yet said what it answers
-/// is taken to, as the windows take it.
-pub fn instance_knows_pi(state: Option<&InstanceState>) -> bool {
-    state.is_none_or(|state| {
-        state.active == instances::LOCAL
-            || !state
-                .connection
-                .unsupported
-                .iter()
-                .any(|name| name == instances::PI_COMMAND)
-    })
-}
-
 /// The platforms the panel shows for the instance shown, in the order of the
-/// tabs: those it has not hidden there, and pi only where it is known.
+/// tabs: those it has not hidden there.
 pub fn shown_clients(prefs: &quick::Preferences, state: Option<&InstanceState>) -> Vec<ClientId> {
     let hidden = prefs.hidden_for(state.map_or(instances::LOCAL, |state| state.active.as_str()));
-    let knows_pi = instance_knows_pi(state);
     ALL_CLIENTS
         .iter()
         .copied()
-        .filter(|id| !hidden.contains(id) && (knows_pi || *id != ClientId::Pi))
+        .filter(|id| !hidden.contains(id))
         .collect()
 }
 
@@ -456,16 +441,10 @@ pub const SPEED_INTERVAL: Duration = Duration::from_secs(2);
 pub const SPEED_TTL: Duration = Duration::from_secs(6);
 
 /// Whether the shown instance tells how fast it is spending: this machine
-/// does, and a server that is connected and answers the command.
+/// does, and a server that is connected.
 pub fn speed_supported(state: Option<&InstanceState>) -> bool {
     state.is_none_or(|state| {
-        state.active == instances::LOCAL
-            || (state.connection.status == instances::Status::Connected
-                && !state
-                    .connection
-                    .unsupported
-                    .iter()
-                    .any(|name| name == "get_usage_speed"))
+        state.active == instances::LOCAL || state.connection.status == instances::Status::Connected
     })
 }
 
@@ -1016,7 +995,7 @@ impl Host {
             ));
         };
         service
-            .call_on_channel(instance, expected_channel, name, args, false)
+            .call_on_channel(instance, expected_channel, name, args)
             .await
     }
 
@@ -3604,106 +3583,49 @@ mod tests {
         assert_eq!(instance_row(Some(&connected)).1, None);
 
         // This machine tells how fast it spends, and so does a server that
-        // is connected and answers the command.
+        // is connected.
         assert!(speed_supported(None));
         assert!(speed_supported(Some(&alone)));
         assert!(speed_supported(Some(&connected)));
         assert!(!speed_supported(Some(&connecting)));
-        let older = InstanceState {
-            connection: instances::Connection {
-                unsupported: vec!["get_usage_speed".into()],
-                ..connected.connection.clone()
-            },
-            ..connected.clone()
-        };
-        assert!(!speed_supported(Some(&older)));
-    }
-
-    /// An instance as the panel is told it: `active`, connected or not, and
-    /// the commands it does not answer.
-    fn instance(active: &str, status: instances::Status, unsupported: &[&str]) -> InstanceState {
-        InstanceState {
-            revision: "r".into(),
-            active: active.into(),
-            machines: vec![instances::Machine {
-                id: "m1".into(),
-                name: "fixture".into(),
-                kind: Default::default(),
-                ssh_host: "example.invalid".into(),
-                fallback_host: None,
-                use_sudo: true,
-            }],
-            connection: instances::Connection {
-                status,
-                version: None,
-                error: None,
-                unsupported: unsupported.iter().map(|name| (*name).to_owned()).collect(),
-            },
-        }
     }
 
     #[test]
-    fn pi_is_the_sixth_tab_and_a_server_from_before_it_shows_none_of_it() {
+    fn every_platform_has_a_tab_unless_the_instance_shown_hides_it() {
         use ClientId::{Agy, Claude, Codex, Dsh, Grok, Pi};
-        let prefs = quick::Preferences::default();
-        let local = instance(instances::LOCAL, instances::Status::Local, &[]);
-        let older = instance(
-            "m1",
-            instances::Status::Connected,
-            &[instances::PI_COMMAND, "get_pi_usage_quota"],
-        );
-        let newer = instance("m1", instances::Status::Connected, &["get_usage_speed"]);
-        let connecting = instance("m1", instances::Status::Connecting, &[]);
-
-        let every = [Codex, Claude, Agy, Grok, Dsh, Pi];
-        assert_eq!(shown_clients(&prefs, None), every);
-        assert_eq!(shown_clients(&prefs, Some(&local)), every);
-        assert_eq!(
-            every.map(quick_client_label),
-            ["Codex", "Claude", "agy", "Grok", "DSH", "pi"]
-        );
-        assert!(instance_knows_pi(Some(&newer)));
-        assert_eq!(shown_clients(&prefs, Some(&newer)), every);
-        // Until a server says what it answers it is taken to know pi.
-        assert_eq!(shown_clients(&prefs, Some(&connecting)), every);
-        assert!(!instance_knows_pi(Some(&older)));
-        assert_eq!(
-            shown_clients(&prefs, Some(&older)),
-            [Codex, Claude, Agy, Grok, Dsh]
-        );
-
-        // pi chosen here falls to a platform the older server has, and stays
-        // the choice for an instance that shows it.
         let mut prefs = quick::Preferences {
             selected_client: Some(Pi),
             ..Default::default()
         };
-        assert_eq!(shown_client(&prefs, &shown_clients(&prefs, None)), Some(Pi));
+        let there = InstanceState {
+            revision: "r".into(),
+            active: "m1".into(),
+            machines: Vec::new(),
+            connection: instances::Connection {
+                status: instances::Status::Connecting,
+                version: None,
+                error: None,
+                unsupported: Vec::new(),
+            },
+        };
+        let every = [Codex, Claude, Agy, Grok, Dsh, Pi];
+        assert_eq!(shown_clients(&prefs, None), every);
+        assert_eq!(shown_clients(&prefs, Some(&there)), every);
         assert_eq!(
-            shown_client(&prefs, &shown_clients(&prefs, Some(&older))),
-            Some(Codex)
+            every.map(quick_client_label),
+            ["Codex", "Claude", "agy", "Grok", "DSH", "pi"]
         );
+        // pi chosen here falls to a platform the server shows, and stays the
+        // choice for an instance that shows it.
+        let hidden = &mut prefs.hidden_clients_by_instance;
+        hidden.insert("m1".into(), vec![Codex, Claude, Pi]);
+        assert_eq!(shown_clients(&prefs, Some(&there)), [Agy, Grok, Dsh]);
         assert_eq!(
-            shown_client(&prefs, &shown_clients(&prefs, Some(&newer))),
-            Some(Pi)
-        );
-        // It goes by what that server hides as well.
-        prefs
-            .hidden_clients_by_instance
-            .insert("m1".into(), vec![Codex, Claude]);
-        assert_eq!(
-            shown_client(&prefs, &shown_clients(&prefs, Some(&older))),
+            shown_client(&prefs, &shown_clients(&prefs, Some(&there))),
             Some(Agy)
         );
-        prefs
-            .hidden_clients_by_instance
-            .insert("m1".into(), vec![Codex, Claude, Agy, Grok, Dsh]);
-        assert!(shown_clients(&prefs, Some(&older)).is_empty());
+        assert_eq!(shown_client(&prefs, &shown_clients(&prefs, None)), Some(Pi));
         assert_eq!(shown_client(&prefs, &[]), None);
-        assert_eq!(
-            shown_client(&prefs, &shown_clients(&prefs, Some(&newer))),
-            Some(Pi)
-        );
     }
 
     #[test]
@@ -3734,8 +3656,11 @@ mod tests {
         assert_eq!((pi.exact.as_str(), pi.level), ("$3.5/h", 0.4));
         assert!(card.clients[..5].iter().all(|dial| dial.level == 0.0));
 
-        let older = instance("m1", instances::Status::Connected, &[instances::PI_COMMAND]);
-        let card = derive_speed_card(&speed, &shown_clients(&prefs, Some(&older)));
+        let prefs = quick::Preferences {
+            hidden_clients: vec![ClientId::Pi],
+            ..Default::default()
+        };
+        let card = derive_speed_card(&speed, &shown_clients(&prefs, None));
         assert_eq!(card.clients.len(), 5);
         assert!(card.clients.iter().all(|dial| dial.id != "pi"));
         // What pi spends is still part of the total.
