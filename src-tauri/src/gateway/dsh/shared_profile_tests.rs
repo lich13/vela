@@ -1984,3 +1984,108 @@ async fn deleting_the_only_attached_profile_still_gives_the_shared_files_back() 
     assert!(!credentials.contains(KEY));
     gateway.resume(home.path()).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_profile_that_cannot_be_read_is_told_of_beside_those_that_can() {
+    let (home, _parent, gateway) = fixture();
+    let manifest = home.path().join("profiles/desktop/package.json");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, "{").unwrap();
+    fs::write(patch_path(home.path(), "headless"), DESKTOP).unwrap();
+    // The one asked for is broken: it is told, and another can be picked.
+    let preview = gateway.preview_dsh(home.path(), None).unwrap();
+    assert_eq!(preview.profile.as_deref(), Some("desktop"));
+    assert_eq!(preview.profiles, ["desktop", "headless", "web"]);
+    let broken = |preview: &Preview| {
+        let told = preview.providers.iter().find(|p| p.profile == "desktop");
+        let told = told.unwrap();
+        assert_eq!(told.name, "desktop");
+        assert_eq!(told.error.as_deref(), Some("DSH profile manifest 无效"));
+        assert!(preview
+            .providers
+            .iter()
+            .any(|p| p.profile == "headless" && p.name == "Fixture Relay" && p.error.is_none()));
+    };
+    broken(&preview);
+    let preview = gateway.preview_dsh(home.path(), Some("headless")).unwrap();
+    assert_eq!(preview.profile.as_deref(), Some("headless"));
+    broken(&preview);
+    // Attaching them all still checks every one of them first.
+    let attach = |all| {
+        let options = Options {
+            profile: "headless".into(),
+            ..options()
+        };
+        let revision = gateway.try_view().unwrap().revision;
+        let (home, gateway) = (home.path(), &gateway);
+        async move {
+            gateway
+                .attach_dsh_profiles(home, options, all, &revision, None, false)
+                .await
+        }
+    };
+    assert!(attach(true).await.is_err());
+    assert!(active(&gateway).is_empty() && !routed(home.path(), "web"));
+    let batch = attach(false).await.unwrap();
+    assert_eq!(batch.results[0].status, "success");
+    assert_eq!(batch.state.providers[0].name, "Fixture Relay");
+    fs::write(&manifest, text).unwrap();
+    gateway.stop_dsh(false).await.unwrap();
+}
+
+#[tokio::test]
+async fn importing_beside_a_provider_kept_to_what_it_takes_over_makes_one_that_answers() {
+    let (home, _parent, gateway) = fixture();
+    let edit = |form: serde_json::Value| {
+        let revision = gateway.view().revision;
+        gateway
+            .edit(
+                serde_json::from_value(form).unwrap(),
+                &revision,
+                home.path(),
+            )
+            .unwrap()
+    };
+    edit(serde_json::json!({
+        "op": "saveDshProvider", "id": null, "baseUrl": "https://relay.example.invalid/v1",
+        "token": "fixture-provider-secret", "protocol": "chat_completions",
+        "takeWebSearch": true, "specialOnly": true,
+    }));
+    let batch = attach_one(home.path(), &gateway, "desktop").await;
+    let providers = &batch.state.providers;
+    assert_eq!(providers.len(), 2);
+    assert!(providers[0].special_only && !providers[1].special_only);
+    assert_eq!(providers[1].name, "Fixture Relay");
+    gateway.stop_dsh(false).await.unwrap();
+    // The ordinary one made then is what the next attach finds.
+    let batch = attach_one(home.path(), &gateway, "desktop").await;
+    assert_eq!(batch.state.providers.len(), 2);
+    gateway.stop_dsh(false).await.unwrap();
+}
+
+#[tokio::test]
+async fn dsh_s_own_route_to_deepseek_needs_no_protocol_of_its_own() {
+    let (home, _parent, gateway) = fixture();
+    let route = |more: &str| {
+        let text = format!(
+            "- id: llm-pi-ai\n  config: {{providers: {{deepseek: {{apiKeyEnv: FIXTURE_KEY{more}, models: [{{id: {}}}]}}}}}}\n",
+            models::FLASH
+        );
+        fs::write(patch_path(home.path(), "desktop"), text).unwrap();
+        gateway.preview_dsh(home.path(), None).unwrap().providers
+    };
+    // One that says it speaks another protocol still does.
+    let found = route(", api: anthropic-messages");
+    assert_eq!(
+        found[0].error.as_deref(),
+        Some("请将供应商协议改为 Chat Completions")
+    );
+    let found = route("");
+    assert_eq!((found.len(), found[0].name.as_str()), (1, "deepseek"));
+    assert_eq!(found[0].error, None);
+    let batch = attach_one(home.path(), &gateway, "desktop").await;
+    let provider = &batch.state.providers[0];
+    assert_eq!(provider.base_url, "https://api.deepseek.com/v1");
+    assert!(!provider.special_only);
+    gateway.stop_dsh(false).await.unwrap();
+}

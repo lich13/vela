@@ -13,7 +13,7 @@ const SHIPPED: &str = "deepseek-official";
 const ACCOUNT: &str = "deepseek-account";
 /// The model plugin's own provider for DeepSeek, reached at DeepSeek's API
 /// where its route gives no address.
-const BUILT_IN: &str = "deepseek";
+pub(super) const BUILT_IN: &str = "deepseek";
 
 /// The provider a profile's sessions start with, as `effective` read it: the
 /// one its default's config names, or with no config in any layer the one

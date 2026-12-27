@@ -1972,7 +1972,9 @@ impl Gateway {
         let profile = profile
             .filter(|p| profiles.iter().any(|item| item == p))
             .or_else(|| profiles.first().map(String::as_str));
-        let input = profile.map(|p| Input::read(home, p)).transpose()?;
+        // One that cannot be read is told of among the providers found, and
+        // another can be picked in its place.
+        let input = profile.and_then(|p| Input::read(home, p).ok());
         let store = self.0.inner.lock().store.clone();
         let snapshot = store
             .dsh
@@ -2409,8 +2411,24 @@ fn discover(
     let mut profiles = selection::profiles(home)?;
     profiles.sort_by_key(|p| (p != "desktop", p != preferred, p.clone()));
     let mut found = Vec::new();
+    // What cannot be read keeps nothing else out.
+    let refused = |profile: &str, name: &str, error: AppError| {
+        let view = DiscoveredProvider {
+            profile: profile.to_owned(),
+            name: name.to_owned(),
+            models: vec![],
+            error: Some(error.message),
+        };
+        (view, None)
+    };
     for profile in profiles {
-        let (input, _, _) = selection::effective(home, &profile)?;
+        let input = match selection::effective(home, &profile) {
+            Ok((input, ..)) => input,
+            Err(error) => {
+                found.push(refused(&profile, &profile, error));
+                continue;
+            }
+        };
         let Some(routes) = input
             .configs
             .get(PI)
@@ -2432,7 +2450,26 @@ fn discover(
                 &[port],
                 &|name| std::env::var(name).ok(),
                 Some(&id),
-            )?;
+            );
+            let mut selection = match selection {
+                Ok(selection) => selection,
+                Err(error) => {
+                    found.push(refused(&profile, &id, error));
+                    continue;
+                }
+            };
+            if id == selection::BUILT_IN {
+                // DSH knows how and where its own route to DeepSeek is
+                // reached: the route need not say.
+                let route = routes.get_mapping(&id);
+                let said = |key: &str| route.as_ref().is_some_and(|r| r.contains_key(key));
+                if !said("api") {
+                    selection.current.protocol = Some(Protocol::ChatCompletions);
+                }
+                if !said("baseURL") {
+                    selection.pair.base_url = Some(super::account::DEEPSEEK_BASE.into());
+                }
+            }
             let issue = if selection.current.protocol != Some(Protocol::ChatCompletions) {
                 Some("请将供应商协议改为 Chat Completions".into())
             } else if selection.pair.token.is_none() || selection.pair.base_url.is_none() {
@@ -2474,10 +2511,12 @@ fn import_selection(
             .as_str()
             .trim_end_matches('/')
             .to_owned();
+        // One kept to what it takes over answers nothing else: the provider
+        // DSH has is not among Vela's by it.
         let existing = store
             .providers
             .iter()
-            .find(|p| p.base_url == base && p.token == token)
+            .find(|p| p.base_url == base && p.token == token && !p.special_only)
             .map(|p| p.id.clone());
         let id = if let Some(id) = existing {
             if store
