@@ -79,7 +79,7 @@ export default function QuotaRefreshSettings({
         void save();
       }}
     >
-      <label className="setting-row">
+      <label className="policy-parameter">
         <span>额度自动刷新</span>
         <input
           type="checkbox"
@@ -89,8 +89,8 @@ export default function QuotaRefreshSettings({
         />
       </label>
       {enabled && (
-        <label className="setting-row">
-          <span>间隔 / 秒</span>
+        <label className="policy-parameter">
+          <span>刷新间隔</span>
           <input
             aria-label="额度刷新间隔"
             type="number"
@@ -101,6 +101,7 @@ export default function QuotaRefreshSettings({
             disabled={busy}
             onChange={(e) => updateDraft({ enabled, input: e.target.value })}
           />
+          <span className="policy-unit">秒</span>
         </label>
       )}
       {error && (

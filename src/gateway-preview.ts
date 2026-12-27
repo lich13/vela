@@ -262,6 +262,13 @@ function deepseekProvider(
     rpmRetryIn: 0,
     rpmLimited: false,
     allowedModels: ["deepseek-flash", "deepseek-v4-pro"],
+    dshModels:
+      clientId === "dsh"
+        ? {
+            "deepseek-flash": "deepseek-flash",
+            "deepseek-v4-pro": "deepseek-v4-pro",
+          }
+        : null,
     handoffAfterCompaction: false,
     takeNewThreads: false,
     riskCodes: [...DEFAULT_RISK_CODES[clientId]],
