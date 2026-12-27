@@ -2004,32 +2004,20 @@ impl Protocol {
         let (local, message, status_only) = match self.end_reason.as_deref() {
             Some(code::GATEWAY_STOPPED) => (code::GATEWAY_STOPPED, "网关停止，已结束转发", true),
             Some(code::CANCELLED) => (code::CANCELLED, "收到明确取消指令，已结束本次尝试", true),
-            _ => match self.transfer.downstream_error.as_deref() {
-                Some("DOWNSTREAM_PROTOCOL_ERROR") => {
-                    ("DOWNSTREAM_PROTOCOL_ERROR", "下游协议处理失败", false)
-                }
-                Some("DOWNSTREAM_WRITE_TIMEOUT") => (
-                    "DOWNSTREAM_WRITE_TIMEOUT",
-                    "下游持续未接收数据，写入超时",
-                    false,
-                ),
-                Some("DOWNSTREAM_CONNECTION_ERROR") => (
-                    "DOWNSTREAM_CONNECTION_ERROR",
-                    "下游连接异常，关闭原因未确认",
-                    false,
-                ),
-                Some("RESPONSE_BODY_DROPPED") => (
-                    "RESPONSE_BODY_DROPPED",
-                    "响应体被释放，关闭原因未确认",
-                    false,
-                ),
-                Some(code::CLIENT_DISCONNECTED) => (
-                    code::CLIENT_DISCONNECTED,
-                    "下游响应消费者结束，关闭原因未确认",
-                    false,
-                ),
-                _ => return false,
-            },
+            _ => {
+                let Some(label) = self.transfer.downstream_error.as_deref() else {
+                    return false;
+                };
+                let message = match label {
+                    "DOWNSTREAM_PROTOCOL_ERROR" => "下游协议处理失败",
+                    "DOWNSTREAM_WRITE_TIMEOUT" => "下游持续未接收数据，写入超时",
+                    "DOWNSTREAM_CONNECTION_ERROR" => "下游连接异常，关闭原因未确认",
+                    "RESPONSE_BODY_DROPPED" => "响应体被释放，关闭原因未确认",
+                    code::CLIENT_DISCONNECTED => "下游响应消费者结束，关闭原因未确认",
+                    _ => return false,
+                };
+                (label, message, false)
+            }
         };
         // Closing an idle, successfully delivered WebSocket turn is expected.
         if self.status == Some(101)
