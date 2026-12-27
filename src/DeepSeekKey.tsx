@@ -7,6 +7,7 @@ import Modal from "./Modal";
 import SecretInput from "./SecretInput";
 import { errorOf, type ClientId } from "./types";
 import { useTransientError } from "./transient-error";
+import { useWindowDialog } from "./window-dialogs";
 
 /** The platforms told by name, as a notice lists them. */
 const named = (results: DeepSeekKeyResult[], status: DeepSeekKeyResult["status"]) =>
@@ -88,6 +89,7 @@ export default function DeepSeekKey({
   const [chosen, setChosen] = useState<readonly ClientId[]>(clients);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useTransientError();
+  useWindowDialog(close, busy, () => !!key);
   // The last answer that held a failure: it stays until the next attempt.
   const [results, setResults] = useState<DeepSeekKeyResult[] | null>(null);
   const failed = results?.filter((r) => r.status === "failed") ?? [];

@@ -8,6 +8,7 @@ import { currentInstance, useInstance } from "./instance";
 import Modal from "./Modal";
 import { errorOf, type ClientId, type EntryKey } from "./types";
 import { useTransientError } from "./transient-error";
+import { useWindowDialog } from "./window-dialogs";
 
 type Save = (
   edit: GatewayEdit,
@@ -150,6 +151,7 @@ function KeyDialog({
   const [expected, setExpected] = useState<EditRevision>(revision);
   const [busy, setBusy] = useState(false),
     [error, setError] = useTransientError();
+  useWindowDialog(close, busy, () => name !== (initial.name ?? ""));
   return (
     <Modal
       compact

@@ -10,6 +10,7 @@ import { protocolNames } from "./client-protocols";
 import Modal from "./Modal";
 import { useTransientError } from "./transient-error";
 import { errorOf, type GatewayState } from "./types";
+import { useWindowDialog } from "./window-dialogs";
 import "./styles/pi-import.css";
 
 const sources: [PiImportSource, string][] = [
@@ -49,6 +50,7 @@ export default function PiImport({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useTransientError();
+  useWindowDialog(close, busy, () => Object.values(keys).some(Boolean));
   // Without a preview there is nothing to import, so its failure stays until
   // the next read.
   const [previewError, setPreviewError] = useState("");

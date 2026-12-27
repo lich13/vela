@@ -41,6 +41,7 @@ import { Network } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
 import { useTransientError } from "./transient-error";
+import { useWindowDialog } from "./window-dialogs";
 import "./styles/gateway.css";
 
 const ProviderTesting = lazy(() => import("./ProviderTesting"));
@@ -175,6 +176,12 @@ function GatewayContent({
   const [readError, setReadError] = useState("");
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
+  // The dialogs that are components of their own see to this themselves.
+  useWindowDialog(() =>
+    setDialog((shown) =>
+      shown?.kind === "copy" || shown?.kind === "quota" ? null : shown,
+    ),
+  );
   const quota = useProviderQuota(
     state?.providers ?? [],
     true,

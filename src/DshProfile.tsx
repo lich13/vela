@@ -4,6 +4,7 @@ import type { DshDeepSeekKey, DshPreview } from "./bridge-contracts";
 import { useInstance } from "./instance";
 import { errorOf, type GatewayState } from "./types";
 import { useTransientError } from "./transient-error";
+import { useWindowDialog } from "./window-dialogs";
 import Modal from "./Modal";
 import { useDshCatalog } from "./dsh-catalog";
 import DshRoutes from "./DshRoutes";
@@ -77,6 +78,7 @@ export default function DshProfile({
   const [preview, setPreview] = useState<DshPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useTransientError();
+  useWindowDialog(close, busy);
   // Without a preview the form cannot go on, so its failure stays until
   // another profile is read.
   const [previewError, setPreviewError] = useState("");

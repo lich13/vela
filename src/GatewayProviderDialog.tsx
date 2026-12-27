@@ -9,6 +9,7 @@ import ProviderSettings from "./ProviderSettings";
 import ClaudeModelMapping from "./ClaudeModelMapping";
 import ProviderEndpoints from "./ProviderEndpoints";
 import ProviderForm, { type FormTab } from "./ProviderForm";
+import { useWindowDialog } from "./window-dialogs";
 
 export type ProviderTab = FormTab | "whitelist" | "modelMap" | "endpoints";
 type ProviderDialog = { kind: "provider"; item?: Provider; tab?: ProviderTab };
@@ -82,6 +83,7 @@ export default function GatewayDialog({
     },
     [onDirtyChange],
   );
+  useWindowDialog(close, busy, () => dirty.current);
   const leave = async () => {
     if (
       !busy &&

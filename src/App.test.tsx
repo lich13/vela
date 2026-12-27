@@ -1344,6 +1344,40 @@ describe("user workflows", () => {
       ).not.toBeInTheDocument();
       expect(calls("cancel_login")).toHaveLength(1);
     });
+    it("closes a dialog of the gateway page, and asks before what was typed in it goes", async () => {
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByRole("button", { name: "网关" }));
+      await pick(user, "添加", "手动填写");
+      await screen.findByRole("dialog", { name: "添加供应商" });
+      await send("navigate", "settings");
+      expect(
+        await screen.findByRole("dialog", { name: "设置" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("dialog", { name: "添加供应商" }),
+      ).not.toBeInTheDocument();
+      await send("navigate", "gateway");
+
+      await pick(user, "添加", "手动填写");
+      const address = "https://draft.example.invalid/v1";
+      await user.type(screen.getByLabelText("base_url"), address);
+      await send("navigate", "settings");
+      await answerAsked("取消");
+      expect(screen.getByLabelText("base_url")).toHaveValue(address);
+      expect(
+        screen.queryByRole("dialog", { name: "设置" }),
+      ).not.toBeInTheDocument();
+
+      await send("navigate", "settings");
+      await answerAsked("放弃修改");
+      expect(
+        await screen.findByRole("dialog", { name: "设置" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("dialog", { name: "添加供应商" }),
+      ).not.toBeInTheDocument();
+    });
     it("leaves a dialog whose request is out until it is answered", async () => {
       const user = userEvent.setup();
       const removing = deferred<ViewState>();
