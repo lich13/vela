@@ -124,7 +124,7 @@ export default function DeepSeekKey({
         </label>
         <div className="provider-switches" role="group" aria-label="添加到的平台">
           {clients.map((id) => (
-            <label key={id} className="provider-search-setting">
+            <label key={id} className="provider-option">
               <input
                 type="checkbox"
                 checked={chosen.includes(id)}

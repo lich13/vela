@@ -335,17 +335,16 @@
   padding: 15px 0;
 }
 
-.gateway-form label.provider-search-setting {
-  display: flex;
+.gateway-form label.provider-option,
+.gateway-form label.provider-use-name {
   flex-direction: row;
-  flex-wrap: nowrap;
   align-items: center;
-  justify-content: flex-start;
-  gap: 12px;
-  min-height: 36px;
+  gap: 10px;
+  min-height: 32px;
 }
 
-.gateway-form .provider-search-setting input[type="checkbox"] {
+.gateway-form input[type="checkbox"] {
+  flex: none;
   width: 16px;
   height: 16px;
   min-height: 16px;
@@ -1038,8 +1037,70 @@
   display: grid;
   gap: 4px;
 }
-/* The three waits run down the left column; the risk codes and the intensity
-   sit beside the waits they shape. */
+/* The form's tabs: one of its sections stands at a time. */
+.provider-section {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.provider-section[hidden] {
+  display: none;
+}
+.provider-section.provider-reliability {
+  gap: 6px;
+}
+.provider-section.provider-uses {
+  gap: 0;
+}
+/* A use to a row: what it is, and what its requests are sent with. */
+.provider-use {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 3fr) minmax(0, 2fr);
+  align-items: center;
+  gap: 4px 16px;
+  min-height: 48px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.provider-form .provider-use-name {
+  color: var(--ink);
+}
+.provider-form label.provider-use-field {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.provider-form .provider-use-field input,
+.provider-form .provider-use-field select {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 5px 8px;
+  font-size: 13px;
+}
+.provider-form .provider-use-field select {
+  background: var(--canvas);
+}
+.provider-use > .provider-use-receiving {
+  max-width: 260px;
+  grid-column: 2 / -1;
+}
+.provider-use > .provider-use-note {
+  grid-column: 2 / -1;
+  font-size: 12px;
+}
+/* A key that follows another program's: read alone. */
+.provider-followed {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.provider-followed .inline-error {
+  margin: 0;
+}
+/* Whole numbers side by side; the rarer ones fold inside the same block. */
 .provider-retry-settings {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1052,27 +1113,32 @@
 }
 .provider-form label.provider-retry-setting {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) 32px;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
   align-items: center;
   gap: 8px;
   white-space: nowrap;
 }
-.provider-form .provider-retry-setting input,
-.provider-form .provider-retry-setting select {
+.provider-form .provider-retry-setting input {
   height: 32px;
   padding: 5px 8px;
   font-variant-numeric: tabular-nums;
 }
-.provider-form .provider-retry-setting select {
-  width: 100%;
-  min-width: 0;
-  background: var(--canvas);
-  font-size: 13px;
-}
-.provider-form .provider-risk-codes input,
-.provider-form .provider-takeover-model input,
-.provider-form .provider-takeover-model select {
+.provider-form .provider-risk-codes input {
   grid-column: 2 / -1;
+}
+.provider-more-waits {
+  grid-column: 1 / -1;
+}
+.provider-more-waits > summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.provider-more-waits > .provider-retry-settings {
+  margin-top: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
 }
 .provider-retry-settings > .provider-risk-options {
   grid-column: 1 / -1;
@@ -1094,15 +1160,7 @@
   gap: 6px;
   font-variant-numeric: tabular-nums;
 }
-/* A takeover's model and effort each fill the block its option opens. */
-.provider-retry-settings > .provider-takeover-model {
-  grid-column: 1 / -1;
-}
-/* An opened block sits midway between its option and the option after it. */
-.provider-retry-settings:not(:last-child) {
-  margin-bottom: 4px;
-}
-/* The special endpoints fold below the switches, their heading a row of the
+/* The special endpoints fold below the uses, their heading a row of the
    same height; opened, each ability is a row of the same bordered block, the
    modes of every row in one column. */
 .provider-abilities > summary {

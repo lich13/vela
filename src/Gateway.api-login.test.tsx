@@ -146,8 +146,11 @@ describe("Codex API login gateway controls", () => {
 
       const addDialog = await openProviderEditor(user, "add");
       // A new provider takes every kind over; a saved one keeps its own.
-      for (const name of ["接管压缩请求", "接管辅助请求", "接管网络搜索请求"])
+      const uses = within(addDialog).getByRole("button", { name: "用途" });
+      await user.click(uses);
+      for (const name of ["压缩请求", "辅助请求", "网络搜索"])
         expect(within(addDialog).getByRole("checkbox", { name })).toBeChecked();
+      await user.click(within(addDialog).getByRole("button", { name: "连接" }));
       expect(within(addDialog).getByLabelText(label)).toHaveAttribute(
         "type",
         "password",
@@ -162,10 +165,12 @@ describe("Codex API login gateway controls", () => {
       await user.click(within(addDialog).getByRole("button", { name: "取消" }));
 
       const editDialog = await openProviderEditor(user, "edit");
-      for (const name of ["接管压缩请求", "接管辅助请求", "接管网络搜索请求"])
+      await user.click(within(editDialog).getByRole("button", { name: "用途" }));
+      for (const name of ["压缩请求", "辅助请求", "网络搜索"])
         expect(
           within(editDialog).getByRole("checkbox", { name }),
         ).not.toBeChecked();
+      await user.click(within(editDialog).getByRole("button", { name: "连接" }));
       expect(within(editDialog).getByLabelText(label)).toHaveAttribute(
         "type",
         "password",
@@ -283,16 +288,19 @@ describe("Codex API login gateway controls", () => {
   });
 });
 
-it("edits search policy only inside the API form and discards a cancelled draft", async () => {
+it("edits search policy only inside the edit dialog and discards a cancelled draft", async () => {
   const user = userEvent.setup();
   render(<Gateway notify={() => {}} />);
   await screen.findByRole("button", { name: "添加" });
   expect(
-    screen.queryByRole("button", { name: /接管网络搜索请求/ }),
+    screen.queryByRole("button", { name: /网络搜索/ }),
   ).not.toBeInTheDocument();
   let dialog = await openProviderEditor(user, "edit");
+  const show = (tab: string) =>
+    user.click(within(dialog).getByRole("button", { name: tab }));
+  await show("用途");
   await user.click(
-    within(dialog).getByRole("checkbox", { name: "接管网络搜索请求" }),
+    within(dialog).getByRole("checkbox", { name: "网络搜索" }),
   );
   expect(calls("update_gateway")).toHaveLength(0);
   await user.click(within(dialog).getByRole("button", { name: "取消" }));
@@ -306,12 +314,14 @@ it("edits search policy only inside the API form and discards a cancelled draft"
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
   dialog = await openProviderEditor(user, "edit");
+  await show("用途");
   expect(
-    within(dialog).getByRole("checkbox", { name: "接管网络搜索请求" }),
+    within(dialog).getByRole("checkbox", { name: "网络搜索" }),
   ).not.toBeChecked();
   await user.click(
-    within(dialog).getByRole("checkbox", { name: "接管网络搜索请求" }),
+    within(dialog).getByRole("checkbox", { name: "网络搜索" }),
   );
+  await show("连接");
   await user.clear(within(dialog).getByLabelText("base_url"));
   await user.type(
     within(dialog).getByLabelText("base_url"),
@@ -349,16 +359,17 @@ it("retains the search policy draft through a save conflict and retries with the
   render(<Gateway notify={() => {}} />);
   await screen.findByRole("button", { name: "添加" });
   const dialog = await openProviderEditor(user, "edit");
+  await user.click(within(dialog).getByRole("button", { name: "用途" }));
   const initialRevision = codexState.revision;
   await user.click(
-    within(dialog).getByRole("checkbox", { name: "接管网络搜索请求" }),
+    within(dialog).getByRole("checkbox", { name: "网络搜索" }),
   );
   await user.click(within(dialog).getByRole("button", { name: "保存" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent(
     "配置已变化",
   );
   expect(
-    within(dialog).getByRole("checkbox", { name: "接管网络搜索请求" }),
+    within(dialog).getByRole("checkbox", { name: "网络搜索" }),
   ).toBeChecked();
   expect(codexState.providers[0].takeWebSearch).not.toBe(true);
   await user.click(within(dialog).getByRole("button", { name: "重试" }));

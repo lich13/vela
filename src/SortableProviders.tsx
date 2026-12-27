@@ -36,7 +36,7 @@ type ProviderEdit =
 export type ProviderCommit = (
   edit: ProviderEdit,
   revision: EditRevision,
-) => Promise<void>;
+) => Promise<unknown>;
 type Content = (
   provider: Provider,
   priority: number | null,

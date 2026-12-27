@@ -9,7 +9,10 @@ import Modal from "./Modal";
 import { errorOf, type ClientId, type EntryKey } from "./types";
 import { useTransientError } from "./transient-error";
 
-type Save = (edit: GatewayEdit, revision?: EditRevision) => Promise<void>;
+type Save = (
+  edit: GatewayEdit,
+  revision?: EditRevision,
+) => Promise<unknown>;
 
 export default function GatewayKeys({
   clientId,
@@ -26,7 +29,7 @@ export default function GatewayKeys({
   busy: boolean;
   save: Save;
   /** Runs a page action: busy while it lasts, its failure on the page. */
-  run: (fn: () => Promise<void>) => void;
+  run: (fn: () => Promise<unknown>) => void;
   notify: (text: string) => void;
 }) {
   const { supports, takeover } = useInstance();

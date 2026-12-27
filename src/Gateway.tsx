@@ -281,7 +281,7 @@ function GatewayContent({
                 item: p,
                 tab:
                   focusProvider.action === "edit"
-                    ? "api"
+                    ? "connection"
                     : clientId === "dsh"
                       ? "modelMap"
                       : "whitelist",
@@ -296,7 +296,7 @@ function GatewayContent({
   const stateRef = useRef(state);
   stateRef.current = state;
   const action = useCallback(
-    async (fn: () => Promise<void>, surfaceError = true) => {
+    async (fn: () => Promise<unknown>, surfaceError = true) => {
       setBusy(true);
       setError("");
       try {
@@ -314,11 +314,11 @@ function GatewayContent({
     async (payload: Edit, expected?: EditRevision) => {
       const current = stateRef.current;
       if (!current) return;
-      await saveGatewayEdit(clientId, current, payload, expected, setState);
+      return saveGatewayEdit(clientId, current, payload, expected, setState);
     },
     [clientId],
   );
-  const run = (fn: () => Promise<void>) => {
+  const run = (fn: () => Promise<unknown>) => {
     void action(fn).catch(() => {});
   };
   // pi's link to another platform's gateway, made or taken back.
@@ -357,7 +357,8 @@ function GatewayContent({
       notify(piWebNotice(enabled, running, model));
     });
   const providerEdit: ProviderCommit = useCallback(
-    (payload, expected) => action(() => edit(payload, expected), false),
+    (payload, expected) =>
+      action(() => edit(payload, expected), false),
     [action, edit],
   );
   if (!state)

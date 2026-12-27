@@ -1,28 +1,40 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import GatewayProviderDialog from "./GatewayProviderDialog";
+import GatewayProviderDialog, { type ProviderTab } from "./GatewayProviderDialog";
 import { command } from "./bridge";
-import { setInstanceState } from "./instance";
-import { claudeGatewayDemo, instanceState } from "./test-fixtures";
-import type { ClientId, GatewayAccounts, Provider } from "./types";
+import type { GatewayEdit } from "./bridge-contracts";
+import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
+import type {
+  AccountStatus,
+  ClientId,
+  GatewayAccounts,
+  GatewayState,
+  Provider,
+} from "./types";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
+/** Shows another tab of the dialog. */
+const go = (user: ReturnType<typeof userEvent.setup>, name: string) =>
+  user.click(
+    within(screen.getByRole("navigation", { name: "供应商设置" })).getByRole(
+      "button",
+      { name },
+    ),
+  );
+
 describe("Claude provider message_stop setting", () => {
-  it.each([undefined, false, true])(
+  it.each([false, true])(
     "saves an independent value from %s",
     async (initial) => {
       const user = userEvent.setup();
       const save = vi.fn().mockResolvedValue(undefined);
       const dirty = vi.fn();
-      const provider =
-        initial === undefined
-          ? undefined
-          : {
-              ...claudeGatewayDemo.providers[0],
-              endOnMessageStop: initial,
-            };
+      const provider = {
+        ...claudeGatewayDemo.providers[0],
+        endOnMessageStop: initial,
+      };
       render(
         <GatewayProviderDialog
           update={() => {}}
@@ -36,27 +48,18 @@ describe("Claude provider message_stop setting", () => {
           onDirtyChange={dirty}
         />,
       );
+      await go(user, "可靠性");
       const control = screen.getByRole("checkbox", {
         name: "收到 message_stop 后立即结束响应",
       });
-      expect(control).toHaveProperty("checked", Boolean(initial));
-      if (!provider) {
-        await user.type(
-          screen.getByLabelText("ANTHROPIC_BASE_URL"),
-          "https://fixture.example.invalid",
-        );
-        await user.type(
-          screen.getByLabelText("ANTHROPIC_AUTH_TOKEN"),
-          "fixture-token",
-        );
-      }
+      expect(control).toHaveProperty("checked", initial);
       await user.click(control);
       expect(dirty).toHaveBeenLastCalledWith(true);
       await user.click(screen.getByRole("button", { name: "保存" }));
       expect(save).toHaveBeenCalledWith(
         expect.objectContaining({
           op: "saveProvider",
-          id: provider?.id ?? null,
+          id: provider.id,
           endOnMessageStop: !initial,
         }),
         "fixture-revision",
@@ -151,6 +154,7 @@ describe("Claude reliability controls", () => {
         onDirtyChange={dirty}
       />,
     );
+    await go(user, "可靠性");
     expect(
       screen.queryByRole("spinbutton", { name: "风控重试 秒" }),
     ).toBeNull();
@@ -160,6 +164,7 @@ describe("Claude reliability controls", () => {
     expect(interval).toHaveValue(5);
     await user.clear(interval);
     await user.type(interval, "7");
+    await user.click(screen.getByText("风控代码与其他等待"));
     const normal = screen.getByRole("spinbutton", { name: "普通重试 秒" });
     expect(normal).toHaveValue(3);
     await user.clear(normal);
@@ -197,6 +202,7 @@ describe("endless mode retry settings", () => {
         connectionMode="bearer"
         dialog={{
           kind: "provider",
+          tab: "reliability",
           item: {
             ...claudeGatewayDemo.providers[0],
             riskCodes: clientId === "claude" ? [520] : [],
@@ -220,6 +226,8 @@ describe("endless mode retry settings", () => {
       const number = (name: string) => screen.getByRole("spinbutton", { name });
       expect(number("风控重试 秒")).toHaveValue(33);
       expect(number("限流重试 秒")).toHaveValue(33);
+      // The rarer ones wait behind one click.
+      await user.click(screen.getByText("风控代码与其他等待"));
       const rest = number("限流静默 秒");
       expect(rest).toHaveValue(8);
       expect(rest).toHaveAttribute("min", "0");
@@ -287,6 +295,7 @@ describe("endless mode retry settings", () => {
     const user = userEvent.setup();
     const save = open("claude");
     await user.click(screen.getByRole("checkbox", { name: "无尽模式" }));
+    await user.click(screen.getByText("风控代码与其他等待"));
     const codes = screen.getByRole("textbox", { name: "风控代码" });
     for (const text of ["200", "52x", "600"]) {
       await user.clear(codes);
@@ -333,9 +342,9 @@ describe("endless mode retry settings", () => {
 
 describe("request takeover", () => {
   afterEach(() => vi.mocked(command).mockReset());
-  const takeovers = ["接管压缩请求", "接管辅助请求"];
-  const search = "接管网络搜索请求";
-  const fetch = "接管网页抓取请求";
+  const takeovers = ["压缩请求", "辅助请求"];
+  const search = "网络搜索";
+  const fetch = "网页抓取";
   /** A new DSH provider's address: its label holds a button ahead of it. */
   const dshAddress = () =>
     screen.getByPlaceholderText("https://api.deepseek.com/v1");
@@ -362,6 +371,7 @@ describe("request takeover", () => {
         connectionMode="bearer"
         dialog={{
           kind: "provider",
+          tab: "uses",
           item: item && { ...claudeGatewayDemo.providers[0], ...item },
         }}
         accounts={accounts}
@@ -384,7 +394,7 @@ describe("request takeover", () => {
       expect(screen.getByRole("textbox", { name: "搜索模型" })).toHaveValue("");
 
       const model = screen.getByRole("textbox", { name: "压缩模型" });
-      expect(model).toHaveAttribute("placeholder", "留空则沿用客户端模型");
+      expect(model).toHaveAttribute("placeholder", "沿用客户端");
       expect(model).toHaveAttribute("maxlength", "256");
       await user.type(model, "  fixture-compact  ");
       // The effort follows the client until one is chosen, from the levels
@@ -418,6 +428,7 @@ describe("request takeover", () => {
       // A provider that is not saved yet has no model list to suggest from.
       expect(command).not.toHaveBeenCalled();
 
+      await go(user, "连接");
       await user.type(
         screen.getByLabelText(
           clientId === "claude" ? "ANTHROPIC_BASE_URL" : "base_url",
@@ -472,10 +483,10 @@ describe("request takeover", () => {
       auxiliaryEffort: "high",
     });
     expect(
-      screen.getByRole("checkbox", { name: "接管压缩请求" }),
+      screen.getByRole("checkbox", { name: "压缩请求" }),
     ).toBeChecked();
     expect(
-      screen.getByRole("checkbox", { name: "接管辅助请求" }),
+      screen.getByRole("checkbox", { name: "辅助请求" }),
     ).not.toBeChecked();
     const model = screen.getByLabelText("压缩模型");
     expect(model).toHaveValue("fixture-compact");
@@ -536,9 +547,9 @@ describe("request takeover", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     // A saved provider keeps what it has: only a new one starts all on.
     expect(
-      screen.getByRole("checkbox", { name: "接管压缩请求" }),
+      screen.getByRole("checkbox", { name: "压缩请求" }),
     ).toBeChecked();
-    for (const name of ["接管辅助请求", search])
+    for (const name of ["辅助请求", search])
       expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
     expect(screen.queryByLabelText("搜索模型")).toBeNull();
 
@@ -600,9 +611,11 @@ describe("request takeover", () => {
     await user.click(screen.getByRole("checkbox", { name: fetch }));
 
     // An address that would have left both off changes neither.
+    await go(user, "连接");
     await user.type(dshAddress(), "https://fixture.example.invalid/v1");
-    expect(screen.getByRole("checkbox", { name: search })).toBeChecked();
     await user.type(screen.getByLabelText("api_key"), "fixture-token");
+    await go(user, "用途");
+    expect(screen.getByRole("checkbox", { name: search })).toBeChecked();
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -626,14 +639,16 @@ describe("request takeover", () => {
     async (address, taken) => {
       const user = userEvent.setup();
       const save = open("dsh");
+      await go(user, "连接");
       await user.type(dshAddress(), address);
+      await user.type(screen.getByLabelText("api_key"), "fixture-token");
+      await go(user, "用途");
       // DeepSeek's own address has both endpoints; another is not known to.
       for (const name of [search, fetch])
         expect(screen.getByRole("checkbox", { name })).toHaveProperty(
           "checked",
           taken,
         );
-      await user.type(screen.getByLabelText("api_key"), "fixture-token");
       await user.click(screen.getByRole("button", { name: "保存" }));
       expect(save).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -657,10 +672,12 @@ describe("request takeover", () => {
     });
     for (const name of [search, fetch])
       expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
+    await go(user, "连接");
     await user.selectOptions(
       screen.getByRole("combobox", { name: "类型" }),
       "deepseek_account",
     );
+    await go(user, "用途");
     for (const name of [search, fetch])
       expect(screen.getByRole("checkbox", { name })).toBeChecked();
     await user.click(screen.getByRole("button", { name: "保存" }));
@@ -679,7 +696,15 @@ describe("request takeover", () => {
     const user = userEvent.setup();
     const save = open("dsh");
     const box = (name: string) => screen.getByRole("checkbox", { name });
+    const retype = async (address: string) => {
+      await go(user, "连接");
+      await user.clear(dshAddress());
+      await user.type(dshAddress(), address);
+      await go(user, "用途");
+    };
+    await go(user, "连接");
     await user.click(screen.getByText("填入 DeepSeek 官方地址"));
+    await go(user, "用途");
     expect(box(search)).toBeChecked();
     expect(box(fetch)).toBeChecked();
     // Switched off at DeepSeek's own address, the searches stay off there.
@@ -688,18 +713,15 @@ describe("request takeover", () => {
     expect(box(fetch)).toBeChecked();
 
     // The fetches, not set yet, still go by the address.
-    const address = dshAddress();
-    await user.clear(address);
-    await user.type(address, "https://fixture.example.invalid/v1");
+    await retype("https://fixture.example.invalid/v1");
     expect(box(fetch)).not.toBeChecked();
     await user.click(box(fetch));
-    await user.clear(address);
-    await user.type(address, "https://api.deepseek.com/v1");
+    await retype("https://api.deepseek.com/v1");
     expect(box(search)).not.toBeChecked();
-    await user.clear(address);
-    await user.type(address, "https://fixture.example.invalid/v1");
+    await retype("https://fixture.example.invalid/v1");
     expect(box(fetch)).toBeChecked();
 
+    await go(user, "连接");
     await user.type(screen.getByLabelText("api_key"), "fixture-token");
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
@@ -724,6 +746,7 @@ describe("request takeover", () => {
         connectionMode="bearer"
         dialog={{
           kind: "provider",
+          tab: "uses",
           item: {
             ...claudeGatewayDemo.providers[0],
             takeWebSearch: true,
@@ -791,7 +814,7 @@ describe("request takeover", () => {
     await user.click(screen.getByRole("checkbox", { name: search }));
     const model = screen.getByRole("textbox", { name: "搜索模型" });
     expect(model).toHaveValue("fixture-search");
-    expect(model).toHaveAttribute("placeholder", "留空则沿用客户端模型");
+    expect(model).toHaveAttribute("placeholder", "沿用客户端");
     const effort = screen.getByRole("combobox", { name: "搜索思考强度" });
     expect(effort).toHaveValue("medium");
     expect(
@@ -830,8 +853,13 @@ describe("request takeover", () => {
       within(select)
         .getAllByRole("option")
         .map((option) => option.textContent);
-    const address = screen.getByLabelText("ANTHROPIC_BASE_URL");
-    await user.type(address, "https://api.deepseek.com/anthropic");
+    const retype = async (address: string) => {
+      await go(user, "连接");
+      await user.clear(screen.getByLabelText("ANTHROPIC_BASE_URL"));
+      await user.type(screen.getByLabelText("ANTHROPIC_BASE_URL"), address);
+      await go(user, "用途");
+    };
+    await retype("https://api.deepseek.com/anthropic");
     expect(levels(effort())).toEqual([
       "跟随客户端",
       "none",
@@ -845,8 +873,7 @@ describe("request takeover", () => {
 
     // Anthropic's own models mostly refuse it: another address offers it no
     // more, and what was chosen stays so.
-    await user.clear(address);
-    await user.type(address, "https://fixture.example.invalid");
+    await retype("https://fixture.example.invalid");
     expect(effort()).toHaveValue("none");
     expect(levels(effort())).toEqual([
       "跟随客户端",
@@ -860,6 +887,7 @@ describe("request takeover", () => {
     expect(
       levels(screen.getByRole("combobox", { name: "辅助思考强度" })),
     ).toEqual(["跟随客户端", "low", "medium", "high", "xhigh", "max"]);
+    await go(user, "连接");
     await user.type(
       screen.getByLabelText("ANTHROPIC_AUTH_TOKEN"),
       "fixture-token",
@@ -896,7 +924,7 @@ describe("request takeover", () => {
     );
 
     // It goes with the takeover, and what is saved stays while that is off.
-    await user.click(screen.getByRole("checkbox", { name: "接管辅助请求" }));
+    await user.click(screen.getByRole("checkbox", { name: "辅助请求" }));
     expect(screen.queryByRole("checkbox", { name: "不含命令审批" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenLastCalledWith(
@@ -913,7 +941,7 @@ describe("request takeover", () => {
         notify={() => {}}
         clientId="codex"
         connectionMode="bearer"
-        dialog={{ kind: "provider" }}
+        dialog={{ kind: "provider", tab: "uses" }}
         revision="fixture-revision"
         close={() => {}}
         save={vi.fn()}
@@ -926,7 +954,7 @@ describe("request takeover", () => {
     // Claude Code's auxiliary requests do not tell a review from the rest.
     open("claude");
     expect(
-      screen.getByRole("checkbox", { name: "接管辅助请求" }),
+      screen.getByRole("checkbox", { name: "辅助请求" }),
     ).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "不含命令审批" })).toBeNull();
   });
@@ -948,6 +976,7 @@ describe("request takeover", () => {
     const effort = screen.getByRole("combobox", { name: "搜索思考强度" });
     expect(within(effort).getAllByRole("option")).toHaveLength(9);
     await user.selectOptions(effort, "low");
+    await go(user, "连接");
     await user.type(
       screen.getByLabelText("base_url"),
       "https://fixture.example.invalid/v1",
@@ -984,10 +1013,12 @@ describe("request takeover", () => {
     expect(screen.getByLabelText("搜索思考强度")).toHaveValue("low");
 
     // Grok Build sends its searches as Responses requests only.
+    await go(user, "连接");
     await user.selectOptions(
       screen.getByLabelText("API 协议"),
       "chat_completions",
     );
+    await go(user, "用途");
     expect(screen.queryByRole("checkbox", { name: search })).toBeNull();
     expect(screen.queryByLabelText("搜索模型")).toBeNull();
     await user.click(screen.getByRole("button", { name: "保存" }));
@@ -1008,9 +1039,8 @@ describe("request takeover", () => {
 describe("ordinary requests and quota queries", () => {
   afterEach(() => {
     vi.mocked(command).mockReset();
-    act(() => setInstanceState(instanceState()));
   });
-  const ordinary = "处理普通请求";
+  const ordinary = "普通对话";
   const quota = "查询额度";
   const accessToken = "账号访问令牌（可选）";
   /** Opens the form on a saved provider, or on a new one without `item`. */
@@ -1018,6 +1048,7 @@ describe("ordinary requests and quota queries", () => {
     clientId: ClientId,
     item?: Partial<Provider>,
     accounts?: GatewayAccounts,
+    tab?: ProviderTab,
   ) => {
     const save = vi.fn().mockResolvedValue(undefined);
     render(
@@ -1028,6 +1059,7 @@ describe("ordinary requests and quota queries", () => {
         connectionMode="bearer"
         dialog={{
           kind: "provider",
+          tab,
           item: item && { ...claudeGatewayDemo.providers[0], ...item },
         }}
         accounts={accounts}
@@ -1052,14 +1084,16 @@ describe("ordinary requests and quota queries", () => {
     "has a %s provider handle ordinary requests until it is kept to what it takes over",
     async (clientId, op) => {
       const user = userEvent.setup();
-      const save = open(clientId, {
-        protocol: "responses",
-        takeWebSearch: true,
-      });
+      const save = open(
+        clientId,
+        { protocol: "responses", takeWebSearch: true },
+        undefined,
+        "uses",
+      );
       expect(box(ordinary)).toBeChecked();
       // Ahead of the takeovers it leaves the provider to.
       expect(
-        box(ordinary).compareDocumentPosition(box("接管网络搜索请求")) &
+        box(ordinary).compareDocumentPosition(box("网络搜索")) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       await press(user);
@@ -1076,7 +1110,12 @@ describe("ordinary requests and quota queries", () => {
 
   it("opens a provider kept to its takeovers with ordinary requests off, and sends them back on", async () => {
     const user = userEvent.setup();
-    const save = open("codex", { specialOnly: true, takeCompaction: true });
+    const save = open(
+      "codex",
+      { specialOnly: true, takeCompaction: true },
+      undefined,
+      "uses",
+    );
     expect(box(ordinary)).not.toBeChecked();
     await press(user);
     expect(save.mock.calls[0][0]).not.toHaveProperty("specialOnly");
@@ -1090,17 +1129,17 @@ describe("ordinary requests and quota queries", () => {
 
   it("refuses a provider that handles no ordinary request and takes nothing over", async () => {
     const user = userEvent.setup();
-    const save = open("dsh", {});
+    const save = open("dsh", {}, undefined, "uses");
     await user.click(box(ordinary));
+    // Told on the tab it is put right on, wherever the save was asked for.
+    await go(user, "可靠性");
     await press(user);
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "不处理普通请求时，请至少勾选一项接管请求",
-    );
+    expect(screen.getByRole("alert")).toHaveTextContent("请至少勾选一项用途");
     expect(save).not.toHaveBeenCalled();
     expect(box(ordinary)).not.toBeChecked();
 
     // Any one takeover is enough.
-    await user.click(box("接管网页抓取请求"));
+    await user.click(box("网页抓取"));
     await press(user);
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1211,51 +1250,6 @@ describe("ordinary requests and quota queries", () => {
       "fixture-revision",
     );
   });
-
-  it("hides the quota choice on a saved provider that tells of none", () => {
-    // An instance from before the switch names no `quotaOff`.
-    open("codex", { quotaOff: undefined });
-    expect(screen.queryByRole("checkbox", { name: quota })).toBeNull();
-    expect(screen.getByText(accessToken)).toBeInTheDocument();
-  });
-
-  it("offers an instance from before them none of the three, and sends none", async () => {
-    const user = userEvent.setup();
-    setInstanceState(instanceState("m1", ["add_deepseek_key"]));
-    const save = open("codex");
-    expect(box("接管辅助请求")).toBeChecked();
-    for (const name of [ordinary, "不含命令审批", quota])
-      expect(screen.queryByRole("checkbox", { name })).toBeNull();
-    expect(screen.getByText(accessToken)).toBeInTheDocument();
-    await user.type(
-      screen.getByLabelText("base_url"),
-      "https://fixture.example.invalid/v1",
-    );
-    await user.type(
-      screen.getByLabelText("experimental_bearer_token"),
-      "fixture-token",
-    );
-    await press(user);
-    expect(save).toHaveBeenCalledTimes(1);
-    for (const field of ["specialOnly", "auxiliarySkipsReview", "quotaOff"])
-      expect(save.mock.calls[0][0]).not.toHaveProperty(field);
-  });
-
-  it("offers an instance from before it no Claude takeover with thinking off", async () => {
-    const user = userEvent.setup();
-    setInstanceState(instanceState("m1", ["add_deepseek_key"]));
-    open("claude");
-    await user.type(
-      screen.getByLabelText("ANTHROPIC_BASE_URL"),
-      "https://api.deepseek.com/anthropic",
-    );
-    // It would send "none" as an effort like any other.
-    expect(
-      within(screen.getByRole("combobox", { name: "压缩思考强度" }))
-        .getAllByRole("option")
-        .map((option) => option.textContent),
-    ).toEqual(["跟随客户端", "low", "medium", "high", "xhigh", "max"]);
-  });
 });
 
 describe("risk codes met on the same host", () => {
@@ -1283,13 +1277,14 @@ describe("risk codes met on the same host", () => {
         notify={() => {}}
         clientId="claude"
         connectionMode="bearer"
-        dialog={{ kind: "provider", item }}
+        dialog={{ kind: "provider", item, tab: "reliability" }}
         revision="fixture-revision"
         close={() => {}}
         save={save}
         onDirtyChange={dirty}
       />,
     );
+    await user.click(screen.getByText("风控代码与其他等待"));
     const met = await screen.findByRole("checkbox", {
       name: "429 · 12 次 · 上游 RPM 限制",
     });
@@ -1327,6 +1322,7 @@ describe("risk codes met on the same host", () => {
         connectionMode="bearer"
         dialog={{
           kind: "provider",
+          tab: "reliability",
           item: {
             ...claudeGatewayDemo.providers[0],
             endlessMode: true,
@@ -1338,6 +1334,7 @@ describe("risk codes met on the same host", () => {
         save={vi.fn()}
       />,
     );
+    await userEvent.click(screen.getByText("风控代码与其他等待"));
     expect(screen.getByText("暂无已遇到的报错")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "风控代码" })).toHaveValue(
       "520",
@@ -1502,28 +1499,33 @@ describe("pi provider", () => {
     expect(screen.queryByRole("button", { name: "Vertex AI" })).toBeNull();
     expect(screen.queryByRole("group", { name: "认证方式" })).toBeNull();
     // pi has nothing to take over, so no provider to keep to that.
+    await go(user, "用途");
     for (const name of [
-      "处理普通请求",
-      "接管压缩请求",
-      "接管辅助请求",
-      "接管网络搜索请求",
-      "接管网页抓取请求",
+      "普通对话",
+      "压缩请求",
+      "辅助请求",
+      "网络搜索",
+      "网页抓取",
     ])
       expect(screen.queryByRole("checkbox", { name })).toBeNull();
+    // It takes every conversation, or new ones alone: pi hands off none.
+    const receiving = screen.getByRole("combobox", { name: "接收" });
+    expect(receiving).toHaveDisplayValue("全部对话");
     expect(
-      screen.getByRole("checkbox", { name: "无尽模式" }),
-    ).not.toBeChecked();
-    expect(
-      screen.getByRole("checkbox", { name: "接管新线程" }),
-    ).not.toBeChecked();
+      within(receiving)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["全部对话", "只接新对话"]);
+    await user.selectOptions(receiving, "只接新对话");
+    // How it is tried again is set once it is there.
+    expect(screen.queryByRole("button", { name: "可靠性" })).toBeNull();
 
+    await go(user, "连接");
     await user.type(
       screen.getByLabelText("baseUrl"),
       "https://fixture.example.invalid",
     );
     await user.type(screen.getByLabelText("apiKey"), "fixture-token");
-    await user.click(screen.getByRole("checkbox", { name: "完整响应后发送" }));
-    await user.click(screen.getByRole("checkbox", { name: "接管新线程" }));
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledTimes(1);
     // Field for field: endless mode as Codex has it, no search takeover.
@@ -1542,7 +1544,7 @@ describe("pi provider", () => {
         normalRetrySeconds: 3,
         riskCodes: [],
         retryIntensity: 5,
-        bufferCompleteResponse: true,
+        bufferCompleteResponse: false,
         messagesAuth: null,
         takeNewThreads: true,
       },
@@ -1608,12 +1610,15 @@ describe("pi provider", () => {
   it("gives a Gemini provider no new threads to take", async () => {
     const user = userEvent.setup();
     const save = open({ takeNewThreads: true });
-    expect(screen.getByRole("checkbox", { name: "接管新线程" })).toBeChecked();
+    await go(user, "用途");
+    expect(screen.getByRole("combobox", { name: "接收" })).toHaveValue("new");
+    await go(user, "连接");
     await user.selectOptions(
       screen.getByLabelText("API 协议"),
       "gemini_native",
     );
-    expect(screen.queryByRole("checkbox", { name: "接管新线程" })).toBeNull();
+    await go(user, "用途");
+    expect(screen.queryByRole("combobox", { name: "接收" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1624,7 +1629,8 @@ describe("pi provider", () => {
     );
   });
 
-  it("leaves the other clients' forms without pi's choices", () => {
+  it("leaves the other clients' forms without pi's choices", async () => {
+    const user = userEvent.setup();
     for (const clientId of ["codex", "claude", "agy", "grok", "dsh"] as const) {
       const { unmount } = render(
         <GatewayProviderDialog
@@ -1642,7 +1648,11 @@ describe("pi provider", () => {
         />,
       );
       expect(screen.queryByRole("group", { name: "认证方式" })).toBeNull();
-      expect(screen.queryByRole("checkbox", { name: "接管新线程" })).toBeNull();
+      // Codex and Claude tell a conversation handed off from the rest too.
+      await go(user, "用途");
+      expect(
+        screen.queryAllByRole("option", { name: "只接压缩后的对话" }),
+      ).toHaveLength(clientId === "codex" || clientId === "claude" ? 1 : 0);
       unmount();
     }
   });
@@ -1679,6 +1689,7 @@ describe("Antigravity search takeover", () => {
         connectionMode="bearer"
         dialog={{
           kind: "provider",
+          tab: "uses",
           item: { ...claudeGatewayDemo.providers[0], takeWebSearch: false },
         }}
         revision="fixture-revision"
@@ -1686,7 +1697,7 @@ describe("Antigravity search takeover", () => {
         save={save}
       />,
     );
-    const search = screen.getByRole("checkbox", { name: "接管网络搜索请求" });
+    const search = screen.getByRole("checkbox", { name: "网络搜索" });
     expect(search).not.toBeChecked();
     await user.click(search);
     expect(screen.queryByLabelText("搜索模型")).toBeNull();
@@ -1710,16 +1721,17 @@ describe("Antigravity search takeover", () => {
         notify={() => {}}
         clientId="agy"
         connectionMode="bearer"
-        dialog={{ kind: "provider" }}
+        dialog={{ kind: "provider", tab: "uses" }}
         revision="fixture-revision"
         close={() => {}}
         save={save}
       />,
     );
     expect(
-      screen.getByRole("checkbox", { name: "接管网络搜索请求" }),
+      screen.getByRole("checkbox", { name: "网络搜索" }),
     ).toBeChecked();
     expect(screen.queryByLabelText("搜索模型")).toBeNull();
+    await go(user, "连接");
     await user.type(
       screen.getByLabelText("base_url"),
       "https://fixture.example.invalid",
@@ -1734,5 +1746,282 @@ describe("Antigravity search takeover", () => {
       }),
       "fixture-revision",
     );
+  });
+});
+
+describe("one draft over the form's tabs", () => {
+  const first = gatewayDemo.providers[0];
+  /** What a save answers: the gateway as the edit left it, one revision on. */
+  const answering = (item?: Provider) => {
+    let provider = item;
+    let revision = 0;
+    return vi.fn(async (edit: GatewayEdit): Promise<GatewayState> => {
+      if (edit.op === "saveProvider")
+        provider ??= { ...first, id: "added", name: "added" };
+      return {
+        ...gatewayDemo,
+        revision: `revision-${++revision}`,
+        providers: [...gatewayDemo.providers, provider!],
+      };
+    });
+  };
+  const open = (
+    save: ReturnType<typeof answering>,
+    item?: Provider,
+    tab?: ProviderTab,
+  ) => {
+    const close = vi.fn();
+    render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId="codex"
+        connectionMode="bearer"
+        dialog={{ kind: "provider", item, tab }}
+        revision="opened"
+        close={close}
+        save={save}
+      />,
+    );
+    return close;
+  };
+  const press = (user: ReturnType<typeof userEvent.setup>, name = "保存") =>
+    user.click(screen.getByRole("button", { name }));
+  const type = async (
+    user: ReturnType<typeof userEvent.setup>,
+    name: string,
+    value: string,
+  ) => {
+    await user.clear(screen.getByRole("spinbutton", { name }));
+    await user.type(screen.getByRole("spinbutton", { name }), value);
+  };
+  const sent = (save: ReturnType<typeof answering>) =>
+    save.mock.calls.map((call) => {
+      const [edit, revision] = call as unknown as [GatewayEdit, string | null];
+      return [edit.op, revision];
+    });
+  const item = { ...first, maxConcurrency: 0, maxRpm: 0 };
+
+  it("keeps what was typed from tab to tab without asking, and writes what changed in turn, each against the revision the last left", async () => {
+    const user = userEvent.setup();
+    const save = answering(item);
+    const close = open(save, item);
+    await user.type(screen.getByLabelText("名称"), "二");
+    await go(user, "用途");
+    expect(screen.queryByRole("dialog", { name: "确认操作" })).toBeNull();
+    expect(screen.getByText("接收范围只在自动模式生效")).toBeInTheDocument();
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "接收" }),
+      "新对话与压缩后的对话",
+    );
+    await go(user, "可靠性");
+    await type(user, "并发上限 0 不限", "2");
+    await type(user, "RPM 上限 0 不限", "60");
+    await go(user, "连接");
+    expect(screen.getByLabelText("名称")).toHaveValue(`${item.name}二`);
+    await press(user);
+    expect(save.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          op: "saveProvider",
+          id: item.id,
+          name: `${item.name}二`,
+        }),
+        "opened",
+      ],
+      [
+        {
+          op: "takeoverProvider",
+          id: item.id,
+          handoffAfterCompaction: true,
+          takeNewThreads: true,
+        },
+        "revision-1",
+      ],
+      [
+        { op: "concurrencyProvider", id: item.id, maxConcurrency: 2 },
+        "revision-2",
+      ],
+      [{ op: "rpmProvider", id: item.id, maxRpm: 60 }, "revision-3"],
+    ]);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("sends the caps and the conversations it takes only where they changed", async () => {
+    const user = userEvent.setup();
+    const save = answering(item);
+    open(save, item, "reliability");
+    await press(user);
+    expect(sent(save)).toEqual([["saveProvider", "opened"]]);
+  });
+
+  it("keeps the draft where a later write fails, says which, and sends the rest alone on a retry", async () => {
+    const user = userEvent.setup();
+    const save = answering(item);
+    const close = open(save, item, "reliability");
+    await type(user, "并发上限 0 不限", "2");
+    await type(user, "RPM 上限 0 不限", "60");
+    const usual = save.getMockImplementation()!;
+    save.mockImplementation(async (edit) => {
+      if (edit.op === "concurrencyProvider")
+        throw { code: "CONFLICT", message: "配置已变化" };
+      return usual(edit);
+    });
+    await press(user);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "并发上限未保存，其余设置已保存：配置已变化",
+    );
+    expect(close).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("spinbutton", { name: "并发上限 0 不限" }),
+    ).toHaveValue(2);
+
+    save.mockImplementation(usual);
+    save.mockClear();
+    await press(user, "重试");
+    // The form is not written over what another window saved meanwhile.
+    expect(sent(save)).toEqual([
+      ["concurrencyProvider", null],
+      ["rpmProvider", "revision-2"],
+    ]);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("goes on with the provider it added where setting the conversations it takes fails, and adds no second", async () => {
+    const user = userEvent.setup();
+    const save = answering();
+    const close = open(save);
+    await user.type(
+      screen.getByLabelText("base_url"),
+      "https://fixture.example.invalid/v1",
+    );
+    await user.type(
+      screen.getByLabelText("experimental_bearer_token"),
+      "fixture-token",
+    );
+    await go(user, "用途");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "接收" }),
+      "只接新对话",
+    );
+    const usual = save.getMockImplementation()!;
+    save.mockImplementation(async (edit) => {
+      if (edit.op === "takeoverProvider")
+        throw { code: "WRITE", message: "写入失败" };
+      return usual(edit);
+    });
+    await press(user);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "接收范围未保存，其余设置已保存：写入失败",
+    );
+    expect(
+      screen.getByRole("dialog", { name: "编辑供应商 · added" }),
+    ).toBeInTheDocument();
+    save.mockImplementation(usual);
+    await press(user, "重试");
+    expect(save.mock.lastCall).toEqual([
+      {
+        op: "takeoverProvider",
+        id: "added",
+        handoffAfterCompaction: false,
+        takeNewThreads: true,
+      },
+      "revision-1",
+    ]);
+    expect(sent(save).filter(([op]) => op === "saveProvider")).toHaveLength(1);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("shows the tab of a field the browser finds wrong", async () => {
+    const user = userEvent.setup();
+    const save = answering();
+    open(save);
+    await go(user, "用途");
+    await press(user);
+    expect(
+      screen.getByRole("button", { name: "连接", pressed: true }),
+    ).toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("opens the rarer waits where one of them is wrong", async () => {
+    const user = userEvent.setup();
+    const save = answering();
+    open(save, { ...item, endlessMode: true, normalRetrySeconds: 3 });
+    await go(user, "可靠性");
+    await user.click(screen.getByText("风控代码与其他等待"));
+    await user.clear(screen.getByRole("spinbutton", { name: "普通重试 秒" }));
+    await user.click(screen.getByText("风控代码与其他等待"));
+    await go(user, "连接");
+    await press(user);
+    expect(
+      screen.getByRole("spinbutton", { name: "普通重试 秒" }),
+    ).toBeVisible();
+    expect(save).not.toHaveBeenCalled();
+  });
+});
+
+describe("a provider that follows DSH's key", () => {
+  const login = (patch: Partial<AccountStatus>): AccountStatus => ({
+    id: null,
+    label: "",
+    email: null,
+    available: false,
+    message: null,
+    expiresAt: null,
+    ...patch,
+  });
+  const open = (account: AccountStatus) => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId="claude"
+        connectionMode="bearer"
+        dialog={{
+          kind: "provider",
+          item: {
+            ...claudeGatewayDemo.providers[0],
+            baseUrl: "https://api.deepseek.com/anthropic",
+            keyFrom: "dsh",
+            account,
+          },
+        }}
+        revision="fixture-revision"
+        close={() => {}}
+        save={save}
+      />,
+    );
+    return save;
+  };
+
+  it("names the key by its end, and has neither a key nor an address to set", async () => {
+    const user = userEvent.setup();
+    const save = open(login({ available: true, label: "a1b2" }));
+    expect(screen.getByRole("status")).toHaveTextContent("跟随 DSH · …a1b2");
+    expect(screen.queryByLabelText("ANTHROPIC_AUTH_TOKEN")).toBeNull();
+    expect(screen.queryByRole("button", { name: "显示 Token" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "接入方式" })).toBeNull();
+    // DSH's key goes to DeepSeek alone.
+    expect(screen.getByLabelText("ANTHROPIC_BASE_URL")).toHaveAttribute(
+      "readonly",
+    );
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "saveProvider",
+        baseUrl: "https://api.deepseek.com/anthropic",
+        token: "",
+      }),
+      "fixture-revision",
+    );
+  });
+
+  it("says why there is no key to send", () => {
+    open(login({ message: "DSH 尚未设置 Key" }));
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("跟随 DSH · DSH 尚未设置 Key");
+    expect(status).toHaveClass("inline-error");
   });
 });

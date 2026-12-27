@@ -15,8 +15,7 @@ const KIND_CLIENT: Record<ProviderKind, ClientId> = {
   deepseek_account: "dsh",
 };
 
-/** The account kinds the instance offers for a client's providers; none
- *  where it is older than account providers. */
+/** The account kinds the instance offers for a client's providers. */
 export const accountKinds = (clientId: ClientId, accounts?: GatewayAccounts) =>
   (accounts?.kinds ?? []).filter((kind) => KIND_CLIENT[kind] === clientId);
 
@@ -27,6 +26,24 @@ export function accountSummary(provider: Provider): string {
   if (status && !status.available) return status.message ?? "账号不可用";
   if (provider.kind === "deepseek_account") return "DeepSeek Harness 当前登录";
   return status?.label || ACCOUNT_KIND_NAMES[provider.kind];
+}
+
+/**
+ * What is said of a provider that sends the key DSH is set up with at the
+ * time: the key's last characters, or why there is none to send. Nothing for
+ * one with a key of its own.
+ */
+export function followedKey(
+  provider: Provider,
+): { text: string; failing: boolean } | null {
+  if (!provider.keyFrom) return null;
+  const status = provider.account;
+  return status?.available
+    ? { text: `跟随 DSH · …${status.label}`, failing: false }
+    : {
+        text: `跟随 DSH · ${status?.message ?? "DSH 当前没有可用的 Key"}`,
+        failing: true,
+      };
 }
 
 const expiry = (seconds: number) =>

@@ -54,6 +54,7 @@ const open = (
       connectionMode="bearer"
       dialog={{
         kind: "provider",
+        tab: "uses",
         item: item
           ? { ...claudeGatewayDemo.providers[0], protocol, ...item }
           : undefined,

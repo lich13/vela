@@ -739,11 +739,6 @@ describe("client isolation", () => {
     expect(screen.queryByLabelText("Claude 配置来源")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "添加" }));
     const dialog = screen.getByRole("dialog", { name: "添加供应商" });
-    expect(
-      within(dialog).getByRole("checkbox", {
-        name: "收到 message_stop 后立即结束响应",
-      }),
-    ).not.toBeChecked();
     const base = within(dialog).getByLabelText("ANTHROPIC_BASE_URL");
     const token = within(dialog).getByLabelText("ANTHROPIC_AUTH_TOKEN");
     expect(token).toHaveAttribute("type", "password");
@@ -877,12 +872,12 @@ it("agy names the saved model its list lacks and the one run instead", async () 
 });
 
 it.each([
-  ["codex", ["API", "白名单", "端点"]],
-  ["claude", ["API", "白名单", "模型映射", "端点"]],
-  ["grok", ["API", "白名单", "端点"]],
-  ["dsh", ["API", "模型映射", "端点"]],
-  ["agy", ["API", "白名单", "端点"]],
-  ["pi", ["API", "白名单", "端点"]],
+  ["codex", ["连接", "用途", "白名单", "可靠性", "端点"]],
+  ["claude", ["连接", "用途", "白名单", "模型映射", "可靠性", "端点"]],
+  ["grok", ["连接", "用途", "白名单", "可靠性", "端点"]],
+  ["dsh", ["连接", "用途", "模型映射", "可靠性", "端点"]],
+  ["agy", ["连接", "用途", "白名单", "可靠性", "端点"]],
+  ["pi", ["连接", "用途", "白名单", "可靠性", "端点"]],
 ] as const)(
   "%s keeps five operations on the row and the rest in the edit dialog's tabs",
   async (clientId, tabs) => {
@@ -927,7 +922,7 @@ it.each([
     expect(
       nav.getAllByRole("button").map((button) => button.textContent),
     ).toEqual(tabs);
-    expect(nav.getByRole("button", { name: "API" })).toHaveAttribute(
+    expect(nav.getByRole("button", { name: "连接" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
@@ -946,12 +941,16 @@ it.each([
   },
 );
 
-it("offers a provider that is not saved yet the API form alone", async () => {
+it("asks of a provider that is not saved yet what it is reached by and used for alone", async () => {
   const user = userEvent.setup();
   render(<Gateway notify={() => {}} />);
   await user.click(await screen.findByRole("button", { name: "添加" }));
   const dialog = await screen.findByRole("dialog", { name: "添加供应商" });
-  expect(within(dialog).queryByRole("navigation")).not.toBeInTheDocument();
+  expect(
+    within(within(dialog).getByRole("navigation"))
+      .getAllByRole("button")
+      .map((tab) => tab.textContent),
+  ).toEqual(["连接", "用途"]);
   expect(within(dialog).getByLabelText("base_url")).toBeInTheDocument();
 });
 
@@ -983,7 +982,7 @@ it("asks before a tab switch drops an unsaved draft", async () => {
       screen.queryByRole("dialog", { name: "确认操作" }),
     ).not.toBeInTheDocument(),
   );
-  expect(tab("API")).toHaveAttribute("aria-pressed", "true");
+  expect(tab("连接")).toHaveAttribute("aria-pressed", "true");
   expect(dialog.getByRole("textbox", { name: "名称" })).toHaveValue(
     `${name}草稿`,
   );
@@ -1300,7 +1299,7 @@ it("opens the API editor on request and starts it afresh for each request", asyn
   expect(
     within(screen.getByRole("navigation", { name: "供应商设置" })).getByRole(
       "button",
-      { name: "API" },
+      { name: "连接" },
     ),
   ).toHaveAttribute("aria-pressed", "true");
   expect(address()).toHaveValue(baseUrl);
@@ -1429,7 +1428,7 @@ it("shows the API tab the address an endpoint swap made primary", async () => {
     dialog.getByRole("button", { name: "辅助端点 1 设为主端点" }),
   );
   expect(await dialog.findByText("主副端点已互换")).toBeInTheDocument();
-  await user.click(dialog.getByRole("button", { name: "API" }));
+  await user.click(dialog.getByRole("button", { name: "连接" }));
   expect(dialog.getByRole("textbox", { name: "base_url" })).toHaveValue(backup);
 });
 

@@ -41,8 +41,8 @@ export default function PiGatewayControls({
   busy: boolean;
   /** Why the node could not be brought up to date. */
   syncError: string | null | undefined;
-  run: (fn: () => Promise<void>) => void;
-  edit: (payload: GatewayEdit) => Promise<void>;
+  run: (fn: () => Promise<unknown>) => void;
+  edit: (payload: GatewayEdit) => Promise<unknown>;
   notify: (message: string) => void;
 }) {
   const [choice, setChoice] = useState("");

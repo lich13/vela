@@ -6,19 +6,20 @@ import type { ClientId, GatewayState } from "./types";
 // Background events never advance an open form's original editing baseline.
 export type EditRevision = string | null;
 
+/** Writes one edit; what comes back holds the revision the next is written against. */
 export async function saveGatewayEdit(
   clientId: ClientId,
   current: GatewayState,
   edit: GatewayEdit,
   expected: EditRevision | undefined,
   update: (state: GatewayState) => void,
-): Promise<void> {
+): Promise<GatewayState> {
   if (expected === null) {
     current = await command("get_gateway", { clientId });
     update(current);
   }
   try {
-    update(await command("update_gateway", {
+    const next = await command("update_gateway", {
       clientId,
       edit,
       expectedRevision: expected ?? current.revision,
@@ -27,7 +28,9 @@ export async function saveGatewayEdit(
       !current.running
         ? { expectedConfigRevision: current.configRevision }
         : {}),
-    }));
+    });
+    update(next);
+    return next;
   } catch (error) {
     await command("get_gateway", { clientId }).then(update).catch(() => {});
     throw error;
