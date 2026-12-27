@@ -1436,6 +1436,37 @@ describe("usage pricing", () => {
     await waitFor(() => expect(syncButton).toHaveFocus());
   });
 
+  it("lists the models to sync a hundred at a time, while what is picked for the results holds for all of them", async () => {
+    const user = userEvent.setup();
+    const price = pricing.models["gpt-alpha"];
+    pricing = {
+      ...pricing,
+      models: Object.fromEntries(
+        Array.from({ length: 230 }, (_, i) => [
+          `fixture-${String(i).padStart(3, "0")}`,
+          price,
+        ]),
+      ),
+    };
+    render(<Pricing />);
+    await user.click(await screen.findByRole("button", { name: "自动同步" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const listed = () => dialog.getAllByRole("checkbox", { name: /^fixture-/ });
+    expect(listed()).toHaveLength(100);
+    await user.click(dialog.getByRole("button", { name: "显示更多（130）" }));
+    expect(listed()).toHaveLength(200);
+    fireEvent.change(dialog.getByRole("textbox", { name: "搜索同步模型" }), {
+      target: { value: "fixture-" },
+    });
+    expect(listed()).toHaveLength(100);
+    await user.click(dialog.getByRole("button", { name: "清空结果" }));
+    await user.click(dialog.getByRole("checkbox", { name: /fixture-000/ }));
+    await user.click(dialog.getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(pricing.config.selected).toEqual(["fixture-000"]),
+    );
+  });
+
   it("changes only filtered sync selections and saves price sync independently", async () => {
     const user = userEvent.setup();
     render(<Pricing />);

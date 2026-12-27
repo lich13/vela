@@ -784,6 +784,7 @@ function SyncPrices({
   const [draft, setDraft] = useState(() => structuredClone(view.config)),
     [original] = useState(() => JSON.stringify(view.config)),
     [search, setSearch] = useState(""),
+    [shown, setShown] = useState(100),
     [error, setError] = useTransientError();
   const { baseline, tell } = useBaseline(view, setError);
   const close = async () => {
@@ -826,12 +827,18 @@ function SyncPrices({
           onChange={(e) => setDraft({ ...draft, autoUpdate: e.target.checked })}
         />
       </label>
-      <input
-        aria-label="搜索同步模型"
-        placeholder="搜索模型"
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-      />
+      <label className="search">
+        <Search size={15} />
+        <input
+          aria-label="搜索同步模型"
+          placeholder="搜索模型"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setShown(100);
+          }}
+        />
+      </label>
       <div className="usage-actions">
         <button
           onClick={() =>
@@ -861,7 +868,7 @@ function SyncPrices({
         </button>
       </div>
       <div className="usage-price-picker">
-        {ids.map((id) => (
+        {ids.slice(0, shown).map((id) => (
           <label key={id}>
             <input
               type="checkbox"
@@ -884,6 +891,14 @@ function SyncPrices({
             </button>
           </label>
         ))}
+        {ids.length > shown && (
+          <button
+            className="usage-load-more"
+            onClick={() => setShown((count) => count + 100)}
+          >
+            显示更多（{ids.length - shown}）
+          </button>
+        )}
       </div>
       {error && (
         <p className="form-error" role="alert">

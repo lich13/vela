@@ -787,6 +787,9 @@
 .usage-price-source summary {
   cursor: pointer;
 }
+.usage-drawer-body > .search {
+  margin: 14px 0 8px;
+}
 .usage-price-picker {
   max-height: 50vh;
   overflow: auto;
