@@ -1,5 +1,7 @@
-use super::connector::BoxError;
-use crate::storage;
+use super::{
+    connector::BoxError,
+    spool::{Spool, Unkept},
+};
 use bytes::{Bytes, BytesMut};
 use futures_util::StreamExt;
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, StreamBody};
@@ -7,7 +9,7 @@ use hyper::{
     body::{Body, Frame},
     HeaderMap,
 };
-use std::{io, path::Path, sync::Arc};
+use std::{io, sync::Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub type WireBody = UnsyncBoxBody<Bytes, BoxError>;
 pub(super) const MEMORY_LIMIT: usize = 2 * 1024 * 1024;
@@ -452,18 +454,18 @@ pub struct Replay {
 impl Replay {
     pub async fn capture_progress<B>(
         mut body: B,
-        dir: &Path,
+        spool: &Spool,
         idle: Option<std::time::Duration>,
     ) -> Result<Self, BoxError>
     where
         B: Body<Data = Bytes> + Unpin,
         B::Error: std::error::Error + Send + Sync + 'static,
     {
-        Self::capture_observed(&mut body, dir, idle, |_| {}).await
+        Self::capture_observed(&mut body, spool, idle, |_| {}).await
     }
     pub async fn capture_observed<B>(
         mut body: B,
-        dir: &Path,
+        spool: &Spool,
         idle: Option<std::time::Duration>,
         mut observed: impl FnMut(&[u8]),
     ) -> Result<Self, BoxError>
@@ -471,7 +473,7 @@ impl Replay {
         B: Body<Data = Bytes> + Unpin,
         B::Error: std::error::Error + Send + Sync + 'static,
     {
-        Self::capture_until(&mut body, dir, idle, |bytes| {
+        Self::capture_until(&mut body, spool, idle, |bytes| {
             observed(bytes);
             false
         })
@@ -479,9 +481,10 @@ impl Replay {
     }
     /// Bounded memory staging until an inspected protocol boundary. The caller
     /// retains the unread upstream body; temporary files are removed on drop.
+    /// An error of this machine's own storage is an `Unkept`.
     pub async fn capture_until<B>(
         body: &mut B,
-        dir: &Path,
+        spool: &Spool,
         idle: Option<std::time::Duration>,
         mut observed: impl FnMut(&[u8]) -> bool,
     ) -> Result<Self, BoxError>
@@ -515,24 +518,14 @@ impl Replay {
                         return Err(io::Error::other("请求超过 1 GiB").into());
                     }
                     if writer.is_none() && memory.len() + chunk.len() > MEMORY_LIMIT {
-                        let dir_owned = dir.to_path_buf();
-                        let (f, std_file) =
-                            tokio::task::spawn_blocking(move || -> io::Result<_> {
-                                let f = storage::private_tempfile(&dir_owned)
-                                    .map_err(|e| io::Error::other(e.message))?;
-                                let std_file = f.reopen()?;
-                                Ok((f, std_file))
-                            })
-                            .await
-                            .map_err(|_| io::Error::other("创建临时文件任务中断"))??;
-                        let mut file = tokio::fs::File::from_std(std_file);
-                        file.write_all(&memory).await?;
+                        let (kept, mut file) = spool.file().await?;
+                        file.write_all(&memory).await.map_err(Unkept)?;
                         memory = BytesMut::new();
                         writer = Some(file);
-                        disk = Some(Arc::new(f));
+                        disk = Some(Arc::new(kept));
                     }
                     if let Some(f) = writer.as_mut() {
-                        f.write_all(&chunk).await?;
+                        f.write_all(&chunk).await.map_err(Unkept)?;
                     } else {
                         memory.extend_from_slice(&chunk);
                     }
@@ -548,7 +541,7 @@ impl Replay {
             }
         }
         if let Some(f) = writer.as_mut() {
-            f.flush().await?;
+            f.flush().await.map_err(Unkept)?;
         }
         Ok(Self {
             payload: disk
@@ -1122,6 +1115,7 @@ mod capacity_tests {
     #[tokio::test]
     async fn the_effort_is_read_however_the_request_is_inspected() {
         let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::new(dir.path().into());
         let small = br#"{"model":"fixture-model","reasoning":{"effort":"high"},"input":"fixture"}"#;
         // A body too large to inspect in place is read as a stream.
         let large = json!({"model":"fixture-model","input":"x".repeat(256 * 1024),"output_config":{"effort":"max"}})
@@ -1136,7 +1130,7 @@ mod capacity_tests {
             ),
             (large, "identity", "max"),
         ] {
-            let replay = Replay::capture_progress(Full::new(Bytes::from(body)), dir.path(), None)
+            let replay = Replay::capture_progress(Full::new(Bytes::from(body)), &spool, None)
                 .await
                 .unwrap();
             let hints = replay.inspect(encoding, "application/json").await.unwrap();
@@ -1148,6 +1142,7 @@ mod capacity_tests {
     async fn declared_tools_are_read_however_the_request_is_inspected() {
         use crate::gateway::declared::{HostedTool, ToolChoice};
         let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::new(dir.path().into());
         let request = |input: String| {
             json!({
                 "model": "fixture-model",
@@ -1167,7 +1162,7 @@ mod capacity_tests {
             ),
             (request("x".repeat(256 * 1024)), "identity"),
         ] {
-            let replay = Replay::capture_progress(Full::new(Bytes::from(body)), dir.path(), None)
+            let replay = Replay::capture_progress(Full::new(Bytes::from(body)), &spool, None)
                 .await
                 .unwrap();
             let hints = replay.inspect(encoding, "application/json").await.unwrap();
@@ -1192,8 +1187,9 @@ mod patch_tests {
     /// and as Vertex AI's, less what Vertex AI's address takes of it.
     async fn patched(body: &Value, patches: &[Patch]) -> [Value; 2] {
         let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::new(dir.path().into());
         let replay =
-            Replay::capture_progress(Full::new(Bytes::from(body.to_string())), dir.path(), None)
+            Replay::capture_progress(Full::new(Bytes::from(body.to_string())), &spool, None)
                 .await
                 .unwrap();
         let (plain, address) = replay
@@ -1322,10 +1318,11 @@ mod patch_tests {
     #[tokio::test]
     async fn patches_are_made_in_their_turn_with_the_model() {
         let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::new(dir.path().into());
         let body = request(json!({"thinking": {"type": "adaptive"},
             "output_config": {"effort": "xhigh", "format": {"type": "json_schema"}}}));
         let replay =
-            Replay::capture_progress(Full::new(Bytes::from(body.to_string())), dir.path(), None)
+            Replay::capture_progress(Full::new(Bytes::from(body.to_string())), &spool, None)
                 .await
                 .unwrap();
         let patches = [

@@ -123,6 +123,7 @@ mod routing;
 mod routing_log;
 mod rpm;
 mod special;
+mod spool;
 pub(crate) mod testing;
 #[cfg(test)]
 mod token_reveal_tests;
@@ -670,27 +671,6 @@ struct ViewConfigCache {
     /// pi-web-access reads.
     pi_shell: BTreeMap<PathBuf, crate::auth_cache::Cache<std::collections::BTreeSet<String>>>,
 }
-struct LazySpool {
-    data: PathBuf,
-    dir: std::sync::OnceLock<storage::PrivateTempDir>,
-}
-impl LazySpool {
-    fn new(data: PathBuf) -> Self {
-        Self {
-            data,
-            dir: std::sync::OnceLock::new(),
-        }
-    }
-    pub(in crate::gateway) fn path(&self) -> &Path {
-        self.dir
-            .get_or_init(|| {
-                storage::private_tempdir(&self.data, "gateway-spool-")
-                    .expect("gateway spool tempdir")
-            })
-            .path()
-    }
-}
-
 struct Shared {
     // Scripted routing fixtures have no discovery endpoint. Catalog tests opt in
     // explicitly so automatic metadata requests cannot consume business scripts.
@@ -715,7 +695,7 @@ struct Shared {
     official_source: Mutex<Option<String>>,
     clients: Mutex<HashMap<String, HttpClient>>,
     data: PathBuf,
-    spool: LazySpool,
+    spool: spool::Spool,
     pending_requests: wait_budget::Registry,
     active: AtomicUsize,
     events: broadcast::Sender<()>,
@@ -1083,7 +1063,6 @@ impl Gateway {
                 (revision != "missing").then_some(store.settings.port),
             )?),
         };
-        let spool = LazySpool::new(data.clone());
         let (events, _) = broadcast::channel(32);
         let admission = admission::Scheduler::new(events.clone());
         admission.configure_store(&store, false);
@@ -1117,8 +1096,8 @@ impl Gateway {
             resources: resources::Registry::new(data.join("resources.json")),
             catalog: catalog::Service::new(data.join("provider-models.json")),
             model_list: model_list::Service::new(data.join("model-list.json")),
+            spool: spool::Spool::new(data.clone()),
             data,
-            spool,
             pending_requests: wait_budget::Registry::new(events.clone()),
             active: AtomicUsize::new(0),
             events,

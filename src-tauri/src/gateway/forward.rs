@@ -4022,7 +4022,7 @@ impl Exchange<'_> {
         clean_headers(&mut response_parts.headers, false);
         let captured = Replay::capture_observed(
             body,
-            self.gateway.0.spool.path(),
+            &self.gateway.0.spool,
             Some(Duration::from_secs(self.settings.idle_seconds)),
             |bytes| protocol.feed(bytes),
         )
@@ -4444,7 +4444,7 @@ impl Exchange<'_> {
                                 StreamBody::new(remainder).map_err(|error: std::io::Error| error);
                             Replay::capture_until(
                                 &mut remainder,
-                                self.gateway.0.spool.path(),
+                                &self.gateway.0.spool,
                                 Some(Duration::from_secs(self.settings.idle_seconds)),
                                 |bytes| {
                                     if observed > 0 {
@@ -4651,7 +4651,7 @@ impl Exchange<'_> {
             ));
             let mut body = StreamBody::new(frames).map_err(|error: std::io::Error| error);
             let mut streaming = false;
-            Replay::capture_until(&mut body, self.gateway.0.spool.path(), None, |data| {
+            Replay::capture_until(&mut body, &self.gateway.0.spool, None, |data| {
                 protocol.feed(data);
                 if protocol.output_started() {
                     flowing.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -5638,13 +5638,22 @@ async fn forward_inner(
     }
     let replay = match Replay::capture_progress(
         body,
-        gateway.0.spool.path(),
+        &gateway.0.spool,
         Some(Duration::from_secs(settings.idle_seconds)),
     )
     .await
     {
         Ok(body) => body,
-        _ => {
+        // This machine's fault and none of the request's, which the client
+        // may well send again: a full disk, or no leave to write to it.
+        Err(e) if e.is::<super::spool::Unkept>() => {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                code::STORE,
+                "本机无法暂存请求内容，请检查磁盘空间和 Vela 数据目录的权限",
+            );
+        }
+        Err(_) => {
             return error(
                 StatusCode::BAD_REQUEST,
                 code::BODY,

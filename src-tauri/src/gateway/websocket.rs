@@ -62,7 +62,7 @@ impl Held {
     async fn push(
         &mut self,
         frame: Frame,
-        spool: &std::path::Path,
+        spool: &super::spool::Spool,
         whole: bool,
     ) -> Result<(), Failure> {
         use tokio::io::AsyncWriteExt;
@@ -72,15 +72,8 @@ impl Held {
             if !whole {
                 return Err(TOO_LARGE);
             }
-            let spool_owned = spool.to_path_buf();
-            let (file, writer) = tokio::task::spawn_blocking(move || {
-                let file = crate::storage::private_tempfile(&spool_owned).map_err(|_| TOO_LARGE)?;
-                let writer = file.reopen().map_err(|_| TOO_LARGE)?;
-                Ok::<_, Failure>((file, writer))
-            })
-            .await
-            .map_err(|_| TOO_LARGE)??;
-            self.spill = Some((file, tokio::fs::File::from_std(writer), 0));
+            let (file, writer) = spool.file().await.map_err(|_| TOO_LARGE)?;
+            self.spill = Some((file, writer, 0));
         }
         let Some((_, writer, written)) = &mut self.spill else {
             self.frames.push(frame);
@@ -3915,7 +3908,7 @@ impl<'a> Session<'a> {
                 self.request_budget.buffering();
             }
             let whole = self.whole();
-            self.held.push(frame, self.g.0.spool.path(), whole).await?;
+            self.held.push(frame, &self.g.0.spool, whole).await?;
             return Ok(Flow::Again);
         }
         if business {

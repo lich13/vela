@@ -186,10 +186,7 @@ async fn buffered_partial_sse_is_discarded_and_complete_attempt_delivered_once()
     assert!(body.contains("complete"));
     assert_eq!(hits.load(Ordering::SeqCst), 2);
     settled(&f).await;
-    assert!(std::fs::read_dir(f.gateway.0.spool.path())
-        .unwrap()
-        .next()
-        .is_none());
+    assert!(f.gateway.0.spool.files().is_empty());
     f.stop().await;
 }
 
@@ -815,10 +812,7 @@ async fn streamed_gzip_is_decoded_for_heartbeats_and_large_buffer_spools_are_rem
         let bytes = response_bytes(response).await;
         assert!(bytes.ends_with(&expected));
         settled(&f).await;
-        assert!(std::fs::read_dir(f.gateway.0.spool.path())
-            .unwrap()
-            .next()
-            .is_none());
+        assert!(f.gateway.0.spool.files().is_empty());
         f.stop().await;
     }
 }
