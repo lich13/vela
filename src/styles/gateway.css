@@ -518,7 +518,13 @@
   min-height: 32px;
 }
 
-.gateway-form input[type="checkbox"] {
+/* What an option comes with is told under its text. */
+.gateway-form .provider-option + small {
+  display: block;
+  margin-left: 26px;
+}
+
+.gateway-form input:is([type="checkbox"], [type="radio"]) {
   flex: none;
   width: 16px;
   height: 16px;
@@ -1353,9 +1359,7 @@
    same height; opened, each ability is a row of the same bordered block, the
    modes of every row in one column. */
 .provider-abilities > summary {
-  display: flex;
-  align-items: center;
-  min-height: 36px;
+  line-height: 36px;
   font-size: 13px;
   color: var(--muted);
   cursor: pointer;

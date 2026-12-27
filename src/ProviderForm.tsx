@@ -1583,7 +1583,7 @@ export default function ProviderForm({
           {error}
         </div>
       )}
-      <div className="form-actions">
+      <div className="modal-actions">
         <button
           type="button"
           className="secondary"

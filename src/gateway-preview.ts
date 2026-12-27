@@ -8,6 +8,7 @@ import type {
   PiImportResult,
 } from "./bridge-contracts";
 import type {
+  AbilityMode,
   ClientId,
   CurrentConnection,
   GatewayState,
@@ -15,6 +16,7 @@ import type {
   GrokProtocol,
   PiWebProvider,
   Provider,
+  ProviderAbility,
   ProviderQuota,
 } from "./types";
 import {
@@ -34,9 +36,35 @@ import {
   gatewayDemo as baseGatewayDemo,
   grokGatewayDemo as baseGrokGatewayDemo,
   grokGatewayOf,
-  idleProvider as idle,
+  idleProvider,
   piGatewayDemo as basePiGatewayDemo,
 } from "./test-fixtures";
+/** Every ability set as `modes` says, as the instance tells of each provider. */
+const abilities = (
+  modes: Partial<Record<ProviderAbility, AbilityMode>> = {},
+): NonNullable<Provider["abilities"]> =>
+  Object.fromEntries(
+    (
+      [
+        "alpha_search",
+        "hosted_search",
+        "x_search",
+        "images",
+        "tool_search",
+        "tool_fetch",
+        "tool_ocr",
+        "tool_asr",
+        "tool_tts",
+        "files",
+        "embeddings",
+        "cached_contents",
+      ] satisfies ProviderAbility[]
+    ).map((ability) => [
+      ability,
+      { mode: modes[ability] ?? "auto", learnedUnsupportedUntil: null },
+    ]),
+  );
+const idle = { ...idleProvider, abilities: abilities() };
 /** The key DSH is set up with; `?dshkey=none` has it set up with none. */
 const dshKey: DshDeepSeekKey =
   new URLSearchParams(location.search).get("dshkey") === "none"
@@ -47,7 +75,7 @@ const dshKey: DshDeepSeekKey =
         inUse: "none",
         account: true,
         message:
-          "DSH 只登录了 DeepSeek 账号，没有设置官方 Key；请在 DSH 中填写 Key 或在此手动输入",
+          "DeepSeek Harness 现在登录的是 DeepSeek 账号，没有官方 Key，请先在其中填写",
       }
     : {
         available: true,
@@ -244,14 +272,19 @@ gatewayDemo.providers.push(
   deepseekProvider("codex", "DeepSeek", { id: "deepseek", follows: true }),
 );
 // The preview answers as an instance of this version does: every provider says
-// whether it takes ordinary requests and whether its quota is asked for, and
-// Claude's gateway whether Claude Code is left to its own login.
+// whether it takes ordinary requests, whether its quota is asked for and what
+// it serves beyond conversations, and Claude's gateway whether Claude Code is
+// left to its own login.
 for (const gw of gateways)
   for (const p of gw.providers) {
     p.specialOnly ??= false;
     p.quotaOff ??= false;
     p.auxiliarySkipsReview ??= false;
+    p.abilities ??= abilities();
   }
+// One seen not to serve an endpoint, for half an hour yet.
+gatewayDemo.providers[0].abilities!.images!.learnedUnsupportedUntil =
+  Date.now() + 1_800_000;
 claudeGatewayDemo.officialLogin = false;
 /**
  * Claude's settings.json as the gateway leaves it while it does not hold the
@@ -1129,6 +1162,8 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
         if (e.auxiliarySkipsReview !== undefined)
           p.auxiliarySkipsReview = Boolean(e.auxiliarySkipsReview);
         if (e.specialOnly !== undefined) p.specialOnly = Boolean(e.specialOnly);
+        if (e.abilities !== undefined)
+          p.abilities = abilities(e.abilities as Parameters<typeof abilities>[0]);
         if (e.quotaOff !== undefined) {
           p.quotaOff = Boolean(e.quotaOff);
           // As the gateway does: what was read of the quota no longer stands.
