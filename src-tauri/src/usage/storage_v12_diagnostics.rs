@@ -172,6 +172,48 @@ fn templates(entries: &Value) -> Result<String> {
     serde_json::to_string(&ids).map_err(json_error)
 }
 
+/// How many diagnostics fill a block.
+const BLOCK: usize = 256;
+/// How long those too few to fill one wait for more: a block of a few takes
+/// as many pages to write as a full one.
+const WAIT: i64 = 3_600_000;
+/// What is packed this time of what waits.
+#[derive(PartialEq)]
+enum Due {
+    Nothing,
+    /// The blocks it fills.
+    Blocks,
+    /// All of it, the last block however little is in it.
+    All,
+}
+fn due(c: &Connection) -> Result<Due> {
+    const UNPACKED: &str = "WHERE typeof(body)='blob' AND body<>x'00'";
+    let waiting: usize = db(db(c.prepare_cached(&format!(
+        "SELECT count(*) FROM (SELECT 1 FROM v12_rows {UNPACKED}
+           UNION ALL SELECT 1 FROM v12_archives {UNPACKED}
+           UNION ALL SELECT 1 FROM v12_attempt_rows {UNPACKED}
+           UNION ALL SELECT 1 FROM v12_session_rows {UNPACKED}
+           UNION ALL SELECT 1 FROM v12_original {UNPACKED} LIMIT {BLOCK})"
+    )))?
+    .query_row([], |r| r.get(0)))?;
+    if waiting == 0 {
+        return Ok(Due::Nothing);
+    }
+    // The file written again as a whole is to hold nothing unpacked.
+    let repack: bool = db(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='storage_repack')",
+        [],
+        |r| r.get(0),
+    ))?;
+    Ok(if repack || rested(c, "storage_packed", WAIT)? {
+        Due::All
+    } else if waiting == BLOCK {
+        Due::Blocks
+    } else {
+        Due::Nothing
+    })
+}
+
 struct Pending {
     table: &'static str,
     owner: i64,
@@ -207,7 +249,8 @@ fn write(c: &Connection, entries: &[Pending]) -> Result<()> {
 }
 
 pub(super) fn compact(c: &Connection) -> Result<usize> {
-    if !pending(c)? {
+    let due = due(c)?;
+    if due == Due::Nothing {
         return Ok(0);
     }
     if !has_room(c)? {
@@ -243,7 +286,7 @@ pub(super) fn compact(c: &Connection) -> Result<usize> {
         for (owner, ordinal, bytes) in rows {
             let value = json!([bytes.first().copied().unwrap_or(255), unpack(&bytes)?]);
             let len = wire::encode_v13(&value).len();
-            if !pending.is_empty() && (pending.len() == 256 || size + len > 1024 * 1024) {
+            if !pending.is_empty() && (pending.len() == BLOCK || size + len > 1024 * 1024) {
                 write(&tx, &pending)?;
                 pending.clear();
                 size = 0;
@@ -261,13 +304,15 @@ pub(super) fn compact(c: &Connection) -> Result<usize> {
             break;
         }
     }
-    write(&tx, &pending)?;
-    if count > 0 {
-        db(tx.execute(
-            "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1')",
-            [],
-        ))?;
+    if due == Due::All || pending.len() == BLOCK {
+        write(&tx, &pending)?;
+    } else {
+        count -= pending.len();
     }
+    db(tx.execute(
+        "INSERT OR REPLACE INTO metadata VALUES('storage_packed',?1)",
+        [now().to_string()],
+    ))?;
     db(tx.commit())?;
     Ok(count)
 }
@@ -279,14 +324,7 @@ pub(super) fn dead_pending(c: &Connection) -> Result<bool> {
 }
 
 pub(super) fn pending(c: &Connection) -> Result<bool> {
-    let mut stmt = db(c.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM v12_rows WHERE typeof(body)='blob' AND body<>x'00')
-         OR EXISTS(SELECT 1 FROM v12_archives WHERE typeof(body)='blob' AND body<>x'00')
-         OR EXISTS(SELECT 1 FROM v12_attempt_rows WHERE typeof(body)='blob' AND body<>x'00')
-         OR EXISTS(SELECT 1 FROM v12_session_rows WHERE typeof(body)='blob' AND body<>x'00')
-         OR EXISTS(SELECT 1 FROM v12_original WHERE typeof(body)='blob' AND body<>x'00')",
-    ))?;
-    db(stmt.query_row([], |r| r.get::<_, bool>(0)))
+    Ok(due(c)? != Due::Nothing)
 }
 
 pub(super) fn prune(c: &Connection) -> Result<()> {

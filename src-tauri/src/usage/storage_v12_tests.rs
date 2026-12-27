@@ -1481,7 +1481,7 @@ fn v12_corrupt_diagnostic_block_fails_read_and_maintenance_without_delete() {
         .unwrap();
     drop(database);
 
-    let reopened = Store::open(dir.path()).unwrap();
+    let mut reopened = Store::open(dir.path()).unwrap();
     assert!(reopened.detail(&survivor.id).is_err());
     let database = Connection::open(&database_path).unwrap();
     database
@@ -1491,6 +1491,7 @@ fn v12_corrupt_diagnostic_block_fails_read_and_maintenance_without_delete() {
         )
         .unwrap();
     drop(database);
+    compact_diagnostics_until_done(&mut reopened);
     assert!(reopened.reclaim_space().is_err());
     drop(reopened);
 
@@ -2120,4 +2121,200 @@ fn shapes_saved_with_the_raw_input_counter_are_converted_in_resumable_batches() 
     assert!(!store.compact_storage_batch().unwrap());
     drop(store);
     assert_eq!(snapshot(&Store::open(dir.path()).unwrap()), before);
+}
+
+fn stored_count(store: &Store, sql: &str) -> i64 {
+    store
+        .connection
+        .query_row(sql, [], |row| row.get(0))
+        .unwrap()
+}
+fn set_ago(store: &Store, key: &str, ago: i64) {
+    store
+        .connection
+        .execute(
+            "INSERT OR REPLACE INTO metadata VALUES(?1,?2)",
+            rusqlite::params![key, (super::model::now() - ago).to_string()],
+        )
+        .unwrap();
+}
+const HOUR: i64 = 3_600_000;
+const UNPACKED: &str =
+    "SELECT count(*) FROM v12_attempt_rows WHERE typeof(body)='blob' AND body<>x'00'";
+const DIRTY: &str = "SELECT count(*) FROM metadata WHERE key='storage_dirty'";
+const ORPHANS: &str = "SELECT count(*) FROM price_bases WHERE hash LIKE 'fixture-orphan%'";
+
+#[test]
+fn diagnostics_are_packed_once_they_fill_a_block_or_an_hour_after_the_last() {
+    let (dir, mut store) = empty_store();
+    let rows: Vec<_> = (0..310)
+        .map(|n| {
+            let mut row = record(
+                &format!("fixture-pack-{n}"),
+                "proxy",
+                BASE + n,
+                None,
+                100,
+                10,
+            );
+            row.attempts[0].thread_hash = Some(format!("fixture-thread-{n}"));
+            row
+        })
+        .collect();
+    let details = |store: &Store| -> Vec<_> {
+        rows.iter()
+            .filter_map(|row| store.detail(&row.id).ok())
+            .collect()
+    };
+    store.write_batch(&rows[..5], None).unwrap();
+    compact_diagnostics_until_done(&mut store);
+    assert_eq!(stored_count(&store, UNPACKED), 0);
+
+    // Too few to fill a block wait, read as they are, and hold up nothing.
+    store.write_batch(&rows[5..10], None).unwrap();
+    let before = details(&store);
+    assert!(!store.compact_storage_batch().unwrap());
+    assert!(!store.archive_details_step(BASE).unwrap());
+    assert_eq!(stored_count(&store, UNPACKED), 5);
+    store
+        .connection
+        .execute_batch(
+            "INSERT INTO price_bases(hash,body) VALUES('fixture-orphan','{}');
+             INSERT OR IGNORE INTO metadata VALUES('storage_dirty','1');",
+        )
+        .unwrap();
+    store.reclaim_space().unwrap();
+    assert_eq!(stored_count(&store, ORPHANS), 0);
+    assert_eq!(stored_count(&store, UNPACKED), 5);
+    assert_eq!(json!(details(&store)), json!(before));
+
+    // The blocks they fill are packed at once, and the rest wait on. Packing
+    // leaves nothing to look for.
+    store.write_batch(&rows[10..], None).unwrap();
+    let before = details(&store);
+    store
+        .connection
+        .execute("DELETE FROM metadata WHERE key='storage_dirty'", [])
+        .unwrap();
+    compact_diagnostics_until_done(&mut store);
+    assert_eq!(stored_count(&store, UNPACKED), 305 - 256);
+    assert_eq!(stored_count(&store, DIRTY), 0);
+    set_ago(&store, "storage_packed", HOUR - 60_000);
+    assert!(!store.compact_storage_batch().unwrap());
+    set_ago(&store, "storage_packed", HOUR);
+    assert!(store.compact_storage_batch().unwrap());
+    assert_eq!(stored_count(&store, UNPACKED), 0);
+    assert_eq!(json!(details(&store)), json!(before));
+    drop(store);
+    assert_eq!(
+        json!(details(&Store::open(dir.path()).unwrap())),
+        json!(before)
+    );
+}
+
+#[test]
+fn what_nothing_refers_to_is_looked_for_once_a_day() {
+    let (_dir, mut store) = empty_store();
+    compact_diagnostics_until_done(&mut store);
+    let tidy = |store: &mut Store| {
+        compact_diagnostics_until_done(store);
+        store.reclaim_space().unwrap();
+    };
+    let mut row = record("fixture-orphans", "proxy", BASE, None, 100, 10);
+    let mut save = |store: &mut Store, output: u64| {
+        row.attempts[0].tokens.output = Some(output);
+        store.write_batch(std::slice::from_ref(&row), None).unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO price_bases(hash,body) VALUES(?1,'{}')",
+                [format!("fixture-orphan-{output}")],
+            )
+            .unwrap();
+    };
+    // A record written again leaves its former values behind.
+    save(&mut store, 1);
+    save(&mut store, 2);
+    assert_eq!(stored_count(&store, DIRTY), 1);
+    assert!(store.needs_reclaim().unwrap());
+    tidy(&mut store);
+    assert_eq!(stored_count(&store, ORPHANS), 0);
+    assert_eq!(stored_count(&store, DIRTY), 0);
+    assert_eq!(stored_count(&store, "SELECT count(*) FROM v12_measures"), 1);
+
+    // Within the day what is left behind waits, and so does the mark.
+    save(&mut store, 3);
+    tidy(&mut store);
+    assert!(!store.needs_reclaim().unwrap());
+    assert_eq!(stored_count(&store, ORPHANS), 1);
+    assert_eq!(stored_count(&store, DIRTY), 1);
+    set_ago(&store, "storage_pruned", DAY);
+    assert!(store.needs_reclaim().unwrap());
+    tidy(&mut store);
+    assert_eq!(stored_count(&store, ORPHANS), 0);
+    assert_eq!(stored_count(&store, DIRTY), 0);
+
+    // A file that is written again as a whole does not wait for the day.
+    save(&mut store, 4);
+    store
+        .connection
+        .execute("INSERT INTO metadata VALUES('storage_repack','1')", [])
+        .unwrap();
+    tidy(&mut store);
+    assert_eq!(stored_count(&store, ORPHANS), 0);
+}
+
+#[test]
+fn a_short_log_is_left_to_sqlite_where_no_page_is_free() {
+    let (dir, mut store) = empty_store();
+    compact_diagnostics_until_done(&mut store);
+    store.reclaim_space().unwrap();
+    assert_eq!(stored_count(&store, "PRAGMA freelist_count"), 0);
+    let row = record("fixture-log", "proxy", BASE, None, 100, 10);
+    store.write_batch(&[row], None).unwrap();
+    let file = || std::fs::read(dir.path().join("usage.sqlite")).unwrap();
+    let before = file();
+    store.reclaim_space().unwrap();
+    assert!(file() == before, "the log was copied over");
+    assert_eq!(store.maintenance_status(), None);
+}
+
+#[test]
+fn the_days_before_a_boundary_are_summed_up_once_and_again_for_a_late_record() {
+    let (_dir, mut store) = empty_store();
+    let cutoff = BASE + 10 * DAY;
+    let row = |name: &str, at: i64| priced_record(name, at, 100, 10, "0.1");
+    let sum_up = |store: &mut Store| {
+        let mut steps = 0;
+        while store.archive_daily_step(cutoff).unwrap() {
+            steps += 1;
+        }
+        steps
+    };
+    store
+        .write_batch(
+            &[row("fixture-early", BASE), row("fixture-new", cutoff)],
+            None,
+        )
+        .unwrap();
+    assert_eq!(sum_up(&mut store), 1);
+    let written = |store: &Store| stored_count(store, "SELECT total_changes()");
+    let before = written(&store);
+    assert_eq!(sum_up(&mut store), 0);
+    assert_eq!(written(&store), before);
+    // One from after the boundary changes nothing of that; a late one from
+    // before it does.
+    store
+        .write_batch(&[row("fixture-newer", cutoff + 1)], None)
+        .unwrap();
+    assert_eq!(sum_up(&mut store), 0);
+    store
+        .write_batch(&[row("fixture-late", BASE + DAY)], None)
+        .unwrap();
+    assert_eq!(sum_up(&mut store), 1);
+    assert_eq!(stored_count(&store, "SELECT count(*) FROM v12_rows"), 2);
+    // So does the next day.
+    let next = cutoff + DAY;
+    assert!(store.archive_daily_step(next).unwrap());
+    assert_eq!(stored_count(&store, "SELECT count(*) FROM v12_rows"), 0);
 }

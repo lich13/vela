@@ -333,6 +333,83 @@ fn codex_fork_skips_copied_prefix_and_finds_archived_parent() {
     assert_eq!(import(&mut store, &prices, "codex", &root).imported, 0);
 }
 
+/// A session file last written long enough ago to be done with.
+fn settle(path: &Path) {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
+}
+
+#[test]
+fn a_file_left_as_it_was_keeps_its_cursor_unread_and_a_fork_still_finds_its_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let root = dir.path().join("home");
+    let read = || {
+        let state = service
+            .sync_roots(vec![("codex".into(), Ok(root.clone()))], None)
+            .unwrap();
+        let report = &state.reports["codex"];
+        (report.files, report.imported, report.errors)
+    };
+    let parent = root.join("sessions/parent.jsonl");
+    let first = codex_count(
+        BASE + 100,
+        Some(counters(1000, 600, 40)),
+        Some(counters(1000, 600, 40)),
+    );
+    let more = codex_count(
+        BASE + 400,
+        Some(counters(1800, 1100, 85)),
+        Some(counters(800, 500, 45)),
+    );
+    write_jsonl(
+        &parent,
+        &[codex_meta("fixture-parent", None, BASE), first.clone()],
+    );
+    settle(&parent);
+    assert_eq!(read(), (1, 1, 0));
+    // A cursor nobody can read shows whether one is read.
+    let key = safe_id(&format!("codex:{}", parent.to_string_lossy()));
+    let cursor = |sql: &str| {
+        service
+            .query(|store| Ok(store.connection.execute(sql, [&key]).unwrap()))
+            .unwrap()
+    };
+    assert_eq!(cursor("UPDATE cursors SET body=x'00' WHERE id=?1"), 1);
+    write_jsonl(
+        &root.join("sessions/fork.jsonl"),
+        &[
+            codex_meta("fixture-fork", Some("fixture-parent"), BASE + 300),
+            first,
+            more.clone(),
+        ],
+    );
+    assert_eq!(read(), (2, 1, 0));
+    assert_eq!(
+        cursor("UPDATE cursors SET body=x'00' WHERE id=?1 AND body=x'00'"),
+        1
+    );
+    // Once the file goes on, so does its reading.
+    let mut file = fs::OpenOptions::new().append(true).open(&parent).unwrap();
+    writeln!(file, "{more}").unwrap();
+    drop(file);
+    let (files, _, errors) = read();
+    assert_eq!((files, errors), (2, 0));
+    assert_eq!(
+        cursor("UPDATE cursors SET body=x'00' WHERE id=?1 AND body=x'00'"),
+        0
+    );
+    let totals = service
+        .query(|store| store.dashboard(&all_time()))
+        .unwrap()
+        .totals;
+    assert_eq!((totals.requests, totals.tokens.output), (3, Some(130)));
+}
+
 #[test]
 fn claude_message_id_updates_replace_partial_usage_without_fabricating_http_status() {
     let (dir, mut store, prices) = fixture();
@@ -2402,8 +2479,7 @@ fn an_old_record_is_looked_at_once_and_again_when_it_gets_its_price() {
     store.compact(at).unwrap();
     assert!(!store.detail(&kept.id).unwrap().detail_archived);
     // A later round has nothing to look at: none has grown old enough since.
-    let step = store.archive_details_step(at + 60_000).unwrap();
-    assert!(!step.more && !step.updated);
+    assert!(!store.archive_details_step(at + 60_000).unwrap());
 
     install_fixed(
         &prices,
@@ -2435,13 +2511,13 @@ fn detail_since_is_written_only_when_it_moves_on() {
             .query_row("SELECT total_changes()", [], |row| row.get(0))
             .unwrap()
     };
-    store.finish_compact(1_000, false).unwrap();
+    store.finish_compact(1_000).unwrap();
     let before = written(&store);
-    store.finish_compact(1_000, false).unwrap();
-    store.finish_compact(500, false).unwrap();
+    store.finish_compact(1_000).unwrap();
+    store.finish_compact(500).unwrap();
     assert_eq!(written(&store), before);
     assert_eq!(store.detail_since().unwrap(), 1_000);
-    store.finish_compact(2_000, false).unwrap();
+    store.finish_compact(2_000).unwrap();
     assert_eq!(written(&store), before + 1);
     assert_eq!(store.detail_since().unwrap(), 2_000);
 }

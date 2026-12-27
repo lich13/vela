@@ -929,7 +929,7 @@ fn backfill_handles_nul_digest_deepseek_models_and_incremental_pack_skips_repack
         "loading restores detached price.basis losslessly"
     );
 
-    assert!(store.archive_details_step(BASE + 1_000).unwrap().packed);
+    assert!(store.archive_details_step(BASE + 1_000).unwrap());
     let repack_set: bool = store
         .connection
         .query_row(

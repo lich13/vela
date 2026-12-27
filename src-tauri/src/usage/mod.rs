@@ -115,6 +115,8 @@ struct Inner {
     /// When the reading of each client's sessions that last came to an end
     /// began: all that had ended by then has been read.
     sessions_read: Mutex<std::collections::BTreeMap<String, i64>>,
+    /// What the last reading of each client's sessions knew of their files.
+    known_files: Mutex<std::collections::BTreeMap<String, sessions::Memory>>,
     events: broadcast::Sender<()>,
     antigravity_quota: OneAtATime<Result<QuotaRound>>,
     /// Told whenever an Antigravity account's quota is saved or refreshed (`true` when periods changed).
@@ -393,6 +395,7 @@ impl Service {
             syncing: Mutex::new(false),
             report: Mutex::new(Default::default()),
             sessions_read: Mutex::new(Default::default()),
+            known_files: Mutex::new(Default::default()),
             events,
             antigravity_quota: Default::default(),
             antigravity_quota_events,
@@ -724,32 +727,21 @@ impl Service {
         let at = now();
         let cutoff = query::bucket(at - 30 * 86_400_000, 86_400_000);
         let result = (|| -> Result<()> {
-            let mut progressed = false;
-            let mut archived = false;
-            loop {
-                let step = self.query(|store| store.archive_details_step(at))?;
-                // A record looked at and left as it is frees nothing.
-                progressed |= step.updated || step.packed;
-                archived |= step.updated;
-                if !step.more {
-                    break;
-                }
+            while self.query(|store| store.archive_details_step(at))? {
                 std::thread::yield_now();
             }
             while self.query(|store| store.archive_daily_step(cutoff))? {
-                progressed = true;
-                archived = true;
                 std::thread::yield_now();
             }
-            let needs_reclaim = progressed || self.query(|store| store.needs_reclaim())?;
-            if !needs_reclaim {
-                return self.query(|store| store.finish_compact(cutoff, archived));
+            let reclaim = self.query(|store| {
+                store.finish_compact(cutoff)?;
+                store.needs_reclaim()
+            })?;
+            if reclaim {
+                self.0.readers.lock().clear();
+                self.query(|store| store.reclaim_space())?;
             }
-            self.0.readers.lock().clear();
-            self.query(|store| {
-                store.finish_compact(cutoff, archived)?;
-                store.reclaim_space()
-            })
+            Ok(())
         })();
         if let Err(error) = &result {
             *self.0.error.lock() = Some(error.message.clone());
@@ -956,8 +948,13 @@ impl sessions::Repository for SessionStore {
     fn cursor(&self, id: &str) -> Result<Option<String>> {
         self.reader.cursor(id)
     }
-    fn cursors(&self, ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
-        self.reader.cursors(ids)
+    fn take_memory(&mut self) -> sessions::Memory {
+        let mut known = self.service.0.known_files.lock();
+        known.remove(&self.client).unwrap_or_default()
+    }
+    fn keep_memory(&mut self, memory: sessions::Memory) {
+        let mut known = self.service.0.known_files.lock();
+        known.insert(self.client.clone(), memory);
     }
     fn generation(&self, source: &str) -> Result<u64> {
         self.reader.source_generation(source)

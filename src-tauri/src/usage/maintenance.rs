@@ -18,7 +18,7 @@ fn vacuum_has_room(connection: &Connection, copies: u64) -> rusqlite::Result<boo
     let required = pages
         .saturating_mul(page_size)
         .saturating_mul(copies)
-        .saturating_add(WAL_LIMIT as u64);
+        .saturating_add(WAL_LIMIT);
     #[cfg(target_os = "macos")]
     let available = {
         use std::os::unix::ffi::OsStrExt;
@@ -104,7 +104,9 @@ fn filesystem_probe_queries_database_directory_with_unicode_name() {
     assert!(has_room(&Connection::open_in_memory().unwrap(), 2).unwrap());
 }
 
-const WAL_LIMIT: i64 = 8 * 1024 * 1024;
+/// How long the log beside the database may stay once it has been copied
+/// over. The disk of a server is the smaller one.
+const WAL_LIMIT: u64 = if cfg!(feature = "desktop") { 8 } else { 2 } * 1024 * 1024;
 
 pub(super) fn configure(connection: &Connection) -> Result<()> {
     // Effective immediately for a new database. An existing database needs the
@@ -121,7 +123,7 @@ pub(super) fn configure(connection: &Connection) -> Result<()> {
              PRAGMA temp_store=MEMORY;
              PRAGMA cache_size=-{cache_kib};
              PRAGMA auto_vacuum=INCREMENTAL;
-             PRAGMA journal_size_limit=8388608;
+             PRAGMA journal_size_limit={WAL_LIMIT};
              PRAGMA wal_autocheckpoint=1000;"
         ))
         .map_err(|_| super::model::failure("用量存储维护设置失败"))
@@ -145,29 +147,27 @@ pub(super) fn needs_checkpoint_or_vacuum(connection: &Connection) -> bool {
     if mode == 0 {
         return true;
     }
-    let freelist: i64 = connection
+    let free: i64 = connection
         .query_row("PRAGMA freelist_count", [], |r| r.get(0))
         .unwrap_or(0);
-    if freelist > 0 {
-        return true;
-    }
-    if let Some(path) = connection.path().filter(|p| !p.is_empty()) {
-        let wal = std::path::Path::new(path).with_extension("sqlite-wal");
-        if std::fs::metadata(wal)
-            .map(|m| m.len() >= WAL_LIMIT as u64)
-            .unwrap_or(false)
-        {
-            return true;
-        }
-    }
-    false
+    free > 0 || wal_over(connection)
+}
+/// Whether the log is longer than SQLite leaves it when it starts over.
+fn wal_over(connection: &Connection) -> bool {
+    connection
+        .path()
+        .filter(|path| !path.is_empty())
+        .and_then(|path| {
+            std::fs::metadata(std::path::Path::new(path).with_extension("sqlite-wal")).ok()
+        })
+        .is_some_and(|wal| wal.len() > WAL_LIMIT)
 }
 
 pub(super) fn reclaim(
     connection: &Connection,
     migration_ready: bool,
     repack: bool,
-    dirty: bool,
+    prune: bool,
     dead_diag: bool,
 ) -> Result<Reclaim> {
     // A live read snapshot may pin WAL pages. Never wait for it or delete WAL;
@@ -185,7 +185,7 @@ pub(super) fn reclaim(
         if migration_ready {
             if mode == 0 || repack {
                 if vacuum_has_room(connection, 2)? {
-                    if repack || dirty {
+                    if prune {
                         super::storage_v12::prune(connection).map_err(|_| Error::InvalidQuery)?;
                     } else if dead_diag {
                         super::storage_v12::prune_dead_diagnostics(connection)
@@ -198,7 +198,7 @@ pub(super) fn reclaim(
                     // Preserve the repack marker so a later maintenance cycle retries.
                     ready = Reclaim::Deferred("用量空间回收等待可用磁盘空间，记录已保留");
                 }
-            } else if dirty {
+            } else if prune {
                 super::storage_v12::prune(connection).map_err(|_| Error::InvalidQuery)?;
             } else if dead_diag {
                 super::storage_v12::prune_dead_diagnostics(connection)
@@ -206,7 +206,6 @@ pub(super) fn reclaim(
             }
         }
         let started = Instant::now();
-        let page_size: i64 = connection.query_row("PRAGMA page_size", [], |row| row.get(0))?;
         let mut statement = connection.prepare("PRAGMA incremental_vacuum(16384)")?;
         let mut rows = statement.query([])?;
         while rows.next()?.is_some() {
@@ -216,11 +215,15 @@ pub(super) fn reclaim(
         }
         drop(rows);
         drop(statement);
+        // SQLite copies a log this short over in its own time.
+        if !wal_over(connection) {
+            return Ok(ready);
+        }
         let (_, frames, copied): (i64, i64, i64) =
             connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
-        if frames > 0 && frames == copied && frames.saturating_mul(page_size) >= WAL_LIMIT {
+        if frames > 0 && frames == copied && wal_over(connection) {
             // A new reader may start after PASSIVE. Zero busy timeout makes that
             // race harmless: SQLite leaves its live WAL intact instead of waiting.
             let (blocked, _, _): (i64, i64, i64) =

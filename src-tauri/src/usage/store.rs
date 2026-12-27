@@ -439,17 +439,28 @@ impl Store {
         if self.maintenance_deferred.get().is_some() {
             return Ok(true);
         }
-        let marked: bool = db(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key IN ('storage_repack','storage_dirty','price_bases_dirty'))",
-            [],
+        Ok(self.marked("storage_repack")?
+            || self.prune_due()?
+            || storage_v12::dead_diagnostics_pending(&self.connection)?
+            || super::maintenance::needs_checkpoint_or_vacuum(&self.connection))
+    }
+    fn marked(&self, key: &str) -> Result<bool> {
+        db(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?1)",
+            [key],
             |row| row.get(0),
-        ))?;
-        if marked || storage_v12::dead_diagnostics_pending(&self.connection)? {
-            return Ok(true);
-        }
-        Ok(super::maintenance::needs_checkpoint_or_vacuum(
-            &self.connection,
         ))
+    }
+    /// Whether what nothing refers to any more is looked for this time. That
+    /// goes through every table, so it is done once a day at most, or at once
+    /// where the disk is short of room. An earlier version marked the price
+    /// bases apart.
+    fn prune_due(&self) -> Result<bool> {
+        Ok(
+            (self.marked("storage_dirty")? || self.marked("price_bases_dirty")?)
+                && (storage_v12::rested(&self.connection, "storage_pruned", DAY)?
+                    || !storage_v12::has_room(&self.connection)?),
+        )
     }
     pub fn reclaim_space(&self) -> Result<()> {
         // Pruning and VACUUM wait for every conversion: what they free only
@@ -457,19 +468,11 @@ impl Store {
         let pending: bool = storage_v12::packing_pending(&self.connection)?
             || storage_v12::reshape_pending(&self.connection)?
             || self.merging_pending()?;
-        let repack: bool = db(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='storage_repack')",
-            [],
-            |row| row.get(0),
-        ))?;
-        let dirty: bool = db(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='storage_dirty')",
-            [],
-            |row| row.get(0),
-        ))?;
+        let repack = self.marked("storage_repack")?;
+        let prune = repack || self.prune_due()?;
         let dead_diag = storage_v12::dead_diagnostics_pending(&self.connection)?;
         let result =
-            super::maintenance::reclaim(&self.connection, !pending, repack, dirty, dead_diag)?;
+            super::maintenance::reclaim(&self.connection, !pending, repack, prune, dead_diag)?;
         self.maintenance_deferred.set(match result {
             super::maintenance::Reclaim::Deferred(reason) => Some(reason),
             super::maintenance::Reclaim::CheckpointPending => {
@@ -487,10 +490,15 @@ impl Store {
                     .connection
                     .execute("DELETE FROM metadata WHERE key='storage_repack'", []))?;
             }
-            if dirty {
-                db(self
-                    .connection
-                    .execute("DELETE FROM metadata WHERE key='storage_dirty'", []))?;
+            if prune {
+                db(self.connection.execute(
+                    "DELETE FROM metadata WHERE key IN ('storage_dirty','price_bases_dirty')",
+                    [],
+                ))?;
+                db(self.connection.execute(
+                    "INSERT OR REPLACE INTO metadata VALUES('storage_pruned',?1)",
+                    [now().to_string()],
+                ))?;
             }
         }
         Ok(())
@@ -499,15 +507,7 @@ impl Store {
         if let Some(reason) = self.maintenance_deferred.get() {
             return Some(reason.into());
         }
-        let marked = |key: &str| {
-            self.connection
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?1)",
-                    [key],
-                    |r| r.get::<_, bool>(0),
-                )
-                .unwrap_or(false)
-        };
+        let marked = |key| self.marked(key).unwrap_or(false);
         if marked("storage_repack") {
             Some("用量存储正在回收空间".into())
         } else if marked("price_bases_kept") {
@@ -635,17 +635,16 @@ impl Store {
         if !buckets.0.is_empty() {
             // What the merged rollups leave unused is freed with the next
             // reclaim, which waits for the last batch.
-            db(tx.execute_batch(
-                "INSERT OR REPLACE INTO metadata VALUES('storage_repack','1');
-                 INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
+            db(tx.execute(
+                "INSERT OR REPLACE INTO metadata VALUES('storage_repack','1')",
+                [],
             ))?;
         }
         buckets.save(&tx)?;
         if finished {
             db(tx.execute_batch(
                 "DELETE FROM metadata WHERE key='storage_daily_after';
-                 INSERT OR REPLACE INTO metadata VALUES('storage_daily','ready');
-                 INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
+                 INSERT OR REPLACE INTO metadata VALUES('storage_daily','ready');",
             ))?;
         } else {
             db(tx.execute(
@@ -735,30 +734,6 @@ impl Store {
             .as_blob()
             .ok()
             .and_then(storage_v12::expand))
-    }
-    pub fn cursors(&self, ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
-        if ids.is_empty() {
-            return Ok(std::collections::HashMap::new());
-        }
-        let _snapshot = self.read_snapshot()?;
-        let mut out = std::collections::HashMap::with_capacity(ids.len());
-        for chunk in ids.chunks(500) {
-            let placeholders = std::iter::repeat_n("?", chunk.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut stmt = db(self.connection.prepare(&format!(
-                "SELECT id,body FROM cursors WHERE id IN ({placeholders})"
-            )))?;
-            let mut rows = db(stmt.query(rusqlite::params_from_iter(chunk.iter())))?;
-            while let Some(row) = db(rows.next())? {
-                let id: String = db(row.get(0))?;
-                let raw = db(row.get_ref(1))?.as_blob().ok();
-                if let Some(text) = raw.and_then(storage_v12::expand) {
-                    out.insert(id, text);
-                }
-            }
-        }
-        Ok(out)
     }
     /// Drops the cursors of `source`'s files that are gone: its own that are
     /// not among `found`, the files of this round. Antigravity's say of no
@@ -1191,10 +1166,6 @@ impl Store {
         }
         db(tx.execute("DELETE FROM metadata WHERE key='claude_error_repair'", []))?;
         if changed {
-            db(tx.execute_batch(
-                "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');
-                 INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
-            ))?;
             query::changed(&tx)?;
         }
         db(tx.commit())?;
@@ -1356,11 +1327,23 @@ impl Store {
             .optional())?;
         Ok(value.and_then(|s| s.parse().ok()).unwrap_or(0))
     }
-    pub(super) fn archive_details_step(&mut self, at: i64) -> Result<storage_v12::ColdStep> {
+    pub(super) fn archive_details_step(&mut self, at: i64) -> Result<bool> {
         let links = self.links().json();
         storage_v12::cold_batch(&mut self.connection, at, &links)
     }
+    /// Sums up some of the records from before `cutoff`, a day's beginning, and
+    /// tells whether there were any. Once none is left, `daily_through` keeps
+    /// that day and nothing is looked for again until the next, or until a
+    /// record from before it is saved.
     pub(super) fn archive_daily_step(&mut self, cutoff: i64) -> Result<bool> {
+        let done: bool = db(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='daily_through' AND cast(value AS INTEGER)>=?1)",
+            [cutoff],
+            |r| r.get(0),
+        ))?;
+        if done {
+            return Ok(false);
+        }
         let links = self.links().json();
         let tx = db(self.connection.transaction())?;
         let ids = {
@@ -1373,6 +1356,11 @@ impl Store {
             db(rows.collect::<rusqlite::Result<Vec<_>>>())?
         };
         if ids.is_empty() {
+            db(tx.execute(
+                "INSERT OR REPLACE INTO metadata VALUES('daily_through',?1)",
+                [cutoff.to_string()],
+            ))?;
+            db(tx.commit())?;
             return Ok(false);
         }
         let mut buckets = Buckets::default();
@@ -1381,41 +1369,17 @@ impl Store {
         db(tx.commit())?;
         Ok(true)
     }
-    pub(super) fn finish_compact(&mut self, cutoff: i64, archived: bool) -> Result<()> {
-        let conversions_pending = self.merging_pending()?
-            || storage_v12::packing_pending(&self.connection)?
-            || storage_v12::reshape_pending(&self.connection)?;
-        let tx = db(self.connection.transaction())?;
+    pub(super) fn finish_compact(&mut self, cutoff: i64) -> Result<()> {
         // It only moves on, and one that stays where it is is not written.
-        db(tx.execute("INSERT INTO metadata(key,value) VALUES('detail_since',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE cast(excluded.value AS INTEGER)>cast(metadata.value AS INTEGER)",[cutoff.to_string()]))?;
-        let dirty: bool = db(tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='price_bases_dirty')",
-            [],
-            |r| r.get(0),
-        ))?;
-        if !conversions_pending && (archived || dirty) {
-            bodies::prune_orphan_price_bases(&tx)?;
-            if dirty {
-                db(tx.execute("DELETE FROM metadata WHERE key='price_bases_dirty'", []))?;
-            }
-        }
-        db(tx.commit())
+        db(self.connection.execute("INSERT INTO metadata(key,value) VALUES('detail_since',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE cast(excluded.value AS INTEGER)>cast(metadata.value AS INTEGER)",[cutoff.to_string()]))
+        .map(|_| ())
     }
     #[cfg(test)]
     pub fn compact(&mut self, at: i64) -> Result<()> {
-        let mut archived = false;
-        loop {
-            let step = self.archive_details_step(at)?;
-            archived |= step.updated;
-            if !step.more {
-                break;
-            }
-        }
+        while self.archive_details_step(at)? {}
         let cutoff = query::bucket(at - 30 * DAY, DAY);
-        while self.archive_daily_step(cutoff)? {
-            archived = true;
-        }
-        self.finish_compact(cutoff, archived)
+        while self.archive_daily_step(cutoff)? {}
+        self.finish_compact(cutoff)
     }
     fn stage_archive_ids(tx: &Connection, ids: &[String]) -> Result<()> {
         db(tx.execute_batch(
@@ -1632,10 +1596,6 @@ impl Store {
             }
         }
         if daily_deleted > 0 {
-            db(tx.execute_batch(
-                "INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');
-                 INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');",
-            ))?;
             query::changed(&tx)?;
         }
         db(tx.commit())?;
@@ -1749,16 +1709,7 @@ impl Store {
             }
         }
         if changed {
-            if cursor.daily {
-                db(tx.execute(
-                    "INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1')",
-                    [],
-                ))?;
-            } else {
-                db(tx.execute_batch(
-                    "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');
-                     INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
-                ))?;
+            if !cursor.daily {
                 // An old record kept its details for want of a price.
                 storage_v12::cold_restart(&tx)?;
             }

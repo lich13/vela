@@ -190,7 +190,8 @@ pub(super) fn detach_bases(connection: &Connection, value: &mut Value) -> Result
     prices(value, &mut |price| detach_price_basis(connection, price))
 }
 
-/// Deletes the archived payload of a stored daily body that is going away.
+/// Deletes the archived payload of a stored daily body that is going away,
+/// and notes that what it referred to may go as well.
 pub(super) fn retire(connection: &Connection, body: &str) -> Result<()> {
     let value: Value = serde_json::from_str(body).map_err(|_| failure("用量元数据无效"))?;
     if let Some(id) = value.get("_usageArchive").and_then(Value::as_i64) {
@@ -199,7 +200,7 @@ pub(super) fn retire(connection: &Connection, body: &str) -> Result<()> {
             .and_then(|mut statement| statement.execute([id]))
             .map_err(|error| database(error, "用量归档清理失败"))?;
     }
-    Ok(())
+    super::storage_v12::mark_orphans(connection)
 }
 
 pub(super) fn decode<T: DeserializeOwned>(connection: &Connection, body: &str) -> Result<T> {

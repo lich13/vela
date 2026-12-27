@@ -1362,6 +1362,15 @@ pub(super) fn save(c: &Connection, r: &Record, effective: i64, sequence: i64) ->
         ],
     )?;
     db(c.execute("INSERT INTO v12_rows(key,client,source,time,response,signature,effective,sequence,shape,body,rid,session,state,entry) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(rid) DO UPDATE SET client=excluded.client,source=excluded.source,time=excluded.time,response=excluded.response,signature=excluded.signature,effective=excluded.effective,shape=excluded.shape,body=excluded.body,session=excluded.session,state=excluded.state,entry=excluded.entry",params![key(&r.id),db(label(r.client.clone().into()))?,db(label(r.source.clone().into()))?,time,response,sig,effective,sequence,shape,pack_diagnostic(c,Value::Object(diagnostic),r.started_at)?,previous,session,state,entry]))?;
+    // A record from before the days already summed up has them gone through
+    // again.
+    db(db(c.prepare_cached(
+        "DELETE FROM metadata WHERE key='daily_through' AND cast(value AS INTEGER)>?1",
+    ))?
+    .execute([time]))?;
+    if previous.is_some() {
+        mark_orphans(c)?;
+    }
     let owner = previous.unwrap_or_else(|| c.last_insert_rowid());
     for table in ["v12_attempt_rows", "v12_session_rows", "v12_original"] {
         db(c.execute(&format!("DELETE FROM {table} WHERE owner=?1"), [owner]))?;
@@ -1960,7 +1969,7 @@ pub(super) fn register_values(c: &Connection) -> Result<()> {
         },
     ))
 }
-fn has_room(c: &Connection) -> Result<bool> {
+pub(super) fn has_room(c: &Connection) -> Result<bool> {
     super::maintenance::has_room(c, 2)
 }
 pub(super) fn record(c: &Connection, id: &str) -> Result<Option<Record>> {
@@ -2060,17 +2069,33 @@ pub(super) fn archive_selected(c: &Connection) -> Result<()> {
         ))?;
     }
     db(c.execute("UPDATE v12_records SET archived_duplicate=(SELECT usage_text(target.key) FROM v12_records target WHERE target.rid=v12_records.duplicate),duplicate=NULL WHERE duplicate IN (SELECT rid FROM archive_ids)",[]))?;
-    let deleted = db(c.execute(
+    db(c.execute(
         "DELETE FROM v12_records WHERE rid IN (SELECT rid FROM archive_ids)",
         [],
     ))?;
-    if deleted > 0 {
-        db(c.execute_batch(
-            "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');
-             INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
-        ))?;
-    }
-    Ok(())
+    mark_orphans(c)
+}
+/// Whether `wait` has gone by since the time kept in `metadata` as `key`. One
+/// that is not kept, or lies ahead, has.
+pub(super) fn rested(c: &Connection, key: &str, wait: i64) -> Result<bool> {
+    let last: Option<i64> = db(c
+        .query_row(
+            "SELECT cast(value AS INTEGER) FROM metadata WHERE key=?1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional())?;
+    Ok(last.is_none_or(|last| !(0..wait).contains(&now().saturating_sub(last))))
+}
+/// Notes that something stored may have lost its last reference. Whatever
+/// deletes a row, or writes one again, says so here, and `prune` looks for
+/// what nothing refers to any more.
+pub(super) fn mark_orphans(c: &Connection) -> Result<()> {
+    db(
+        db(c.prepare_cached("INSERT OR IGNORE INTO metadata VALUES('storage_dirty','1')"))?
+            .execute([]),
+    )
+    .map(|_| ())
 }
 pub(super) fn prune(c: &Connection) -> Result<()> {
     db(c.execute("DELETE FROM v12_archives WHERE rid NOT IN (SELECT json_extract(body,'$._usageArchive') FROM daily WHERE json_extract(body,'$._usageArchive') IS NOT NULL)",[]))?;
@@ -2414,20 +2439,7 @@ pub(super) fn remove_row(c: &Connection, rid: i64) -> Result<()> {
         [rid],
     ))?;
     db(c.execute("DELETE FROM v12_records WHERE rid=?1", [rid]))?;
-    db(c.execute(
-        "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1')",
-        [],
-    ))?;
-    Ok(())
-}
-/// What one step of taking the details off old records did.
-pub(super) struct ColdStep {
-    /// Whether another step may find more to do.
-    pub more: bool,
-    /// Whether a record was written again without its details.
-    pub updated: bool,
-    /// Whether diagnostics were packed.
-    pub packed: bool,
+    mark_orphans(c)
 }
 /// Has every record old enough looked at again, where one that kept its
 /// details may no longer need to: it has a price now, or stands for a request
@@ -2441,7 +2453,10 @@ pub(super) fn cold_restart(c: &Connection) -> Result<()> {
 /// A record is looked at once, when it has grown old enough: `cold_after`
 /// keeps the time and the row of the last one looked at, and those after it
 /// are the ones that have grown old enough since.
-pub(super) fn cold_batch(c: &mut Connection, at: i64, links: &str) -> Result<ColdStep> {
+///
+/// Then what is due of the diagnostics is packed. Tells whether another step
+/// may find more to do.
+pub(super) fn cold_batch(c: &mut Connection, at: i64, links: &str) -> Result<bool> {
     let tx = db(c.transaction())?;
     let kept: Option<String> = db(tx
         .query_row(
@@ -2560,9 +2575,5 @@ pub(super) fn cold_batch(c: &mut Connection, at: i64, links: &str) -> Result<Col
     }
     db(tx.commit())?;
     let packed = diagnostics::compact(c)? > 0;
-    Ok(ColdStep {
-        more: !rows.is_empty() || packed,
-        updated,
-        packed,
-    })
+    Ok(packed || !rows.is_empty())
 }
