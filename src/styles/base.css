@@ -209,7 +209,7 @@ p {
 
 .compact {
   padding: 6px 11px;
-  min-height: 30px;
+  min-height: 32px;
   border-radius: var(--radius-xs);
 }
 
@@ -229,8 +229,8 @@ p {
 }
 
 .icon-button {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -619,7 +619,7 @@ p {
 .menu-popover {
   position: absolute;
   right: 0;
-  top: 32px;
+  top: calc(100% + 4px);
   min-width: 148px;
   padding: 6px;
   border: 1px solid var(--line-strong);
@@ -754,10 +754,6 @@ label.switch:has(input:enabled),
   left: 0;
   max-height: 60vh;
   overflow-y: auto;
-}
-
-.instance-menu .menu-popover:not(.up) {
-  top: 40px;
 }
 
 .instance-menu .menu-popover button[aria-pressed="true"] {
@@ -1326,7 +1322,7 @@ label.switch:has(input:enabled),
 }
 
 .concurrency-actions button {
-  min-height: 28px;
+  min-height: 32px;
   padding: 4px 10px;
   font-size: 12px;
 }
