@@ -1782,6 +1782,20 @@ fn the_vault_records_each_change_of_who_is_signed_in_and_keeps_deleted_accounts_
     assert_eq!(accounts[0].key, key("a"));
 }
 
+/// Other versions read the same file, so what is written of it does not move
+/// with how the code is arranged.
+#[test]
+fn the_vault_is_written_byte_for_byte_as_it_was_read() {
+    let f = fixture();
+    let text = r#"{"schema":1,"entries":[{"id":"fixture-id","name":"Work","accountUuid":"fixture-a","organizationUuid":null,"email":"a@example.invalid","payload":"{}","profile":{"emailAddress":"a@example.invalid"},"updatedAt":7}],"observedRevisions":["fixture-digest"],"activeId":"fixture-id","activations":[{"account":"fixture-key","sinceMs":1000}],"pendingProfile":null,"namesUnmasked":true}"#;
+    storage::private_dir(&f.paths.data_dir).unwrap();
+    fs::write(f.paths.vault_file(), text).unwrap();
+    let vault = load_vault(&f.paths.vault_file()).unwrap();
+    fs::remove_file(f.paths.vault_file()).unwrap();
+    save_vault(&f.paths, &vault).unwrap();
+    assert_eq!(fs::read_to_string(f.paths.vault_file()).unwrap(), text);
+}
+
 #[test]
 fn a_vault_that_does_not_read_is_left_as_it_is_and_a_newer_one_asks_for_an_update() {
     let f = fixture();
@@ -2048,48 +2062,6 @@ fn a_login_that_is_costly_to_read_is_read_at_a_pace_unless_somebody_watches() {
     assert!(poll().is_err());
     assert!(poll().unwrap().is_some());
     assert!(poll().unwrap().is_none());
-}
-
-#[test]
-fn a_round_of_the_poll_tells_a_state_that_changed_and_a_failure_once() {
-    let state = |revision: &str, added: bool| ClaudeAuthState {
-        added,
-        accounts: Vec::new(),
-        login_present: false,
-        login_unidentified: false,
-        profile_pending: false,
-        revision: revision.into(),
-    };
-    let failed = || Err(err(code::STORE, "fixture failure"));
-    let mut watch = Watch::default();
-    let news = watch.news(Ok(Some(state("one", true))));
-    assert_eq!(news.state, Some(state("one", true)));
-    assert!(news.joined && news.failure.is_none());
-    // The same accounts again, as after a renewed login: nobody is told.
-    let news = watch.news(Ok(Some(state("one", false))));
-    assert!(news.state.is_none() && !news.joined && news.failure.is_none());
-    let news = watch.news(Ok(None));
-    assert!(news.state.is_none() && !news.joined && news.failure.is_none());
-
-    // A failure is for the journal once, however many rounds it lasts and
-    // whether or not each of them looked.
-    let news = watch.news(failed());
-    assert_eq!(news.failure.unwrap().message, "fixture failure");
-    assert!(news.state.is_none() && !news.joined);
-    assert!(watch.news(failed()).failure.is_none());
-    assert!(watch.news(Ok(None)).failure.is_none());
-    assert!(watch.news(failed()).failure.is_none());
-    // Another failure is news.
-    let other = watch.news(Err(err(code::AUTH, "fixture failure")));
-    assert_eq!(other.failure.unwrap().code, code::AUTH);
-    // Once a round went well, the same failure is news again, and the
-    // state nobody was told meanwhile is told only if it changed.
-    assert!(watch.news(Ok(Some(state("one", false)))).state.is_none());
-    assert!(watch.news(failed()).failure.is_some());
-    assert_eq!(
-        watch.news(Ok(Some(state("two", false)))).state,
-        Some(state("two", false))
-    );
 }
 
 /// Has the fixture account sign in to the Claude Code of a fixture runtime,

@@ -1189,12 +1189,12 @@ fn emit_account_sync_diagnostic(diagnostics: &events::Service, state: &ViewState
 /// The failure of a poll the journal was last told of. One that lasts is
 /// told once, not with every round, and again after a round that went well.
 #[derive(Default)]
-struct PollFailure(Option<String>);
+pub(crate) struct PollFailure(Option<String>);
 impl PollFailure {
-    fn over(&mut self) {
+    pub(crate) fn over(&mut self) {
         self.0 = None;
     }
-    fn tell(
+    pub(crate) fn tell(
         &mut self,
         diagnostics: &events::Service,
         client: Option<events::JournalClient>,
