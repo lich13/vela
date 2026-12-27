@@ -1,16 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Braces,
-  Eye,
-  EyeOff,
-  History,
-  RotateCcw,
-  Save,
-  UserRound,
-} from "lucide-react";
+import { UserRound } from "lucide-react";
 import { command } from "./bridge";
 import type { PiFileKey, PiFileView } from "./bridge-contracts";
-import ClientSelection from "./ClientSelection";
 import { formatJson } from "./claude-settings";
 import {
   useChangesPreview,
@@ -19,6 +10,11 @@ import {
   withLineEnds,
 } from "./config-draft";
 import { configClients } from "./config-fields";
+import {
+  ConfigHeading,
+  ConfigProblems,
+  DraftTools,
+} from "./ConfigToolbar";
 import { useCodeMirrorSurface } from "./codeMirrorLoader";
 import { confirmAction } from "./confirmation";
 import { useDirtyReport } from "./draft-report";
@@ -280,6 +276,10 @@ export default function PiConfigEditor({
     clearErrors();
     setKey(next);
   }
+  const restore = () =>
+    void command("read_previous_pi_file", { key })
+      .then((previous) => update(previous.text))
+      .catch((e) => setFailure(errorOf(e)));
   const preview = useChangesPreview(
     doc?.text,
     text,
@@ -289,44 +289,14 @@ export default function PiConfigEditor({
   );
   return (
     <section className="config-page dsh-config-page pi-config-page">
-      <div className="config-heading">
-        <ClientSelection
-          visibleClients={visibleClients}
-          client="pi"
-          select={select}
-          disabled={busy}
-        />
-        <div className="inline">
-          {editable && (
-            <div className="segmented" aria-label="编辑方式">
-              <button
-                aria-pressed={visual}
-                disabled={busy}
-                onClick={() => switchMode(true)}
-              >
-                可视化
-              </button>
-              <button
-                aria-pressed={!visual}
-                disabled={busy}
-                onClick={() => switchMode(false)}
-              >
-                JSON
-              </button>
-            </div>
-          )}
-          {editable && (
-            <button
-              className="primary"
-              disabled={!dirty || busy}
-              onClick={() => void save()}
-            >
-              <Save size={15} />
-              {busy ? "保存中…" : "保存"}
-            </button>
-          )}
-        </div>
-      </div>
+      <ConfigHeading
+        client="pi"
+        visibleClients={visibleClients}
+        select={select}
+        busy={busy}
+        save={!editable ? undefined : dirty ? () => void save() : null}
+        modes={editable ? { visual, source: "JSON", pick: switchMode } : null}
+      />
       <div className="editor-toolbar">
         <div className="dsh-file-selectors">
           <label>
@@ -352,83 +322,37 @@ export default function PiConfigEditor({
         </span>
         <div className="inline">
           {editable && dirty && preview.button}
-          {editable && !visual && (
-            <>
-              <button
-                className="icon-button"
-                aria-label="格式化 JSON"
-                title="格式化 JSON"
-                onClick={() => {
+          <DraftTools
+            dirty={dirty}
+            busy={busy}
+            json={
+              editable &&
+              !visual && {
+                format: () => {
                   const wrong = piSyntax(text, key);
                   if (wrong) setProblem(wrong);
                   else update(formatJson(text));
-                }}
-              >
-                <Braces size={16} />
-              </button>
-              <button
-                className="icon-button"
-                aria-label={revealed ? "隐藏敏感值" : "显示敏感值"}
-                title={revealed ? "隐藏敏感值" : "显示敏感值"}
-                onClick={() => setRevealed(!revealed)}
-              >
-                {revealed ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-            </>
-          )}
-          {editable && (
-            <button
-              className="icon-button"
-              aria-label="恢复上次配置"
-              title="恢复上次配置"
-              disabled={!doc?.canRestore || busy}
-              onClick={async () => {
-                if (
-                  dirty &&
-                  !(await confirmAction("恢复上次配置会替换当前草稿。", "恢复"))
-                )
-                  return;
-                void command("read_previous_pi_file", { key })
-                  .then((previous) => update(previous.text))
-                  .catch((e) => setFailure(errorOf(e)));
-              }}
-            >
-              <History size={16} />
-            </button>
-          )}
-          <button
-            className="icon-button"
-            aria-label={dirty ? "撤销草稿并重新读取" : "重新读取配置"}
-            title={dirty ? "撤销草稿并重新读取" : "重新读取配置"}
-            disabled={busy}
-            onClick={async () => {
-              if (
-                !dirty ||
-                (await confirmAction("重新读取会丢弃未保存的草稿。"))
-              )
-                void load(key);
-            }}
-          >
-            <RotateCcw size={16} />
-          </button>
+                },
+                revealed,
+                reveal: setRevealed,
+              }
+            }
+            restore={
+              !editable ? undefined : doc?.canRestore ? restore : null
+            }
+            reread={() => void load(key)}
+          />
         </div>
       </div>
-      {conflict && error?.code !== "CONFLICT" && (
-        <div className="banner warning" role="alert">
-          配置文件已被其他程序修改，草稿已保留。请重新读取后合并。
-        </div>
-      )}
       {doc?.warning && (
         <div className="banner warning" role="status">
           {doc.warning}
         </div>
       )}
-      {error && (
-        <div className="banner error" role="alert">
-          {error.message}
-          {error.line ? `（第 ${error.line} 行）` : ""}
-        </div>
-      )}
+      <ConfigProblems
+        changed={conflict && "配置文件已被其他程序修改"}
+        error={error}
+      />
       <div className="dsh-source-editor">
         {!doc ? (
           !error && <div className="empty">正在读取配置…</div>

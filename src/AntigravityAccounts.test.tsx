@@ -10,7 +10,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AntigravityAccounts from "./AntigravityAccounts";
 import { subscribe } from "./bridge";
-import type { AntigravityAuthState, InstanceState } from "./bridge-contracts";
+import type { AntigravityAuthState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
 import {
   antigravityAuthState as initialState,
@@ -402,12 +402,8 @@ describe("AntigravityAccounts", () => {
     expect(notify).toHaveBeenLastCalledWith("已删除账号");
   });
 
-  it("offers a copy to another instance only where there is one and this one hands its accounts out", async () => {
+  it("offers a copy to another instance only where there is one", async () => {
     const notify = vi.fn();
-    const server = (unsupported: string[]): InstanceState => ({
-      ...instanceState("m1", unsupported),
-      machines: [tokyo],
-    });
     const items = () =>
       [...row("OAuth 备号").querySelectorAll(".menu-popover button")].map(
         (button) => button.textContent,
@@ -423,9 +419,9 @@ describe("AntigravityAccounts", () => {
     await screen.findByText("OAuth 备号");
     // This machine alone has nowhere to copy to.
     expect(items()).toEqual(["重命名", "删除"]);
-    act(() => setInstanceState(server(["export_antigravity_account_document"])));
-    expect(items()).toEqual(["重命名", "删除"]);
-    act(() => setInstanceState(server([])));
+    act(() =>
+      setInstanceState({ ...instanceState("m1"), machines: [tokyo] }),
+    );
     expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
     act(() => setInstanceState({ ...baseInstance, machines: [tokyo] }));
     expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);

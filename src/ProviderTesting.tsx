@@ -6,12 +6,11 @@ import { useDirtyReport } from "./draft-report";
 import { confirmAction } from "./confirmation";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
-import { useInstance } from "./instance";
 import Modal from "./Modal";
+import Tabs from "./Tabs";
 import { errorOf, type GatewayState, type Provider } from "./types";
 import { useTransientError } from "./transient-error";
 import {
-  legacyEngine,
   type DetectionPlatform,
   type VerdictMode,
   type ProviderTestMode,
@@ -26,6 +25,13 @@ import {
 } from "./bridge-contracts";
 import "./styles/provider-testing.css";
 
+const tabs = [
+  ["connection", "连接测试"],
+  ["fingerprint", "模型指纹", "violet"],
+  ["history", "测试结果", "blue"],
+  ["detection", "定时检测", "emerald"],
+  ["bank", "指纹库", "amber"],
+] as const;
 const DEFAULT_DEGRADED_MODEL = "gpt-5.6-luna";
 type BankRun = { busy: boolean; error?: string };
 const bankResults: Record<string, string> = {
@@ -72,7 +78,7 @@ const statuses: Record<string, string> = {
   statsUnavailable: "等待调用统计",
   modelsUnavailable: "等待模型目录",
 };
-type Tab = ProviderTestKind | "history" | "detection" | "bank";
+type Tab = (typeof tabs)[number][0];
 const active = (job: ProviderTestJob) =>
   ["queued", "running"].includes(job.status);
 const date = (at: number | null | undefined) =>
@@ -112,7 +118,6 @@ export default function ProviderTesting({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const visible = useVisible("app-visibility", (message) => setError(message));
-  const { supports } = useInstance();
   const tabsId = useId();
   const scope = { clientId: gateway.clientId, providerId: provider.id };
   const [state, setState] = useState<ProviderTestingState | null>(null);
@@ -382,24 +387,10 @@ export default function ProviderTesting({
     endpointAvailable &&
     (kind !== "connection" || !!prompt?.trim()) &&
     ((kind === "connection" && !model) || (modelAvailable && !catalogLoading));
-  // A server from before v0.64.0 says which engine a platform is set to, and
-  // runs ModelTrace unless that is LM Detector, whose settings are all this
-  // page shows and sends. Such a platform is moved over before a fingerprint
-  // test is asked of the server, or it would run what the page does not show.
-  const adoptEngine = async () => {
-    if (!platform?.engine || platform.engine === legacyEngine.engine) return;
-    await command("provider_test_set_platform", {
-      clientId: gateway.clientId,
-      platform: { ...platform, ...legacyEngine },
-    });
-  };
   const start = () =>
     perform(async () => {
       if (!(await promptState.flush())) return;
-      if (kind === "fingerprint") {
-        await adoptEngine();
-        if (!(await flushDegradedModel())) return;
-      }
+      if (kind === "fingerprint" && !(await flushDegradedModel())) return;
       const promptSnapshot = promptState.snapshot();
       const current = await command("get_gateway", {
         clientId: gateway.clientId,
@@ -440,9 +431,7 @@ export default function ProviderTesting({
       setBankRun({ busy: true });
       const run: BankRun = { busy: false };
       try {
-        const bank = await command("provider_test_update_bank", {
-          engine: legacyEngine.engine,
-        });
+        const bank = await command("provider_test_update_bank");
         setState(
           (current) =>
             current && {
@@ -461,13 +450,6 @@ export default function ProviderTesting({
       setBankRun(null);
       setNotice("已恢复内置指纹库");
     });
-  const tabs: [Tab, string][] = [
-    ["connection", "连接测试"],
-    ["fingerprint", "模型指纹"],
-    ["history", "测试结果"],
-    ["detection", "定时检测"],
-    ["bank", "指纹库"],
-  ];
   const status = state?.detectionStatus.find(
     (s) => s.providerId === provider.id,
   );
@@ -573,7 +555,6 @@ export default function ProviderTesting({
           clientId: gateway.clientId,
           platform: {
             ...platform,
-            ...legacyEngine,
             verdictMode,
             degradedModelId: next,
           },
@@ -691,7 +672,7 @@ export default function ProviderTesting({
     perform(async () => {
       await command("provider_test_set_platform", {
         clientId: gateway.clientId,
-        platform: { ...next, ...legacyEngine },
+        platform: next,
       });
     }, true);
   const catalogStatus = (
@@ -722,39 +703,14 @@ export default function ProviderTesting({
       busy={busy}
       className="provider-testing"
     >
-      <div className="provider-test-tabs" role="tablist" aria-label="测试管理">
-        {tabs.map(([id, name], index) => (
-          <button
-            key={id}
-            type="button"
-            id={`${tabsId}-${id}`}
-            data-tab={id}
-            role="tab"
-            aria-selected={tab === id}
-            aria-controls={`${tabsId}-panel`}
-            tabIndex={tab === id ? 0 : -1}
-            onClick={() => setTab(id)}
-            onKeyDown={(e) => {
-              const next =
-                e.key === "ArrowRight"
-                  ? (index + 1) % tabs.length
-                  : e.key === "ArrowLeft"
-                    ? (index + tabs.length - 1) % tabs.length
-                    : e.key === "Home"
-                      ? 0
-                      : e.key === "End"
-                        ? tabs.length - 1
-                        : null;
-              if (next == null) return;
-              e.preventDefault();
-              setTab(tabs[next][0]);
-              document.getElementById(`${tabsId}-${tabs[next][0]}`)?.focus();
-            }}
-          >
-            {name}
-          </button>
-        ))}
-      </div>
+      <Tabs
+        label="测试管理"
+        className="provider-test-tabs"
+        tabs={tabs}
+        shown={tab}
+        onPick={setTab}
+        ids={tabsId}
+      />
       <div
         className="provider-test-content"
         id={`${tabsId}-panel`}
@@ -1265,19 +1221,17 @@ export default function ProviderTesting({
           )}
           {tab === "bank" && (
             <>
-              {supports("provider_test_restore_bank") && (
-                <button
-                  className="secondary"
-                  disabled={
-                    busy ||
-                    state?.banks.lmDetector.updating ||
-                    state?.banks.lmDetector.source !== "cache"
-                  }
-                  onClick={() => void restoreBank()}
-                >
-                  恢复内置
-                </button>
-              )}
+              <button
+                className="secondary"
+                disabled={
+                  busy ||
+                  state?.banks.lmDetector.updating ||
+                  state?.banks.lmDetector.source !== "cache"
+                }
+                onClick={() => void restoreBank()}
+              >
+                恢复内置
+              </button>
               <button
                 className="primary"
                 disabled={busy || state?.banks.lmDetector.updating}

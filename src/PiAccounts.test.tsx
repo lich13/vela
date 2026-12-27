@@ -329,10 +329,10 @@ it("holds the split and the delete confirmations open while the request is out, 
   }
 });
 
-it("offers a copy to another instance only where there is one and this one hands its accounts out", async () => {
+it("offers a copy to another instance only where there is one", async () => {
   const user = userEvent.setup();
-  const shown = (active: string, unsupported: string[] = []): InstanceState => ({
-    ...instanceState(active, unsupported),
+  const shown = (active: string): InstanceState => ({
+    ...instanceState(active),
     machines: [tokyo],
   });
   const items = (name: string) =>
@@ -347,8 +347,6 @@ it("offers a copy to another instance only where there is one and this one hands
     page();
     await screen.findByRole("region", { name: "Anthropic" });
     // This machine alone has nowhere to copy to.
-    expect(items("个人账号")).toEqual(["重命名", "不是同一个账号", "删除"]);
-    act(() => setInstanceState(shown("m1", ["export_pi_account_document"])));
     expect(items("个人账号")).toEqual(["重命名", "不是同一个账号", "删除"]);
     act(() => setInstanceState(shown("m1")));
     expect(items("工作账号")).toEqual(["重命名", "复制到其他实例", "删除"]);

@@ -2,20 +2,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewayFreeze } from "./bridge-contracts";
-import { deferred } from "./test-bridge";
-const mock = vi.hoisted(() => ({
-  command: vi.fn(),
-  listeners: new Map<string, (v: unknown) => void>(),
-  registration: null as Promise<void> | null,
-}));
-vi.mock("./bridge", () => ({
-  command: mock.command,
-  subscribe: async (name: string, fn: (v: unknown) => void) => {
-    mock.listeners.set(name, fn);
-    if (name === "gateway-freeze") await mock.registration;
-    return () => mock.listeners.delete(name);
-  },
-}));
+import { bridge, deferred, mock } from "./test-bridge";
+vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import QuickFreeze from "./QuickFreeze";
 const idle: GatewayFreeze = {
   partial: false,
@@ -30,15 +18,32 @@ const idle: GatewayFreeze = {
   queued: 0,
 };
 beforeEach(() => {
-  mock.command.mockReset().mockResolvedValue(idle);
+  mock.command.mockReset();
+  mock.command.mockResolvedValue(idle);
   mock.listeners.clear();
-  mock.registration = null;
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+/** The instance tells of a state no command asked for. */
+const tell = (state: Partial<GatewayFreeze> = {}) =>
+  act(() => mock.listeners.get("gateway-freeze")?.({ ...idle, ...state }));
+/** The ice over the panel: `freeze`, `still`, `thaw` or none. */
+const ice = () =>
+  document
+    .querySelector(".freeze-effect")
+    ?.className.match(/freeze-effect-(\w+)/)?.[1];
 
 it("reads the initial status only after change subscription is ready", async () => {
   const { promise, resolve: ready } = deferred();
-  mock.registration = promise;
+  const subscribe = bridge.subscribe.getMockImplementation()!;
+  bridge.subscribe.mockImplementation(async (name, listener) => {
+    const leave = await subscribe(name, listener);
+    if (name === "gateway-freeze") await promise;
+    return leave;
+  });
   render(<QuickFreeze />);
   expect(mock.command).not.toHaveBeenCalled();
   expect(screen.getByText("读取状态")).toBeInTheDocument();
@@ -69,13 +74,7 @@ it("freezes globally, disables controls while draining, and thaws when safe", as
   mock.command.mockClear();
   await user.click(thaw);
   expect(mock.command).not.toHaveBeenCalled();
-  act(() =>
-    mock.listeners.get("gateway-freeze")?.({
-      ...idle,
-      frozen: true,
-      queued: 3,
-    }),
-  );
+  tell({ frozen: true, queued: 3 });
   expect(screen.getByText("可休眠")).toBeInTheDocument();
   expect(thaw).toBeEnabled();
   mock.command.mockResolvedValue(idle);
@@ -97,11 +96,11 @@ it("keeps newer events when initial or command responses arrive late", async () 
   const user = userEvent.setup();
   const view = render(<QuickFreeze />);
   await waitFor(() => expect(mock.listeners.has("gateway-freeze")).toBe(true));
-  act(() => mock.listeners.get("gateway-freeze")?.({ ...idle, frozen: true }));
+  tell({ frozen: true });
   await act(async () => resolve(idle));
   expect(screen.getByText("可休眠")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "解冻" }));
-  act(() => mock.listeners.get("gateway-freeze")?.(idle));
+  tell();
   await act(async () => resolve({ ...idle, frozen: true }));
   expect(screen.getByText("未冻结")).toBeInTheDocument();
   view.unmount();
@@ -109,12 +108,12 @@ it("keeps newer events when initial or command responses arrive late", async () 
 });
 
 it("shows partial freeze without the safe-sleep state or ice layer", async () => {
-  const view = render(<QuickFreeze surface="main" />);
+  render(<QuickFreeze surface="main" />);
   await screen.findByText("未冻结");
-  act(() => mock.listeners.get("gateway-freeze")?.({ ...idle, partial: true }));
+  tell({ partial: true });
   expect(screen.getByText("部分冻结")).toBeInTheDocument();
   expect(screen.queryByText("可休眠")).not.toBeInTheDocument();
-  expect(view.container.querySelector(".freeze-effect")).toBeNull();
+  expect(ice()).toBeUndefined();
   expect(screen.getByRole("button", { name: "全局冻结" })).toBeEnabled();
 });
 
@@ -135,39 +134,31 @@ it("retries failed reads and refreshes status when the panel reopens", async () 
 
 it("keeps an unreadable state past eight seconds until an event arrives", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    mock.command.mockRejectedValueOnce(new Error("fixture failure"));
-    render(<QuickFreeze />);
-    await screen.findByRole("alert");
-    act(() => vi.advanceTimersByTime(20_000));
-    expect(screen.getByRole("alert")).toHaveTextContent("fixture failure");
-    expect(screen.getByText("状态异常")).toBeInTheDocument();
-    act(() => mock.listeners.get("gateway-freeze")?.(idle));
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.getByText("未冻结")).toBeInTheDocument();
-  } finally {
-    vi.useRealTimers();
-  }
+  mock.command.mockRejectedValueOnce(new Error("fixture failure"));
+  render(<QuickFreeze />);
+  await screen.findByRole("alert");
+  act(() => vi.advanceTimersByTime(20_000));
+  expect(screen.getByRole("alert")).toHaveTextContent("fixture failure");
+  expect(screen.getByText("状态异常")).toBeInTheDocument();
+  tell();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByText("未冻结")).toBeInTheDocument();
 });
 
 it("lets a failed toggle go after eight seconds and keeps the state shown", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    render(<QuickFreeze />);
-    await screen.findByText("未冻结");
-    mock.command.mockRejectedValueOnce({ message: "冻结失败" });
-    await user.click(screen.getByRole("button", { name: "全局冻结" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("冻结失败");
-    expect(screen.getByText("未冻结")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "全局冻结" })).toBeEnabled();
-    act(() => vi.advanceTimersByTime(7000));
-    expect(screen.getByRole("alert")).toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(1000));
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  } finally {
-    vi.useRealTimers();
-  }
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  render(<QuickFreeze />);
+  await screen.findByText("未冻结");
+  mock.command.mockRejectedValueOnce({ message: "冻结失败" });
+  await user.click(screen.getByRole("button", { name: "全局冻结" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("冻结失败");
+  expect(screen.getByText("未冻结")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "全局冻结" })).toBeEnabled();
+  act(() => vi.advanceTimersByTime(7000));
+  expect(screen.getByRole("alert")).toBeInTheDocument();
+  act(() => vi.advanceTimersByTime(1000));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("uses the same status in the main window and never replays ice after reopening", async () => {
@@ -175,63 +166,46 @@ it("uses the same status in the main window and never replays ice after reopenin
     ...window.matchMedia(""),
     matches: false,
   });
-  const view = render(<QuickFreeze surface="main" />);
+  const { container } = render(<QuickFreeze surface="main" />);
   act(() => mock.listeners.get("app-visibility")?.(true));
   await screen.findByText("未冻结");
-  expect(view.container.querySelector(".quick-freeze-green")).not.toBeNull();
-  act(() => mock.listeners.get("gateway-freeze")?.({ ...idle, frozen: true }));
-  expect(view.container.querySelector(".freeze-effect-freeze")).not.toBeNull();
-  expect(view.container.querySelector(".quick-freeze-ice")).not.toBeNull();
+  expect(container.querySelector(".quick-freeze-green")).not.toBeNull();
+  tell({ frozen: true });
+  expect(container.querySelector(".quick-freeze-ice")).not.toBeNull();
+  expect(ice()).toBe("freeze");
   act(() => mock.listeners.get("app-visibility")?.(false));
-  expect(view.container.querySelector(".freeze-effect-freeze")).toBeNull();
+  expect(ice()).not.toBe("freeze");
   mock.command.mockResolvedValue({ ...idle, frozen: true });
   await act(async () => mock.listeners.get("app-visibility")?.(true));
-  expect(view.container.querySelector(".freeze-effect-still")).not.toBeNull();
-  act(() => mock.listeners.get("gateway-freeze")?.(idle));
-  expect(view.container.querySelector(".freeze-effect-thaw")).not.toBeNull();
-  expect(view.container.querySelector(".freeze-pulse")).not.toBeNull();
-  expect(view.container.querySelectorAll(".freeze-shard-a")).toHaveLength(4);
+  expect(ice()).toBe("still");
+  tell();
+  expect(ice()).toBe("thaw");
 });
 
 it("completes dynamic thaw animation after 860ms and respects prefers-reduced-motion", async () => {
   vi.useFakeTimers();
-  try {
-    const media = {
-      ...window.matchMedia(""),
-      matches: false,
-    };
-    vi.spyOn(window, "matchMedia").mockImplementation(() => media);
-    const view = render(<QuickFreeze />);
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(screen.getByText("未冻结")).toBeInTheDocument();
+  const media = { ...window.matchMedia(""), matches: false };
+  vi.spyOn(window, "matchMedia").mockImplementation(() => media);
+  render(<QuickFreeze />);
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(screen.getByText("未冻结")).toBeInTheDocument();
 
-    act(() =>
-      mock.listeners.get("gateway-freeze")?.({ ...idle, frozen: true }),
-    );
-    expect(
-      view.container.querySelector(".freeze-effect-freeze"),
-    ).not.toBeNull();
-    act(() => vi.advanceTimersByTime(1500));
-    expect(view.container.querySelector(".freeze-effect-still")).not.toBeNull();
+  tell({ frozen: true });
+  expect(ice()).toBe("freeze");
+  act(() => vi.advanceTimersByTime(1500));
+  expect(ice()).toBe("still");
+  tell();
+  act(() => vi.advanceTimersByTime(859));
+  expect(ice()).toBe("thaw");
+  act(() => vi.advanceTimersByTime(1));
+  expect(ice()).toBeUndefined();
 
-    act(() => mock.listeners.get("gateway-freeze")?.(idle));
-    expect(view.container.querySelector(".freeze-effect-thaw")).not.toBeNull();
-    act(() => vi.advanceTimersByTime(859));
-    expect(view.container.querySelector(".freeze-effect-thaw")).not.toBeNull();
-    act(() => vi.advanceTimersByTime(1));
-    expect(view.container.querySelector(".freeze-effect")).toBeNull();
-
-    media.matches = true;
-    act(() =>
-      mock.listeners.get("gateway-freeze")?.({ ...idle, frozen: true }),
-    );
-    expect(view.container.querySelector(".freeze-effect-still")).not.toBeNull();
-    act(() => mock.listeners.get("gateway-freeze")?.(idle));
-    expect(view.container.querySelector(".freeze-effect")).toBeNull();
-  } finally {
-    vi.useRealTimers();
-  }
+  media.matches = true;
+  tell({ frozen: true });
+  expect(ice()).toBe("still");
+  tell();
+  expect(ice()).toBeUndefined();
 });

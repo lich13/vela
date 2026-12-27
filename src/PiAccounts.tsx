@@ -1,20 +1,18 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AlertTriangle, Copy, Pencil, Split, Trash2 } from "lucide-react";
-import AccountCopy, { useAccountCopies } from "./AccountCopy";
+import { AlertTriangle, Split } from "lucide-react";
 import {
   AccountConfirm,
-  AccountExport,
-  AccountRename,
   AccountRow,
   AccountsEmpty,
   AccountsHeading,
   PlanBadge,
   importNotice,
+  useAccountActions,
   useAccountLibrary,
 } from "./AccountLibrary";
 import { MenuItem } from "./DetailsMenu";
 import { command } from "./bridge";
-import { currentInstance, useInstance } from "./instance";
+import { currentInstance } from "./instance";
 import type { PiAccountItem, PiLoginGroup } from "./bridge-contracts";
 import type { PiQuotaAccount } from "./usage-types";
 
@@ -67,23 +65,10 @@ export default function PiAccounts({
   setError,
   onDirtyChange,
 }: Props) {
-  const { supports } = useInstance();
-  // The account file is picked, read and written on this machine for the
-  // instance shown, which takes in and hands out its document.
-  const exchanges =
-    supports("import_pi_account_document") &&
-    supports("export_pi_account_document");
   const { state, busy, loadError, load, attempt, run, take } =
     useAccountLibrary("pi-auth-state", read, notify, setError);
   const [quota, setQuota] = useState<PiQuotaAccount[]>([]);
-  const [dialog, setDialog] = useState<{
-    type: "rename" | "delete" | "split";
-    item: PiAccountItem;
-  } | null>(null);
-  const closeDialog = () => setDialog(null);
-  const [exporting, setExporting] = useState(false);
-  const copies = useAccountCopies("pi");
-  const [copying, setCopying] = useState<PiAccountItem | null>(null);
+  const [splitting, setSplitting] = useState<PiAccountItem | null>(null);
   const [search, setSearch] = useState("");
 
   // The capsules follow whose login each provider holds. A quota that cannot
@@ -117,6 +102,22 @@ export default function PiAccounts({
     .filter((g) => g.accounts.length);
   const labelOf = (provider: string) =>
     state?.groups.find((g) => g.provider === provider)?.label ?? provider;
+
+  const { exportAccounts, items, dialog } = useAccountActions({
+    client: "pi",
+    state,
+    accounts: all,
+    busy,
+    run,
+    attempt,
+    notify,
+    setError,
+    onDirtyChange,
+    detail: (item) =>
+      [labelOf(item.provider), item.email].filter(Boolean).join(" · "),
+    deletion: (item) =>
+      `确定要删除「${item.name}」吗？这份登录只保存在 Vela，删除后需在 pi 中重新登录才能再次使用。`,
+  });
 
   const now = Date.now();
   const row = (item: PiAccountItem) => {
@@ -158,34 +159,14 @@ export default function PiAccounts({
           )
         }
       >
-        <MenuItem
-          icon={Pencil}
-          onPick={() => setDialog({ type: "rename", item })}
-        >
-          重命名
-        </MenuItem>
-        {item.splittable && (
-          <MenuItem
-            icon={Split}
-            onPick={() => setDialog({ type: "split", item })}
-          >
-            不是同一个账号
-          </MenuItem>
+        {items(
+          item,
+          item.splittable && (
+            <MenuItem icon={Split} onPick={() => setSplitting(item)}>
+              不是同一个账号
+            </MenuItem>
+          ),
         )}
-        {copies && (
-          <MenuItem icon={Copy} onPick={() => setCopying(item)}>
-            复制到其他实例
-          </MenuItem>
-        )}
-        <MenuItem
-          icon={Trash2}
-          danger
-          disabled={item.current}
-          title={item.current ? "正在使用中的账号无法直接删除" : undefined}
-          onPick={() => setDialog({ type: "delete", item })}
-        >
-          删除
-        </MenuItem>
       </AccountRow>
     );
   };
@@ -195,7 +176,6 @@ export default function PiAccounts({
       <AccountsHeading
         heading={heading}
         client="pi"
-        exchanges={exchanges}
         busy={busy}
         count={state ? all.length : null}
         search={search}
@@ -210,10 +190,7 @@ export default function PiAccounts({
             importNotice,
           )
         }
-        onExport={() => {
-          setError("");
-          setExporting(true);
-        }}
+        onExport={exportAccounts}
         onRefresh={() => void load()}
       />
 
@@ -230,6 +207,7 @@ export default function PiAccounts({
             client="pi"
             loading={!state}
             loadError={loadError}
+            retry={() => void load()}
             search={search}
             searchHint="尝试其他名称、邮箱或服务商"
             hint="在终端运行 pi 并用 /login 登录后，Vela 会自动识别并加入列表。"
@@ -266,87 +244,22 @@ export default function PiAccounts({
         })
       )}
 
-      {dialog &&
-        state &&
-        (dialog.type === "rename" ? (
-          <AccountRename
-            name={dialog.item.name}
-            busy={busy}
-            close={closeDialog}
-            onDirtyChange={onDirtyChange}
-            run={run}
-            rename={(name) =>
-              command("rename_pi_account", {
-                id: dialog.item.id,
-                name,
-                expectedRevision: state.revision,
-              })
-            }
-          />
-        ) : dialog.type === "delete" ? (
-          <AccountConfirm
-            title="删除账号"
-            text={`确定要删除「${dialog.item.name}」吗？这份登录只保存在 Vela，删除后需在 pi 中重新登录才能再次使用。`}
-            action="删除"
-            danger
-            notice="已删除账号"
-            busy={busy}
-            close={closeDialog}
-            run={run}
-            change={() =>
-              command("delete_pi_account", {
-                id: dialog.item.id,
-                expectedRevision: state.revision,
-              })
-            }
-          />
-        ) : (
-          <AccountConfirm
-            title="不是同一个账号"
-            text={`「${dialog.item.name}」现在的登录将另存为一个新账号，「${dialog.item.name}」恢复为之前的登录。`}
-            action="拆分"
-            notice="已拆分为两个账号"
-            busy={busy}
-            close={closeDialog}
-            run={run}
-            change={() =>
-              command("split_pi_account", {
-                id: dialog.item.id,
-                expectedRevision: state.revision,
-              })
-            }
-          />
-        ))}
-
-      {exporting && state && (
-        <AccountExport
-          accounts={all.map((a) => ({
-            id: a.id,
-            name: a.name,
-            detail: [labelOf(a.provider), a.email].filter(Boolean).join(" · "),
-          }))}
-          sharedLogin
+      {dialog}
+      {splitting && state && (
+        <AccountConfirm
+          title="不是同一个账号"
+          text={`「${splitting.name}」现在的登录将另存为一个新账号，「${splitting.name}」恢复为之前的登录。`}
+          action="拆分"
+          notice="已拆分为两个账号"
           busy={busy}
-          attempt={attempt}
-          notify={notify}
-          close={() => setExporting(false)}
-          write={(ids) =>
-            command("export_pi_accounts", {
-              instance: currentInstance(),
-              ids,
+          close={() => setSplitting(null)}
+          run={run}
+          change={() =>
+            command("split_pi_account", {
+              id: splitting.id,
               expectedRevision: state.revision,
             })
           }
-        />
-      )}
-
-      {copying && (
-        <AccountCopy
-          client="pi"
-          account={copying}
-          sharedLogin
-          notify={notify}
-          close={() => setCopying(null)}
         />
       )}
     </>

@@ -10,7 +10,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ClaudeAccounts from "./ClaudeAccounts";
 import { subscribe } from "./bridge";
-import type { ClaudeAuthState, InstanceState } from "./bridge-contracts";
+import type { ClaudeAuthState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
 import {
   claudeAuthState as initialState,
@@ -361,12 +361,8 @@ describe("ClaudeAccounts", () => {
     expect(row("工作账号")).toHaveClass("selected");
   });
 
-  it("offers a copy to another instance only where there is one and this one hands its accounts out", async () => {
+  it("offers a copy to another instance only where there is one", async () => {
     const notify = vi.fn();
-    const server = (unsupported: string[]): InstanceState => ({
-      ...instanceState("m1", unsupported),
-      machines: [tokyo],
-    });
     const items = () =>
       [...row("工作账号").querySelectorAll(".menu-popover button")].map(
         (button) => button.textContent,
@@ -382,9 +378,9 @@ describe("ClaudeAccounts", () => {
     await screen.findByText("工作账号");
     // This machine alone has nowhere to copy to.
     expect(items()).toEqual(["重命名", "删除"]);
-    act(() => setInstanceState(server(["export_claude_account_document"])));
-    expect(items()).toEqual(["重命名", "删除"]);
-    act(() => setInstanceState(server([])));
+    act(() =>
+      setInstanceState({ ...instanceState("m1"), machines: [tokyo] }),
+    );
     expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
     act(() => setInstanceState({ ...baseInstance, machines: [tokyo] }));
     expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);

@@ -1,19 +1,14 @@
 import { useState, type ReactNode } from "react";
-import { Copy, Info, Pencil, Trash2 } from "lucide-react";
-import AccountCopy, { useAccountCopies } from "./AccountCopy";
+import { Info } from "lucide-react";
 import {
-  AccountConfirm,
-  AccountExport,
-  AccountRename,
   AccountRow,
   AccountsEmpty,
   AccountsHeading,
+  useAccountActions,
   useAccountLibrary,
 } from "./AccountLibrary";
-import { MenuItem } from "./DetailsMenu";
 import { command } from "./bridge";
 import { currentInstance, useInstance } from "./instance";
-import type { AntigravityAccountItem } from "./bridge-contracts";
 
 type Props = {
   /** The page title and client switch, which open this page's heading row. */
@@ -31,23 +26,9 @@ export default function AntigravityAccounts({
   setError,
   onDirtyChange,
 }: Props) {
-  const { remote, supports } = useInstance();
-  // The account file is picked, read and written on this machine for the
-  // instance shown, which takes in and hands out its document; a server too
-  // old to do so gets no import or export.
-  const exchanges =
-    supports("import_antigravity_account_document") &&
-    supports("export_antigravity_account_document");
+  const { remote } = useInstance();
   const { state, busy, loadError, load, attempt, run, take } =
     useAccountLibrary("antigravity-auth-state", read, notify, setError);
-  const [dialog, setDialog] = useState<{
-    type: "rename" | "delete";
-    item: AntigravityAccountItem;
-  } | null>(null);
-  const closeDialog = () => setDialog(null);
-  const [exporting, setExporting] = useState(false);
-  const copies = useAccountCopies("antigravity");
-  const [copying, setCopying] = useState<AntigravityAccountItem | null>(null);
   const [search, setSearch] = useState("");
 
   /** Any change may restart Antigravity, and its notice says when that failed. */
@@ -62,6 +43,21 @@ export default function AntigravityAccounts({
       fail,
     );
 
+  const { exportAccounts, items, dialog } = useAccountActions({
+    client: "antigravity",
+    state,
+    accounts: state?.accounts ?? [],
+    busy,
+    run: change,
+    attempt,
+    notify,
+    setError,
+    onDirtyChange,
+    deletion: (item) =>
+      `确定要从多账号库中删除「${item.name}」吗？正在使用中的账号无法直接删除。`,
+    shared: false,
+  });
+
   const shown = (state?.accounts ?? []).filter((a) =>
     (a.name + " " + (a.email ?? ""))
       .toLowerCase()
@@ -74,7 +70,6 @@ export default function AntigravityAccounts({
         heading={heading}
         client="Antigravity"
         refreshLabel="刷新 Antigravity 认证状态"
-        exchanges={exchanges}
         busy={busy}
         count={state ? state.accounts.length : null}
         search={search}
@@ -94,10 +89,7 @@ export default function AntigravityAccounts({
             },
           )
         }
-        onExport={() => {
-          setError("");
-          setExporting(true);
-        }}
+        onExport={exportAccounts}
         onRefresh={() => void load()}
       />
 
@@ -119,6 +111,7 @@ export default function AntigravityAccounts({
             client="Antigravity"
             loading={!state}
             loadError={loadError}
+            retry={() => void load()}
             search={search}
             hint="在 Antigravity app 内登录后，Vela 会自动识别并加入切换列表。"
           />
@@ -158,95 +151,13 @@ export default function AntigravityAccounts({
                 )
               }
             >
-              <MenuItem
-                icon={Pencil}
-                onPick={() => setDialog({ type: "rename", item })}
-              >
-                重命名
-              </MenuItem>
-              {copies && (
-                <MenuItem icon={Copy} onPick={() => setCopying(item)}>
-                  复制到其他实例
-                </MenuItem>
-              )}
-              {/* The account in use is refused where it is kept, not here. */}
-              <MenuItem
-                icon={Trash2}
-                danger
-                onPick={() => setDialog({ type: "delete", item })}
-              >
-                删除
-              </MenuItem>
+              {items(item)}
             </AccountRow>
           ))
         )}
       </div>
 
-      {dialog &&
-        state &&
-        (dialog.type === "rename" ? (
-          <AccountRename
-            name={dialog.item.name}
-            busy={busy}
-            close={closeDialog}
-            onDirtyChange={onDirtyChange}
-            run={change}
-            rename={(name) =>
-              command("rename_antigravity_account", {
-                id: dialog.item.id,
-                name,
-                expectedRevision: state.revision,
-              })
-            }
-          />
-        ) : (
-          <AccountConfirm
-            title="删除账号"
-            text={`确定要从多账号库中删除「${dialog.item.name}」吗？正在使用中的账号无法直接删除。`}
-            action="删除"
-            danger
-            notice="已删除账号"
-            busy={busy}
-            close={closeDialog}
-            run={change}
-            change={() =>
-              command("delete_antigravity_account", {
-                id: dialog.item.id,
-                expectedRevision: state.revision,
-              })
-            }
-          />
-        ))}
-
-      {exporting && state && (
-        <AccountExport
-          accounts={state.accounts.map((a) => ({
-            id: a.id,
-            name: a.name,
-            detail: a.email,
-          }))}
-          busy={busy}
-          attempt={attempt}
-          notify={notify}
-          close={() => setExporting(false)}
-          write={(ids) =>
-            command("export_antigravity_accounts", {
-              instance: currentInstance(),
-              ids,
-              expectedRevision: state.revision,
-            })
-          }
-        />
-      )}
-
-      {copying && (
-        <AccountCopy
-          client="antigravity"
-          account={copying}
-          notify={notify}
-          close={() => setCopying(null)}
-        />
-      )}
+      {dialog}
     </>
   );
 }

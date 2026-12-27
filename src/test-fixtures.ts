@@ -6,7 +6,7 @@ import type {
   Machine,
 } from "./bridge-contracts";
 import type { EventRecord } from "./EventLog";
-import { mock } from "./test-bridge";
+import { answer, mock } from "./test-bridge";
 import {
   DEFAULT_LIMIT_REST_SECONDS,
   DEFAULT_LIMIT_RETRY_SECONDS,
@@ -25,6 +25,7 @@ import {
   ownEntryKey,
   type Attempt,
   type Dashboard,
+  type PricingConfig,
   type PricingView,
   type UsageFilter,
   type UsagePage,
@@ -191,6 +192,74 @@ export function serveUsage(
       }
     },
   );
+}
+
+/** Prices nobody has touched yet: what an instance found for `models`. */
+export const pricingView = (models: PricingView["models"]): PricingView => ({
+  config: {
+    autoUpdate: true,
+    selected: null,
+    excluded: [],
+    fixed: {},
+    aliases: {},
+  },
+  models: structuredClone(models),
+  version: "fixture-price-version",
+  source: "Fixture prices",
+  checkedAt: null,
+  updatedAt: null,
+  error: null,
+  syncing: false,
+  revision: "fixture-revision-1",
+});
+
+/** The revision after this one, whoever makes the change. */
+export const nextRevision = (revision: string) =>
+  revision.replace(/\d+$/, (n) => String(Number(n) + 1));
+
+type KeptUsage = { state: UsageState; pricing: PricingView };
+
+/**
+ * Answers for the usage settings and the prices too, as an instance that keeps
+ * what is saved: `kept` reads what the test holds and `keep` puts it back. The
+ * prices it starts with are the ones found without anybody setting them.
+ */
+export function keepUsage(
+  kept: () => KeptUsage,
+  keep: (next: KeptUsage) => void,
+) {
+  const found = kept().pricing.models;
+  const state = () => structuredClone(kept().state);
+  answer("get_usage_state", state);
+  answer("sync_usage", state);
+  answer("set_usage_settings", ({ settings }) => {
+    keep({
+      ...kept(),
+      state: { ...kept().state, settings: structuredClone(settings) },
+    });
+    return state();
+  });
+  answer("search_pricing", (args) => searchPricing(kept().pricing, args));
+  answer("get_pricing", () => structuredClone(kept().pricing));
+  answer("configure_pricing", (args) => {
+    const { pricing } = kept();
+    if (args.expectedRevision !== pricing.revision)
+      throw {
+        code: "CONFLICT",
+        message: "价格配置已被外部修改，请重新保存",
+      };
+    const config = structuredClone(args.config as PricingConfig);
+    keep({
+      ...kept(),
+      pricing: {
+        ...pricing,
+        config,
+        models: { ...structuredClone(found), ...config.fixed },
+        revision: nextRevision(pricing.revision),
+      },
+    });
+    return structuredClone(kept().pricing);
+  });
 }
 
 /**

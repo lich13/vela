@@ -361,7 +361,7 @@ describe("request log columns", () => {
     ).toBe("partial");
   });
   it("persists only an explicit visibility change and locks time", () => {
-    const save = vi.fn();
+    const change = vi.fn();
     const settings: UsageSettings = {
       ...defaultSettings,
       logColumns: {},
@@ -370,26 +370,25 @@ describe("request log columns", () => {
     render(
       <UsageLogControls
         settings={settings}
-        save={save}
+        change={change}
         status=""
         onStatusChange={vi.fn()}
       />,
     );
-    expect(save).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("列表设置"));
     expect(screen.getByRole("checkbox", { name: "结束时间" })).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox", { name: "推理" }));
-    expect(save).toHaveBeenCalledWith({
-      ...settings,
-      logColumns: { reasoning: true },
-    });
+    // Made to the settings as they are once it is this change's turn.
+    expect(change.mock.calls[0][0]({ ...settings, logColumns: { cost: false } }))
+      .toEqual({ logColumns: { cost: false, reasoning: true } });
   });
   it("disables settings changes until settings are loaded", () => {
-    const save = vi.fn();
+    const change = vi.fn();
     render(
       <UsageLogControls
         settings={undefined}
-        save={save}
+        change={change}
         status=""
         onStatusChange={vi.fn()}
       />,
@@ -402,7 +401,7 @@ describe("request log columns", () => {
       expect(checkbox).toBeDisabled();
     }
     expect(screen.getByRole("button", { name: "恢复默认列" })).toBeDisabled();
-    expect(save).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
   });
   it("opens details by keyboard and retains grouped columns", () => {
     const open = vi.fn();

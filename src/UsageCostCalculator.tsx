@@ -52,12 +52,10 @@ export default function UsageCostCalculator({
   filter: UsageFilter;
   close: () => void;
 }) {
-  const { takeover, knowsPi } = useInstance();
-  // A server does not run the agy gateway, so it has no usage of it to cost;
-  // one from before pi has none of pi's.
+  const { takeover } = useInstance();
+  // A server does not run the agy gateway, so it has no usage of it to cost.
   const offered = clients.filter(
-    ([id]) =>
-      (id !== "antigravity" || takeover("agy")) && (id !== "pi" || knowsPi),
+    ([id]) => id !== "antigravity" || takeover("agy"),
   );
   const [client, setClient] = useState<Client>(
     () => offered.find(([id]) => id === filter.client)?.[0] ?? "claude",

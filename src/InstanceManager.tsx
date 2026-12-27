@@ -9,6 +9,7 @@ import { reloadInstances } from "./InstanceSwitch";
 import Modal from "./Modal";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
+import { useWindowDialog } from "./window-dialogs";
 
 type Draft = {
   id: string | null;
@@ -163,6 +164,7 @@ export default function InstanceManager({
   };
   const draftDirty = draft !== null && JSON.stringify(draft) !== savedDraft;
   useDirtyReport(draftDirty, onDirtyChange);
+  useWindowDialog(close, !!busy);
   const closeForm = async (leaveModal: boolean) => {
     if (busy) return;
     if (draftDirty && !(await confirmAction("放弃未保存的修改？"))) return;
@@ -183,9 +185,10 @@ export default function InstanceManager({
   const remove = (machine: Machine) =>
     run("正在删除…", async () => {
       if (
-        machine.id === state.active &&
         !(await confirmAction(
-          `「${machine.name}」正在使用中，删除后会切回本机。`,
+          machine.id === state.active
+            ? `「${machine.name}」正在使用中，删除后会切回本机。`
+            : `从列表删除「${machine.name}」？服务器上的 Vela 不受影响。`,
           "删除",
         ))
       )

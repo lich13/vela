@@ -39,26 +39,7 @@
 .event-filters select,
 .event-filters input {
   width: 100%;
-  min-width: 0;
-  height: 36px;
-  padding: 4px 10px;
-  background: var(--surface-subtle);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
   font-size: 12px;
-  transition: border-color 120ms ease;
-}
-
-.event-filters select:hover:not(:disabled),
-.event-filters input:hover:not(:disabled) {
-  border-color: var(--line-strong);
-}
-
-.event-filters input:focus,
-.event-filters select:focus {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
 }
 
 .event-table-wrap {

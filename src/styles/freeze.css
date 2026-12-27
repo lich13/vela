@@ -123,14 +123,6 @@
   }
   .freeze-time-form input {
     width: 100%;
-    min-width: 0;
-    height: 36px;
-    font: inherit;
-    padding: 0 10px;
-    color: var(--ink);
-    background: var(--surface-subtle);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-sm);
   }
   .freeze-time-form > div {
     display: flex;

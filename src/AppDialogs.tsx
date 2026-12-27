@@ -3,7 +3,6 @@ import {
   useRef,
   useState,
   type Dispatch,
-  type ReactNode,
   type SetStateAction,
 } from "react";
 import iconSvg from "../assets/icon.svg";
@@ -23,14 +22,12 @@ import {
   RefreshCw,
   Sun,
   UserRound,
-  X,
 } from "lucide-react";
 import AgentUpdates from "./AgentUpdates";
 import AppUpdate from "./AppUpdate";
 import { command, local } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { useInstance } from "./instance";
-import { useDialogFocus } from "./Modal";
 import NotificationPermission from "./NotificationPermission";
 import PlatformSettings from "./PlatformSettings";
 import PowerSettings from "./PowerSettings";
@@ -45,59 +42,6 @@ import {
   type ViewState,
 } from "./types";
 import { useTransientError } from "./transient-error";
-
-export function AppModal({
-  title,
-  busy = false,
-  onClose,
-  children,
-}: {
-  title: string;
-  /** A request is out: the dialog stays open until it is answered. */
-  busy?: boolean;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  const {
-    ref,
-    heading,
-    onKeyDown,
-    onCancel,
-    onMouseDown,
-    onBackdropClick,
-    onCompositionStart,
-    onCompositionEnd,
-  } = useDialogFocus({ busy, onClose });
-  return (
-    <dialog
-      ref={ref}
-      className="modal shared-modal"
-      aria-label={title}
-      aria-busy={busy || undefined}
-      onKeyDown={onKeyDown}
-      onCancel={onCancel}
-      onCompositionStart={onCompositionStart}
-      onCompositionEnd={onCompositionEnd}
-      onMouseDown={onMouseDown}
-      onClick={(e) => onBackdropClick(e)}
-    >
-      <div className="modal-heading">
-        <h2 ref={heading} tabIndex={-1}>
-          {title}
-        </h2>
-        <button
-          className="icon-button"
-          aria-label="关闭对话框"
-          disabled={busy}
-          onClick={onClose}
-        >
-          <X size={18} />
-        </button>
-      </div>
-      {children}
-    </dialog>
-  );
-}
 
 export function AddAccount({
   onImport,
@@ -160,11 +104,12 @@ export function AddAccount({
   return (
     <div className="modal-content">
       {!target && (
-        <div className="segments">
+        <div className="segmented wide" role="group" aria-label="添加方式">
           {(["login", "import"] as const).map((t) => (
             <button
               key={t}
-              className={tab === t ? "active" : ""}
+              type="button"
+              aria-pressed={tab === t}
               onClick={() => setTab(t)}
             >
               {t === "login" ? "ChatGPT 登录" : "导入凭据"}
@@ -410,12 +355,16 @@ export function SettingsForm({
       }}
     >
       <label className="field">外观</label>
-      <div className="segments theme-options">
+      <div
+        className="segmented wide theme-options"
+        role="group"
+        aria-label="外观"
+      >
         {(["system", "dark", "light"] as const).map((t) => (
           <button
             key={t}
             type="button"
-            className={prefs.theme === t ? "active" : ""}
+            aria-pressed={prefs.theme === t}
             onClick={() => {
               setPrefs({ ...prefs, theme: t });
               onThemePreview(t);

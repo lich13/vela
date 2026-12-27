@@ -421,6 +421,7 @@ it("reads the list again when it changed elsewhere", async () => {
   await waitFor(() => expect(calls("get_instances")).toHaveLength(1));
   // Another window renamed the machine after this one read the list.
   commit({ machines: [{ ...tokyo, name: "东京二号" }] });
+  mock.confirm.mockResolvedValue(true);
   await user.click(dialog.getByRole("button", { name: "删除 东京" }));
   expect(await dialog.findByRole("alert")).toHaveTextContent(
     "实例列表已更新，请重试",
@@ -436,41 +437,33 @@ it("reads the list again when it changed elsewhere", async () => {
   );
 });
 
-it("asks before it deletes the server in use", async () => {
+it.each([
+  ["m1", "「东京」正在使用中，删除后会切回本机。"],
+  ["local", "从列表删除「东京」？服务器上的 Vela 不受影响。"],
+])("asks before it deletes a server, with %s shown", async (active, asked) => {
   serve({
-    active: "m1",
+    active,
     machines: [tokyo],
-    connection: connection("connected"),
+    connection: connection(active === "local" ? "local" : "connected"),
   });
   const user = userEvent.setup();
   const dialog = await manage(user);
   mock.confirm.mockResolvedValueOnce(false);
   await user.click(dialog.getByRole("button", { name: "删除 东京" }));
-  expect(mock.confirm).toHaveBeenCalledWith(
-    "「东京」正在使用中，删除后会切回本机。",
-    "删除",
-  );
+  expect(mock.confirm).toHaveBeenCalledWith(asked, "删除");
   expect(calls("delete_instance")).toHaveLength(0);
 
   mock.confirm.mockResolvedValueOnce(true);
-  await user.click(dialog.getByRole("button", { name: "删除 东京" }));
-  await waitFor(() => expect(currentInstance()).toBe("local"));
-  expect(calls("delete_instance")).toEqual([
-    ["delete_instance", { id: "m1", expectedRevision: "r1" }],
-  ]);
-});
-
-it("deletes an unused server without asking", async () => {
-  serve({ machines: [tokyo] });
-  const user = userEvent.setup();
-  const dialog = await manage(user);
   await user.click(dialog.getByRole("button", { name: "删除 东京" }));
   await waitFor(() =>
     expect(
       dialog.queryByRole("button", { name: "删除 东京" }),
     ).not.toBeInTheDocument(),
   );
-  expect(mock.confirm).not.toHaveBeenCalled();
+  expect(currentInstance()).toBe("local");
+  expect(calls("delete_instance")).toEqual([
+    ["delete_instance", { id: "m1", expectedRevision: "r1" }],
+  ]);
 });
 
 it("switches to a server and back, showing its connection", async () => {
@@ -661,17 +654,17 @@ it("the quick panel offers instances only once a server exists", async () => {
 it("the instance menu closes on Escape, which it keeps from the panel, and on a press outside", async () => {
   serve({ machines: [tokyo] });
   const user = userEvent.setup();
-  const escaped = vi.fn((event: KeyboardEvent) => event.defaultPrevented);
+  const escaped = vi.fn();
   document.addEventListener("keydown", escaped);
   render(<QuickInstances />);
   const menu = screen.getByLabelText(/^当前实例/).closest("details")!;
   await openMenu(user);
   await user.keyboard("{Escape}");
   expect(menu).not.toHaveAttribute("open");
-  expect(escaped).toHaveLastReturnedWith(true);
+  expect(escaped).not.toHaveBeenCalled();
   // Closed, Escape is the panel's again.
   await user.keyboard("{Escape}");
-  expect(escaped).toHaveLastReturnedWith(false);
+  expect(escaped).toHaveBeenCalledTimes(1);
   await openMenu(user);
   await user.click(document.body);
   expect(menu).not.toHaveAttribute("open");

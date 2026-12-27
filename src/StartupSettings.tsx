@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import { errorOf, type StartupState } from "./types";
 import { useTransientError } from "./transient-error";
+import Switch from "./Switch";
 
 export default function StartupSettings() {
   const [state, setState] = useState<StartupState | null>(null);
@@ -41,14 +42,12 @@ export default function StartupSettings() {
   return (
     <fieldset className="startup-settings" disabled={busy || !state}>
       <legend>启动</legend>
-      <label className="check-label">
-        <input
-          type="checkbox"
-          checked={state?.launchOnBoot ?? false}
-          onChange={(e) => void update(e.target.checked)}
-        />
+      <Switch
+        checked={state?.launchOnBoot ?? false}
+        onChange={(enabled) => void update(enabled)}
+      >
         开机静默启动
-      </label>
+      </Switch>
       {(error || (!state && readError)) && (
         <p className="form-error" role="alert">
           {error || readError}

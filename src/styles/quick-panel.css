@@ -51,8 +51,6 @@ body:has(.quick-panel),
 }
 
 .quick-toolbar .icon-button {
-  width: 30px;
-  height: 30px;
   border-radius: var(--radius-pill);
 }
 
@@ -76,11 +74,7 @@ body:has(.quick-panel),
 }
 
 .quick-instances .instance-menu summary {
-  height: 30px;
-}
-
-.quick-instances .instance-menu .menu-popover {
-  top: 34px;
+  height: 32px;
 }
 
 .quick-instance-status {
@@ -244,7 +238,7 @@ body:has(.quick-panel),
 }
 
 .quick-wait-row button {
-  height: 30px;
+  height: 32px;
   padding: 0 11px;
   border-radius: var(--radius-pill);
   align-self: center;
@@ -545,20 +539,16 @@ body:has(.quick-panel),
   white-space: nowrap;
 }
 
-.quick-power label {
+.quick-power .switch {
   display: flex;
-  align-items: center;
   gap: 8px;
+  padding: 0 4px;
   font-size: 12px;
-  padding: 4px 4px;
 }
 
-.quick-power input {
+.quick-power .switch input {
+  order: 1;
   margin-left: auto;
-  accent-color: var(--accent);
-  width: 16px;
-  height: 16px;
-  cursor: pointer;
 }
 
 .quick-power > span {

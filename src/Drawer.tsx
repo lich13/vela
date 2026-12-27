@@ -14,33 +14,22 @@ export function DrawerShell({
   onClick: userClick,
   ...rest
 }: { onClose: () => void; busy?: boolean } & ComponentProps<"dialog">) {
-  const {
-    ref,
-    onKeyDown,
-    onCancel,
-    onMouseDown,
-    onBackdropClick,
-    onCompositionStart,
-    onCompositionEnd,
-  } = useDialogFocus({ busy, onClose });
+  const { dialog, backdrop } = useDialogFocus({ busy, onClose });
   return (
     <dialog
       {...rest}
-      ref={ref}
+      {...dialog}
       aria-busy={busy || undefined}
       onKeyDown={(e) => {
-        onKeyDown(e);
+        dialog.onKeyDown(e);
         userKeyDown?.(e);
       }}
-      onCancel={onCancel}
-      onCompositionStart={onCompositionStart}
-      onCompositionEnd={onCompositionEnd}
       onMouseDown={(e) => {
-        onMouseDown(e);
+        backdrop.onMouseDown(e);
         userMouseDown?.(e);
       }}
       onClick={(e) => {
-        onBackdropClick(e, true);
+        backdrop.onClick(e);
         userClick?.(e);
       }}
     />

@@ -4,7 +4,7 @@ import type {
   InternalCommand,
   SharedCommands,
 } from "./bridge-contracts";
-import { GATEWAY_CLIENTS, type ClientId } from "./types";
+import type { ClientId } from "./types";
 
 // Which Vela the pages show and operate: this machine or a server reached over
 // SSH. `bridge.ts` keeps it current and routes by it; components read it here.
@@ -73,25 +73,6 @@ export function instanceSupports(
     state.active === "local" || !state.connection.unsupported.includes(name)
   );
 }
-/** Every client but pi, for an instance from before it. */
-const clientsBeforePi: readonly ClientId[] = GATEWAY_CLIENTS.filter(
-  (id) => id !== "pi",
-);
-/**
- * Whether `instance` knows the pi client. A server from before pi answers
- * none of its commands, `get_pi_auth_state` among them, and shows no pi
- * anywhere. Only the instance shown has said what it answers: this machine
- * always knows pi, and any other instance is taken to until it is shown.
- */
-const knowsPi = (state: InstanceState, instance: string) =>
-  instance === "local" ||
-  instance !== state.active ||
-  !state.connection.unsupported.includes("get_pi_auth_state");
-/** The clients the instance shown, or the one named, knows, in the switcher's order. */
-export const instanceClients = (
-  instance = snapshot.state.active,
-): readonly ClientId[] =>
-  knowsPi(snapshot.state, instance) ? GATEWAY_CLIENTS : clientsBeforePi;
 export function useInstance() {
   const { state, switches, returns } = useSyncExternalStore(
     watch,
@@ -113,8 +94,6 @@ export function useInstance() {
     /** Changes whenever the pages have to read everything again: with either. */
     key: `${state.active}#${switches + returns}`,
     supports,
-    /** Whether the instance shown knows the pi client; one that does not shows none of it. */
-    knowsPi: knowsPi(state, state.active),
     /** Whether the instance can start and stop this client's gateway; a server never takes over agy. */
     takeover: (clientId: ClientId) =>
       !remote ||

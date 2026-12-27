@@ -14,7 +14,6 @@ import {
   claudeGatewayDemo,
   gatewayDemo,
   instanceState,
-  piGatewayDemo,
   quotaFixture,
   quotaPlan,
   tokyo,
@@ -864,58 +863,6 @@ it("hides by the shown instance's own list, and by the earlier shared one where 
     );
   } finally {
     act(() => setInstanceState({ ...shown("local"), machines: [] }));
-  }
-});
-
-it("shows pi where the instance knows it, and a platform the instance has where it is from before pi", async () => {
-  localStorage.setItem("vela.quick.client", "pi");
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation(
-    (name: string, args: Record<string, unknown> = {}) =>
-      name === "get_gateway" && args.clientId === "pi"
-        ? Promise.resolve(structuredClone(piGatewayDemo))
-        : original(name, args),
-  );
-  const server = (unsupported: string[]): InstanceState => ({
-    ...instanceState("m1", unsupported),
-    machines: [tokyo],
-  });
-  const tabs = () =>
-    within(screen.getByRole("navigation", { name: "客户端" }))
-      .getAllByRole("button")
-      .map((tab) => [tab.dataset.client, tab.getAttribute("aria-pressed")]);
-  const asked = () =>
-    mock.command.mock.calls.filter(
-      ([name, args]) => name === "get_gateway" && args?.clientId === "pi",
-    ).length;
-  try {
-    render(<QuickPanel />);
-    // pi's own providers, not Codex's.
-    await screen.findByText(piGatewayDemo.providers[0].name);
-    expect(tabs().at(-1)).toEqual(["pi", "true"]);
-    expect(screen.queryByText(gatewayDemo.providers[0].name)).toBeNull();
-
-    // A server that answers none of pi's commands shows no pi at all, and
-    // the panel goes to the first platform it does have.
-    const before = asked();
-    act(() => setInstanceState(server(["get_pi_auth_state"])));
-    await waitFor(() =>
-      expect(tabs()).toEqual([
-        ["codex", "true"],
-        ["claude", "false"],
-        ["agy", "false"],
-        ["grok", "false"],
-        ["dsh", "false"],
-      ]),
-    );
-    await screen.findByText(gatewayDemo.providers[0].name);
-    expect(asked()).toBe(before);
-    // The choice is kept for an instance that knows pi.
-    expect(localStorage.getItem("vela.quick.client")).toBe("pi");
-    act(() => setInstanceState(server([])));
-    await waitFor(() => expect(tabs().at(-1)).toEqual(["pi", "true"]));
-  } finally {
-    act(() => setInstanceState(instanceState()));
   }
 });
 

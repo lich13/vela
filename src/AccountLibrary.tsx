@@ -9,22 +9,26 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Check,
+  Copy,
   FileInput,
   FileOutput,
   LoaderCircle,
-  MoreHorizontal,
+  Pencil,
   RefreshCw,
   Search,
+  Trash2,
   UserRound,
   Users,
-  type LucideIcon,
 } from "lucide-react";
-import { AppModal } from "./AppDialogs";
+import AccountCopy, { useAccountCopies } from "./AccountCopy";
+import { command } from "./bridge";
 import type { EventMap } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
 import { useDirtyReport } from "./draft-report";
-import DetailsMenu from "./DetailsMenu";
-import Modal from "./Modal";
+import { AccountMenu, MenuItem } from "./DetailsMenu";
+import { currentInstance } from "./instance";
+import LoadFailure from "./LoadFailure";
+import Modal, { AppModal } from "./Modal";
 import { subscriptions } from "./subscriptions";
 import { useTransientError } from "./transient-error";
 import { errorOf } from "./types";
@@ -60,6 +64,7 @@ export function useAccountLibrary<K extends AccountEvent>(
 
   const load = useCallback(async () => {
     const id = ++sequence.current;
+    setLoadError("");
     try {
       const next = await read();
       if (id === sequence.current) setState(next);
@@ -162,7 +167,6 @@ export function AccountsHeading({
   heading,
   client,
   refreshLabel = `刷新 ${client} 账号`,
-  exchanges,
   busy,
   count,
   search,
@@ -176,8 +180,6 @@ export function AccountsHeading({
   /** The client as the labels name it. */
   client: string;
   refreshLabel?: string;
-  /** Whether the instance shown takes in and hands out an account file. */
-  exchanges: boolean;
   busy: boolean;
   /** How many accounts are saved, or null before they are read. */
   count: number | null;
@@ -192,36 +194,34 @@ export function AccountsHeading({
       <div className="page-heading">
         {heading}
         <div className="account-actions">
-          {exchanges && (
-            <div
-              className="exchange-button-group"
-              role="group"
-              aria-label="账号导入导出"
+          <div
+            className="exchange-button-group"
+            role="group"
+            aria-label="账号导入导出"
+          >
+            <button
+              type="button"
+              className="exchange-button"
+              aria-label={`导入 ${client} 账号`}
+              title="从 Vela 导出的文件导入账号"
+              disabled={busy || count == null}
+              onClick={onImport}
             >
-              <button
-                type="button"
-                className="exchange-button"
-                aria-label={`导入 ${client} 账号`}
-                title="从 Vela 导出的文件导入账号"
-                disabled={busy || count == null}
-                onClick={onImport}
-              >
-                <FileInput size={16} />
-                导入
-              </button>
-              <button
-                type="button"
-                className="exchange-button"
-                aria-label={`导出 ${client} 账号`}
-                title="选择账号并导出为一个文件"
-                disabled={busy || !count}
-                onClick={onExport}
-              >
-                <FileOutput size={16} />
-                导出
-              </button>
-            </div>
-          )}
+              <FileInput size={16} />
+              导入
+            </button>
+            <button
+              type="button"
+              className="exchange-button"
+              aria-label={`导出 ${client} 账号`}
+              title="选择账号并导出为一个文件"
+              disabled={busy || !count}
+              onClick={onExport}
+            >
+              <FileOutput size={16} />
+              导出
+            </button>
+          </div>
           <button
             type="button"
             className="exchange-button"
@@ -257,6 +257,7 @@ export function AccountsEmpty({
   client,
   loading,
   loadError,
+  retry,
   search,
   searchHint = "尝试其他名称或邮箱",
   hint,
@@ -266,6 +267,8 @@ export function AccountsEmpty({
   loading: boolean;
   /** Why the first read failed, when it did. */
   loadError: string;
+  /** Reads it again. */
+  retry: () => void;
   search: string;
   searchHint?: string;
   /** How an account comes to be listed. */
@@ -273,9 +276,7 @@ export function AccountsEmpty({
 }) {
   if (loading)
     return loadError ? (
-      <div className="empty" role="alert">
-        {loadError}
-      </div>
+      <LoadFailure message={loadError} retry={retry} />
     ) : (
       <div className="empty">
         <LoaderCircle className="spin" />
@@ -361,24 +362,159 @@ export function AccountRow({
   );
 }
 
-/** The menu at the end of an account's row; its children are its items. */
-export const AccountMenu = ({
-  name,
-  children,
-}: {
+type SavedAccount = {
+  id: string;
   name: string;
-  children: ReactNode;
-}) => (
-  <DetailsMenu
-    label={"管理 " + name}
-    summary={<MoreHorizontal size={18} />}
-  >
-    {children}
-  </DetailsMenu>
-);
+  email: string | null;
+  current: boolean;
+};
+
+/**
+ * What a page does with its saved accounts besides switching between them:
+ * the items of an account's menu, the export of several, and the dialog
+ * either opens.
+ */
+export function useAccountActions<
+  State extends { revision: string },
+  Item extends SavedAccount,
+>({
+  client,
+  state,
+  accounts,
+  busy,
+  run,
+  attempt,
+  notify,
+  setError,
+  onDirtyChange,
+  detail = (item) => item.email,
+  deletion,
+  shared = true,
+}: {
+  client: "antigravity" | "claude" | "pi";
+  state: State | null;
+  accounts: Item[];
+  busy: boolean;
+  run: Run<State>;
+  attempt: ReturnType<typeof useAccountLibrary>["attempt"];
+  notify: (msg: string) => void;
+  setError: (msg: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  /** What an account is told apart by among those to export. */
+  detail?: (item: Item) => string | null;
+  /** What the question before an account is deleted says. */
+  deletion: (item: Item) => string;
+  /**
+   * An account is the very login this machine goes on using, which a copy or
+   * an export warns of, and the one in use cannot be deleted. Without it the
+   * account in use is refused where it is kept, not here.
+   */
+  shared?: boolean;
+}) {
+  const [open, setOpen] = useState<
+    { type: "rename" | "copy" | "delete"; item: Item } | { type: "export" } | null
+  >(null);
+  const close = () => setOpen(null);
+  const copies = useAccountCopies();
+  const change = (item: Item) => ({
+    id: item.id,
+    expectedRevision: state!.revision,
+  });
+  return {
+    exportAccounts: () => {
+      setError("");
+      setOpen({ type: "export" });
+    },
+    /** The menu's items for `item`, with what only this page offers after the rename. */
+    items: (item: Item, more?: ReactNode) => (
+      <>
+        <MenuItem icon={Pencil} onPick={() => setOpen({ type: "rename", item })}>
+          重命名
+        </MenuItem>
+        {more}
+        {copies && (
+          <MenuItem icon={Copy} onPick={() => setOpen({ type: "copy", item })}>
+            复制到其他实例
+          </MenuItem>
+        )}
+        <MenuItem
+          icon={Trash2}
+          danger
+          disabled={shared && item.current}
+          title={
+            shared && item.current ? "正在使用中的账号无法直接删除" : undefined
+          }
+          onPick={() => setOpen({ type: "delete", item })}
+        >
+          删除
+        </MenuItem>
+      </>
+    ),
+    dialog: !open || !state ? null : open.type === "export" ? (
+      <AccountExport
+        accounts={accounts.map((item) => ({
+          id: item.id,
+          name: item.name,
+          detail: detail(item),
+        }))}
+        sharedLogin={shared}
+        busy={busy}
+        attempt={attempt}
+        notify={notify}
+        close={close}
+        write={(ids) =>
+          command(`export_${client}_accounts`, {
+            instance: currentInstance(),
+            ids,
+            expectedRevision: state.revision,
+          })
+        }
+      />
+    ) : open.type === "copy" ? (
+      <AccountCopy
+        client={client}
+        account={open.item}
+        sharedLogin={shared}
+        notify={notify}
+        close={close}
+      />
+    ) : open.type === "rename" ? (
+      <AccountRename
+        name={open.item.name}
+        busy={busy}
+        close={close}
+        onDirtyChange={onDirtyChange}
+        run={run}
+        rename={(name) =>
+          command(`rename_${client}_account`, {
+            ...change(open.item),
+            name,
+          }) as Promise<unknown> as Promise<State>
+        }
+      />
+    ) : (
+      <AccountConfirm
+        title="删除账号"
+        text={deletion(open.item)}
+        action="删除"
+        danger
+        notice="已删除账号"
+        busy={busy}
+        close={close}
+        run={run}
+        change={() =>
+          command(
+            `delete_${client}_account`,
+            change(open.item),
+          ) as Promise<unknown> as Promise<State>
+        }
+      />
+    ),
+  };
+}
 
 /** The rename form of an account, which asks before a changed name is dropped. */
-export function AccountRename<State>({
+function AccountRename<State>({
   name: saved,
   busy,
   run,
@@ -512,7 +648,7 @@ export function AccountConfirm<State>({
  * Picks which accounts go into one export file, all of them to start with,
  * and has `write` save it.
  */
-export function AccountExport({
+function AccountExport({
   accounts,
   sharedLogin = false,
   busy,

@@ -99,7 +99,7 @@ function without<T>(
  * clears it, and an update not yet sent is not sent.
  */
 export default function AgentUpdates() {
-  const { state, remote, key, supports } = useInstance();
+  const { state, remote, key } = useInstance();
   const [rows, setRows] = useState<AgentVersion[] | null>(null),
     [checking, setChecking] = useState(false),
     [updating, setUpdating] = useState<ClientId | null>(null),
@@ -130,8 +130,6 @@ export default function AgentUpdates() {
     setUpdating(null);
     setChecking(false);
   }, [at]);
-  if (!supports("check_agent_versions") || !supports("update_agent"))
-    return null;
   const live = (started: string) =>
     mounted.current && current.current === started;
   const check = () => {

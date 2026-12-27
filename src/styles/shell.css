@@ -257,39 +257,16 @@
   font-variant-numeric: tabular-nums;
 }
 
-label.search {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--muted);
-  background: var(--surface);
-  border: 1px solid var(--line);
+.list-tools .search {
+  height: 32px;
+  padding: 0 12px;
   border-radius: var(--radius-pill);
-  padding: 6px 12px;
-  max-width: 220px;
   box-shadow: var(--shadow-sm);
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
 }
 
-label.search:focus-within {
-  border-color: var(--accent);
-  box-shadow:
-    var(--focus-ring),
-    var(--shadow-sm);
-}
-
-label.search input {
-  background: none;
-  border: 0;
-  min-width: 0;
+.list-tools .search input {
   width: 136px;
   font-size: 12px;
-}
-
-label.search input:focus-visible {
-  outline: 0;
 }
 
 .account-list {
@@ -455,8 +432,8 @@ label.search input:focus-visible {
   list-style: none;
   cursor: pointer;
   color: var(--muted);
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -648,8 +625,6 @@ button.exchange-button[aria-pressed="true"] {
 
 .import-preview dd select {
   width: 100%;
-  min-width: 0;
-  height: 36px;
   font-weight: 400;
 }
 
@@ -777,28 +752,6 @@ button.exchange-button[aria-pressed="true"] {
 .preference-rows .setting-row input[type="number"] {
   width: 116px;
   height: 32px;
-  padding: 0 9px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xs);
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
-}
-
-.preference-rows .setting-row input[type="number"]:hover:not(:disabled) {
-  border-color: var(--line-strong);
-}
-
-.preference-rows .setting-row input[type="number"]:focus {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
-}
-
-.preference-rows .setting-row input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--accent);
 }
 
 .permission-value {
@@ -840,14 +793,6 @@ button.exchange-button[aria-pressed="true"] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.quick-platform-settings input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  margin: 0;
-  accent-color: var(--accent);
 }
 
 .startup-settings {
@@ -1119,13 +1064,6 @@ button.exchange-button[aria-pressed="true"] {
 .failure-rule-dialog input,
 .failure-rule-dialog select {
   width: 100%;
-  min-height: 36px;
-  font: inherit;
-  color: var(--ink);
-  background: var(--surface-subtle);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  padding: 6px 10px;
 }
 
 .failure-rule-dialog input {
@@ -1319,8 +1257,6 @@ button.exchange-button[aria-pressed="true"] {
 }
 
 .instance-form select {
-  background: var(--canvas);
-  padding: 10px 12px;
   font-size: 13px;
 }
 
@@ -1338,10 +1274,7 @@ button.exchange-button[aria-pressed="true"] {
 }
 
 .gateway-form .instance-sudo input {
-  width: 15px;
-  height: 15px;
-  padding: 0;
-  accent-color: var(--accent);
+  width: 16px;
 }
 
 .instance-form [role="status"],
@@ -1364,35 +1297,6 @@ button.exchange-button[aria-pressed="true"] {
 }
 
 /* Main-window-only shared controls moved out of base.css */
-.segments {
-  display: flex;
-  background: var(--surface-subtle);
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  gap: 4px;
-  margin-bottom: 22px;
-}
-
-.segments button {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 8px 8px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.segments button.active {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: var(--shadow-sm);
-}
-
 .toast {
   position: fixed;
   left: calc(50% + 92px);
@@ -1417,99 +1321,12 @@ button.exchange-button[aria-pressed="true"] {
 }
 
 .settings-tabs {
-  display: flex;
-  gap: 4px;
-  border-bottom: 1px solid var(--line);
-  padding: 0 20px;
+  --tone: var(--accent-blue);
+  --tone-soft: var(--accent-blue-soft);
   flex-shrink: 0;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--line);
   background: var(--surface-subtle);
-}
-
-.settings-tabs button {
-  color: var(--muted);
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  border-bottom: 2px solid transparent;
-  padding: 10px 14px;
-  min-height: 42px;
-  font-weight: 600;
-}
-
-.settings-tabs button:hover:not([aria-pressed="true"]) {
-  color: var(--ink);
-}
-
-.settings-tabs button[aria-pressed="true"] {
-  color: var(--accent-blue);
-  border-bottom-color: var(--accent-blue);
-  background: linear-gradient(
-    180deg,
-    transparent 20%,
-    var(--accent-blue-soft) 100%
-  );
-  font-weight: 600;
-}
-
-.policy-tabs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface-subtle);
-  margin: 12px 0;
-}
-
-.policy-tabs button {
-  --origin-tone: var(--accent);
-  --origin-soft: var(--accent-soft);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  padding: 6px 12px;
-  color: var(--muted);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.policy-tabs button[data-origin="upstream"] {
-  --origin-tone: var(--accent-amber);
-  --origin-soft: var(--accent-amber-soft);
-}
-
-.policy-tabs button[data-origin="gateway"] {
-  --origin-tone: var(--accent-teal);
-  --origin-soft: var(--accent-teal-soft);
-}
-
-.policy-tabs button[data-origin="antigravity"] {
-  --origin-tone: var(--accent-violet);
-  --origin-soft: var(--accent-violet-soft);
-}
-
-.policy-tabs button[data-origin="claude_code"] {
-  --origin-tone: var(--accent-blue);
-  --origin-soft: var(--accent-blue-soft);
-}
-
-.policy-tabs button:hover:not([aria-selected="true"]) {
-  color: var(--ink);
-  background: color-mix(in srgb, var(--origin-soft) 45%, var(--hover));
-}
-
-.policy-tabs button[aria-selected="true"] {
-  color: var(--origin-tone);
-  background:
-    linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--origin-soft) 68%, var(--surface)) 0%,
-      var(--surface) 100%
-    );
-  border-color: color-mix(in srgb, var(--origin-tone) 34%, var(--line));
-  box-shadow: var(--surface-highlight), var(--shadow-sm);
-  font-weight: 600;
 }
 
 .auth-sync {

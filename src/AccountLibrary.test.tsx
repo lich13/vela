@@ -98,6 +98,22 @@ describe.each([
     expect(pair).not.toContainElement(refresh);
   });
 
+  it("reads again when asked to after a failed first read", async () => {
+    page.serve({
+      [page.read]: () => {
+        throw { code: "IO", message: "账号库无法读取" };
+      },
+    });
+    render(<page.Page notify={vi.fn()} setError={vi.fn()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "账号库无法读取",
+    );
+    page.serve();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText(page.current)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("keeps a failed rename in the dialog with its error", async () => {
     const setError = vi.fn();
     page.serve({ [page.rename]: conflict });

@@ -29,6 +29,7 @@ import { readGatewayDirectory } from "./gateway-directory";
 import { currentInstance, useInstance } from "./instance";
 import { errorOf, type ClientId, type GatewayState } from "./types";
 import { useTransientError } from "./transient-error";
+import Tabs, { type Tab } from "./Tabs";
 import "./styles/event-log.css";
 
 const reasons = {
@@ -91,13 +92,13 @@ const external = (origin: EventOrigin) =>
   origin === "antigravity" ||
   origin === "claude_code" ||
   origin === "pi_session";
-const origins = {
-  upstream: "上游报错",
-  gateway: "网关内部",
-  claude_code: "Claude Code",
-  antigravity: "Antigravity",
-  pi_session: "pi",
-} as const satisfies Record<EventOrigin, string>;
+const origins: readonly Tab<EventOrigin>[] = [
+  ["upstream", "上游报错", "amber"],
+  ["gateway", "网关内部", "teal"],
+  ["claude_code", "Claude Code", "blue"],
+  ["antigravity", "Antigravity", "violet"],
+  ["pi_session", "pi", "fuchsia"],
+];
 
 export type EventRecord = {
   id: string;
@@ -429,10 +430,7 @@ export default function EventLog({
   } | null;
   consumed?: () => void;
 } = {}) {
-  const { key: instanceKey, knowsPi, supports } = useInstance();
-  // pi's session errors are read from v0.60.0 on, the version that links pi
-  // to other gateways: an older instance refuses them as a source.
-  const piLogs = supports("set_pi_link");
+  const { key: instanceKey } = useInstance();
   const [data, setData] = useState<EventPage>({
     items: [],
     total: 0,
@@ -449,22 +447,8 @@ export default function EventLog({
     from: "",
     to: "",
   });
-  const [picked, setOrigin] = useState<EventOrigin>("upstream");
-  // An instance without pi's errors shows no tab for them, nor is asked for them.
-  const origin: EventOrigin =
-    picked === "pi_session" && !piLogs ? "upstream" : picked;
+  const [origin, setOrigin] = useState<EventOrigin>("upstream");
   const [page, setPage] = useState(1);
-  useEffect(() => {
-    if (piLogs || picked !== "pi_session") return;
-    setOrigin("upstream");
-    setPage(1);
-  }, [piLogs, picked]);
-  // An instance from before pi lists no such client to go back from.
-  useEffect(() => {
-    if (knowsPi || filters.clientId !== "pi") return;
-    setFilters((old) => ({ ...old, clientId: "", providerId: "" }));
-    setPage(1);
-  }, [knowsPi, filters.clientId]);
   const [error, setError] = useTransientError();
   // A list that cannot be read stays reported until a read succeeds.
   const [loadError, setLoadError] = useState("");
@@ -736,35 +720,25 @@ export default function EventLog({
           </button>
         </div>
       </div>
-      <div className="policy-tabs" role="tablist" aria-label="日志来源">
-        {(Object.keys(origins) as EventOrigin[])
-          .filter((value) => value !== "pi_session" || piLogs)
-          .map((value) => (
-            <button
-              type="button"
-              role="tab"
-              key={value}
-              data-origin={value}
-              aria-selected={origin === value}
-              onClick={() => {
-                setOrigin(value);
-                setPage(1);
-                setFilters((old) => ({
-                  ...old,
-                  ...(external(value) ? { clientId: "", providerId: "" } : {}),
-                  reason: "",
-                  category: "",
-                  level: "",
-                  statusGroup: "",
-                }));
-                detailSequence.current++;
-                setSelected(null);
-              }}
-            >
-              {origins[value]}
-            </button>
-          ))}
-      </div>
+      <Tabs
+        label="日志来源"
+        tabs={origins}
+        shown={origin}
+        onPick={(value) => {
+          setOrigin(value);
+          setPage(1);
+          setFilters((old) => ({
+            ...old,
+            ...(external(value) ? { clientId: "", providerId: "" } : {}),
+            reason: "",
+            category: "",
+            level: "",
+            statusGroup: "",
+          }));
+          detailSequence.current++;
+          setSelected(null);
+        }}
+      />
       <div className="event-filters">
         <label>
           开始
@@ -796,7 +770,7 @@ export default function EventLog({
           <option value="agy">Antigravity</option>
           <option value="grok">Grok Build</option>
           <option value="dsh">DeepSeek Harness</option>
-          {knowsPi && <option value="pi">pi</option>}
+          <option value="pi">pi</option>
         </select>
         <select
           aria-label="供应商"

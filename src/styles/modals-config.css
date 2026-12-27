@@ -145,14 +145,9 @@
   box-shadow: none;
 }
 
-.antigravity-settings .settings-tabs button[aria-pressed="true"] {
-  color: var(--accent-violet);
-  border-bottom-color: var(--accent-violet);
-  background: linear-gradient(
-    180deg,
-    transparent 20%,
-    var(--accent-violet-soft) 100%
-  );
+.antigravity-settings .tabs {
+  --tone: var(--accent-violet);
+  --tone-soft: var(--accent-violet-soft);
 }
 
 .settings-content {
@@ -186,12 +181,6 @@
   overflow-wrap: anywhere;
 }
 
-.settings-content .setting-row input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--accent);
-}
-
 .setting-value {
   display: flex;
   gap: 6px;
@@ -206,31 +195,9 @@
   width: 100%;
 }
 
-.settings-content input:not([type="checkbox"]),
+.settings-content input,
 .settings-content select {
-  height: 36px;
-  padding: 7px 11px;
-  background: var(--surface-subtle);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  font: inherit;
   font-size: 13px;
-  min-width: 0;
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
-}
-
-.settings-content input:not([type="checkbox"]):hover:not(:disabled),
-.settings-content select:hover:not(:disabled) {
-  border-color: var(--line-strong);
-}
-
-.settings-content input:not([type="checkbox"]):focus,
-.settings-content select:focus {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
 }
 
 .settings-content input:disabled {
@@ -240,7 +207,7 @@
 .config-group-action {
   display: flex;
   justify-content: flex-end;
-  min-height: 30px;
+  min-height: 32px;
 }
 
 .config-group-action .text-button,
@@ -336,40 +303,18 @@
   width: 100%;
 }
 
+/* A second row under the first: it wraps, however many tables a file has. */
 .settings-subtabs {
-  display: flex;
+  --tone: var(--accent-blue);
+  --tone-soft: var(--accent-blue-soft);
   flex-wrap: wrap;
-  gap: 6px;
   padding: 4px 0 10px;
 }
 
 .settings-subtabs button {
-  min-height: 26px;
-  padding: 3px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
+  border-color: var(--line);
   overflow-wrap: anywhere;
-}
-
-.settings-subtabs button:hover:not([aria-pressed="true"]) {
-  color: var(--ink);
-  border-color: var(--line-strong);
-}
-
-.settings-subtabs button[aria-pressed="true"] {
-  color: var(--accent-blue);
-  border-color: color-mix(in srgb, var(--accent-blue) 42%, var(--line));
-  background: var(--accent-blue-soft);
-  font-weight: 600;
-}
-
-.antigravity-settings .settings-subtabs button[aria-pressed="true"] {
-  color: var(--accent-violet);
-  border-color: color-mix(in srgb, var(--accent-violet) 42%, var(--line));
-  background: var(--accent-violet-soft);
+  white-space: normal;
 }
 
 .json-node {
@@ -521,14 +466,14 @@
   border-top: 1px solid var(--line);
 }
 
-.settings-content .pi-model-table input:not([type="checkbox"]),
-.settings-content .pi-model-table select {
+.pi-model-table input:not([type="checkbox"]),
+.pi-model-table select {
   width: 9em;
-  height: 30px;
-  padding: 4px 8px;
+  height: 32px;
+  padding: 0 8px;
 }
 
-.settings-content .pi-model-table input[type="number"] {
+.pi-model-table input[type="number"] {
   width: 7em;
 }
 
@@ -559,12 +504,10 @@
   font-size: 12px;
 }
 
-.dsh-file-selectors select {
-  padding: 6px 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xs);
-  background: var(--surface);
-  color: var(--ink);
+.dsh-file-selectors select,
+.config-file select {
+  height: 32px;
+  font-size: 12px;
 }
 
 .dsh-source-editor {
@@ -597,7 +540,6 @@
 
 .dsh-mapping-row select,
 .dsh-mapping-row input {
-  min-width: 0;
   width: 100%;
 }
 
@@ -614,11 +556,7 @@
   }
 
   .settings-tabs {
-    padding: 0 12px;
-  }
-
-  .settings-tabs button {
-    padding: 8px 10px;
+    padding-inline: 12px;
   }
 
   .settings-content {
