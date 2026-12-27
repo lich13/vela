@@ -56,6 +56,8 @@ const zeroTokens: Tokens = {
   cacheRead: 0,
   cacheWrite: 0,
 };
+const changedElsewhere =
+  "价格已在别处修改，你的输入已保留；再次保存会写到最新的价格上";
 const automaticPrices: PricingView["models"] = {
   "gpt-alpha": {
     input_cost_per_token: "0.000001",
@@ -464,6 +466,34 @@ describe("usage records", () => {
       settings: { ...restoredSettings, logNumberMode: "compact" },
     });
     expect(calls("set_usage_settings")).toHaveLength(4);
+  });
+
+  it("keeps both of two choices made while the first is still on its way", async () => {
+    await renderUsage();
+    const toolbar = screen.getByRole("group", { name: "请求日志工具" });
+    const save = mock.command.getMockImplementation()!;
+    const first = deferred();
+    answer("set_usage_settings", async (args) => {
+      if (calls("set_usage_settings").length === 1) await first.promise;
+      return save("set_usage_settings", args);
+    });
+    await userEvent.click(within(toolbar).getByText("列表设置"));
+    const column = (name: string) =>
+      within(toolbar).getByRole("checkbox", { name });
+    await userEvent.click(column("输出"));
+    await userEvent.click(column("费用"));
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "用量刷新频率" }),
+      "60",
+    );
+    await act(async () => first.resolve());
+    await waitFor(() => expect(calls("set_usage_settings")).toHaveLength(3));
+    expect(state.settings).toMatchObject({
+      logColumns: { output: false, cost: false },
+      refreshSeconds: 60,
+    });
+    await waitFor(() => expect(column("费用")).not.toBeChecked());
+    expect(column("输出")).not.toBeChecked();
   });
 
   it("omits the interruption button and filters Antigravity usage by account", async () => {
@@ -1348,6 +1378,33 @@ describe("usage pricing", () => {
     expect(restoredCells[5]).toHaveTextContent(/^Sub2API$/);
   });
 
+  it("shuts the menu of the prices on a press elsewhere, and imports a file picked from it", async () => {
+    const user = userEvent.setup();
+    render(<Pricing />);
+    await screen.findByRole("button", { name: "gpt-alpha" });
+    const summary = screen.getByLabelText("定价高级操作");
+    const menu = summary.closest("details")!;
+    await user.click(summary);
+    expect(menu).toHaveAttribute("open");
+    await user.click(screen.getByRole("textbox", { name: "搜索价格模型" }));
+    expect(menu).not.toHaveAttribute("open");
+
+    const prices = '{"fixture-imported":{"input_cost_per_token":"0.000007"}}';
+    await user.upload(
+      screen.getByLabelText("导入价格 JSON"),
+      // jsdom has no `File.text`.
+      Object.assign(
+        new File([prices], "prices.json", { type: "application/json" }),
+        { text: async () => prices },
+      ),
+    );
+    await waitFor(() =>
+      expect(pricing.config.fixed).toEqual({
+        "fixture-imported": { input_cost_per_token: "0.000007" },
+      }),
+    );
+  });
+
   it("returns focus to the price editor and sync entry points after cancellation", async () => {
     const original = mock.command.getMockImplementation()!;
     mock.command.mockImplementation(async (name, args) => {
@@ -1423,7 +1480,7 @@ describe("usage pricing", () => {
     expect(calls("sync_usage")).toHaveLength(0);
   });
 
-  it("keeps edited rates through price events and saves alongside the refreshed configuration", async () => {
+  it("keeps edited rates through price events, tells of the change made elsewhere before it saves alongside it", async () => {
     const user = userEvent.setup();
     render(<Pricing />);
     await user.click(await screen.findByRole("button", { name: "gpt-alpha" }));
@@ -1457,10 +1514,18 @@ describe("usage pricing", () => {
     expect(calls("configure_pricing")).toHaveLength(0);
 
     await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      changedElsewhere,
+    );
+    expect(calls("configure_pricing")[0][1].expectedRevision).toBe(
+      "fixture-revision-1",
+    );
+    expect(input).toHaveValue("2.5");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
-    expect(calls("configure_pricing")[0][1]).toMatchObject({
+    expect(calls("configure_pricing")[1][1]).toMatchObject({
       expectedRevision: "fixture-revision-2",
       config: {
         fixed: {
@@ -1496,7 +1561,7 @@ describe("usage pricing", () => {
     };
     await user.click(within(dialog).getByRole("button", { name: "保存" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "价格配置已被外部修改，请重新保存",
+      changedElsewhere,
     );
     expect(calls("get_pricing")).toHaveLength(2);
     expect(calls("configure_pricing")[0][1].expectedRevision).toBe(
@@ -1539,7 +1604,11 @@ describe("usage pricing", () => {
     await user.click(beta);
     pricing = {
       ...pricing,
-      config: { ...pricing.config, selected: ["gpt-beta"] },
+      config: {
+        ...pricing.config,
+        selected: ["gpt-beta"],
+        aliases: { "external-alias": "gpt-beta" },
+      },
       revision: `fixture-revision-${++pricingRevision}`,
     };
     act(() => mock.listeners.get("pricing-state")?.(pricing));
@@ -1552,13 +1621,12 @@ describe("usage pricing", () => {
     ).toBeChecked();
     expect(calls("configure_pricing")).toHaveLength(0);
 
-    pricing = { ...pricing, revision: `fixture-revision-${++pricingRevision}` };
     await user.click(within(dialog).getByRole("button", { name: "保存" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "价格配置已被外部修改，请重新保存",
+      changedElsewhere,
     );
     expect(calls("configure_pricing")[0][1].expectedRevision).toBe(
-      "fixture-revision-2",
+      "fixture-revision-1",
     );
     expect(calls("get_pricing")).toHaveLength(3);
     expect(automatic).not.toBeChecked();
@@ -1569,8 +1637,10 @@ describe("usage pricing", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
     expect(calls("configure_pricing")[1][1].expectedRevision).toBe(
-      "fixture-revision-3",
+      "fixture-revision-2",
     );
+    // What the drawer does not show is left as it was changed elsewhere.
+    expect(pricing.config.aliases).toEqual({ "external-alias": "gpt-beta" });
     expect(pricing.config.autoUpdate).toBe(false);
     expect(pricing.config.selected?.slice().sort()).toEqual([
       "claude-gamma",

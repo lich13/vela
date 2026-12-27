@@ -11,6 +11,7 @@ import { readGatewayDirectory } from "./gateway-directory";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
 import { useDialogFocus } from "./Modal";
+import { changeUsageSettings } from "./usage-settings";
 import { useUsageSpeed } from "./usage-speed";
 import type {
   AntigravityAuthState,
@@ -931,6 +932,18 @@ export default function Usage({
     );
     return () => clearInterval(t);
   }, [visible, state?.settings.refreshSeconds, load]);
+  /** Resolves to whether the instance has kept the change. */
+  const changeSettings = (change: Parameters<typeof changeUsageSettings>[0]) =>
+    changeUsageSettings(change).then(
+      (next) => {
+        setState(next);
+        return true;
+      },
+      (e) => {
+        setError(errorOf(e).message);
+        return false;
+      },
+    );
   const choose = <T extends string>(setter: (s: T) => void, value: T) => {
     setter(value);
     resetPages();
@@ -1037,16 +1050,10 @@ export default function Usage({
           <select
             aria-label="用量刷新频率"
             value={state?.settings.refreshSeconds ?? 30}
+            disabled={!state}
             onChange={(e) => {
-              if (state)
-                void command("set_usage_settings", {
-                  settings: {
-                    ...state.settings,
-                    refreshSeconds: Number(e.target.value),
-                  },
-                })
-                  .then(setState)
-                  .catch((e) => setError(errorOf(e).message));
+              const refreshSeconds = Number(e.target.value);
+              void changeSettings(() => ({ refreshSeconds }));
             }}
           >
             {[0, 5, 10, 30, 60].map((n) => (
@@ -1287,11 +1294,7 @@ export default function Usage({
             status={status}
             onStatusChange={(value) => choose(setStatus, value)}
             settings={state?.settings}
-            save={(settings) => {
-              void command("set_usage_settings", { settings })
-                .then(setState)
-                .catch((e) => setError(errorOf(e).message));
-            }}
+            change={(change) => void changeSettings(change)}
           />
         )}
       </div>
@@ -1353,19 +1356,17 @@ export default function Usage({
               setCurvePick(id);
               choose(setProvider, filter);
             }}
-            onPart={(split, id, filter) => {
+            onPart={(host, apart, id, filter) => {
               // The rows change once the instance has kept the choice, and the
               // row to go to is among them only then.
-              if (state)
-                void command("set_usage_settings", {
-                  settings: { ...state.settings, curveSplit: split },
-                })
-                  .then((next) => {
-                    setState(next);
-                    setCurvePick(id);
-                    choose(setProvider, filter);
-                  })
-                  .catch((e) => setError(errorOf(e).message));
+              void changeSettings(({ curveSplit = [] }) => {
+                const rest = curveSplit.filter((other) => other !== host);
+                return { curveSplit: apart ? [...rest, host].sort() : rest };
+              }).then((kept) => {
+                if (!kept) return;
+                setCurvePick(id);
+                choose(setProvider, filter);
+              });
             }}
           />
         </Suspense>

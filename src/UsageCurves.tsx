@@ -1025,8 +1025,8 @@ export default function UsageCurvesPanel({
   name: (id: string) => string;
   /** A row was chosen: which, and what the page's provider filter is with it. */
   onSelect: (id: string, filter: string) => void;
-  /** The hosts to show apart from now on, and the row to go to. */
-  onPart: (split: string[], id: string, filter: string) => void;
+  /** A host whose providers are from now on shown `apart`, or together again, and the row to go to. */
+  onPart: (host: string, apart: boolean, id: string, filter: string) => void;
 }) {
   const [find, setFind] = useState("");
   const [table, setTable] = useState(false);
@@ -1193,7 +1193,8 @@ export default function UsageCurvesPanel({
                           )
                           .sort(byTrouble)[0];
                         onPart(
-                          [...split, chosen.host as string].sort(),
+                          chosen.host as string,
+                          true,
                           first?.id ?? "",
                           first?.id ?? "",
                         );
@@ -1207,11 +1208,7 @@ export default function UsageCurvesPanel({
                       type="button"
                       className="curve-part"
                       onClick={() =>
-                        onPart(
-                          split.filter((host) => host !== whole.host),
-                          whole.id,
-                          "",
-                        )
+                        onPart(whole.host as string, false, whole.id, "")
                       }
                     >
                       合并同域

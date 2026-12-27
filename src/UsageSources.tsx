@@ -6,6 +6,7 @@ import { useInstance } from "./instance";
 import { useTransientError } from "./transient-error";
 import { confirmAction } from "./confirmation";
 import { date } from "./usage-format";
+import { changeUsageSettings } from "./usage-settings";
 import { clientName, numeric, type UsageState } from "./usage-types";
 
 export default function Sources({
@@ -33,16 +34,8 @@ export default function Sources({
     setError("");
     try {
       if (name === "set_usage_settings") {
-        const current = await command("get_usage_state");
-        onChange(
-          await command(name, {
-            settings: {
-              ...current.settings,
-              recording: draft.recording,
-              autoSync: draft.autoSync,
-            },
-          }),
-        );
+        const { recording, autoSync } = draft;
+        onChange(await changeUsageSettings(() => ({ recording, autoSync })));
       } else {
         onChange(await command(name, args));
       }

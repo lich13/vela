@@ -20,6 +20,8 @@ import { confirmAction } from "./confirmation";
 import ProviderPriceMappings from "./ProviderPriceMappings";
 import UsageCostCalculator from "./UsageCostCalculator";
 import { Drawer } from "./Drawer";
+import DetailsMenu, { MenuItem } from "./DetailsMenu";
+import { changeUsageSettings } from "./usage-settings";
 import type {
   ModelsDevState,
   PriceComparison,
@@ -65,6 +67,27 @@ function millions(v: unknown) {
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return frac ? `${grouped}.${frac.slice(0, 8)}` : grouped;
 }
+/** What a drawer is told of prices that are no longer the ones it opened on. */
+const changedElsewhere = {
+  code: "CONFLICT",
+  message: "价格已在别处修改，你的输入已保留；再次保存会写到最新的价格上",
+};
+/**
+ * The prices a drawer's changes are made to: the ones it opened on, so that
+ * what was changed elsewhere since is refused instead of written over unseen.
+ * Once `tell` has told of that, they are made to the prices as they are now.
+ */
+function useBaseline(view: PricingView, fail: (message: string) => void) {
+  const [opened] = useState(view);
+  const [told, setTold] = useState(false);
+  return {
+    baseline: told ? view : opened,
+    tell: (e: unknown) => {
+      if (e === changedElsewhere) setTold(true);
+      fail(errorOf(e).message);
+    },
+  };
+}
 export default function Pricing({
   onDirtyChange,
   filter = {},
@@ -89,6 +112,7 @@ export default function Pricing({
     [page, setPage] = useState<PricingSearchPage>({ rows: [], total: 0 }),
     [loading, setLoading] = useState(false);
   const { remote } = useInstance();
+  const priceFile = useRef<HTMLInputElement>(null);
   const searchGeneration = useRef(0);
   useEffect(() => {
     let disposed = false;
@@ -172,26 +196,27 @@ export default function Pricing({
     editor !== null || sync || mapping || billing || calculator,
     onDirtyChange,
   );
-  const save = async (config: PricingConfig, revision?: string) => {
-    if (!view) return;
+  const save = async (
+    config: PricingConfig,
+    expectedRevision: string | undefined = view?.revision,
+  ) => {
+    if (!expectedRevision) return;
     setBusy(true);
     setError("");
     try {
-      setView(
-        await command("configure_pricing", {
-          config,
-          expectedRevision: revision ?? view.revision,
-        }),
-      );
+      setView(await command("configure_pricing", { config, expectedRevision }));
     } catch (e) {
       const message = errorOf(e).message;
       setError(message);
+      let now: PricingView;
       try {
-        setView(await command("get_pricing"));
+        now = await command("get_pricing");
       } catch (reloadError) {
         setError(`${message}（重新读取价格失败：${errorOf(reloadError).message}）`);
+        throw e;
       }
-      throw e;
+      setView(now);
+      throw now.revision === expectedRevision ? e : changedElsewhere;
     } finally {
       setBusy(false);
     }
@@ -280,37 +305,40 @@ export default function Pricing({
         >
           倍率换算
         </button>
-        <details className="usage-more">
-          <summary aria-label="定价高级操作">
-            <MoreHorizontal size={16} aria-hidden="true" />
-          </summary>
-          <div>
-            <label className="usage-import">
-              <Upload size={15} />
-              导入
-              <input
-                aria-label="导入价格 JSON"
-                type="file"
-                accept="application/json,.json"
-                onChange={(e) => {
-                  void importFile(e.target.files?.[0]);
-                  e.target.value = "";
-                }}
-              />
-            </label>
-            {/* The directory of a server cannot be opened on this machine. */}
-            {!remote && (
-              <button onClick={() => void action("open_pricing_directory")}>
-                <FolderOpen size={14} />
-                打开定价目录
-              </button>
-            )}
-            <button onClick={() => void action("reload_pricing")}>
-              <RefreshCw size={14} />
-              重新载入
-            </button>
-          </div>
-        </details>
+        <input
+          ref={priceFile}
+          hidden
+          aria-label="导入价格 JSON"
+          type="file"
+          accept="application/json,.json"
+          onChange={(e) => {
+            void importFile(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
+        <DetailsMenu
+          label="定价高级操作"
+          summary={<MoreHorizontal size={16} aria-hidden="true" />}
+        >
+          <MenuItem icon={Upload} onPick={() => priceFile.current?.click()}>
+            导入
+          </MenuItem>
+          {/* The directory of a server cannot be opened on this machine. */}
+          {!remote && (
+            <MenuItem
+              icon={FolderOpen}
+              onPick={() => void action("open_pricing_directory")}
+            >
+              打开定价目录
+            </MenuItem>
+          )}
+          <MenuItem
+            icon={RefreshCw}
+            onPick={() => void action("reload_pricing")}
+          >
+            重新载入
+          </MenuItem>
+        </DetailsMenu>
       </div>
       <div className="usage-pricing-toolbar">
         <button
@@ -613,7 +641,7 @@ function PriceEditor({
   view: PricingView;
   data: Record<string, unknown>;
   busy: boolean;
-  save: (c: PricingConfig) => Promise<void>;
+  save: (config: PricingConfig, revision: string) => Promise<void>;
   onClose: () => void;
 }) {
   const [initialValues] = useState(() =>
@@ -626,6 +654,7 @@ function PriceEditor({
     [values, setValues] = useState(initialValues),
     [advanced, setAdvanced] = useState(initialAdvanced),
     [error, setError] = useTransientError();
+  const { baseline, tell } = useBaseline(view, setError);
   const dirty =
     name !== model ||
     advanced !== initialAdvanced ||
@@ -654,14 +683,18 @@ function PriceEditor({
         const digits = whole.padStart(7, "0");
         p[k] = digits.slice(0, -6) + "." + digits.slice(-6) + fraction;
       }
-      await save({
-        ...view.config,
-        fixed: { ...view.config.fixed, [id]: p },
-        excluded: view.config.excluded.filter((v) => v !== id),
-      });
+      const { config, revision } = baseline;
+      await save(
+        {
+          ...config,
+          fixed: { ...config.fixed, [id]: p },
+          excluded: config.excluded.filter((v) => v !== id),
+        },
+        revision,
+      );
       onClose();
     } catch (e) {
-      setError(errorOf(e).message);
+      tell(e);
     }
   };
   return (
@@ -711,13 +744,13 @@ function PriceEditor({
               disabled={busy}
               onClick={async () => {
                 try {
-                  const c = structuredClone(view.config);
+                  const c = structuredClone(baseline.config);
                   delete c.fixed[model];
                   c.excluded = c.excluded.filter((m) => m !== model);
-                  await save(c);
+                  await save(c, baseline.revision);
                   onClose();
                 } catch (e) {
-                  setError(errorOf(e).message);
+                  tell(e);
                 }
               }}
             >
@@ -744,7 +777,7 @@ function SyncPrices({
 }: {
   view: PricingView;
   busy: boolean;
-  save: (c: PricingConfig) => Promise<void>;
+  save: (config: PricingConfig, revision: string) => Promise<void>;
   update: () => Promise<void>;
   onClose: () => void;
 }) {
@@ -752,6 +785,7 @@ function SyncPrices({
     [original] = useState(() => JSON.stringify(view.config)),
     [search, setSearch] = useState(""),
     [error, setError] = useTransientError();
+  const { baseline, tell } = useBaseline(view, setError);
   const close = async () => {
     if (busy) return;
     if (
@@ -865,10 +899,14 @@ function SyncPrices({
           className="primary"
           onClick={async () => {
             try {
-              await save(draft);
+              const { autoUpdate, selected, excluded } = draft;
+              await save(
+                { ...baseline.config, autoUpdate, selected, excluded },
+                baseline.revision,
+              );
               onClose();
             } catch (e) {
-              setError(errorOf(e).message);
+              tell(e);
             }
           }}
         >
@@ -930,12 +968,7 @@ function BillingSettings({
           if (!draft || busy) return;
           setBusy(true);
           setError("");
-          void command("get_usage_state")
-            .then((current) =>
-              command("set_usage_settings", {
-                settings: { ...current.settings, ...draft },
-              }),
-            )
+          void changeUsageSettings(() => draft)
             .then(() => onClose())
             .catch((e) => setError(errorOf(e).message))
             .finally(() => setBusy(false));
