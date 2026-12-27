@@ -5,7 +5,7 @@ use crate::storage::Result;
 use rusqlite::{params, Connection};
 const WINDOW: i64 = 600_000;
 fn db<T>(v: rusqlite::Result<T>) -> Result<T> {
-    v.map_err(|_| failure("用量关联失败"))
+    v.map_err(|error| database(error, "用量关联失败"))
 }
 fn end(r: &Record) -> i64 {
     r.final_attempt()

@@ -743,7 +743,7 @@ fn pending_usage_record_is_replayed_after_the_writer_recovers() {
     // Drop the live connection to model a transient database outage. The
     // writer must reopen it and replay the durable pending record.
     service.0.store.lock().take();
-    service.0.persist_pending(&row).unwrap();
+    service.0.spool(&row, "json").unwrap();
     let pending = dir
         .path()
         .join("usage")
@@ -762,4 +762,233 @@ fn pending_usage_record_is_replayed_after_the_writer_recovers() {
         assert!(Instant::now() < deadline, "pending usage record was lost");
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Refuses every record of `at`'s, as a record with something wrong of its
+/// own is.
+fn refuse(service: &Service, at: i64) {
+    service
+        .query(|store| {
+            store
+                .connection
+                .execute_batch(&format!(
+                    "CREATE TRIGGER fixture_refuse BEFORE INSERT ON v12_rows WHEN NEW.time={at}
+                     BEGIN SELECT RAISE(ABORT,'fixture'); END;"
+                ))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+}
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+#[test]
+fn a_record_that_cannot_be_written_is_set_aside_and_the_others_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut bad = record("f019-bad", "proxy", Tokens::default());
+    bad.started_at = BASE + 7;
+    bad.finished_at = Some(bad.started_at);
+    bad.attempts.clear();
+    refuse(&service, bad.started_at);
+    let good = record("f019-600d", "proxy", Tokens::default());
+    let pending = dir.path().join("usage/pending");
+    // One comes from the disk and one straight from its request; each is
+    // written with the bad one beside it.
+    service.0.spool(&bad, "json").unwrap();
+    service.0.spool(&good, "json").unwrap();
+    until("the good record was held up", || {
+        service.query(|store| store.detail(&good.id)).is_ok()
+    });
+    until("the bad record is still tried", || {
+        !service
+            .0
+            .has_pending
+            .load(std::sync::atomic::Ordering::Acquire)
+    });
+    let aside = pending.join("f019-bad.bad");
+    assert_eq!(
+        serde_json::from_slice::<Record>(&fs::read(&aside).unwrap())
+            .unwrap()
+            .id,
+        bad.id
+    );
+    assert!(!pending.join("f019-bad.json").exists());
+    assert!(service.state().error.unwrap().contains("usage/pending"));
+
+    // One that cannot be left on the disk either is counted.
+    bad.id = "fixture/no-file".into();
+    service.0.writer.send(Some(bad)).unwrap();
+    until("the lost record is not counted", || {
+        service
+            .0
+            .dropped_records
+            .load(std::sync::atomic::Ordering::Relaxed)
+            == 1
+    });
+}
+
+#[test]
+fn a_pending_file_that_is_no_record_is_set_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let pending = dir.path().join("usage/pending");
+    fs::create_dir_all(&pending).unwrap();
+    fs::write(pending.join("f019-0bad.json"), b"{\"id\":").unwrap();
+    let good = record("f019-600d", "proxy", Tokens::default());
+    service.0.spool(&good, "json").unwrap();
+    until("the good record was held up", || {
+        service.query(|store| store.detail(&good.id)).is_ok()
+    });
+    until("the broken file is still read", || {
+        !service
+            .0
+            .has_pending
+            .load(std::sync::atomic::Ordering::Acquire)
+    });
+    assert_eq!(
+        fs::read(pending.join("f019-0bad.bad")).unwrap(),
+        b"{\"id\":"
+    );
+    assert!(service.state().error.is_some());
+}
+
+#[test]
+fn a_database_that_is_busy_holds_no_record_against_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    store.connection.busy_timeout(Duration::ZERO).unwrap();
+    let rows = [
+        record("f019-0001", "proxy", Tokens::default()),
+        record("f019-0002", "proxy", Tokens::default()),
+    ];
+    let other = rusqlite::Connection::open(dir.path().join("usage.sqlite")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(store.write_each(&rows).is_err());
+    other.execute_batch("ROLLBACK").unwrap();
+    assert!(store.write_each(&rows).unwrap().is_empty());
+    assert!(store.detail(&rows[1].id).is_ok());
+}
+
+/// A Claude Code session of one answer at `at`, in a file of its own.
+fn claude_session(home: &Path, name: &str, at: i64) -> std::path::PathBuf {
+    let path = home.join(format!("projects/fixture/{name}.jsonl"));
+    let mut line = claude_message("fixture".into(), 10);
+    line["sessionId"] = json!(name);
+    line["uuid"] = json!(format!("{name}-uuid"));
+    line["message"]["id"] = json!(format!("{name}-message"));
+    line["timestamp"] = json!(at);
+    write_jsonl(&path, &[line]);
+    path
+}
+fn requests(store: &Store) -> u64 {
+    let day = super::model::Filter {
+        start: Some(BASE - 1),
+        end: Some(BASE + 86_400_000),
+        ..super::model::Filter::default()
+    };
+    store.dashboard(&day).unwrap().totals.requests
+}
+
+#[test]
+fn a_file_whose_cursor_is_damaged_is_read_from_the_start_and_the_others_go_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let mut store = Store::open(&dir.path().join("usage")).unwrap();
+    let pricing = Pricing::new(dir.path()).unwrap();
+    let damaged = claude_session(&home, "fixture-a", BASE);
+    claude_session(&home, "fixture-b", BASE + 10);
+    assert_eq!(
+        sync_fixture(&mut store, &pricing, "claude", &home).imported,
+        2
+    );
+    let key = safe_id(&format!("claude:{}", damaged.to_string_lossy()));
+    let whole = store.cursor(&key).unwrap().unwrap();
+    store
+        .connection
+        .execute("UPDATE cursors SET body=x'00' WHERE id=?1", [&key])
+        .unwrap();
+    claude_session(&home, "fixture-c", BASE + 20);
+    let report = sync_fixture(&mut store, &pricing, "claude", &home);
+    assert_eq!((report.errors, report.files), (0, 3));
+    assert_eq!(requests(&store), 3);
+    assert_eq!(store.cursor(&key).unwrap().unwrap(), whole);
+}
+
+#[test]
+fn a_file_whose_records_are_refused_holds_up_none_of_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let mut store = Store::open(&dir.path().join("usage")).unwrap();
+    let pricing = Pricing::new(dir.path()).unwrap();
+    claude_session(&home, "fixture-a", BASE);
+    claude_session(&home, "fixture-b", BASE + 10);
+    store
+        .connection
+        .execute_batch(&format!(
+            "CREATE TRIGGER fixture_refuse BEFORE INSERT ON v12_rows WHEN NEW.time={BASE}
+             BEGIN SELECT RAISE(ABORT,'fixture'); END;"
+        ))
+        .unwrap();
+    let report = sync_fixture(&mut store, &pricing, "claude", &home);
+    assert_eq!((report.errors, report.imported, report.files), (1, 1, 1));
+    assert!(report.last_error.is_some());
+    // A rebuild replaces nothing where any file is not read in full.
+    let rebuild = |store: &mut Store| {
+        sessions::sync(
+            store,
+            &pricing,
+            &super::model::Settings::default(),
+            "claude",
+            &home,
+            true,
+        )
+    };
+    assert!(rebuild(&mut store).is_err());
+    assert_eq!(requests(&store), 1);
+    // The file is read again once its records can be written.
+    store
+        .connection
+        .execute_batch("DROP TRIGGER fixture_refuse")
+        .unwrap();
+    let report = sync_fixture(&mut store, &pricing, "claude", &home);
+    assert_eq!((report.errors, report.imported), (0, 1));
+    assert_eq!(requests(&store), 2);
+
+    // A database that takes nothing at all is no fault of a file's.
+    claude_session(&home, "fixture-c", BASE + 20);
+    store.connection.busy_timeout(Duration::ZERO).unwrap();
+    let other = rusqlite::Connection::open(dir.path().join("usage/usage.sqlite")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(sessions::sync(
+        &mut store,
+        &pricing,
+        &super::model::Settings::default(),
+        "claude",
+        &home,
+        false,
+    )
+    .is_err());
+}
+
+#[test]
+fn a_sync_that_panics_leaves_the_next_free_to_begin() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let panicked = thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let _syncing = service.0.begin_sync().unwrap();
+                assert!(service.0.begin_sync().is_none());
+                panic!("fixture");
+            })
+            .join()
+    });
+    assert!(panicked.is_err());
+    assert!(!service.state().syncing);
 }

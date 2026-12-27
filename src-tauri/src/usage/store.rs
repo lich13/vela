@@ -19,7 +19,7 @@ pub(super) struct BackfillCursor {
 }
 
 pub(super) fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
-    r.map_err(|_| failure("用量数据库操作失败"))
+    r.map_err(|error| database(error, "用量数据库操作失败"))
 }
 pub struct Store {
     pub(super) connection: Connection,
@@ -499,16 +499,19 @@ impl Store {
         if let Some(reason) = self.maintenance_deferred.get() {
             return Some(reason.into());
         }
-        if self
-            .connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='storage_repack')",
-                [],
-                |r| r.get::<_, bool>(0),
-            )
-            .unwrap_or(false)
-        {
+        let marked = |key: &str| {
+            self.connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?1)",
+                    [key],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap_or(false)
+        };
+        if marked("storage_repack") {
             Some("用量存储正在回收空间".into())
+        } else if marked("price_bases_kept") {
+            Some("部分用量汇总或记录无法读取，价格快照暂不清理".into())
         } else {
             None
         }
@@ -718,15 +721,20 @@ impl Store {
             Some(dir)
         }
     }
+    /// The cursor `id`. One too damaged to be read is none: its file is read
+    /// from the start, and leaves it whole again.
     pub fn cursor(&self, id: &str) -> Result<Option<String>> {
-        db(self
+        let mut statement = db(self
             .connection
-            .query_row(
-                "SELECT usage_expand(body) FROM cursors WHERE id=?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional())
+            .prepare_cached("SELECT body FROM cursors WHERE id=?1"))?;
+        let mut rows = db(statement.query([id]))?;
+        let Some(row) = db(rows.next())? else {
+            return Ok(None);
+        };
+        Ok(db(row.get_ref(0))?
+            .as_blob()
+            .ok()
+            .and_then(storage_v12::expand))
     }
     pub fn cursors(&self, ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
         if ids.is_empty() {
@@ -744,11 +752,10 @@ impl Store {
             let mut rows = db(stmt.query(rusqlite::params_from_iter(chunk.iter())))?;
             while let Some(row) = db(rows.next())? {
                 let id: String = db(row.get(0))?;
-                let raw = db(row.get_ref(1))?
-                    .as_blob()
-                    .map_err(|_| failure("用量查询失败"))?;
-                let text = storage_v12::expand(raw).ok_or_else(|| failure("用量查询失败"))?;
-                out.insert(id, text);
+                let raw = db(row.get_ref(1))?.as_blob().ok();
+                if let Some(text) = raw.and_then(storage_v12::expand) {
+                    out.insert(id, text);
+                }
             }
         }
         Ok(out)
@@ -788,6 +795,25 @@ impl Store {
     }
     pub fn write_batch(&mut self, records: &[Record], cursor: Option<(&str, &str)>) -> Result<()> {
         self.write_batch_with_superseded(records, &[], cursor)
+    }
+    /// Writes the records, and tells the places of those that cannot be: one
+    /// with something wrong of its own holds up none of the others. A fault
+    /// of the database as a whole is an error and says nothing of any of them.
+    pub fn write_each(&mut self, records: &[Record]) -> Result<Vec<usize>> {
+        match self.write_batch(records, None) {
+            Ok(()) => return Ok(Vec::new()),
+            Err(error) if database_failed(&error) => return Err(error),
+            Err(_) => {}
+        }
+        let mut refused = Vec::new();
+        for (place, record) in records.iter().enumerate() {
+            match self.write_batch(std::slice::from_ref(record), None) {
+                Ok(()) => {}
+                Err(error) if database_failed(&error) => return Err(error),
+                Err(_) => refused.push(place),
+            }
+        }
+        Ok(refused)
     }
     pub fn write_batch_with_superseded(
         &mut self,

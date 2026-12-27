@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 const DAY: i64 = 86_400_000;
 fn db<T>(value: rusqlite::Result<T>) -> Result<T> {
-    value.map_err(|_| failure("用量查询失败"))
+    value.map_err(|error| database(error, "用量查询失败"))
 }
 struct DecimalSum;
 impl Aggregate<Decimal, String> for DecimalSum {

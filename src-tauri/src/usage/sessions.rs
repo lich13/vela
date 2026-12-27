@@ -641,16 +641,24 @@ pub fn sync(
         })();
         match result {
             Ok((rows, cursor)) => {
-                report.files += 1;
-                report.imported += rows.len() as u64;
                 if rebuild {
                     for batch in rows.chunks(2000) {
                         store.stage_rebuild(client, batch, None)?;
                     }
                     store.stage_rebuild(client, &[], Some((&key, &cursor)))?;
                 } else if !rows.is_empty() || saved_raw.as_deref() != Some(cursor.as_str()) {
-                    store.write_batch(&rows, Some((&key, &cursor)))?;
+                    // What is wrong with this file's records alone holds up
+                    // none of the others: it is read again the next time.
+                    match store.write_batch(&rows, Some((&key, &cursor))) {
+                        Err(error) if !database_failed(&error) => {
+                            report.failed(&error);
+                            continue;
+                        }
+                        written => written?,
+                    }
                 }
+                report.files += 1;
+                report.imported += rows.len() as u64;
             }
             Err(error) => {
                 report.failed(&error);

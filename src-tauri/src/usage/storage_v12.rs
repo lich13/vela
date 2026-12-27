@@ -55,8 +55,7 @@ fn db<T>(v: rusqlite::Result<T>) -> Result<T> {
     v.map_err(|error| {
         #[cfg(test)]
         eprintln!("v12 sqlite: {error}");
-        let _ = error;
-        failure("用量 v12 存储操作失败，原数据已保留")
+        database(error, "用量 v12 存储操作失败，原数据已保留")
     })
 }
 fn json_error(_: serde_json::Error) -> crate::storage::AppError {
