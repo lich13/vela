@@ -3101,33 +3101,35 @@ impl Gateway {
         }
         Ok(())
     }
+    /// The provider that answered as it is saved now, while the gateway runs
+    /// and ordinary requests still go to it.
+    fn answered<'a>(s: &'a Inner, provider: &Provider) -> Option<&'a Provider> {
+        s.store
+            .providers
+            .iter()
+            .find(|p| p.id == provider.id && p.version == provider.version)
+            .filter(|p| s.running && s.store.routes_to(p))
+    }
+    /// Whether stopping gives the client back the provider that answered
+    /// last. A gateway run for pi alone has no client file to follow the
+    /// answer, nor is there an address and key to write there of a provider
+    /// that is not `stored`, nor is any written for a Claude Code left signed
+    /// in to Anthropic.
+    fn checkpoints(&self, s: &Inner, provider: &Provider) -> bool {
+        s.store.mode == "auto"
+            && !s.store.pi_only
+            && !s.store.official_login
+            && provider.stored()
+            && matches!(self.0.client, ClientId::Codex | ClientId::Claude)
+    }
     async fn persist_success(&self, provider: &Provider) {
         {
             let mut s = self.request_state();
-            let Some(canonical) = s
-                .store
-                .providers
-                .iter()
-                .find(|p| p.id == provider.id && p.version == provider.version)
-            else {
+            let Some(canonical) = Self::answered(&s, provider) else {
                 return;
             };
-            if !s.running || !s.store.routes_to(canonical) {
-                return;
-            }
-            // A gateway run for pi alone has no client file to follow the
-            // answer, nor is there an address and key to write there of a
-            // provider that is not `stored`, nor is any written for a Claude
-            // Code left signed in to Anthropic.
             let needs_disk =
-                s.store.mode == "auto"
-                    && !s.store.pi_only
-                    && !s.store.official_login
-                    && canonical.stored()
-                    && !matches!(
-                        self.0.client,
-                        ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
-                    )
+                self.checkpoints(&s, canonical)
                     && !s.store.resume.as_ref().is_some_and(|r| {
                         r.pair_hash == s.cached_pair_hash(self.0.client, canonical)
                     });
@@ -3157,28 +3159,11 @@ impl Gateway {
     }
     fn successful_response(&self, provider: &Provider) {
         let mut s = self.request_state();
-        let Some(canonical) = s
-            .store
-            .providers
-            .iter()
-            .find(|p| p.id == provider.id && p.version == provider.version)
-            .cloned()
-        else {
+        let Some(canonical) = Self::answered(&s, provider).cloned() else {
             return;
         };
-        if !s.running || !s.store.routes_to(&canonical) {
-            return;
-        }
         let mut changed = false;
-        if s.store.mode == "auto"
-            && !s.store.pi_only
-            && !s.store.official_login
-            && canonical.stored()
-            && !matches!(
-                self.0.client,
-                ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
-            )
-        {
+        if self.checkpoints(&s, &canonical) {
             // Routes may use an auxiliary URL. Client configuration and recovery
             // always restore the canonical primary URL saved by the user.
             let target = takeover::Pair::direct(self.0.client, &canonical);
@@ -3819,31 +3804,43 @@ impl Gateway {
             .map(|p| p.id.clone())
             .collect()
     }
-    fn remember_business_identity(&self, identity: testing::BusinessIdentity) {
+    /// Whether `identity` tells more than is known of the client's last
+    /// request, and so is to be saved.
+    fn identity_unsaved(s: &mut Inner, identity: &testing::BusinessIdentity) -> bool {
         let raw = identity.user_agent.as_slice();
         if raw.is_empty() || raw.len() > 8192 {
-            return;
+            return false;
         }
+        if s.effective_user_agent() != Some(raw) {
+            return true;
+        }
+        let codex = identity
+            .codex
+            .as_ref()
+            .filter(|id| id.matches_home(s.home.as_deref()));
+        let known = s.effective_codex_identity();
+        if codex.is_none_or(|id| known == Some(id)) {
+            return false;
+        }
+        // The file is written for another program or directory, not for
+        // another conversation of the same one. With nothing waiting to be
+        // saved, its session and thread are kept beside the saved identity
+        // for the tests of this run and reach the file with whatever is saved
+        // next: a restart before that tests as the conversation saved last,
+        // which is one request's whole identity.
+        if s.pending_business_identity.is_none()
+            && known.is_some_and(|known| codex.is_some_and(|id| id.same_client(known)))
+        {
+            *s.business_identity_mut().1 = codex.cloned();
+            return false;
+        }
+        true
+    }
+    fn remember_business_identity(&self, identity: testing::BusinessIdentity) {
         {
             let mut s = self.request_state();
-            let codex = identity
-                .codex
-                .as_ref()
-                .filter(|id| id.matches_home(s.home.as_deref()));
-            if s.effective_user_agent() == Some(raw) {
-                let known = s.effective_codex_identity();
-                if codex.is_none_or(|id| known == Some(id)) {
-                    return;
-                }
-                // With nothing waiting to be saved, the identity known is the
-                // saved one, and another conversation of the same program is
-                // kept beside it without a write: see where it is saved.
-                if s.pending_business_identity.is_none()
-                    && known.is_some_and(|known| codex.is_some_and(|id| id.same_client(known)))
-                {
-                    *s.business_identity_mut().1 = codex.cloned();
-                    return;
-                }
+            if !Self::identity_unsaved(&mut s, &identity) {
+                return;
             }
             s.pending_business_identity = Some(identity);
         }
@@ -3867,32 +3864,17 @@ impl Gateway {
         s.pending_business_identity = None;
         self.persist_business_identity_locked(&mut s, identity);
     }
+    /// Called with nothing else waiting to be saved.
     fn persist_business_identity_locked(&self, s: &mut Inner, identity: testing::BusinessIdentity) {
-        let raw = identity.user_agent.as_slice();
-        if raw.is_empty() || raw.len() > 8192 {
+        if !Self::identity_unsaved(s, &identity) {
             return;
         }
-        let codex = identity
-            .codex
-            .filter(|identity| identity.matches_home(s.home.as_deref()));
-        if s.store.successful_user_agent.as_deref() == Some(raw) {
-            let known = s.store.successful_codex_identity.as_ref();
-            if codex.as_ref().is_none_or(|id| known == Some(id)) {
-                return;
-            }
-            // The file is written for another program or directory, not for
-            // another conversation of the same one. Its session and thread
-            // are kept for the tests of this run and reach the file with
-            // whatever is saved next: a restart before that tests as the
-            // conversation saved last, which is one request's whole identity.
-            if known.is_some_and(|known| codex.as_ref().is_some_and(|id| id.same_client(known))) {
-                *s.business_identity_mut().1 = codex;
-                return;
-            }
-        }
         let mut next = s.store.clone();
-        next.successful_user_agent = Some(raw.to_vec());
-        if let Some(codex) = codex {
+        next.successful_user_agent = Some(identity.user_agent);
+        if let Some(codex) = identity
+            .codex
+            .filter(|identity| identity.matches_home(s.home.as_deref()))
+        {
             next.successful_codex_identity = Some(codex);
         }
         match next.persist(&self.0.data.join("gateway.json"), &s.revision) {
