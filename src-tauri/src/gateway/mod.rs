@@ -2175,13 +2175,51 @@ impl Gateway {
                 None
             };
         let _network_guard = self.0.registry.mutation.lock();
-        let mut s = self.0.inner.lock();
+        let s = self.0.inner.lock();
         if expected != self.view_revision(&s) {
             return Err(AppError::new(
                 code::CONFLICT,
                 "网关设置已变化，请使用最新状态重试",
             ));
         }
+        self.edit_held(s, edit, port_change, home, config_revision)
+    }
+    /// Takes `provider` out of the queue where a test found its model to be
+    /// another one, unless it has been changed since that `version` of it was
+    /// tested. All else is as when it is taken out by hand: what stopping
+    /// hands back to the client is settled anew.
+    pub(crate) fn dequeue_degraded(&self, provider: &str, version: &str) -> Result<()> {
+        let _network_guard = self.0.registry.mutation.lock();
+        let s = self.0.inner.lock();
+        let tested = |p: &Provider| p.id == provider && p.version == version;
+        if !s.store.providers.iter().any(tested) {
+            return Err(AppError::new(
+                code::CONFLICT,
+                "供应商已修改，降智标记已保留，请手动检查队列",
+            ));
+        }
+        let home = s
+            .home
+            .clone()
+            .ok_or_else(|| AppError::new(code::STATE, "缺少运行目录"))?;
+        let edit = Edit::QueueProvider {
+            id: provider.into(),
+            queued: false,
+        };
+        self.edit_held(s, edit, None, &home, None)?;
+        Ok(())
+    }
+    /// Makes `edit` on the state as it is locked, for a caller that has
+    /// checked that it is the one the edit was meant for and holds the
+    /// registry's `mutation`.
+    fn edit_held(
+        &self,
+        mut s: parking_lot::MutexGuard<'_, Inner>,
+        edit: Edit,
+        port_change: Option<u16>,
+        home: &Path,
+        config_revision: Option<&str>,
+    ) -> Result<View> {
         let threads = matches!(self.0.client, ClientId::Codex | ClientId::Claude);
         if self.0.client == ClientId::Pi {
             // pi's providers take new conversations but no compacted ones:

@@ -497,28 +497,4 @@ impl Gateway {
             ))
         }
     }
-    pub(crate) fn dequeue_degraded(&self, id: &str, version: &str) -> Result<()> {
-        let mut state = self.request_state();
-        let mut next = state.store.clone();
-        let provider = next
-            .providers
-            .iter_mut()
-            .find(|p| p.id == id && p.version == version)
-            .ok_or_else(|| {
-                AppError::new(
-                    code::CONFLICT,
-                    "供应商已修改，降智标记已保留，请手动检查队列",
-                )
-            })?;
-        provider.queued = false;
-        let revision = next.persist(&self.0.data.join("gateway.json"), &state.revision)?;
-        self.replace_store(&mut state, next);
-        state.revision = revision;
-        self.0
-            .admission
-            .configure_store(&state.store, state.running);
-        drop(state);
-        self.changed();
-        Ok(())
-    }
 }

@@ -133,3 +133,56 @@ async fn a_checkpoint_refused_once_is_written_a_while_later_with_nothing_changed
     assert!(config.contains("https://b.example.invalid/v1"), "{config}");
     assert!(config.contains("fixture-b"), "{config}");
 }
+
+#[tokio::test]
+async fn a_degraded_provider_taken_out_of_the_queue_is_not_handed_back_on_stopping() {
+    let dir = tempfile::tempdir().unwrap();
+    let (gateway, home) = running(dir.path()).await;
+    let first = gateway.route(&gateway.view().providers[0].id).unwrap();
+    gateway.persist_success(&first.provider).await;
+    let recorded = || gateway.0.inner.lock().last_successful.clone();
+    assert_eq!(recorded().as_deref(), Some(first.provider.id.as_str()));
+
+    // A finding about another version of the provider changes nothing.
+    let refused = gateway.dequeue_degraded(&first.provider.id, "another-version");
+    assert_eq!(refused.unwrap_err().code, code::CONFLICT);
+    assert!(gateway.view().providers[0].queued);
+    assert_eq!(recorded().as_deref(), Some(first.provider.id.as_str()));
+
+    gateway
+        .dequeue_degraded(&first.provider.id, &first.provider.version)
+        .unwrap();
+    assert!(!gateway.view().providers[0].queued);
+    assert_eq!(recorded(), None);
+    assert!(gateway.view().running);
+
+    // The provider left in the queue is the one the client goes on with.
+    gateway.stop().await.unwrap();
+    let config = std::fs::read_to_string(ClientId::Codex.config(&home)).unwrap();
+    assert!(config.contains("https://b.example.invalid/v1"), "{config}");
+    assert!(config.contains("fixture-b"), "{config}");
+}
+
+#[tokio::test]
+async fn the_provider_chosen_by_hand_is_handed_back_whatever_the_queue_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let (gateway, home) = running(dir.path()).await;
+    let chosen = gateway.route(&gateway.view().providers[0].id).unwrap();
+    let edit = |edit| {
+        gateway.edit(edit, &gateway.view().revision, &home).unwrap();
+    };
+    edit(Edit::Select {
+        id: chosen.provider.id.clone(),
+    });
+    assert_eq!(gateway.view().mode, "manual");
+    gateway
+        .dequeue_degraded(&chosen.provider.id, &chosen.provider.version)
+        .unwrap();
+    let view = gateway.view();
+    assert!(!view.providers[0].queued);
+    assert_eq!(view.selected.as_deref(), Some(chosen.provider.id.as_str()));
+    gateway.stop().await.unwrap();
+    let config = std::fs::read_to_string(ClientId::Codex.config(&home)).unwrap();
+    assert!(config.contains("https://a.example.invalid/v1"), "{config}");
+    assert!(config.contains("fixture-a"), "{config}");
+}
