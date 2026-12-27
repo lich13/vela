@@ -52,7 +52,7 @@ async function openProviderEditor(
   await screen.findByRole("button", { name: "添加" });
   await user.click(
     within(screen.getByLabelText(`${provider.name} 操作`)).getByRole("button", {
-      name: `${provider.name} 编辑 API`,
+      name: `${provider.name} 编辑`,
     }),
   );
   await screen.findByRole("dialog", { name: /^编辑供应商/ });

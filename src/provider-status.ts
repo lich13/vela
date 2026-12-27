@@ -3,6 +3,15 @@ import type { Provider, GatewayState } from "./types";
 function pendingHealth(h: Provider["health"]) {
   return !h.available || h.state !== "closed" || h.probeInFlight;
 }
+/**
+ * Whether something of the provider's own holds requests back, which a reset
+ * clears: not a limit the user set, nor a connection being made again.
+ */
+export function circuitTripped(p: Provider): boolean {
+  const tripped = (h: Provider["health"]) =>
+    pendingHealth(h) || Boolean(h.cooldownReason);
+  return tripped(p.health) || p.modelHealth.some((m) => tripped(m.health));
+}
 export function providerFault(p: Provider) {
   return (
     p.health.cause ??

@@ -1,4 +1,3 @@
-import ConnectionTestIcon from "./ConnectionTestIcon";
 import Advanced from "./GatewayAdvanced";
 import { preferredDshProfile } from "./dsh-profile";
 import { piReloadHint, piToggleNotice, piWebNotice } from "./pi-gateway";
@@ -19,7 +18,7 @@ import ClientSelection, {
 import { GATEWAY_CLIENTS, type ClientId } from "./types";
 import { saveGatewayEdit, type EditRevision } from "./gateway-edit";
 import { confirmAction } from "./confirmation";
-import ProviderControls from "./ProviderControls";
+import ProviderRow, { type RowAction } from "./GatewayProviderRow";
 import SortableProviders, { type ProviderCommit } from "./SortableProviders";
 import LoadFailure from "./LoadFailure";
 import Modal from "./Modal";
@@ -56,7 +55,6 @@ import {
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
 import { useTransientError } from "./transient-error";
-import { ACCOUNT_KIND_NAMES, accountSummary } from "./AccountProviderFields";
 import "./styles/gateway.css";
 
 const ProviderTesting = lazy(() => import("./ProviderTesting"));
@@ -66,21 +64,11 @@ const DeepSeekKey = lazy(() => import("./DeepSeekKey"));
 const PiImport = lazy(() => import("./PiImport"));
 const GatewayModels = lazy(() => import("./GatewayModels"));
 
-function safeUrlHost(raw: string): string {
-  try {
-    return new URL(raw).host || raw;
-  } catch {
-    return raw;
-  }
-}
-
 /**
  * The platforms DeepSeek's own key can be added to: agy speaks Gemini alone,
  * and pi has no special request for a provider to take over.
  */
 const DEEPSEEK_CLIENTS: readonly ClientId[] = ["codex", "claude", "grok", "dsh"];
-/** Why a provider kept for what it takes over cannot be chosen. */
-const SPECIAL_ONLY_HINT = "仅承接特殊请求，不处理普通对话";
 
 type Edit = GatewayEdit;
 type Dialog =
@@ -295,6 +283,13 @@ function GatewayContent({
   }, [focusProvider, onFocusHandled, state]);
   const stateRef = useRef(state);
   stateRef.current = state;
+  // What the rows ask for, by a name that stays: a row is drawn again only
+  // where what it shows has changed.
+  const rowAction = useRef<(action: RowAction, id: string) => void>(() => {});
+  const act = useCallback(
+    (action: RowAction, id: string) => rowAction.current(action, id),
+    [],
+  );
   const action = useCallback(
     async (fn: () => Promise<unknown>, surfaceError = true) => {
       setBusy(true);
@@ -583,6 +578,45 @@ function GatewayContent({
     if (await confirmAction(`删除供应商“${p.name}”？`, "删除"))
       run(() => edit({ op: "deleteProvider", id: p.id }));
   };
+  rowAction.current = (action, id) => {
+    const p = state.providers.find((p) => p.id === id);
+    if (!p) return;
+    switch (action) {
+      case "choose":
+        return choose(p);
+      case "queue":
+        return run(() =>
+          edit({ op: "queueProvider", id, queued: !p.queued }),
+        );
+      case "reset":
+        return resetProvider(p);
+      case "testing":
+        return setDialog({ kind: "testing", item: p });
+      case "edit":
+        return setDialog({ kind: "provider", item: p });
+      case "uses":
+        return setDialog({ kind: "provider", item: p, tab: "uses" });
+      case "duplicate":
+        return elsewhere.length
+          ? setDialog({ kind: "copy", item: p })
+          : duplicateProvider(p);
+      case "delete":
+        return void deleteProvider(p);
+      case "quota":
+        return setDialog({ kind: "quota", item: p });
+      case "refreshQuota":
+        return void quota.refresh(id);
+      case "log": {
+        const fault = providerFault(p);
+        void command("open_main", {
+          page: "logs",
+          eventId: fault?.eventId ?? null,
+          providerId: fault ? id : null,
+          clientId,
+        }).catch((e) => setError(errorOf(e).message));
+      }
+    }
+  };
   return (
     <section className="gateway-page">
       <div className="gateway-navigation">
@@ -789,164 +823,29 @@ function GatewayContent({
               `provider-row ${state.mode === "manual" && state.selected === p.id ? "selected" : ""}`
             }
           >
-            {(p, priority, handle, rowBusy) => {
-              const selected =
-                state.mode === "manual" && state.selected === p.id;
-              const status = providerRuntimeStatus(p, state);
-              // Left to right in the row's second line.
-              const actions: {
-                name: string;
-                icon: ReactNode;
-                run: () => void;
-                className?: string;
-              }[] = [
-                {
-                  name: "重置熔断",
-                  icon: <RotateCcw size={14} />,
-                  run: () => resetProvider(p),
-                  className: "provider-reset",
-                },
-                {
-                  name: "连接测试",
-                  icon: <ConnectionTestIcon />,
-                  run: () => setDialog({ kind: "testing", item: p }),
-                },
-                // Name, whitelist, model mapping and endpoints are its tabs.
-                {
-                  name: "编辑 API",
-                  icon: <SquarePen size={14} />,
-                  run: () => setDialog({ kind: "provider", item: p }),
-                },
-                {
-                  name: "创建副本",
-                  icon: <Copy size={14} />,
-                  run: () =>
-                    elsewhere.length
-                      ? setDialog({ kind: "copy", item: p })
-                      : duplicateProvider(p),
-                },
-                {
-                  name: "删除",
-                  icon: <Trash2 size={14} />,
-                  run: () => void deleteProvider(p),
-                  className: "provider-delete",
-                },
-              ];
-              return (
-                <>
-                  <div className="provider-main">
-                    {handle}
-                    {priority && <span className="priority">P{priority}</span>}
-                    <span className="provider-title" title={p.name}>
-                      {p.name}
-                    </span>
-                    {p.kind && (
-                      <span className="provider-binding">
-                        {ACCOUNT_KIND_NAMES[p.kind]}
-                      </span>
-                    )}
-                    {p.specialOnly && (
-                      <span className="provider-binding provider-special">
-                        仅特殊请求
-                      </span>
-                    )}
-                    {p.quotaOff ? (
-                      // Its quota is switched off: no capsule and nothing to
-                      // refresh, and what follows stays on the right.
-                      <span className="provider-spacer" />
-                    ) : (
-                      <QuotaInfo
-                        compact
-                        clientId={clientId}
-                        provider={p}
-                        quota={quota.quotaFor(p)}
-                        refresh={() => void quota.refresh(p.id)}
-                        details={() => setDialog({ kind: "quota", item: p })}
-                      />
-                    )}
-                    {status && (
-                      <button
-                        className="provider-alert"
-                        onClick={() =>
-                          void command("open_main", {
-                            page: "logs",
-                            eventId: providerFault(p)?.eventId ?? null,
-                            providerId: providerFault(p) ? p.id : null,
-                            clientId,
-                          }).catch((e) => setError(errorOf(e).message))
-                        }
-                      >
-                        {status}
-                      </button>
-                    )}
-                    {state.configProvider === p.id && !selected && (
-                      <span className="provider-binding">配置使用</span>
-                    )}
-                    {state.mode === "auto" && state.lastSuccessful === p.id && (
-                      <span className="provider-binding">最近使用</span>
-                    )}
-
-                    <button
-                      className="secondary compact"
-                      // Ordinary requests are what a choice sends: a provider
-                      // kept for what it takes over cannot be the one chosen.
-                      disabled={rowBusy || !!p.specialOnly}
-                      title={p.specialOnly ? SPECIAL_ONLY_HINT : undefined}
-                      onClick={() => choose(p)}
-                    >
-                      {selected ? (
-                        <>
-                          <Check size={14} />
-                          已选择
-                        </>
-                      ) : (
-                        "选择"
-                      )}
-                    </button>
-                  </div>
-                  {providerHandoffStatus(p, state) && (
-                    <span className="provider-binding provider-handoff">
-                      {providerHandoffStatus(p, state)}
-                    </span>
-                  )}
-                  <div className="provider-secondary">
-                    <span
-                      className="provider-domain"
-                      title={p.kind ? accountSummary(p) : p.baseUrl}
-                    >
-                      {p.kind ? accountSummary(p) : safeUrlHost(p.baseUrl)}
-                    </span>
-                    <ProviderControls
-                      clientId={clientId}
-                      provider={p}
-                      revision={state.revision}
-                      disabled={rowBusy}
-                      commit={providerEdit}
-                      report={setError}
-                    />
-                    <div
-                      className="provider-actions"
-                      role="group"
-                      aria-label={`${p.name} 操作`}
-                    >
-                      {actions.map((a) => (
-                        <button
-                          key={a.name}
-                          type="button"
-                          className={`icon-button ${a.className ?? ""}`}
-                          aria-label={`${p.name} ${a.name}`}
-                          title={a.name}
-                          disabled={rowBusy}
-                          onClick={a.run}
-                        >
-                          {a.icon}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </>
-              );
-            }}
+            {(p, priority, handle, rowBusy) => (
+              <>
+                {handle}
+                <ProviderRow
+                  shown={{
+                    clientId,
+                    provider: p,
+                    // The queue is what the order counts for.
+                    priority: state.mode === "auto" ? priority : null,
+                    mode: state.mode,
+                    selected: state.selected,
+                    configured: state.configProvider === p.id,
+                    lastUsed:
+                      state.mode === "auto" && state.lastSuccessful === p.id,
+                    status: providerRuntimeStatus(p, state),
+                    handoff: providerHandoffStatus(p, state),
+                    quota: quota.quotaFor(p),
+                    disabled: rowBusy,
+                  }}
+                  act={act}
+                />
+              </>
+            )}
           </SortableProviders>
         </div>
         {clientId === "pi" && supports("set_pi_link") && state.pi?.links && (

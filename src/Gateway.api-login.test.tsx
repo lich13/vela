@@ -65,7 +65,7 @@ async function openProviderEditor(
   const provider = codexState.providers[0];
   await user.click(
     within(screen.getByLabelText(`${provider.name} 操作`)).getByRole("button", {
-      name: `${provider.name} 编辑 API`,
+      name: `${provider.name} 编辑`,
     }),
   );
   return screen.getByRole("dialog", { name: /^编辑供应商/ });

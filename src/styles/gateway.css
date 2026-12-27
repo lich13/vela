@@ -168,7 +168,8 @@
   margin-bottom: 16px;
 }
 
-/* Provider cards */
+/* Provider cards: the handle beside two lines, what the provider is and where
+   it stands over what it is used for and what can be done to it. */
 .provider-list {
   display: grid;
   gap: 10px;
@@ -176,12 +177,16 @@
 
 .provider-row {
   position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--shadow-sm);
-  padding: 14px 16px;
+  padding: 12px 14px 12px 10px;
   transition:
     border-color 120ms ease,
     background 120ms ease,
@@ -208,12 +213,23 @@
     var(--shadow-sm);
 }
 
-.provider-main {
+.provider-content {
+  min-width: 0;
+}
+
+.provider-main,
+.provider-secondary {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 30px;
+  min-height: 32px;
   min-width: 0;
+}
+
+.provider-secondary {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .provider-main .provider-title {
@@ -249,8 +265,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.provider-row:first-child .priority,
-.provider-row.selected .priority {
+.provider-row:first-child .priority {
   color: var(--accent);
   background: linear-gradient(
     135deg,
@@ -260,53 +275,141 @@
   border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
 }
 
-.provider-main .compact {
-  min-width: 66px;
-  justify-content: center;
-  border-radius: var(--radius-pill);
-}
-
-.provider-secondary {
-  display: flex;
-  gap: 12px;
+/* What holds requests back, and what clears it. */
+.provider-trouble {
+  display: inline-flex;
   align-items: center;
-  margin-top: 8px;
+  gap: 8px;
+  flex: 0 1 auto;
   min-width: 0;
 }
 
-.provider-secondary .quota-compact {
-  flex-shrink: 0;
+.provider-trouble .provider-alert {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.provider-domain {
-  flex: 1 1 0;
+.provider-trouble .provider-reset {
+  width: auto;
+  height: 24px;
+  padding: 0 9px;
+  flex: none;
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.provider-trouble .provider-reset:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+/* As wide as its longest label with its icon, so that a press moves nothing. */
+.provider-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  min-width: 82px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.provider-act:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.provider-act[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+}
+
+.provider-act[aria-pressed="true"] svg {
+  color: var(--accent);
+}
+
+.provider-domain,
+.provider-key,
+.provider-purpose {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--muted);
-  font-size: 12px;
 }
 
-/* Keeps its width and its place on the right: the domain gives way first, then
-   the capsules wrap inside their own block. */
+.provider-domain {
+  flex: 0 1 auto;
+}
+
+.provider-key {
+  flex: 0 2 auto;
+}
+
+/* Read as text, and leads to where it is set. */
+.provider-purpose {
+  flex: 0 3 auto;
+  height: 32px;
+  color: inherit;
+  text-align: left;
+}
+
+.provider-purpose:hover:not(:disabled) {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.provider-secondary > .provider-key::before,
+.provider-secondary > .provider-purpose::before,
+.provider-secondary > .provider-idle::before {
+  content: "·";
+  margin-right: 10px;
+  color: var(--muted);
+}
+
+.provider-idle {
+  flex: none;
+  white-space: nowrap;
+}
+
+.provider-secondary .provider-handoff {
+  margin-top: 0;
+}
+
+/* Keeps its width and its place on the right: what is said of the provider
+   gives way first. */
+.provider-limits {
+  flex: none;
+  margin-left: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .provider-actions {
   display: flex;
   align-items: center;
   gap: 2px;
-  flex: 0 0 auto;
-  margin-left: auto;
+  flex: none;
 }
 
-.provider-actions .icon-button {
-  width: 26px;
-  height: 26px;
+.provider-actions .icon-button,
+.provider-actions .account-menu summary {
+  width: 32px;
+  height: 32px;
   border-radius: var(--radius-pill);
 }
 
-.provider-actions .provider-delete:hover:not(:disabled) {
-  background: var(--error-soft);
-  color: var(--error);
+.provider-actions .menu-popover {
+  top: 36px;
+  min-width: 172px;
 }
 
 /* Gateway forms, provider dialogs & settings */
@@ -1009,16 +1112,8 @@
     gap: 10px;
   }
 
-  .provider-row {
-    padding: 12px;
-  }
-
   .provider-main {
     gap: 7px;
-  }
-
-  .provider-secondary {
-    gap: 10px;
   }
 
   .provider-binding:not(.provider-handoff, .provider-special) {
