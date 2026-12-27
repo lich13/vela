@@ -2189,6 +2189,29 @@ it("says what a provider is used for and why what it takes over is not sent to i
   );
 });
 
+it("says whose key a provider follows, or why there is none to send", async () => {
+  const [first, second] = state.providers;
+  const status = { id: null, email: null, expiresAt: null };
+  Object.assign(first, {
+    keyFrom: "dsh",
+    account: { ...status, label: "a1b2", available: true, message: null },
+  });
+  Object.assign(second, {
+    keyFrom: "dsh",
+    account: {
+      ...status,
+      label: "",
+      available: false,
+      message: "DSH 未设置官方 Key",
+    },
+  });
+  render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+  expect(await screen.findByText("跟随 DSH · …a1b2")).not.toHaveClass("warning");
+  expect(screen.getByText("跟随 DSH · DSH 未设置官方 Key")).toHaveClass(
+    "warning",
+  );
+});
+
 it("tells the requests in flight and in the minute only where there is a cap or one of them", async () => {
   state.mode = "auto";
   const [idle, busy] = state.providers;
