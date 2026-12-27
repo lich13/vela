@@ -4195,6 +4195,26 @@ mod tests {
                 ("second", Some("P2"), false, true),
             ]
         );
+        // The row's main action reads as the web panel's does.
+        let labels = |card: &GatewayCardModel| -> Vec<_> {
+            let rows = card.providers.iter();
+            rows.map(|p| (p.queue_label.clone(), p.select_label.clone()))
+                .collect()
+        };
+        let row = |queue: &str, select: &str| (queue.to_owned(), select.to_owned());
+        assert_eq!(
+            labels(&card),
+            [
+                row("已入队", "选择"),
+                row("已入队", "选择"),
+                row("未入队", "选择"),
+                row("已入队", "选择"),
+            ]
+        );
+        view.mode = "manual".into();
+        view.selected = Some("second".into());
+        let manual = derive_gateway_card(&view, &HashMap::new(), 1_000, &HashSet::new());
+        assert_eq!(labels(&manual)[3], row("已入队", "已选择"));
         // One that takes no ordinary request is handed no thread, so it has
         // neither of the switches that hand one over.
         let policies: Vec<_> = card
