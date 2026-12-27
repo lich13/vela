@@ -171,7 +171,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{broadcast, watch};
+use tokio::sync::broadcast;
 type HttpClient = Client<Connector, WireBody>;
 /// How long a recovery checkpoint that could not be written waits before an
 /// answer of its provider tries it again, unless something changes first.

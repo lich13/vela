@@ -604,39 +604,25 @@ pub(super) fn accept(
     });
     response.map(|_| replay::empty())
 }
-#[allow(clippy::too_many_arguments)]
 async fn take_slot(
     g: &Gateway,
     client: &mut Peer,
     routes: &[Route],
-    manual: bool,
     settings: &Settings,
     budget: &mut Budget,
     requirement: &Requirement,
-    immediate: bool,
     failover: &mut super::failover::Tracker,
 ) -> Result<Admission, Failure> {
-    await_slot(
-        g,
-        client,
-        routes,
-        manual,
-        settings,
-        budget,
-        requirement,
-        immediate,
-    )
-    .await?
-    .map_err(|reason| refused(g, requirement, failover, reason))
+    await_slot(g, client, routes, settings, budget, requirement, false)
+        .await?
+        .map_err(|reason| refused(g, requirement, failover, reason))
 }
 /// Waits for a slot at one of `routes` while the client is listened to. The
 /// refusal is the caller's to settle, with `refused` or otherwise.
-#[allow(clippy::too_many_arguments)]
 async fn await_slot(
     g: &Gateway,
     client: &mut Peer,
     routes: &[Route],
-    manual: bool,
     settings: &Settings,
     budget: &mut Budget,
     requirement: &Requirement,
@@ -645,7 +631,6 @@ async fn await_slot(
     if *client.closed.borrow() {
         return Err((1000, "client closed"));
     }
-    let _ = manual;
     while_connecting(
         client,
         g.0.admission
@@ -1547,7 +1532,6 @@ async fn connect(
             g,
             client,
             &candidates,
-            manual,
             cfg,
             budget,
             requirement,
@@ -2696,7 +2680,6 @@ impl<'a> Session<'a> {
             self.g,
             client,
             &retry_routes,
-            self.manual,
             self.cfg,
             &mut budget,
             &admitted,
@@ -3324,11 +3307,9 @@ impl<'a> Session<'a> {
             self.g,
             client,
             &admission_routes,
-            self.manual,
             self.cfg,
             &mut budget,
             &requirement,
-            false,
             &mut self.failover,
         )
         .await;

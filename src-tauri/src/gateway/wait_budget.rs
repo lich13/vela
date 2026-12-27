@@ -237,9 +237,6 @@ impl Registry {
     /// again, `Some(false)` when its response was already with the client
     /// and is ended instead, `None` when there was nothing left to cancel.
     pub fn interrupt(&self, id: &str) -> Option<bool> {
-        self.cancel_shared(id).map(|delivering| !delivering)
-    }
-    fn cancel_shared(&self, id: &str) -> Option<bool> {
         let shared = self.0.requests.lock().get(id).and_then(Weak::upgrade)?;
         let mut state = shared.state.lock();
         if !state.active.as_ref().is_some_and(|p| {
@@ -259,7 +256,7 @@ impl Registry {
         drop(state);
         self.remove(id);
         shared.changes.send_replace(());
-        Some(delivering)
+        Some(!delivering)
     }
 }
 impl Drop for Shared {
