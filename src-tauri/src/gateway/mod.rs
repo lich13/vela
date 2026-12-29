@@ -203,6 +203,8 @@ struct Shared {
     usage: Mutex<Option<crate::usage::Service>>,
     registry: Arc<registry::Registry>,
     inner: Mutex<Inner>,
+    /// Held from reading a view to having told it. See `Gateway::tell_view`.
+    telling: Mutex<()>,
     view_config_cache: Mutex<ViewConfigCache>,
     lifecycle: tokio::sync::Mutex<()>,
     catalog_sync: tokio::sync::Mutex<()>,
@@ -334,6 +336,7 @@ impl Gateway {
             usage: Mutex::new(None),
             registry: registry.clone(),
             inner: Mutex::new(Inner::new(store, revision, recovery_error, error)),
+            telling: Mutex::new(()),
             view_config_cache: Mutex::new(ViewConfigCache::default()),
             lifecycle: tokio::sync::Mutex::new(()),
             catalog_sync: tokio::sync::Mutex::new(()),

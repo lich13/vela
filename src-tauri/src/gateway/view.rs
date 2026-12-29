@@ -260,6 +260,12 @@ impl Gateway {
     pub fn try_view(&self) -> Result<View> {
         self.try_view_read(Self::read_view_config)
     }
+    /// Reads the view and has `tell` pass it on, one at a time: whoever tells
+    /// it next reads it after that, and an older view never follows a newer.
+    pub fn tell_view(&self, tell: impl FnOnce(Result<View>)) {
+        let _telling = self.0.telling.lock();
+        tell(self.try_view());
+    }
     pub(super) fn try_view_read(
         &self,
         read: impl Fn(&Self, &mut View, Option<&Path>, &Store),

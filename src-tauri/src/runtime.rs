@@ -393,7 +393,7 @@ impl Runtime {
                 let refresh = |attentive: bool| {
                     g.report_diagnostics();
                     if attentive {
-                        r.tell_view(g.try_view());
+                        r.tell_gateway(&g);
                     }
                 };
                 follow_gateway(events, &watched, || r.sink.attentive(), ticking, refresh).await;
@@ -997,13 +997,10 @@ impl Runtime {
         }
     }
     fn tell_gateway(&self, gateway: &gateway::Gateway) {
-        self.tell_view(gateway.try_view());
-    }
-    fn tell_view(&self, view: Result<gateway::View>) {
-        match view {
+        gateway.tell_view(|view| match view {
             Ok(view) => self.sink.emit(Event::Gateway(&view)),
             Err(error) => self.sink.emit(Event::Error(&error)),
-        }
+        });
     }
     /// Keeps a startup failure for the main window to collect, or reports it
     /// at once when the window already collected what there was.
@@ -1071,7 +1068,12 @@ pub(crate) async fn wait_next_usage_scan(
     tokio::time::sleep_until(watched_next).await;
 }
 
-/// Calls `refresh` after every change `events` announces, and every second
+/// How long after telling of a gateway its next changes are gathered, to be
+/// told of together.
+const GATHERING: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Calls `refresh` after the changes `events` announces, at once when the last
+/// call is `GATHERING` ago and as soon as it is otherwise, and every second
 /// while `ticking` says the view moves with nothing to announce it. Both are
 /// told whether anyone is watching, asked once for the two. When `ticking`
 /// was last asked on behalf of nobody, `wake` has it asked again: someone has
@@ -1085,12 +1087,16 @@ pub(crate) async fn follow_gateway(
 ) {
     let mut watched = attentive();
     let mut waiting = ticking(watched);
+    let mut gathered = tokio::time::Instant::now();
     loop {
         tokio::select! {
             event = events.recv() => {
                 if matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                     break;
                 }
+                // What is announced meanwhile is told of by this refresh, and
+                // what comes after it by one more: the last is never missed.
+                tokio::time::sleep_until(gathered).await;
                 coalesce_gateway_events(&mut events);
                 watched = attentive();
                 waiting = ticking(watched);
@@ -1109,6 +1115,7 @@ pub(crate) async fn follow_gateway(
             }
         }
         refresh(watched);
+        gathered = tokio::time::Instant::now() + GATHERING;
     }
 }
 
@@ -1406,6 +1413,78 @@ mod idle_tests {
 
         drop(announce);
         assert!(ended(&following).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_gateways_changes_are_told_at_once_then_gathered_and_the_last_always() {
+        use std::sync::atomic::AtomicUsize;
+        // Two gateways, each followed on its own: how many requests are
+        // active, and what was told of that and when.
+        type Told = Arc<Mutex<Vec<(u64, usize)>>>;
+        let begun = tokio::time::Instant::now();
+        let follow = || {
+            let (announce, events) = tokio::sync::broadcast::channel::<()>(8);
+            let active = Arc::new(AtomicUsize::new(0));
+            let told = Told::default();
+            let following = tokio::spawn({
+                let (active, told) = (active.clone(), told.clone());
+                async move {
+                    let wake = tokio::sync::Notify::new();
+                    let refresh = |_| {
+                        let at = begun.elapsed().as_millis() as u64;
+                        told.lock().push((at, active.load(Ordering::Relaxed)));
+                    };
+                    follow_gateway(events, &wake, || true, |_| false, refresh).await;
+                }
+            });
+            (announce, active, told, following)
+        };
+        let (announce, active, told, following) = follow();
+        let (other, other_active, other_told, _other_following) = follow();
+        let now = |active: &AtomicUsize, announce: &tokio::sync::broadcast::Sender<()>, n| {
+            active.store(n, Ordering::Relaxed);
+            announce.send(()).unwrap();
+        };
+        assert!(!ended(&following).await);
+
+        // The first after a rest is told at once.
+        now(&active, &announce, 1);
+        assert!(!ended(&following).await);
+        assert_eq!(*told.lock(), [(0, 1)]);
+        // More than the channel holds, all within the time they are gathered.
+        for n in 2..=30 {
+            tokio::time::advance(Duration::from_millis(4)).await;
+            now(&active, &announce, n);
+        }
+        // The other gateway has rested, and waits for none of this.
+        now(&other_active, &other, 1);
+        assert!(!ended(&following).await);
+        assert_eq!(*told.lock(), [(0, 1)]);
+        assert_eq!(*other_told.lock(), [(116, 1)]);
+        // They end one by one, the last of them within the next gathering.
+        tokio::time::advance(Duration::from_millis(34)).await;
+        assert!(!ended(&following).await);
+        assert_eq!(*told.lock(), [(0, 1), (150, 30)]);
+        now(&active, &announce, 1);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        now(&active, &announce, 0);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!ended(&following).await);
+        assert_eq!(told.lock().last().map(|(_, active)| *active), Some(0));
+        assert_eq!(told.lock().len(), 3);
+        // Nothing more is told until something is announced, then at once.
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(!ended(&following).await);
+        now(&active, &announce, 1);
+        assert!(!ended(&following).await);
+        assert_eq!(told.lock().last(), Some(&(6151, 1)));
+        assert_eq!(told.lock().len(), 4);
+        // An announcement right before the end is still told of.
+        now(&active, &announce, 0);
+        drop(announce);
+        tokio::time::advance(GATHERING).await;
+        assert!(ended(&following).await);
+        assert_eq!(told.lock().last(), Some(&(6301, 0)));
     }
 
     #[test]
