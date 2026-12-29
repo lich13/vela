@@ -98,7 +98,7 @@ export default function EventDetail({
                   go({
                     page: "gateway",
                     clientId,
-                    provider: { id: r.providerId!, action: "edit" },
+                    provider: { id: r.providerId! },
                   })
                 }
               >

@@ -81,16 +81,19 @@ export default function ProviderReliability({
         : [],
     [met, listed],
   );
-  const option = (label: string, field: Switches, title?: string) => (
-    <label className="provider-option" title={title}>
-      <input
-        type="checkbox"
-        checked={values[field]}
-        disabled={busy}
-        onChange={(e) => change({ [field]: e.target.checked })}
-      />
-      <span>{label}</span>
-    </label>
+  const option = (label: string, field: Switches, note?: string) => (
+    <div className="provider-option-row">
+      <label className="provider-option">
+        <input
+          type="checkbox"
+          checked={values[field]}
+          disabled={busy}
+          onChange={(e) => change({ [field]: e.target.checked })}
+        />
+        <span>{label}</span>
+      </label>
+      {note && <small className="muted">{note}</small>}
+    </div>
   );
   const numberField = (
     name: string,
@@ -119,18 +122,20 @@ export default function ProviderReliability({
   );
   return (
     <>
-      {option(
-        "完整响应后发送",
-        "bufferCompleteResponse",
-        "开启后，网关收完整个响应才交给客户端：中途断开或未收完整的响应会丢弃，并向本供应商重新请求；等待期间保持连接",
-      )}
-      {clientId === "claude" && (
-        <>
-          {option("收到 message_stop 后立即结束响应", "endOnMessageStop")}
-          {option("过滤 Token 计数请求", "filterCountTokens")}
-        </>
-      )}
-      {has.endless && option("无尽模式", "endlessMode")}
+      <div>
+        {option(
+          "完整响应后发送",
+          "bufferCompleteResponse",
+          "收完整个响应才交给客户端：中途断开或未收完整的响应会丢弃，并向本供应商重新请求；等待期间保持连接",
+        )}
+        {clientId === "claude" && (
+          <>
+            {option("收到 message_stop 后立即结束响应", "endOnMessageStop")}
+            {option("过滤 Token 计数请求", "filterCountTokens")}
+          </>
+        )}
+        {has.endless && option("无尽模式", "endlessMode")}
+      </div>
       {waiting && (
         <div className="provider-retry-settings">
           {numberField(

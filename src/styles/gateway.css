@@ -783,10 +783,15 @@
   font-size: var(--text-md);
 }
 
+.provider-option-row {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
 /* What an option comes with is told under its text. */
 .gateway-form .provider-option + small {
   display: block;
-  margin-left: 22px;
+  margin: 0 0 4px 22px;
 }
 
 .provider-token-input {
@@ -875,6 +880,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px 16px;
+  margin-top: 8px;
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);

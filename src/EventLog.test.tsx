@@ -951,7 +951,7 @@ it("sends the window to an event's provider and to its usage", async () => {
   expect(go).toHaveBeenLastCalledWith({
     page: "gateway",
     clientId: "codex",
-    provider: { id: "provider-1", action: "edit" },
+    provider: { id: "provider-1" },
   });
   await user.click(screen.getByRole("button", { name: "查看用量" }));
   expect(go).toHaveBeenLastCalledWith({
