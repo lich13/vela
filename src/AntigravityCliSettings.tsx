@@ -1,14 +1,8 @@
 import type { Field } from "./claude-settings";
-import { JsonRoot, JsonSettings, Rules, Settings } from "./ClaudeSettings";
+import { Settings } from "./config-controls";
 import { describeFromFields } from "./config-descriptions";
-
-const antigravityCliGroups = [
-  "外观与交互",
-  "执行与安全",
-  "模型",
-  "状态栏与标题",
-  "高级",
-] as const;
+import { JsonSettings } from "./ConfigJson";
+import Rules, { ruleEntries } from "./ConfigRules";
 
 /** A script the CLI runs to draw a line of its own, with its on/off switch. */
 const script = (key: "statusLine" | "title", section: string): Field[] => [
@@ -313,6 +307,8 @@ const describeAntigravityCliPath = describeFromFields(antigravityCliFields, {
   title: "终端窗口标题自定义脚本配置",
 });
 
+const rules = { path: ["permissions"] };
+
 export default function AntigravityCliSettings({
   text,
   onChange,
@@ -323,21 +319,19 @@ export default function AntigravityCliSettings({
   return (
     <JsonSettings
       label="Antigravity CLI 配置分组"
-      className="antigravity-settings"
-      groups={antigravityCliGroups}
+      fields={antigravityCliFields}
+      others={() => ruleEntries("执行与安全", rules)}
+      hidden={(key) => key === "enableTelemetry" || key === "hooks"}
       text={text}
       onChange={onChange}
+      describe={describeAntigravityCliPath}
     >
-      {({ group, value, editing }) => (
+      {({ group, editing }) => (
         <>
-          <Settings
-            fields={antigravityCliFields[group] ?? []}
-            editing={editing}
-          />
+          <Settings fields={antigravityCliFields[group]} editing={editing} />
           {group === "执行与安全" && (
             <Rules
               editing={editing}
-              path={["permissions"]}
               tools={[
                 ["command", "command · 执行命令"],
                 ["read_file", "read_file · 读取文件"],
@@ -346,14 +340,7 @@ export default function AntigravityCliSettings({
                 ["execute_url", "execute_url · 浏览器访问与操作网页"],
                 ["mcp", "mcp · 调用 MCP 工具"],
               ]}
-            />
-          )}
-          {group === "高级" && (
-            <JsonRoot
-              value={value}
-              editing={editing}
-              hidden={["enableTelemetry", "hooks"]}
-              describe={describeAntigravityCliPath}
+              {...rules}
             />
           )}
         </>

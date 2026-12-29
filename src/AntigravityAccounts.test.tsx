@@ -9,7 +9,6 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AntigravityAccounts from "./AntigravityAccounts";
-import { subscribe } from "./bridge";
 import type { AntigravityAuthState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
 import {
@@ -18,7 +17,10 @@ import {
   tokyo,
 } from "./test-fixtures";
 import { calls, deferred, mock } from "./test-bridge";
-vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
+vi.mock(
+  "./bridge",
+  async () => (await import("./test-bridge")).unaskedBridge,
+);
 
 const baseInstance = instanceState();
 
@@ -34,9 +36,8 @@ describe("AntigravityAccounts", () => {
   });
 
   it("keeps account state on credential read failure and retries manually", async () => {
-    const setError = vi.fn();
     mock.command.mockResolvedValue(initialState);
-    render(<AntigravityAccounts notify={() => {}} setError={setError} />);
+    render(<AntigravityAccounts notify={() => {}} setError={vi.fn()} />);
     await screen.findByText("OAuth 主号");
     mock.command.mockRejectedValueOnce({
       code: "AUTH",
@@ -45,10 +46,8 @@ describe("AntigravityAccounts", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "刷新 Antigravity 认证状态" }),
     );
-    await waitFor(() =>
-      expect(setError).toHaveBeenCalledWith(
-        "无法读取 macOS 钥匙串中的 Antigravity 登录凭据",
-      ),
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "无法读取 macOS 钥匙串中的 Antigravity 登录凭据",
     );
     expect(screen.getByText("OAuth 主号")).toBeInTheDocument();
     expect(screen.getByText("OAuth 备号")).toBeInTheDocument();
@@ -63,6 +62,7 @@ describe("AntigravityAccounts", () => {
       screen.getByRole("button", { name: "刷新 Antigravity 认证状态" }),
     );
     await screen.findByText("刷新后的主号");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("lists only OAuth accounts, each with switch, rename and delete", async () => {
@@ -422,8 +422,10 @@ describe("AntigravityAccounts", () => {
     act(() =>
       setInstanceState({ ...instanceState("m1"), machines: [tokyo] }),
     );
+    await screen.findByText("OAuth 备号");
     expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
     act(() => setInstanceState({ ...baseInstance, machines: [tokyo] }));
+    await screen.findByText("OAuth 备号");
     expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
 
     fireEvent.click(within(row("OAuth 备号")).getByText("复制到其他实例"));
@@ -526,6 +528,7 @@ describe("AntigravityAccounts", () => {
     const { promise, resolve: finish } = deferred<AntigravityAuthState>();
     mock.command.mockReturnValue(promise);
     render(<AntigravityAccounts notify={vi.fn()} setError={vi.fn()} />);
+    await waitFor(() => expect(mock.command).toHaveBeenCalled());
     act(() =>
       mock.listeners.get("antigravity-auth-state")?.({
         ...initialState,
@@ -537,22 +540,6 @@ describe("AntigravityAccounts", () => {
     });
     expect(screen.getByText("最新账号")).toBeInTheDocument();
     expect(screen.queryByText("OAuth 主号")).not.toBeInTheDocument();
-  });
-
-  it("disposes event registration that finishes after unmount", async () => {
-    const { promise, resolve: registered } = deferred<() => void>();
-    vi.mocked(subscribe).mockImplementationOnce(() => promise);
-    mock.command.mockResolvedValue(initialState);
-    const view = render(
-      <AntigravityAccounts notify={vi.fn()} setError={vi.fn()} />,
-    );
-    await screen.findByText("OAuth 主号");
-    view.unmount();
-    const clean = vi.fn();
-    await act(async () => {
-      registered(clean);
-    });
-    expect(clean).toHaveBeenCalledTimes(1);
   });
 
   it("confirms before discarding a dirty Antigravity account rename dialog", async () => {

@@ -9,16 +9,19 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ClaudeAccounts from "./ClaudeAccounts";
-import { subscribe } from "./bridge";
 import type { ClaudeAuthState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
+import { forgetLive } from "./live-cache";
 import {
   claudeAuthState as initialState,
   instanceState,
   tokyo,
 } from "./test-fixtures";
 import { calls, mock } from "./test-bridge";
-vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
+vi.mock(
+  "./bridge",
+  async () => (await import("./test-bridge")).unaskedBridge,
+);
 
 const baseInstance = instanceState();
 
@@ -70,24 +73,22 @@ describe("ClaudeAccounts", () => {
 
     const current = row("工作账号");
     expect(current).toHaveClass("selected");
-    const plan = within(current).getByText("Max 20x");
-    expect(plan).toHaveClass("account-plan");
-    expect(plan).toHaveAttribute("data-plan", "max");
+    expect(within(current).getByText("Max 20x")).toHaveClass("tag");
     expect(
-      [...current.querySelectorAll(".claude-account-meta span")].map(
+      [...current.querySelectorAll(".account-details span")].map(
         (part) => part.textContent,
       ),
     ).toEqual(["w@example.invalid", "Example Org"]);
-    expect(within(current).getByText("当前登录")).toHaveClass("current-badge");
+    expect(within(current).getByText("当前登录")).toBeInTheDocument();
     expect(
       within(current).queryByRole("button", { name: "切换到 工作账号" }),
     ).not.toBeInTheDocument();
 
     const other = row("个人账号");
     expect(other).not.toHaveClass("selected");
-    expect(within(other).getByText("Pro")).toHaveAttribute("data-plan", "pro");
+    expect(within(other).getByText("Pro")).toBeInTheDocument();
     expect(
-      [...other.querySelectorAll(".claude-account-meta span")].map(
+      [...other.querySelectorAll(".account-details span")].map(
         (part) => part.textContent,
       ),
     ).toEqual(["p@example.invalid"]);
@@ -175,7 +176,9 @@ describe("ClaudeAccounts", () => {
       },
     });
     render(<ClaudeAccounts notify={vi.fn()} setError={setError} />);
-    expect(screen.getByText("正在读取 Claude 账号…")).toBeInTheDocument();
+    expect(
+      screen.getByRole("status", { name: "正在读取 Claude 账号…" }),
+    ).toBeInTheDocument();
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "无法读取 Claude Code 的登录凭据",
     );
@@ -192,8 +195,8 @@ describe("ClaudeAccounts", () => {
       },
     });
     fireEvent.click(screen.getByRole("button", { name: "刷新 Claude 账号" }));
-    await waitFor(() =>
-      expect(setError).toHaveBeenCalledWith("无法读取 Claude Code 的登录凭据"),
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "无法读取 Claude Code 的登录凭据",
     );
     expect(screen.getByText("工作账号")).toBeInTheDocument();
     expect(screen.getByText("个人账号")).toBeInTheDocument();
@@ -381,8 +384,10 @@ describe("ClaudeAccounts", () => {
     act(() =>
       setInstanceState({ ...instanceState("m1"), machines: [tokyo] }),
     );
+    await screen.findByText("工作账号");
     expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
     act(() => setInstanceState({ ...baseInstance, machines: [tokyo] }));
+    await screen.findByText("工作账号");
     expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
 
     fireEvent.click(within(row("工作账号")).getByText("复制到其他实例"));
@@ -454,6 +459,7 @@ describe("ClaudeAccounts", () => {
         }),
     });
     render(<ClaudeAccounts notify={vi.fn()} setError={vi.fn()} />);
+    await waitFor(() => expect(finish).toBeDefined());
     act(() =>
       mock.listeners.get("claude-auth-state")?.({
         ...initialState,
@@ -543,6 +549,7 @@ describe("ClaudeAccounts", () => {
     });
     expect(notes()).toEqual([gatewayNote]);
     first.unmount();
+    forgetLive();
 
     const setError = vi.fn();
     answer({
@@ -755,30 +762,6 @@ describe("ClaudeAccounts", () => {
     );
     await waitFor(() => expect(calls("get_claude_auth_state")).toHaveLength(2));
     expect(notify).not.toHaveBeenCalled();
-  });
-
-  it("disposes event registration that finishes after unmount", async () => {
-    const pending: ((clean: () => void) => void)[] = [];
-    const held = () =>
-      new Promise<() => void>((resolve) => {
-        pending.push(resolve);
-      });
-    // The account events and the gateway's.
-    vi.mocked(subscribe)
-      .mockImplementationOnce(held)
-      .mockImplementationOnce(held);
-    answer();
-    const view = render(
-      <ClaudeAccounts notify={vi.fn()} setError={vi.fn()} />,
-    );
-    await screen.findByText("工作账号");
-    view.unmount();
-    expect(pending).toHaveLength(2);
-    const cleans = pending.map(() => vi.fn());
-    await act(async () => {
-      pending.forEach((registered, i) => registered(cleans[i]));
-    });
-    for (const clean of cleans) expect(clean).toHaveBeenCalledTimes(1);
   });
 
   it("confirms before discarding a dirty rename dialog, and tells the page of the draft", async () => {

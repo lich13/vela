@@ -78,7 +78,6 @@ const isPage = (name: string): name is Page =>
 
 /** Where the window can hold an edit that is not saved. */
 const DRAFTS = [
-  "config",
   "gateway",
   "usage",
   "dialog",
@@ -179,8 +178,8 @@ function Shell({
       ) as Record<Draft, (dirty: boolean) => void>,
     [],
   );
+  // Links wait while a configuration is edited.
   const [configDirty, setConfigDirty] = useState(false);
-  draftChanged.config(configDirty);
   /**
    * Whether going on would drop an edit. An import being confirmed stays over
    * the pages and their dialogs, so it counts only with `imports`: where the
@@ -298,9 +297,9 @@ function Shell({
   const confirmPlatformChange = useCallback(
     async () =>
       !(
-        (pageRef.current === "gateway" &&
-          (drafts.current.has("gateway") || hasDrafts())) ||
-        (pageRef.current === "config" && drafts.current.has("config"))
+        (pageRef.current === "gateway" && drafts.current.has("gateway")) ||
+        ((pageRef.current === "gateway" || pageRef.current === "config") &&
+          hasDrafts())
       ) || confirmAction("更改启用平台可能会丢弃当前页面未保存的修改。"),
     [],
   );

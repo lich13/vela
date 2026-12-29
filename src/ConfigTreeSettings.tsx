@@ -1,45 +1,32 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type MutableRefObject,
-} from "react";
-import { Plus, Trash2 } from "lucide-react";
-import { local } from "./bridge";
-import { errorOf } from "./types";
+import { useState } from "react";
+import { Plus } from "lucide-react";
 import type { Field, Path } from "./claude-settings";
 import {
-  GroupTabs,
+  Remove,
   Scalar,
   Setting,
+  Sections,
   Settings,
   SubTabs,
   secretRow,
   sourceOnly,
   type Editing,
-} from "./ClaudeSettings";
+} from "./config-controls";
 import {
   credentialKey,
   credentialPath,
   type NamedTables,
 } from "./config-fields";
 import type { PathDescriber } from "./config-descriptions";
-import {
-  edited,
-  nodeAt,
-  plain,
-  type ConfigTreeFormat,
-  type ConfigTreeNode,
-  type ConfigTreeValue,
-} from "./config-tree";
+import ConfigForm, { setting, type Entry } from "./ConfigForm";
+import { fieldEntries } from "./ConfigJson";
+import { leaf, nodeAt, type ConfigTreeNode, type Leaf } from "./config-tree";
+import { useTreePatches } from "./config-tree-patches";
+import Skeleton from "./Skeleton";
 
 const everything = "全部设置";
 /** A table where a form expects a value is edited in the structure tree. */
 const inTree = `在“${everything}”中编辑`;
-type Leaf = Extract<ConfigTreeNode, { value: unknown }>;
-const leaf = (node: ConfigTreeNode): node is Leaf => "value" in node;
 
 /** The label column of a tree row, then whatever stands for its value. */
 function Row({
@@ -53,7 +40,7 @@ function Row({
 }) {
   const last = path.at(-1);
   return (
-    <div className="setting-row tree-scalar">
+    <div className="group-row setting-row" {...setting(path)}>
       <span
         title={
           description ? `${path.join(".")}\n${description}` : path.join(".")
@@ -63,19 +50,6 @@ function Row({
       </span>
       <div className="setting-value">{children}</div>
     </div>
-  );
-}
-
-function Remove({ path, editing }: { path: Path; editing: Editing }) {
-  return (
-    <button
-      className="icon-button"
-      aria-label={`删除 ${path.join(".")}`}
-      title="删除（恢复默认）"
-      onClick={() => editing.change(path, undefined)}
-    >
-      <Trash2 size={14} />
-    </button>
   );
 }
 
@@ -95,7 +69,7 @@ function AddItem({
   const valid = draft.trim() !== "" && (!numeric || Number.isFinite(+draft));
   return (
     <form
-      className="settings-list-row"
+      className="group-row"
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid) return;
@@ -162,7 +136,7 @@ function AddField({
     (type !== "number" || (draft.trim() !== "" && Number.isFinite(+draft)));
   return (
     <form
-      className="settings-list-row"
+      className="group-row"
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid) return;
@@ -317,7 +291,11 @@ function TreeNode({
           editing={editing}
           label={path.join(".")}
         />
-        <Remove path={path} editing={editing} />
+        <Remove
+          label={`删除 ${path.join(".")}`}
+          title="删除（恢复默认）"
+          onClick={() => editing.change(path, undefined)}
+        />
       </Row>
     );
   if (item)
@@ -327,8 +305,13 @@ function TreeNode({
       </Row>
     );
   return (
-    <div className="json-node" role="group" aria-label={path.join(".")}>
-      <div className="json-node-title">
+    <div
+      className="json-node"
+      role="group"
+      aria-label={path.join(".")}
+      {...setting(path)}
+    >
+      <div className="group-row json-node-title">
         <span title={desc}>{path.at(-1)}</span>
         <span className="node-count">
           {node.kind === "table" ? node.entries.length : node.items.length}
@@ -370,7 +353,7 @@ function AddTable({
     !taken.includes(name.trim());
   return (
     <form
-      className="settings-list-row"
+      className="group group-row"
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid) return;
@@ -433,39 +416,53 @@ function Table({
   const path = [...spec.path, name];
   return (
     <>
-      {spec.fields.map((field) => (
-        <Setting
-          key={field.path.join(".")}
-          field={{ ...field, path: [...path, ...field.path], section: name }}
-          editing={editing}
-          fixedText={inTree}
-        />
-      ))}
-      {spec.source.map(([label, key, hint]) => (
-        <div className="setting-row" key={key}>
-          <label title={hint ? `${hint}（${key}）` : key}>{label}</label>
-          <div className="setting-value">
-            {node.entries.some(([k]) => k === key) ? (
-              secretRow
-            ) : (
-              <>
-                <span className="config-readonly">未设置</span>
-                {sourceOnly}
-              </>
-            )}
+      <Sections
+        fields={spec.fields.map((field) => ({
+          ...field,
+          path: [...path, ...field.path],
+          section: name,
+        }))}
+      >
+        {(field) => (
+          <Setting
+            key={field.path.join(".")}
+            field={field}
+            editing={editing}
+            fixedText={inTree}
+          />
+        )}
+      </Sections>
+      <div className="group">
+        {spec.source.map(([label, key, hint]) => (
+          <div
+            className="group-row setting-row"
+            key={key}
+            {...setting([...path, key])}
+          >
+            <label title={hint ? `${hint}（${key}）` : key}>{label}</label>
+            <div className="setting-value">
+              {node.entries.some(([k]) => k === key) ? (
+                secretRow
+              ) : (
+                <>
+                  <span className="config-readonly">未设置</span>
+                  {sourceOnly}
+                </>
+              )}
+            </div>
           </div>
-        </div>
-      ))}
-      <Children
-        node={node}
-        path={path}
-        editing={editing}
-        describe={describe}
-        hidden={[
-          ...spec.fields.map((f) => String(f.path[0])),
-          ...spec.source.map(([, key]) => key),
-        ]}
-      />
+        ))}
+        <Children
+          node={node}
+          path={path}
+          editing={editing}
+          describe={describe}
+          hidden={[
+            ...spec.fields.map((f) => String(f.path[0])),
+            ...spec.source.map(([, key]) => key),
+          ]}
+        />
+      </div>
     </>
   );
 }
@@ -476,19 +473,23 @@ function Tables({
   tree,
   editing,
   describe,
+  tab,
 }: {
   spec: NamedTables;
   tree: ConfigTreeNode;
   editing: Editing;
   describe?: PathDescriber;
+  tab?: string;
 }) {
-  const [picked, setPicked] = useState("");
+  const [picked, setPicked] = useState(tab);
   const holder = nodeAt(tree, spec.path);
   if (holder && holder.kind !== "table")
     return (
-      <Row path={spec.path} description={describe?.(spec.path)}>
-        {sourceOnly}
-      </Row>
+      <div className="group">
+        <Row path={spec.path} description={describe?.(spec.path)}>
+          {sourceOnly}
+        </Row>
+      </div>
     );
   const entries = holder?.entries ?? [];
   const named = entries.flatMap(([name, node]) =>
@@ -496,9 +497,11 @@ function Tables({
   );
   // A table that was removed is not among them.
   const current = named.find(([name]) => name === picked) ?? named[0];
+  const others = entries.filter(([, node]) => node.kind !== "table");
+  const called = /^\w/.test(spec.label) ? ` ${spec.label}` : spec.label;
   return (
     <>
-      {entries.length === 0 && <p className="muted">还没有{spec.label}</p>}
+      {entries.length === 0 && <p className="muted">还没有{called}</p>}
       {current && (
         <SubTabs
           label={spec.label}
@@ -507,9 +510,9 @@ function Tables({
           onPick={(i) => setPicked(named[i][0])}
         />
       )}
-      {entries.map(
-        ([name, node]) =>
-          node.kind !== "table" && (
+      {others.length > 0 && (
+        <div className="group">
+          {others.map(([name, node]) => (
             <Row
               key={name}
               path={[...spec.path, name]}
@@ -517,7 +520,8 @@ function Tables({
             >
               {node.kind === "secret" ? secretRow : sourceOnly}
             </Row>
-          ),
+          ))}
+        </div>
       )}
       {current && (
         <Table
@@ -529,501 +533,219 @@ function Tables({
           describe={describe}
         />
       )}
-      <AddTable
-        spec={spec}
-        taken={entries.map(([name]) => name)}
-        editing={editing}
-        onAdded={setPicked}
-      />
+      <section>
+        <h3>添加{called}</h3>
+        <AddTable
+          spec={spec}
+          taken={entries.map(([name]) => name)}
+          editing={editing}
+          onAdded={setPicked}
+        />
+      </section>
     </>
+  );
+}
+
+/** The keys of the file that have a tab, or a group, of their own. */
+const nested = (tree: ConfigTreeNode) =>
+  tree.kind === "table"
+    ? tree.entries
+        .filter(([, node]) => node.kind === "table" || node.kind === "array")
+        .map(([key]) => key)
+    : [];
+const plainKeys = "顶层字段";
+
+/** One of the file's tables or lists, or with none named its plain keys. */
+function Top({
+  tree,
+  name,
+  editing,
+  describe,
+}: {
+  tree: Extract<ConfigTreeNode, { kind: "table" }>;
+  name?: string;
+  editing: Editing;
+  describe?: PathDescriber;
+}) {
+  const node = name === undefined ? tree : nodeAt(tree, [name]);
+  return (
+    <div className="group">
+      {(node?.kind === "table" || node?.kind === "array") && (
+        <Children
+          key={name}
+          node={node}
+          path={name === undefined ? [] : [name]}
+          editing={editing}
+          describe={describe}
+          hidden={name === undefined ? nested(tree) : undefined}
+        />
+      )}
+    </div>
   );
 }
 
 /** The whole file: its plain keys in one tab, each table or list in its own. */
 function Everything({
-  tree,
-  editing,
-  describe,
-}: {
-  tree: Extract<ConfigTreeNode, { kind: "table" }>;
-  editing: Editing;
-  describe?: PathDescriber;
-}) {
-  const [picked, setPicked] = useState<string | null>(null);
-  const nested = tree.entries.flatMap(([key, node]) =>
-    node.kind === "table" || node.kind === "array"
-      ? [[key, node] as const]
-      : [],
-  );
-  const shown = nested.find(([key]) => key === picked);
+  tab,
+  ...rest
+}: Omit<Parameters<typeof Top>[0], "name"> & { tab?: string }) {
+  const [picked, setPicked] = useState(tab);
+  const keys = nested(rest.tree);
+  const shown = keys.find((key) => key === picked);
   return (
     <>
-      {nested.length > 0 && (
+      {keys.length > 0 && (
         <SubTabs
           label={`${everything}分栏`}
-          tabs={["顶层字段", ...nested.map(([key]) => key)]}
-          titles={[undefined, ...nested.map(([key]) => describe?.([key]))]}
-          shown={shown ? nested.indexOf(shown) + 1 : 0}
-          onPick={(i) => setPicked(i ? nested[i - 1][0] : null)}
+          tabs={[plainKeys, ...keys]}
+          titles={[undefined, ...keys.map((key) => rest.describe?.([key]))]}
+          shown={shown === undefined ? 0 : keys.indexOf(shown) + 1}
+          onPick={(i) => setPicked(keys[i - 1])}
         />
       )}
-      {shown ? (
-        <Children
-          key={shown[0]}
-          node={shown[1]}
-          path={[shown[0]]}
-          editing={editing}
-          describe={describe}
-        />
-      ) : (
-        <Children
-          node={tree}
-          path={[]}
-          editing={editing}
-          describe={describe}
-          hidden={nested.map(([key]) => key)}
-        />
-      )}
+      <Top {...rest} name={shown} />
     </>
   );
 }
 
-export type ConfigTreeControl = {
-  flush: () => Promise<string>;
-  discard: () => void;
-};
+/** What the tree can be searched for: its keys, but for those inside lists. */
+const treeEntries = (
+  node: ConfigTreeNode,
+  at: (path: Path) => Pick<Entry, "group" | "tab">,
+  describe?: PathDescriber,
+  path: Path = [],
+): Entry[] =>
+  node.kind !== "table"
+    ? []
+    : node.entries.flatMap(([key, child]) => {
+        const own = [...path, key];
+        return [
+          { ...at(own), path: own, label: key, hint: describe?.(own) },
+          ...treeEntries(child, at, describe, own),
+        ];
+      });
 
-type PendingPatch = {
-  id: number;
-  key: string;
-  path: Path;
-  value: ConfigTreeValue | null;
-};
-
-function isArrayRemoval(path: Path, value: ConfigTreeValue | null): boolean {
-  return typeof path.at(-1) === "number" && value === null;
-}
-
-function pathsOverlap(a: Path, b: Path): boolean {
-  const len = Math.min(a.length, b.length);
-  for (let i = 0; i < len; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-/**
- * Whether `between`, queued after an edit of `path`, removes the item the
- * path points at or one before it: the items after it move up, so a later
- * edit of the same path lands on another item than the earlier one did.
- */
-function moves(between: PendingPatch, path: Path): boolean {
-  if (!isArrayRemoval(between.path, between.value)) return false;
-  const at = between.path.length - 1;
-  const index = path[at];
-  return (
-    pathsOverlap(between.path.slice(0, at), path) &&
-    !(typeof index === "number" && index < (between.path[at] as number))
-  );
-}
-
-/** The queued edit a new edit of `path` can take the place of, if any. */
-function replaceable(
-  list: PendingPatch[],
-  key: string,
-  path: Path,
-): PendingPatch | undefined {
-  for (let i = list.length - 1; i >= 0; i--) {
-    const prev = list[i];
-    if (prev.key === key && !isArrayRemoval(prev.path, prev.value)) return prev;
-    if (moves(prev, path)) return undefined;
-  }
-}
-
-function coalescePatches(items: PendingPatch[]): PendingPatch[] {
-  const merged: PendingPatch[] = [];
-  for (const item of items) {
-    if (!isArrayRemoval(item.path, item.value)) {
-      const existing = replaceable(merged, item.key, item.path);
-      if (existing) {
-        existing.id = item.id;
-        existing.path = item.path;
-        existing.value = item.value;
-        continue;
-      }
-    }
-    merged.push({ ...item });
-  }
-  return merged;
-}
-
-/**
- * The visual form over a TOML or YAML draft. Rust reads and patches the text,
- * on this machine whichever instance the file is on: both only take the text.
- */
+/** The visual form over a TOML or YAML draft. */
 export default function ConfigTreeSettings({
-  format,
-  text,
-  initialTree = null,
-  onChange,
   fields = {},
   tables = [],
   describe,
-  guarded = false,
-  controlRef,
-  onPendingChange,
-}: {
-  format: ConfigTreeFormat;
-  text: string;
-  initialTree?: { text: string; tree: ConfigTreeNode } | null;
-  onChange: (text: string) => void;
-  /** Curated settings: group name → fields. Without any, the form is the tree. */
+  ...draft
+}: Parameters<typeof useTreePatches>[0] & {
+  /** Curated settings: group name → fields. */
   fields?: Record<string, Field[]>;
-  /** Tabs that list the named sub-tables of one table. */
+  /** Groups that list the named sub-tables of one table. */
   tables?: NamedTables[];
   /** Optional Chinese description resolver for tree nodes and extra table keys. */
   describe?: PathDescriber;
-  guarded?: boolean;
-  controlRef?: MutableRefObject<ConfigTreeControl | null>;
-  onPendingChange?: (pending: boolean) => void;
 }) {
-  const groups = [
-    ...Object.keys(fields),
-    ...tables.map((spec) => spec.label),
-    everything,
-  ];
-  const [group, setGroup] = useState(groups[0]),
-    [tree, setTree] = useState<ConfigTreeNode | null>(() =>
-      initialTree && initialTree.text === text ? initialTree.tree : null,
-    ),
-    [unreadable, setUnreadable] = useState(""),
-    [error, setError] = useState(""),
-    // The edits `tree` was read without, oldest first: queued, on their way,
-    // or written to a draft whose tree has not come back yet.
-    [ahead, setAhead] = useState<PendingPatch[]>([]);
-  // What the form shows is the draft with every edit made, so a row's index
-  // is the one its patch will find and a value never falls back to the old one.
-  const live = useMemo(
-    () =>
-      tree &&
-      ahead.reduce((node, edit) => edited(node, edit.path, edit.value), tree),
-    [tree, ahead],
-  );
-  const shown = groups.includes(group) ? group : groups[0];
-  // Patches run one after another, each on the text the one before it produced.
-  const latest = useRef(text),
-    textPropRef = useRef(text),
-    treeTextRef = useRef<string | null>(
-      initialTree && initialTree.text === text ? text : null,
-    ),
-    initialTreeRef = useRef(initialTree),
-    epochRef = useRef(0),
-    patchSeq = useRef(0),
-    inFlightIds = useRef<Set<number>>(new Set()),
-    lastFlushError = useRef<unknown>(null),
-    queue = useRef(Promise.resolve()),
-    changed = useRef(onChange),
-    pendingCb = useRef(onPendingChange),
-    pendingList = useRef<PendingPatch[]>([]),
-    // Patches written since `tree` was read.
-    settled = useRef<PendingPatch[]>([]),
-    timerRef = useRef<number | undefined>(undefined);
-  textPropRef.current = text;
-  changed.current = onChange;
-  pendingCb.current = onPendingChange;
-  initialTreeRef.current = initialTree;
-  const redraw = useCallback(
-    () =>
-      setAhead([
-        ...settled.current,
-        ...pendingList.current.map((edit) => ({ ...edit })),
-      ]),
-    [],
-  );
-  const stopTimer = () => {
-    window.clearTimeout(timerRef.current);
-    timerRef.current = undefined;
-  };
-  /** Stops what is queued or on its way from being written. */
-  const drop = useCallback(() => {
-    epochRef.current += 1;
-    stopTimer();
-    pendingList.current = [];
-    inFlightIds.current.clear();
-    // The dropped queue must not leave the parent thinking a change is pending.
-    pendingCb.current?.(false);
-  }, []);
-  /** Drops the queue and what it showed; the draft is the text as given. */
-  const discardPending = useCallback(() => {
-    drop();
-    settled.current = [];
-    lastFlushError.current = null;
-    latest.current = textPropRef.current;
-    setAhead((prev) => (prev.length ? [] : prev));
-    setError("");
-  }, [drop]);
-  const flushPending = useCallback((): Promise<string> => {
-    stopTimer();
-    const epoch = epochRef.current;
-    const run = queue.current.then(async () => {
-      // Changes made while a batch is applied join the next round; flushing
-      // only ends once nothing is left, so callers see every queued change.
-      for (;;) {
-        if (epoch !== epochRef.current) return latest.current;
-        if (pendingList.current.length === 0) {
-          if (lastFlushError.current !== null) {
-            throw lastFlushError.current;
-          }
-          return latest.current;
-        }
-        const snapshot = coalescePatches(pendingList.current);
-        pendingList.current = snapshot.map((item) => ({ ...item }));
-        const activeIds = new Set(snapshot.map((item) => item.id));
-        inFlightIds.current = activeIds;
-        let cur = latest.current;
-        const appliedIds = new Set<number>();
-        let failedItem: PendingPatch | null = null;
-        const syncApplied = () => {
-          if (appliedIds.size === 0) return;
-          // The form keeps showing them until the tree of this draft is read.
-          settled.current.push(
-            ...snapshot.filter((item) => appliedIds.has(item.id)),
-          );
-          pendingList.current = pendingList.current.filter(
-            (item) => !appliedIds.has(item.id),
-          );
-          latest.current = cur;
-          changed.current(cur);
-        };
-        try {
-          for (const item of snapshot) {
-            if (epoch !== epochRef.current) return latest.current;
-            failedItem = item;
-            cur = await local.command("patch_config_tree", {
-              format,
-              text: cur,
-              path: item.path,
-              value: item.value,
-            });
-            failedItem = null;
-            appliedIds.add(item.id);
-          }
-          if (epoch !== epochRef.current) return latest.current;
-          syncApplied();
-          lastFlushError.current = null;
-          setError("");
-          if (pendingList.current.length === 0) {
-            pendingCb.current?.(false);
-            return cur;
-          }
-        } catch (e) {
-          if (epoch === epochRef.current) {
-            syncApplied();
-            const superseded =
-              failedItem !== null &&
-              !isArrayRemoval(failedItem.path, failedItem.value) &&
-              pendingList.current.some(
-                (p) =>
-                  p.id > failedItem!.id &&
-                  p.key === failedItem!.key &&
-                  !isArrayRemoval(p.path, p.value),
-              );
-            if (superseded && failedItem !== null) {
-              pendingList.current = pendingList.current.filter(
-                (p) => p.id !== failedItem!.id,
-              );
-              redraw();
-            } else {
-              lastFlushError.current = e;
-              setError(errorOf(e).message);
-            }
-          }
-          throw e;
-        } finally {
-          if (inFlightIds.current === activeIds) {
-            inFlightIds.current = new Set();
-          }
-        }
-      }
-    });
-    queue.current = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
-  }, [format, redraw]);
-
-  useEffect(() => {
-    const ctrl: ConfigTreeControl = {
-      flush: flushPending,
-      discard: discardPending,
-    };
-    if (controlRef) controlRef.current = ctrl;
-    return () => {
-      if (controlRef?.current === ctrl) controlRef.current = null;
-      // A flush still waited for hands back what was written: `latest` stays.
-      drop();
-    };
-  }, [controlRef, flushPending, discardPending, drop]);
-
-  useEffect(() => {
-    if (latest.current !== text) {
-      // The draft given back with CRLF line ends is still the one patched.
-      if (latest.current.replace(/\r?\n/g, "\r\n") === text)
-        latest.current = text;
-      else discardPending();
-    }
-    // This tree has every patch written so far; what is queued stays ahead of it.
-    const show = (next: ConfigTreeNode) => {
-      treeTextRef.current = text;
-      settled.current = [];
-      redraw();
-      setTree(next);
-      setUnreadable("");
-    };
-    const seed = initialTreeRef.current;
-    if (seed && seed.text === text) {
-      if (treeTextRef.current !== text) show(seed.tree);
-      return;
-    }
-    let stale = false;
-    local.command("read_config_tree", { format, text }).then(
-      // A draft patched again since is read again; its tree is the one to show.
-      (next) => stale || latest.current !== text || show(next),
-      // The last tree that was read stays on screen.
-      (e) => stale || setUnreadable(errorOf(e).message),
-    );
-    return () => {
-      stale = true;
-    };
-  }, [format, text, redraw, discardPending]);
-  /** Writes what is queued: now, or once typing has paused. */
-  const schedule = (debounced?: boolean) => {
-    stopTimer();
-    if (debounced) timerRef.current = window.setTimeout(schedule, 180);
-    else void flushPending().catch(() => {});
-  };
-  const editing: Editing = {
-    guarded,
-    get: (path) => {
-      const node = live && nodeAt(live, path);
-      return node ? plain(node) : undefined;
-    },
-    secret: (path) => (live && nodeAt(live, path))?.kind === "secret",
-    flush: () => schedule(),
-    change: (path, value, debounced) => {
-      const key = JSON.stringify(path);
-      const normalized =
-        value === undefined ? null : (value as ConfigTreeValue | null);
-      const display = value as ConfigTreeValue | undefined;
-      const list = pendingList.current;
-      const removable = isArrayRemoval(path, normalized);
-      const replaced = removable ? undefined : replaceable(list, key, path);
-      const existing =
-        replaced && !inFlightIds.current.has(replaced.id)
-          ? replaced
-          : undefined;
-      const checkPath =
-        typeof path.at(-1) === "number" ? path.slice(0, -1) : path;
-      // A value equal to the file's (1 typed as 01) is no change: it drops a
-      // queued edit of the same field, or is never queued at all.
-      if (
-        !removable &&
-        inFlightIds.current.size === 0 &&
-        tree !== null &&
-        treeTextRef.current === latest.current &&
-        !list.some(
-          (p) =>
-            (existing ? p.key !== key : true) &&
-            pathsOverlap(p.path, checkPath),
-        )
-      ) {
-        const committedNode = nodeAt(tree, path);
-        const matchesCommitted =
-          committedNode === undefined
-            ? display === undefined
-            : leaf(committedNode) &&
-              display !== undefined &&
-              typeof display !== "object" &&
-              Object.is(committedNode.value, display);
-        if (matchesCommitted && !existing) return;
-        if (matchesCommitted && existing) {
-          pendingList.current = list.filter((p) => p.id !== existing.id);
-          redraw();
-          lastFlushError.current = null;
-          setError("");
-          if (pendingList.current.length === 0) {
-            stopTimer();
-            pendingCb.current?.(false);
-          } else schedule(debounced);
-          return;
-        }
-      }
-      const nextId = ++patchSeq.current;
-      if (existing) {
-        existing.id = nextId;
-        existing.path = path;
-        existing.value = normalized;
-      } else {
-        list.push({ id: nextId, key, path, value: normalized });
-      }
-      redraw();
-      pendingCb.current?.(true);
-      schedule(debounced);
-    },
+  const { tree: live, editing, unreadable, error } = useTreePatches(draft);
+  const curated = [...Object.keys(fields), ...tables.map(({ label }) => label)];
+  const keys = live ? nested(live) : [];
+  // A file nothing is curated of has its own tables for groups.
+  const groups = curated.length
+    ? [...curated, everything]
+    : live?.kind === "table"
+      ? [plainKeys, ...keys]
+      : [];
+  const top = (path: Path) => {
+    const key = String(path[0]);
+    return keys.includes(key) ? key : undefined;
   };
   return (
-    <div className="claude-settings config-tree-settings">
-      {groups.length > 1 && (
-        <GroupTabs
-          label="配置分组"
-          groups={groups}
-          shown={shown}
-          onPick={setGroup}
-        />
-      )}
-      <div className="settings-content">
-        {unreadable && (
-          <div className="inline-error" role="alert">
-            {unreadable}；请切换到原文模式修正
-          </div>
-        )}
-        {error && (
-          <div className="inline-error" role="alert">
-            {error}
-          </div>
-        )}
-        {!live ? (
-          !unreadable && <div className="empty">正在读取配置结构…</div>
-        ) : fields[shown] ? (
-          <Settings
-            fields={fields[shown]}
-            editing={editing}
-            fixedText={inTree}
-          />
-        ) : shown !== everything ? (
-          <Tables
-            key={shown}
-            spec={tables.find((spec) => spec.label === shown)!}
-            tree={live}
-            editing={editing}
-            describe={describe}
-          />
-        ) : live.kind !== "table" && live.kind !== "array" ? (
-          <Row path={["配置"]}>{sourceOnly}</Row>
-        ) : live.kind === "table" ? (
-          <Everything tree={live} editing={editing} describe={describe} />
-        ) : live.items.length ? (
-          <Children
-            node={live}
-            path={[]}
-            editing={editing}
-            describe={describe}
-          />
-        ) : (
-          <p className="muted">文件中还没有设置</p>
-        )}
-      </div>
-    </div>
+    <ConfigForm
+      label="配置分组"
+      groups={groups}
+      entries={() =>
+        !live
+          ? []
+          : [
+              ...fieldEntries(fields),
+              ...tables.flatMap((spec) => {
+                const holder = nodeAt(live, spec.path);
+                return holder?.kind !== "table"
+                  ? []
+                  : holder.entries.flatMap(([name, node]) =>
+                      node.kind !== "table"
+                        ? []
+                        : [
+                            ...spec.fields,
+                            ...spec.source.map(([label, key, hint]) => ({
+                              label,
+                              path: [key],
+                              hint,
+                            })),
+                          ].map(({ label, path, hint }) => ({
+                            group: spec.label,
+                            tab: name,
+                            path: [...spec.path, name, ...path],
+                            label,
+                            section: name,
+                            hint,
+                          })),
+                    );
+              }),
+              ...treeEntries(
+                live,
+                curated.length
+                  ? (path) => ({ group: everything, tab: top(path) })
+                  : (path) => ({ group: top(path) ?? plainKeys }),
+                describe,
+              ),
+            ]
+      }
+    >
+      {({ group, tab }) => {
+        const spec = tables.find(({ label }) => label === group);
+        const rest = { editing, describe };
+        return (
+          <>
+            {unreadable && (
+              <p className="inline-error" role="alert">
+                {unreadable}；请切换到原文模式修正
+              </p>
+            )}
+            {error && (
+              <p className="inline-error" role="alert">
+                {error}
+              </p>
+            )}
+            {!live ? (
+              !unreadable && <Skeleton rows={6} label="正在读取配置结构…" />
+            ) : group !== undefined && fields[group] ? (
+              <Settings
+                fields={fields[group]}
+                editing={editing}
+                fixedText={inTree}
+              />
+            ) : spec ? (
+              <Tables key={group} spec={spec} tree={live} tab={tab} {...rest} />
+            ) : live.kind === "table" ? (
+              curated.length ? (
+                <Everything tree={live} tab={tab} {...rest} />
+              ) : (
+                <Top
+                  tree={live}
+                  name={group === plainKeys ? undefined : group}
+                  {...rest}
+                />
+              )
+            ) : live.kind === "array" ? (
+              live.items.length ? (
+                <div className="group">
+                  <Children node={live} path={[]} {...rest} />
+                </div>
+              ) : (
+                <div className="empty">文件中还没有设置</div>
+              )
+            ) : (
+              <div className="group">
+                <Row path={["配置"]}>{sourceOnly}</Row>
+              </div>
+            )}
+          </>
+        );
+      }}
+    </ConfigForm>
   );
 }

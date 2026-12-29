@@ -16,36 +16,18 @@ export const quickClientName = (client: ConfigClientId) =>
     pi: "pi",
     antigravity: "Antigravity",
   } satisfies Record<ConfigClientId, string>)[client];
-export function useClientSelection(
-  surface: "config",
-): readonly [
-  ConfigClientId,
-  (next: ConfigClientId, dirty?: boolean) => Promise<boolean>,
-];
-export function useClientSelection(
-  surface: "main" | "quick",
-): readonly [
-  ClientId,
-  (next: ConfigClientId, dirty?: boolean) => Promise<boolean>,
-];
-export function useClientSelection(surface: "main" | "quick" | "config") {
+export function useClientSelection(surface: "main" | "quick") {
   const key = `vela.${surface}.client`;
-  const [client, setClient] = useState<ConfigClientId>(() => {
+  const [client, setClient] = useState<ClientId>(() => {
     try {
       const stored = localStorage.getItem(key);
-      return stored === "claude" ||
-        stored === "grok" ||
-        stored === "dsh" ||
-        stored === "pi" ||
-        stored === (surface === "config" ? "antigravity" : "agy")
-        ? stored
-        : "codex";
+      return clients.find((id) => id === stored) ?? "codex";
     } catch {
       return "codex";
     }
   });
   const select = useCallback(
-    async (next: ConfigClientId, dirty = false) => {
+    async (next: ClientId, dirty = false) => {
       if (next === client) return true;
       if (!(await flushTestPrompt())) return false;
       if (

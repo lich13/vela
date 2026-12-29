@@ -108,7 +108,7 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
   });
   return <Modal title={mode === "import" ? "导入账号" : "导出账号"} close={close} busy={busy}>
     {error && <div className="inline-error" role="alert">{error}</div>}
-    {mode === "export" && <label className="field">导出格式
+    {mode === "export" && <label className="field exchange-format">导出格式
       <select value={format} disabled={busy} onChange={e => void changeFormat(e.target.value)}>
         <option value="sub2api">Sub2API OAuth · 单文件</option>
         <option value="cliproxyapi">CLIProxyAPI Codex · 每账号一文件</option>
@@ -131,9 +131,9 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
       </label>)}</div>
     </>}
     <div className="form-actions exchange-actions">
-      <button disabled={busy} onClick={() => void choose()}>{mode === "import" ? "选择文件" : "刷新账号列表"}</button>
-      {mode === "export" && format === "sub2api" && <button disabled={busy} onClick={() => void perform(async () => { await prepare(true); })}>更换 OAuth 模板</button>}
-      <button disabled={busy} onClick={close}>取消</button>
+      <button className="secondary" disabled={busy} onClick={() => void choose()}>{mode === "import" ? "选择文件" : "刷新账号列表"}</button>
+      {mode === "export" && format === "sub2api" && <button className="secondary" disabled={busy} onClick={() => void perform(async () => { await prepare(true); })}>更换 OAuth 模板</button>}
+      <button className="secondary" disabled={busy} onClick={close}>取消</button>
       <button className="primary" disabled={busy || stale || !selected.length || !!template?.token} onClick={() => void save()}>
         {mode === "import" ? "保存所选账号" : "导出所选"}
       </button>
