@@ -38,6 +38,9 @@ const watch = (fn: () => void) => {
   };
 };
 export const currentInstance = () => snapshot.state.active;
+/** Changes whenever everything has to be read again: another instance, or one that was lost and is back. */
+export const instanceKey = () =>
+  `${snapshot.state.active}#${snapshot.switches + snapshot.returns}`;
 export function setInstanceState(state: InstanceState) {
   const status = state.connection.status;
   // Pages hold what they read from the instance, so they start over when
@@ -84,7 +87,7 @@ export function useInstance() {
     /** Counts the returns of the server shown after it was lost. */
     returns,
     /** Changes whenever the pages have to read everything again: with either. */
-    key: `${state.active}#${switches + returns}`,
+    key: instanceKey(),
     supports,
     /** Whether the instance can start and stop this client's gateway; a server never takes over agy. */
     takeover: (clientId: ClientId) =>

@@ -1,7 +1,7 @@
 @layer pages {
 .pi-import-group h3 {
   margin: 14px 0 2px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--muted);
 }
@@ -9,7 +9,7 @@
 .pi-import-note {
   margin: 6px 0 0;
   padding: 10px 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--muted);
   border-bottom: 1px solid var(--line);
 }
@@ -49,7 +49,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .pi-import-row > label > span > .exchange-error {
@@ -64,7 +64,7 @@
   height: 20px;
   padding: 0 7px;
   border-radius: var(--radius-pill);
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1;
   color: var(--muted);
   background: var(--surface-subtle);

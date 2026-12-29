@@ -39,9 +39,8 @@
     color-mix(in srgb, var(--surface-subtle) 86%, var(--elevated)) 0%,
     var(--surface) 100%
   );
-  box-shadow: var(--surface-highlight);
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--text-sm);
 }
 
 .config-page .editor-toolbar {
@@ -96,7 +95,7 @@
   display: block;
   margin-bottom: 6px;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .config-diff del,
@@ -105,9 +104,9 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   padding: 7px 11px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-decoration: none;
 }
 
@@ -146,8 +145,8 @@
 }
 
 .antigravity-settings .tabs {
-  --tone: var(--accent-violet);
-  --tone-soft: var(--accent-violet-soft);
+  --tone: var(--purple);
+  --tone-soft: color-mix(in srgb, var(--purple) 13%, transparent);
 }
 
 .settings-content {
@@ -165,7 +164,7 @@
   padding: 11px 8px;
   margin: 0 -8px;
   border-bottom: 1px solid var(--line);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   min-width: 0;
   transition: background 120ms ease;
 }
@@ -176,7 +175,7 @@
 
 .settings-content .setting-row > label,
 .settings-content .setting-row > span {
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--ink);
   overflow-wrap: anywhere;
 }
@@ -197,7 +196,7 @@
 
 .settings-content input,
 .settings-content select {
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .settings-content input:disabled {
@@ -229,23 +228,22 @@
   background:
     linear-gradient(
       180deg,
-      color-mix(in srgb, var(--accent-blue-soft) 32%, var(--surface-subtle)) 0%,
+      color-mix(in srgb, var(--accent-soft) 32%, var(--surface-subtle)) 0%,
       color-mix(in srgb, var(--surface-subtle) 65%, var(--surface)) 100%
     );
-  box-shadow: var(--surface-highlight);
 }
 
 .antigravity-settings .settings-list-group {
   background:
     linear-gradient(
       180deg,
-      color-mix(in srgb, var(--accent-violet-soft) 36%, var(--surface-subtle)) 0%,
+      color-mix(in srgb, color-mix(in srgb, var(--purple) 13%, transparent) 36%, var(--surface-subtle)) 0%,
       color-mix(in srgb, var(--surface-subtle) 65%, var(--surface)) 100%
     );
 }
 
 .settings-list-group h3 {
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 600;
   margin: 0 0 10px;
 }
@@ -295,7 +293,7 @@
 }
 
 .environment-row label {
-  font-size: 12px;
+  font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
 
@@ -305,8 +303,8 @@
 
 /* A second row under the first: it wraps, however many tables a file has. */
 .settings-subtabs {
-  --tone: var(--accent-blue);
-  --tone-soft: var(--accent-blue-soft);
+  --tone: var(--accent);
+  --tone-soft: var(--accent-soft);
   flex-wrap: wrap;
   padding: 4px 0 10px;
 }
@@ -326,7 +324,7 @@
   align-items: center;
   padding: 8px 0;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 600;
 }
 
@@ -335,7 +333,7 @@
 }
 
 .node-count {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--muted);
   margin-left: 10px;
 }
@@ -364,23 +362,23 @@
   gap: 12px;
   padding: 9px 13px;
   border-radius: var(--radius-sm);
-  border: 1px solid color-mix(in srgb, var(--accent-violet) 26%, var(--line));
+  border: 1px solid color-mix(in srgb, var(--purple) 26%, var(--line));
   background: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--accent-violet-soft) 50%, var(--surface-subtle)) 0%,
+    color-mix(in srgb, color-mix(in srgb, var(--purple) 13%, transparent) 50%, var(--surface-subtle)) 0%,
     var(--surface-subtle) 100%
   );
   transition: border-color 120ms ease;
 }
 
 .ag-plugin-item:hover {
-  border-color: color-mix(in srgb, var(--accent-violet) 46%, var(--line));
+  border-color: color-mix(in srgb, var(--purple) 46%, var(--line));
 }
 
 .ag-plugin-item code {
   font-family: var(--font-mono);
-  font-size: 12.5px;
-  color: var(--accent-violet);
+  font-size: var(--text-md);
+  color: var(--purple);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -423,10 +421,9 @@
   background:
     linear-gradient(
       135deg,
-      color-mix(in srgb, var(--accent-emerald-soft) 32%, var(--surface-subtle)) 0%,
+      color-mix(in srgb, var(--success-soft) 32%, var(--surface-subtle)) 0%,
       color-mix(in srgb, var(--surface-subtle) 72%, var(--surface)) 100%
     );
-  box-shadow: var(--surface-highlight);
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
@@ -437,7 +434,7 @@
   background:
     linear-gradient(
       135deg,
-      color-mix(in srgb, var(--accent-fuchsia-soft) 32%, var(--surface-subtle)) 0%,
+      color-mix(in srgb, color-mix(in srgb, var(--pink) 13%, transparent) 32%, var(--surface-subtle)) 0%,
       color-mix(in srgb, var(--surface-subtle) 72%, var(--surface)) 100%
     );
 }
@@ -450,7 +447,7 @@
 
 .pi-model-table table {
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .pi-model-table th {
@@ -490,7 +487,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .pi-managed-models {
@@ -501,13 +498,13 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .dsh-file-selectors select,
 .config-file select {
   height: 32px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .dsh-source-editor {

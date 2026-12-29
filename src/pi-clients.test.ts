@@ -41,7 +41,7 @@ it("lists pi last among the clients, under its own name, colour and protocols", 
   ]);
   expect(DEFAULT_RISK_CODES.pi).toEqual([]);
   // A colour of its own, on the dials as everywhere.
-  expect(speedColors.pi).toBe("var(--accent-fuchsia)");
+  expect(speedColors.pi).toBe("var(--pink)");
   expect(new Set(Object.values(speedColors)).size).toBe(
     Object.keys(speedColors).length,
   );

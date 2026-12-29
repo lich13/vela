@@ -1,9 +1,3 @@
-import QuickFreeze from "./QuickFreeze";
-import { flushTestPrompt } from "./provider-test-prompt";
-import { subscriptions } from "./subscriptions";
-import { useTransientError } from "./transient-error";
-import { confirmAction } from "./confirmation";
-import { watchDrafts } from "./app-update";
 import {
   Suspense,
   lazy,
@@ -16,99 +10,72 @@ import {
   type Ref,
 } from "react";
 import {
-  ArrowLeftRight,
-  ChartNoAxesCombined,
-  Network,
-  Snowflake,
-  Shield,
-  Users,
-  FileCode2,
-  Settings,
-  Search,
-  Plus,
-  Check,
-  Copy,
-  KeyRound,
-  UserRound,
-  X,
-  FileInput,
-  FileOutput,
-  ScrollText,
   AlertTriangle,
-  LoaderCircle,
-  RefreshCw,
-  Trash2,
-  Pencil,
+  ChartNoAxesCombined,
+  Check,
+  FileCode2,
+  LayoutDashboard,
+  Network,
+  ScrollText,
+  Settings,
+  Users,
+  X,
+  type LucideIcon,
 } from "lucide-react";
+import iconSvg from "../assets/icon.svg";
+import { version } from "../package.json";
+import AccountsPage from "./AccountsPage";
+import { watchDrafts } from "./app-update";
 import { command } from "./bridge";
+import type { ProviderAction } from "./bridge-contracts";
+import { confirmAction } from "./confirmation";
+import { hasDrafts, settleDrafts } from "./drafts";
 import { enabledClients, useQuickPreferences } from "./enabled-clients";
 import { useInstance } from "./instance";
-import { useOwnPreferences } from "./own-preferences";
 import InstanceSwitch from "./InstanceSwitch";
-import AccountCopy, { useAccountCopies } from "./AccountCopy";
-import { AccountMenu, MenuItem } from "./DetailsMenu";
-import { AppModal } from "./Modal";
-import AuthSyncNotice from "./AuthSyncNotice";
-import AccountPlan from "./AccountPlan";
 import LoadFailure from "./LoadFailure";
+import { AppModal } from "./Modal";
+import Overview from "./Overview";
+import { useOwnPreferences } from "./own-preferences";
+import { preferClient } from "./preferred-client";
+import { flushTestPrompt } from "./provider-test-prompt";
 import ProviderImports from "./ProviderImports";
+import QuickFreeze from "./QuickFreeze";
+import { subscriptions } from "./subscriptions";
+import { useTransientError } from "./transient-error";
 import {
   closeWindowDialogs,
   useWindowDialog,
   windowDialogsUnsaved,
 } from "./window-dialogs";
-import iconSvg from "../assets/icon.svg";
-import { version } from "../package.json";
-import type { ProviderAction } from "./bridge-contracts";
 import {
   errorOf,
-  type ClientId,
-  type Account,
-  type ViewState,
-  type Preferences,
-  type LoginState,
   type AppInstall,
+  type ClientId,
+  type Preferences,
   type UpdateInfo,
+  type ViewState,
 } from "./types";
-const AccountExchange = lazy(() => import("./AccountExchange"));
-/** The account pages beside Codex's own, which is the one the app opens on. */
-const accountPages = {
-  antigravity: lazy(() => import("./AntigravityAccounts")),
-  claude: lazy(() => import("./ClaudeAccounts")),
-  pi: lazy(() => import("./PiAccounts")),
-};
 const Usage = lazy(() => import("./Usage"));
 const EventLog = lazy(() => import("./EventLog"));
 const Gateway = lazy(() => import("./Gateway"));
-const FreezePanel = lazy(() => import("./FreezePanel"));
 const ConfigEditor = lazy(() => import("./ConfigEditor"));
-// What a dialog of the app shows; the three come together with the first of them.
-const dialogs = () => import("./AppDialogs");
-const AccountEdit = lazy(async () => ({ default: (await dialogs()).AccountEdit }));
-const AddAccount = lazy(async () => ({ default: (await dialogs()).AddAccount }));
-const SettingsForm = lazy(async () => ({ default: (await dialogs()).SettingsForm }));
-type Dialog =
-  | "add"
-  | "settings"
-  | { action: "rename" | "delete"; account: Account }
-  | { action: "refresh"; account: Account }
-  | null;
-type Page = "accounts" | "config" | "gateway" | "freeze" | "logs" | "usage";
-const PAGES: readonly string[] = [
-  "accounts",
-  "config",
-  "gateway",
-  "freeze",
-  "logs",
-  "usage",
-] satisfies Page[];
-const emptyLogin: LoginState = {
-  phase: "idle",
-  mode: "",
-  url: null,
-  code: null,
-  message: "",
-};
+const SettingsForm = lazy(async () => ({
+  default: (await import("./AppDialogs")).SettingsForm,
+}));
+
+const NAV = [
+  ["overview", "总览", LayoutDashboard],
+  ["gateway", "网关", Network],
+  ["usage", "用量", ChartNoAxesCombined],
+  ["logs", "日志", ScrollText],
+  ["accounts", "账号", Users],
+  ["config", "配置", FileCode2],
+] as const satisfies readonly (readonly [string, string, LucideIcon])[];
+export type Page = (typeof NAV)[number][0];
+const isPage = (name: string): name is Page =>
+  NAV.some(([page]) => page === name);
+
 /** Where the window can hold an edit that is not saved. */
 const DRAFTS = [
   "config",
@@ -116,15 +83,15 @@ const DRAFTS = [
   "usage",
   "dialog",
   "accounts",
-  "exchange",
   "instance",
   "imports",
 ] as const;
 type Draft = (typeof DRAFTS)[number];
 /** Those of the dialogs that lie over whichever page is shown. */
-const OVER_PAGES: readonly Draft[] = ["dialog", "exchange", "instance"];
+const OVER_PAGES: readonly Draft[] = ["dialog", "instance"];
 /** What the window is asked when the server it shows comes back. */
 type ShellHandle = { unsaved: () => boolean };
+
 /**
  * The whole window starts over with the instance it shows, and with a server
  * that comes back after it was lost unless that would drop an edit: the
@@ -134,52 +101,58 @@ type ShellHandle = { unsaved: () => boolean };
 export default function App() {
   const { switches, returns } = useInstance();
   const shell = useRef<ShellHandle>(null);
+  // Another instance is shown on the page the one before was on.
+  const [page, setPage] = useState<Page>("overview");
   const [seen, setSeen] = useState({ returns, started: 0 });
   if (seen.returns !== returns)
     setSeen({
       returns,
       started: seen.started + (shell.current?.unsaved() ? 0 : 1),
     });
-  return <Shell key={`${switches}#${seen.started}`} ref={shell} />;
+  return (
+    <Shell
+      key={`${switches}#${seen.started}`}
+      ref={shell}
+      page={page}
+      setPage={setPage}
+    />
+  );
 }
-function Shell({ ref }: { ref: Ref<ShellHandle> }) {
-  // Signing in acts on this machine only.
+
+function Shell({
+  ref,
+  page,
+  setPage,
+}: {
+  ref: Ref<ShellHandle>;
+  page: Page;
+  setPage: (page: Page) => void;
+}) {
   const { remote, state: instance } = useInstance();
-  // The gateway and config pages show the platforms this instance has on.
+  // The pages show the platforms this instance has on.
   const quick = useQuickPreferences();
   const enabled = useMemo(
     () => enabledClients(quick, instance.active),
     [quick, instance.active],
   );
-  const [exchangeMode, setExchangeMode] = useState<"import" | "export" | null>(
+  const [state, setState] = useState<ViewState | null>(null);
+  const [settings, setSettings] = useState(false);
+  const [error, setError] = useTransientError();
+  // Without a first state there are no accounts and no configuration to show,
+  // so this stays in their place until a state arrives.
+  const [loadError, setLoadError] = useState("");
+  const [dismissedStateError, setDismissedStateError] = useState<string | null>(
     null,
   );
-  const [accountClient, setAccountClient] = useState<
-    "codex" | "claude" | "antigravity" | "pi"
-  >("codex");
-  const [state, setState] = useState<ViewState | null>(null),
-    [page, setPage] = useState<Page>("accounts"),
-    [search, setSearch] = useState(""),
-    [dialog, setDialog] = useState<Dialog>(null),
-    [error, setError] = useTransientError(),
-    // Without a first state there are no accounts and no configuration to
-    // show, so this stays in their place until a state arrives.
-    [loadError, setLoadError] = useState(""),
-    [dismissedStateError, setDismissedStateError] = useState<string | null>(
-      null,
-    ),
-    [message, setMessage] = useState(""),
-    [busy, setBusy] = useState(false),
-    [dirty, setDirty] = useState(false),
-    [themePreview, setThemePreview] = useState<Preferences["theme"] | null>(
-      null,
-    ),
-    [systemDark, setSystemDark] = useState(
-      window.matchMedia("(prefers-color-scheme: dark)").matches,
-    ),
-    [login, setLogin] = useState(emptyLogin),
-    [appUpdate, setAppUpdate] = useState<UpdateInfo | null>(null),
-    [appInstall, setAppInstall] = useState<AppInstall | null>(null);
+  const [message, setMessage] = useState("");
+  const [themePreview, setThemePreview] = useState<Preferences["theme"] | null>(
+    null,
+  );
+  const [systemDark, setSystemDark] = useState(
+    window.matchMedia("(prefers-color-scheme: dark)").matches,
+  );
+  const [appUpdate, setAppUpdate] = useState<UpdateInfo | null>(null);
+  const [appInstall, setAppInstall] = useState<AppInstall | null>(null);
   useEffect(() => {
     if (!state?.error) setDismissedStateError(null);
   }, [state?.error]);
@@ -187,6 +160,10 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
     state?.error && state.error !== dismissedStateError ? state.error : "";
   const bannerError = error || visibleStateError;
   const pageRef = useRef(page);
+  pageRef.current = page;
+  const settingsOpen = useRef(settings);
+  settingsOpen.current = settings;
+
   // The ones that hold an unsaved edit now, each told by what holds it.
   const drafts = useRef(new Set<Draft>());
   const draftChanged = useMemo(
@@ -202,6 +179,8 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
       ) as Record<Draft, (dirty: boolean) => void>,
     [],
   );
+  const [configDirty, setConfigDirty] = useState(false);
+  draftChanged.config(configDirty);
   /**
    * Whether going on would drop an edit. An import being confirmed stays over
    * the pages and their dialogs, so it counts only with `imports`: where the
@@ -212,22 +191,19 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
       if (imports || name !== "imports") return true;
     return false;
   }, []);
-  // A rename or a delete that is out keeps its dialog open, where its failure
-  // is told.
-  const [editBusy, setEditBusy] = useState(false);
-  const settingsOpen = useRef(false);
-  settingsOpen.current = dialog === "settings";
+  const anyUnsaved = useCallback(() => unsaved(true) || hasDrafts(), [unsaved]);
   const readAgain = useRef(() => {});
-  const dialogCloseDirty = useRef(false);
-  const closingMain = useRef(false);
-  const dialogCloseDraftChanged = useCallback((value: boolean) => {
-    dialogCloseDirty.current = value;
+  const settingsCloseDirty = useRef(false);
+  const settingsCloseDraftChanged = useCallback((value: boolean) => {
+    settingsCloseDirty.current = value;
   }, []);
+  const closingMain = useRef(false);
   // Restarting for an update asks first when anything holds an edit.
-  useEffect(() => watchDrafts(() => unsaved(true)), [unsaved]);
-  useImperativeHandle(ref, () => ({ unsaved: () => unsaved(true) }), [unsaved]);
+  useEffect(() => watchDrafts(anyUnsaved), [anyUnsaved]);
+  useImperativeHandle(ref, () => ({ unsaved: anyUnsaved }), [anyUnsaved]);
+
   const [focusEvent, setFocusEvent] = useState<{
-    id: string;
+    id: string | null;
     clientId: ClientId;
     providerId: string | null;
     sequence: number;
@@ -238,27 +214,23 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
     action?: ProviderAction;
     sequence: number;
   } | null>(null);
-  draftChanged.config(dirty);
-  pageRef.current = page;
   const notify = useCallback((s: string) => setMessage(s), []);
+  const failed = useCallback(
+    (e: unknown) => setError(errorOf(e).message),
+    [setError],
+  );
   const leaveInstance = useCallback(
     async () =>
       (await flushTestPrompt()) &&
-      (!unsaved(true) || confirmAction("切换实例会丢弃未保存的修改。")),
+      (!unsaved(true) || (await confirmAction("切换实例会丢弃未保存的修改。"))) &&
+      settleDrafts("切换实例会丢弃未保存的修改。"),
     [unsaved],
   );
-  /** Drops the window's own dialog, and with it what only it was for. */
-  const closeDialog = () => {
-    if (dialog === "settings") setThemePreview(null);
-    if (
-      typeof dialog === "object" &&
-      dialog?.action === "refresh" &&
-      ["starting", "waiting"].includes(login.phase)
-    )
-      void command("cancel_login").catch((e) => setError(errorOf(e).message));
-    setDialog(null);
+  const closeSettings = () => {
+    setThemePreview(null);
+    setSettings(false);
   };
-  useWindowDialog(closeDialog, editBusy);
+  useWindowDialog(closeSettings);
   // The order in which the window was asked to go somewhere, and the latest
   // of these it went to.
   const asked = useRef(0);
@@ -269,7 +241,8 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
    * Makes way for what the window was asked to show: asks before an edit is
    * dropped, then closes the dialogs that would lie over it. Resolves to
    * whether to go on, which one held up while a later one went does not.
-   * With `stays` the page itself is kept, and what is edited in it.
+   * With `stays` the page itself is kept, and what is edited in it: nothing
+   * is then shown over a dialog that waits for its request.
    */
   const leave = useCallback(
     async (question: string, stays = false) => {
@@ -281,12 +254,19 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
           ? OVER_PAGES.some((name) => drafts.current.has(name))
           : unsaved());
       if (dropped && !(await confirmAction(question))) return false;
+      if (!stays && !(await settleDrafts(question))) return false;
       if (gone.current || turn < went.current) return false;
       went.current = turn;
-      closeWindowDialogs();
-      return true;
+      return closeWindowDialogs() || !stays;
     },
     [unsaved],
+  );
+  const show = useCallback(
+    (next: Page) => {
+      setPage(next);
+      if (next !== "config") setConfigDirty(false);
+    },
+    [setPage],
   );
   const navigate = useCallback(
     async (next: Page) => {
@@ -301,28 +281,25 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
         stays
       )
         return;
-      setPage(next);
-      // Focus requests are created only by explicit provider navigation.
-      // Clear stale requests on normal page navigation so returning to the
-      // gateway never reopens a provider dialog.
+      show(next);
+      // Only explicit provider navigation asks for one to be shown: coming
+      // back to the gateway page later does not.
       setFocusProvider(null);
-      if (next !== "config") setDirty(false);
     },
-    [leave],
+    [leave, show],
   );
   /** Opens the settings over the page shown, which stays as it is. */
   const openSettings = useCallback(async () => {
     if (settingsOpen.current) return;
-    if (await leave("打开设置会丢弃未保存的草稿。", true))
-      // A dialog that is still there waits for its request.
-      setDialog((open) => open ?? "settings");
+    if (await leave("打开设置会丢弃未保存的草稿。", true)) setSettings(true);
   }, [leave]);
   // The gateway or config page under the settings may move to another
   // platform as this instance's platforms change, and lose its draft.
   const confirmPlatformChange = useCallback(
     async () =>
       !(
-        (pageRef.current === "gateway" && drafts.current.has("gateway")) ||
+        (pageRef.current === "gateway" &&
+          (drafts.current.has("gateway") || hasDrafts())) ||
         (pageRef.current === "config" && drafts.current.has("config"))
       ) || confirmAction("更改启用平台可能会丢弃当前页面未保存的修改。"),
     [],
@@ -330,21 +307,20 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
   useEffect(() => {
     let disposed = (gone.current = false);
     let receivedAccountState = false;
-    let receivedLoginState = false;
     let receivedAppUpdate = false;
     let receivedAppInstall = false;
-    const events = subscriptions((e) => setError(errorOf(e).message));
+    const events = subscriptions(failed);
     const readyWatches = Promise.all([
       events.watch("switch-state", (next) => {
         receivedAccountState = true;
         setState(next);
       }),
       events.watch("switch-notice", setMessage),
-      events.watch("switch-error", (p) => setError(errorOf(p).message)),
+      events.watch("switch-error", failed),
       events.watch("navigate", (p) =>
         p === "settings"
           ? openSettings()
-          : navigate(PAGES.includes(p) ? (p as Page) : "accounts"),
+          : navigate(isPage(p) ? p : "overview"),
       ),
       events.watch("provider-settings", async (p) => {
         if (
@@ -353,22 +329,13 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
           ))
         )
           return;
-        setPage("gateway");
-        setDirty(false);
-        setFocusProvider({
-          ...p,
-          sequence: Date.now(),
-        });
+        show("gateway");
+        setFocusProvider({ ...p, sequence: Date.now() });
       }),
       events.watch("event-log", async (p) => {
         if (!(await leave("查看日志会丢弃未保存的草稿。"))) return;
-        setPage("logs");
-        setDirty(false);
+        show("logs");
         setFocusEvent({ ...p, sequence: Date.now() });
-      }),
-      events.watch("login-state", (next) => {
-        receivedLoginState = true;
-        setLogin(next);
       }),
       events.watch("app-update", (next) => {
         receivedAppUpdate = true;
@@ -392,15 +359,15 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
             }
           };
           if (!(await flushTestPrompt(restoreIfHidden))) return;
-          if (unsaved(true)) {
+          if (anyUnsaved()) {
             await restoreIfHidden();
-            if (!(await confirmAction("关闭窗口会丢弃未保存的修改。"))) return;
+            const question = "关闭窗口会丢弃未保存的修改。";
+            if (unsaved(true) && !(await confirmAction(question))) return;
+            if (!(await settleDrafts(question))) return;
           }
-          if (!disposed) {
-            await command("close_main");
-          }
+          if (!disposed) await command("close_main");
         } catch (e) {
-          if (!disposed) setError(errorOf(e).message);
+          if (!disposed) failed(e);
         } finally {
           closingMain.current = false;
         }
@@ -409,23 +376,16 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
     const read = async () => {
       setLoadError("");
       try {
-        const [s, l] = await Promise.all([
-          command("get_state"),
-          command("get_login"),
-          readyWatches,
-        ]);
+        const [s] = await Promise.all([command("get_state"), readyWatches]);
         if (disposed) return;
         if (!receivedAccountState) setState(s);
-        if (!receivedLoginState) setLogin(l);
-        void command("frontend_ready").catch((e) =>
-          setError(errorOf(e).message),
-        );
+        void command("frontend_ready").catch(failed);
         void command("get_startup_error")
           .then((error) => {
             if (!disposed && error) setError(error.message);
           })
           .catch((e) => {
-            if (!disposed) setError(errorOf(e).message);
+            if (!disposed) failed(e);
           });
       } catch (e) {
         if (disposed) return;
@@ -457,194 +417,125 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
       events.dispose();
       media.removeEventListener("change", change);
     };
-  }, [navigate, openSettings, leave, unsaved]);
+  }, [navigate, openSettings, leave, show, unsaved, anyUnsaved, failed]);
   useEffect(() => {
     if (!message) return;
     const t = setTimeout(() => setMessage(""), 6500);
     return () => clearTimeout(t);
   }, [message]);
+
   const [preferences, keepPreferences] = useOwnPreferences(
     state?.preferences,
-    (e) => setError(errorOf(e).message),
+    failed,
   );
   const selectedTheme = themePreview ?? preferences?.theme ?? "system";
   const theme: "dark" | "light" =
-    selectedTheme === "dark"
-      ? "dark"
-      : selectedTheme === "light"
-        ? "light"
-        : systemDark
-          ? "dark"
-          : "light";
+    selectedTheme !== "system" ? selectedTheme : systemDark ? "dark" : "light";
   const themeKnown = Boolean(preferences || themePreview);
   useEffect(() => {
     // Starting over for another instance keeps the theme until its state arrives.
     if (themeKnown || !document.documentElement.dataset.theme)
       document.documentElement.dataset.theme = theme;
   }, [theme, themeKnown]);
-  const action = async (fn: () => Promise<unknown>) => {
-    setBusy(true);
-    setError("");
-    try {
-      await fn();
-    } catch (e) {
-      setError(errorOf(e).message);
-    } finally {
-      setBusy(false);
-    }
+  useEffect(() => {
+    if (themeKnown)
+      void command("set_window_theme", { theme: selectedTheme }).catch(
+        () => {},
+      );
+  }, [selectedTheme, themeKnown]);
+
+  const pages: Record<Page, () => React.ReactNode> = {
+    overview: () => (
+      <Overview
+        enabledClients={enabled}
+        notify={notify}
+        setError={setError}
+        open={(next) => void navigate(next)}
+      />
+    ),
+    gateway: () => (
+      <Gateway
+        quotaRefreshSeconds={state?.preferences.quotaRefreshSeconds ?? 60}
+        focusProvider={focusProvider}
+        onFocusHandled={() => setFocusProvider(null)}
+        notify={notify}
+        onDirtyChange={draftChanged.gateway}
+        enabledClients={enabled}
+      />
+    ),
+    usage: () => <Usage onDirtyChange={draftChanged.usage} />,
+    logs: () => (
+      <EventLog focus={focusEvent} consumed={() => setFocusEvent(null)} />
+    ),
+    accounts: () => (
+      <AccountsPage
+        state={state}
+        setState={setState}
+        loadError={loadError}
+        retry={readAgain.current}
+        notify={notify}
+        setError={setError}
+        onDirtyChange={draftChanged.accounts}
+      />
+    ),
+    config: () =>
+      state ? (
+        <ConfigEditor
+          revision={state.configRevision}
+          home={state.preferences.codexHome}
+          claudeHome={state.preferences.claudeHome}
+          grokHome={state.preferences.grokHome}
+          theme={theme}
+          onDirty={setConfigDirty}
+          onMessage={notify}
+          enabledClients={enabled}
+          onOpenPiAccounts={() => {
+            preferClient("pi");
+            void navigate("accounts");
+          }}
+        />
+      ) : (
+        loadError && (
+          <LoadFailure message={loadError} retry={readAgain.current} />
+        )
+      ),
   };
-  const copies = useAccountCopies();
-  const [copying, setCopying] = useState<Account | null>(null);
-  const switchAccount = (a: Account) =>
-    void action(async () => {
-      if (!state) return;
-      const s = await command("switch_account", {
-        id: a.id,
-        expectedRevision: state.authRevision,
-      });
-      setState(s);
-      notify("文件已切换，请重新打开 Codex");
-    });
-  const useOfficial = (a: Account) =>
-    void action(async () => {
-      if (!state) return;
-      const s = await command("use_official_account", {
-        accountId: a.id,
-        expectedAuthRevision: state.authRevision,
-        expectedConfigRevision: state.configRevision,
-      });
-      setState(s);
-      notify("官方账号已启用，请重新打开 Codex");
-    });
-  const disableOfficial = () =>
-    void action(async () => {
-      if (!state) return;
-      const s = await command("disable_official_account");
-      setState(s);
-      notify("官方连接已关闭，配置已恢复");
-    });
-  const accounts =
-    state?.accounts.filter((a) =>
-      (a.name + " " + (a.email ?? ""))
-        .toLowerCase()
-        .includes(search.toLowerCase()),
-    ) ?? [];
-  // The Claude and Antigravity pages hold a rename draft that goes with them.
-  const chooseAccountClient = async (next: typeof accountClient) => {
-    if (next === accountClient) return;
-    if (
-      drafts.current.has("accounts") &&
-      !(await confirmAction("切换客户端会丢弃未保存的表单。"))
-    )
-      return;
-    setAccountClient(next);
-  };
-  // The title and the client switch open the heading row of any client's page.
-  const AccountPage =
-    accountClient === "codex" ? null : accountPages[accountClient];
-  const accountHeading = (
-    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-      <h1>账号</h1>
-      <div
-        className="exchange-button-group"
-        role="group"
-        aria-label="账号客户端"
-      >
-        {(
-          [
-            ["codex", "Codex"],
-            ["claude", "Claude Code"],
-            ["antigravity", "Antigravity"],
-            ["pi", "pi"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            className={
-              "exchange-button" + (accountClient === id ? " active" : "")
-            }
-            aria-pressed={accountClient === id}
-            onClick={() => void chooseAccountClient(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
   return (
     <div className="app-shell">
-      <aside className="sidebar">
+      <aside className="sidebar" data-tauri-drag-region="deep">
         <div className="brand">
           <img src={iconSvg} alt="" />
-          <div>
-            <strong>Vela</strong>
-          </div>
+          Vela
         </div>
         <InstanceSwitch
           confirm={leaveInstance}
           onDirtyChange={draftChanged.instance}
         />
         <nav aria-label="主导航">
-          <button
-            data-nav="accounts"
-            className={page === "accounts" ? "nav-item active" : "nav-item"}
-            onClick={() => navigate("accounts")}
-          >
-            <Users size={17} />
-            账号
-          </button>
-          <button
-            data-nav="config"
-            className={page === "config" ? "nav-item active" : "nav-item"}
-            onClick={() => navigate("config")}
-          >
-            <FileCode2 size={17} />
-            配置
-          </button>
-          <button
-            data-nav="gateway"
-            className={page === "gateway" ? "nav-item active" : "nav-item"}
-            onClick={() => navigate("gateway")}
-          >
-            <Network size={17} />
-            网关
-          </button>
-          <button
-            data-nav="freeze"
-            className={page === "freeze" ? "nav-item active" : "nav-item"}
-            onClick={() => navigate("freeze")}
-          >
-            <Snowflake size={17} />
-            冻结
-          </button>
-          <button
-            data-nav="usage"
-            className={page === "usage" ? "nav-item active" : "nav-item"}
-            onClick={() => navigate("usage")}
-          >
-            <ChartNoAxesCombined size={18} />
-            用量
-          </button>
-          <button
-            data-nav="logs"
-            className={page === "logs" ? "nav-item active" : "nav-item"}
-            onClick={() => navigate("logs")}
-          >
-            <ScrollText size={17} />
-            日志
-          </button>
+          {NAV.map(([id, name, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              data-nav={id}
+              className={page === id ? "nav-item active" : "nav-item"}
+              aria-current={page === id ? "page" : undefined}
+              onClick={() => void navigate(id)}
+            >
+              <Icon size={16} />
+              {name}
+            </button>
+          ))}
         </nav>
         <div className="sidebar-bottom">
           <QuickFreeze surface="main" />
           <button
+            type="button"
             data-nav="settings"
-            data-open={dialog === "settings" ? "true" : undefined}
+            data-open={settings ? "true" : undefined}
             className="nav-item"
             onClick={() => void openSettings()}
           >
-            <Settings size={17} />
+            <Settings size={16} />
             设置
             <span className="version">
               {appUpdate?.hasUpdate && (
@@ -663,9 +554,10 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
       <main>
         {bannerError && (
           <div className="banner error global-error" role="alert">
-            <AlertTriangle size={16} />
+            <AlertTriangle size={15} />
             <span>{bannerError}</span>
             <button
+              type="button"
               className="icon-button"
               aria-label="关闭提示"
               onClick={() => {
@@ -673,341 +565,18 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
                 if (state?.error) setDismissedStateError(state.error);
               }}
             >
-              <X size={15} />
+              <X size={14} />
             </button>
           </div>
         )}
-        {page === "freeze" ? (
-          <Suspense fallback={null}>
-            <FreezePanel enabledClients={enabled} />
-          </Suspense>
-        ) : page === "usage" ? (
-          <Suspense fallback={null}>
-            <Usage onDirtyChange={draftChanged.usage} />
-          </Suspense>
-        ) : page === "logs" ? (
-          <Suspense fallback={null}>
-            <EventLog
-              focus={focusEvent}
-              consumed={() => setFocusEvent(null)}
-            />
-          </Suspense>
-        ) : page === "accounts" ? (
-          <section className="accounts-page">
-            {AccountPage ? (
-              <Suspense
-                fallback={<div className="page-heading">{accountHeading}</div>}
-              >
-                <AccountPage
-                  heading={accountHeading}
-                  notify={notify}
-                  setError={setError}
-                  onDirtyChange={draftChanged.accounts}
-                />
-              </Suspense>
-            ) : (
-              <>
-            <div className="page-heading">
-              {accountHeading}
-              <div className="account-actions">
-                <div
-                  className="exchange-button-group"
-                  role="group"
-                  aria-label="账号导入导出"
-                >
-                  <button
-                    className="exchange-button"
-                    disabled={!state}
-                    onClick={() => setExchangeMode("import")}
-                  >
-                    <FileInput size={16} />
-                    导入
-                  </button>
-                  <button
-                    className="exchange-button"
-                    disabled={!state?.accounts.length}
-                    onClick={() => setExchangeMode("export")}
-                  >
-                    <FileOutput size={16} />
-                    导出
-                  </button>
-                </div>
-                {!remote && (
-                  <button
-                    className="primary"
-                    onClick={() => setDialog("add")}
-                    disabled={!state}
-                  >
-                    <Plus size={16} />
-                    添加账号
-                  </button>
-                )}
-              </div>
-            </div>
-            {(state?.currentState === "unsaved" ||
-              state?.currentState === "missing" ||
-              state?.currentState === "invalid") && (
-              <div className="banner">
-                <span>
-                  {state.currentState === "unsaved"
-                    ? "当前文件中的账号尚未保存"
-                    : state.currentState === "missing"
-                      ? "尚无 auth.json，可添加账号或登录 ChatGPT"
-                      : "auth.json 无法识别，请重新导入或登录"}
-                </span>
-                {state.currentState === "unsaved" && (
-                  <button
-                    className="text-button"
-                    onClick={() =>
-                      void action(async () =>
-                        setState(await command("import_current")),
-                      )
-                    }
-                  >
-                    保存当前账号
-                  </button>
-                )}
-              </div>
-            )}
-            {state && (
-              <AuthSyncNotice
-                state={state}
-                busy={busy}
-                apply={(id) => {
-                  const account = state.accounts.find((a) => a.id === id);
-                  if (account) void switchAccount(account);
-                }}
-              />
-            )}
-            {state?.officialMode.state === "conflict" ||
-            state?.officialMode.state === "unavailable" ? (
-              <div className="banner error" role="alert">
-                <AlertTriangle size={16} />
-                <span>{state.officialMode.error}</span>
-                {(state.officialMode.enabled ||
-                  state.officialMode.accountId) && (
-                  <button
-                    className="text-button"
-                    onClick={disableOfficial}
-                    disabled={busy}
-                  >
-                    关闭官方连接
-                  </button>
-                )}
-              </div>
-            ) : state?.officialMode.enabled ? (
-              <div className="banner">
-                <Shield size={16} />
-                <span>官方账号已启用</span>
-                <button
-                  className="text-button"
-                  onClick={disableOfficial}
-                  disabled={busy}
-                >
-                  关闭官方连接
-                </button>
-              </div>
-            ) : null}
-            <div className="list-tools">
-              <h2>
-                已保存账号 <span>{state?.accounts.length ?? 0}</span>
-              </h2>
-              <label className="search">
-                <Search size={15} />
-                <input
-                  aria-label="搜索账号"
-                  placeholder="搜索账号"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </label>
-            </div>
-            <div className="account-list" aria-label="已保存账号">
-              {!state && loadError ? (
-                <LoadFailure message={loadError} retry={readAgain.current} />
-              ) : !state ? (
-                <div className="empty">
-                  <LoaderCircle className="spin" />
-                  正在读取账号…
-                </div>
-              ) : accounts.length === 0 ? (
-                <div className="empty">
-                  <Users size={30} />
-                  <h3>
-                    {search ? "没有找到匹配账号" : "从你的第一个账号开始"}
-                  </h3>
-                  <p>
-                    {search
-                      ? "尝试其他名称或邮箱"
-                      : remote
-                        ? "服务器上还没有保存的账号，可点“导入”从本机文件添加。"
-                        : "登录 ChatGPT，或导入已有 auth.json。"}
-                  </p>
-                  {!search && !remote && (
-                    <button
-                      className="secondary"
-                      onClick={() => setDialog("add")}
-                    >
-                      <Plus size={15} />
-                      添加账号
-                    </button>
-                  )}
-                </div>
-              ) : (
-                accounts.map((a) => (
-                  <div
-                    key={a.id}
-                    className={"account-row" + (a.current ? " selected" : "")}
-                  >
-                    <div className={"avatar " + a.kind}>
-                      {a.kind === "chatgpt" ? (
-                        <UserRound size={20} />
-                      ) : (
-                        <KeyRound size={20} />
-                      )}
-                    </div>
-                    <div className="account-copy">
-                      <div className="account-title">
-                        <strong title={a.name}>{a.name}</strong>
-                        <AccountPlan account={a} />
-                      </div>
-                      <div>
-                        <span>
-                          {a.kind === "chatgpt" ? "ChatGPT" : "API Key"}
-                        </span>
-                        {a.email && <span title={a.email}>{a.email}</span>}
-                      </div>
-                    </div>
-                    <div className="account-actions">
-                      {a.current ? (
-                        <span className="current-badge">
-                          <Check size={13} />
-                          当前文件
-                        </span>
-                      ) : (
-                        <button
-                          className="switch-button"
-                          disabled={busy}
-                          aria-label={"切换到 " + a.name}
-                          onClick={() => switchAccount(a)}
-                        >
-                          切换
-                          <ArrowLeftRight size={13} />
-                        </button>
-                      )}
-                      {a.kind === "chatgpt" &&
-                        (state?.officialMode.enabled &&
-                        state.officialMode.accountId === a.id ? (
-                          <button
-                            className="text-button"
-                            disabled={busy}
-                            onClick={disableOfficial}
-                          >
-                            官方连接
-                          </button>
-                        ) : (
-                          <button
-                            className="text-button"
-                            disabled={
-                              busy || Boolean(state?.officialMode.enabled)
-                            }
-                            onClick={() => useOfficial(a)}
-                          >
-                            使用官方账号
-                          </button>
-                        ))}
-                      {a.kind === "chatgpt" && !remote && (
-                        <button
-                          className="text-button"
-                          disabled={
-                            busy ||
-                            ["starting", "waiting", "cancelling"].includes(
-                              login.phase,
-                            )
-                          }
-                          onClick={() =>
-                            setDialog({ action: "refresh", account: a })
-                          }
-                        >
-                          <RefreshCw size={14} />
-                          设备码刷新
-                        </button>
-                      )}
-                      <AccountMenu name={a.name}>
-                        <MenuItem
-                          icon={Pencil}
-                          onPick={() =>
-                            setDialog({ action: "rename", account: a })
-                          }
-                        >
-                          重命名
-                        </MenuItem>
-                        {/* Only a ChatGPT login is handed to another instance. */}
-                        {copies && a.kind === "chatgpt" && (
-                          <MenuItem
-                            icon={Copy}
-                            onPick={() => setCopying(a)}
-                          >
-                            复制到其他实例
-                          </MenuItem>
-                        )}
-                        <MenuItem
-                          icon={Trash2}
-                          danger
-                          onPick={() =>
-                            setDialog({ action: "delete", account: a })
-                          }
-                        >
-                          删除
-                        </MenuItem>
-                      </AccountMenu>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-              </>
-            )}
-          </section>
-        ) : page === "gateway" ? (
-          <Suspense fallback={<div className="empty">正在打开网关…</div>}>
-            <Gateway
-              quotaRefreshSeconds={state?.preferences.quotaRefreshSeconds ?? 60}
-              focusProvider={focusProvider}
-              onFocusHandled={() => setFocusProvider(null)}
-              notify={notify}
-              onDirtyChange={draftChanged.gateway}
-              enabledClients={enabled}
-            />
-          </Suspense>
-        ) : !state ? (
-          loadError && (
-            <LoadFailure message={loadError} retry={readAgain.current} />
-          )
-        ) : (
-            <Suspense fallback={<div className="empty">正在打开编辑器…</div>}>
-              <ConfigEditor
-                revision={state.configRevision}
-                home={state.preferences.codexHome}
-                claudeHome={state.preferences.claudeHome}
-                grokHome={state.preferences.grokHome}
-                theme={theme}
-                onDirty={setDirty}
-                onMessage={notify}
-                enabledClients={enabled}
-                onOpenPiAccounts={() => {
-                  setAccountClient("pi");
-                  void navigate("accounts");
-                }}
-              />
-            </Suspense>
-        )}
+        <Suspense fallback={null}>{pages[page]()}</Suspense>
       </main>
       {message && (
         <div className="toast" role="status">
-          <Check size={17} />
+          <Check size={16} />
           {message}
           <button
+            type="button"
             aria-label="关闭成功提示"
             className="icon-button"
             onClick={() => setMessage("")}
@@ -1018,111 +587,48 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
       )}
       <ProviderImports
         notify={notify}
-        blocked={dirty}
+        blocked={configDirty}
         onDirtyChange={draftChanged.imports}
       />
-      {dialog && state && (
+      {settings && state && (
         <Suspense fallback={null}>
           <AppModal
-            title={
-              dialog === "add"
-                ? "添加账号"
-                : dialog === "settings"
-                  ? "设置"
-                  : dialog.action === "refresh"
-                    ? "刷新账号凭据"
-                    : dialog.action === "rename"
-                      ? "重命名账号"
-                      : "删除账号"
-            }
-            busy={editBusy}
+            title="设置"
             onClose={() => {
               void (async () => {
-                const needsCloseConfirm =
-                  dialog === "settings"
-                    ? dialogCloseDirty.current
-                    : drafts.current.has("dialog");
                 if (
-                  needsCloseConfirm &&
+                  settingsCloseDirty.current &&
                   !(await confirmAction("放弃未保存的修改？"))
                 )
                   return;
-                closeDialog();
+                closeSettings();
               })();
             }}
           >
-            {dialog === "add" ||
-            (typeof dialog === "object" && dialog.action === "refresh") ? (
-              <AddAccount
-                onImport={() => {
-                  setDialog(null);
-                  setExchangeMode("import");
-                }}
-                target={typeof dialog === "object" ? dialog.account : undefined}
-                login={login}
-                setLogin={setLogin}
-                onDone={(s) => {
-                  setState(s);
-                  setDialog(null);
-                }}
-              />
-            ) : dialog === "settings" ? (
-              // With a server shown, the form waits for this machine's own
-              // preferences rather than starting from the server's.
-              preferences ? (
-                <SettingsForm
-                  preferences={preferences}
-                  onThemePreview={setThemePreview}
-                  onDirtyChange={draftChanged.dialog}
-                  onCloseDirtyChange={dialogCloseDraftChanged}
-                  confirmPlatformChange={confirmPlatformChange}
-                  appUpdate={appUpdate}
-                  appInstall={appInstall}
-                  onDone={(s) => {
-                    // Saved on this machine, which is not what a server's pages show.
-                    if (remote) keepPreferences(s.preferences);
-                    else setState(s);
-                    setThemePreview(null);
-                    setDialog(null);
-                  }}
-                />
-              ) : (
-                <p className="settings-update-status" role="status">
-                  正在读取本机设置…
-                </p>
-              )
-            ) : (
-              <AccountEdit
-                dialog={dialog}
-                busy={editBusy}
-                setBusy={setEditBusy}
+            {/* With a server shown, the form waits for this machine's own
+                preferences rather than starting from the server's. */}
+            {preferences ? (
+              <SettingsForm
+                preferences={preferences}
+                onThemePreview={setThemePreview}
                 onDirtyChange={draftChanged.dialog}
+                onCloseDirtyChange={settingsCloseDraftChanged}
+                confirmPlatformChange={confirmPlatformChange}
+                appUpdate={appUpdate}
+                appInstall={appInstall}
                 onDone={(s) => {
-                  setState(s);
-                  setDialog(null);
+                  // Saved on this machine, which is not what a server's pages show.
+                  if (remote) keepPreferences(s.preferences);
+                  else setState(s);
+                  closeSettings();
                 }}
               />
+            ) : (
+              <p className="settings-update-status" role="status">
+                正在读取本机设置…
+              </p>
             )}
           </AppModal>
-        </Suspense>
-      )}
-      {copying && (
-        <AccountCopy
-          client="codex"
-          account={copying}
-          notify={notify}
-          close={() => setCopying(null)}
-        />
-      )}
-      {exchangeMode && (
-        <Suspense fallback={null}>
-          <AccountExchange
-            mode={exchangeMode}
-            close={() => setExchangeMode(null)}
-            update={setState}
-            notify={notify}
-            onDirtyChange={draftChanged.exchange}
-          />
         </Suspense>
       )}
     </div>

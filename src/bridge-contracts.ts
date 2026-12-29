@@ -773,6 +773,22 @@ export type Machine = {
   fallbackHost: string | null;
   useSudo: boolean;
 };
+/**
+ * The official accounts' quota as the tray menu last read it. It is asked of
+ * the accounts' own services only when the menu opens or the overview is told
+ * to: reading it here asks nobody.
+ */
+export type OfficialQuota = {
+  /** "local" or a machine id. */
+  instance: string;
+  clients: {
+    client: "codex" | "claude" | "antigravity" | "grok" | "pi";
+    /** The accounts are being asked now. */
+    reading: boolean;
+    accounts: TrayQuotaAccount[];
+    error: string | null;
+  }[];
+};
 export type InstanceState = {
   revision: string;
   /** "local" or a machine id. */
@@ -809,6 +825,10 @@ type DesktopCommands = {
     void
   >;
   close_main: Call<None, void>;
+  /** What the system draws of the window follows the theme its pages wear. */
+  set_window_theme: Call<{ theme: Preferences["theme"] }, void>;
+  /** The system's accent as `#rrggbb`; null where it has none for apps. */
+  get_accent_color: Call<None, string | null>;
   ack_main_close: Call<None, void>;
   frontend_ready: Call<None, void>;
   get_startup_error: Call<None, AppError | null>;
@@ -825,6 +845,11 @@ type DesktopCommands = {
   >;
   quick_ready: Call<None, void>;
   hide_quick: Call<None, void>;
+  /** Makes the panel that is a window as high as what it holds. */
+  resize_quick: Call<{ height: number }, void>;
+  get_official_quota: Call<{ instance: string }, OfficialQuota>;
+  /** Asks every account's service; the answers come as `official-quota`. */
+  refresh_official_quota: Call<{ instance: string }, void>;
   notification_permission: Call<{ request?: boolean }, NotificationState>;
   test_notification: Call<None, NotificationState>;
   open_notification_settings: Call<None, void>;
@@ -1360,6 +1385,8 @@ export type SharedCommands = {
 export const desktopCommands = names<DesktopCommands>()([
   "open_main",
   "close_main",
+  "set_window_theme",
+  "get_accent_color",
   "ack_main_close",
   "frontend_ready",
   "get_startup_error",
@@ -1367,6 +1394,9 @@ export const desktopCommands = names<DesktopCommands>()([
   "set_quick",
   "quick_ready",
   "hide_quick",
+  "resize_quick",
+  "get_official_quota",
+  "refresh_official_quota",
   "notification_permission",
   "test_notification",
   "open_notification_settings",
@@ -1622,12 +1652,20 @@ type DesktopEvents = {
   "app-visibility": boolean;
   "panel-visibility": boolean;
   "provider-imports": null;
-  "event-log": { id: string; clientId: ClientId; providerId: string | null };
+  /** Without an `id`, what the log holds of the platform or its provider. */
+  "event-log": {
+    id: string | null;
+    clientId: ClientId;
+    providerId: string | null;
+  };
   "provider-settings": {
     id: string;
     clientId: ClientId;
     action?: ProviderAction;
   };
+  "official-quota": OfficialQuota;
+  /** The system's accent changed. */
+  "accent-color": string | null;
   "main-close-requested": { hidden?: boolean } | null;
   navigate: string;
   /** A check of Vela's own releases answered. */

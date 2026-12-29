@@ -423,7 +423,8 @@ export default function EventLog({
   consumed,
 }: {
   focus?: {
-    id: string;
+    /** Without one, the log of the provider or the platform. */
+    id: string | null;
     clientId: ClientId;
     providerId: string | null;
     sequence: number;
@@ -485,6 +486,11 @@ export default function EventLog({
       statusGroup: "",
     }));
     setPage(1);
+    if (!current.id) {
+      setOrigin("upstream");
+      setSelected(null);
+      return;
+    }
     void command("get_app_event", { id: current.id })
       .then((record) => {
         if (record && request === detailSequence.current) {

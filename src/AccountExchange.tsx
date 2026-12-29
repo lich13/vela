@@ -28,7 +28,7 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
   const [stale, setStale] = useState(false);
   const isDirty = preview !== null || template !== null;
   useDirtyReport(isDirty, onDirtyChange);
-  useWindowDialog(close, busy);
+  useWindowDialog(close, busy, () => isDirty);
   const token = useRef<string | null>(null), templateToken = useRef<string | null>(null);
   const mounted = useRef(true), started = useRef(false), submitting = useRef(false);
   const perform = async (work: () => Promise<void>) => {

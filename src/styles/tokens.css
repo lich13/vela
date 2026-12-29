@@ -1,186 +1,147 @@
+/* The palette is the system's greys, one accent and the platforms' own
+   colours. Every text colour here reads at 4.5:1 or better on every ground it
+   is used on; `accent.ts` keeps that true for the accent the system names. */
 @layer tokens {
   :root {
+    color-scheme: dark;
     font-family:
       -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
       "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-    color-scheme: dark;
     font-synthesis: none;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
 
-    /* Layered dark slate-indigo surfaces with tri-tone ambient glow */
-    --canvas: #070b14;
-    --canvas-glow:
-      radial-gradient(
-        110% 72% at 6% 0%,
-        rgba(56, 189, 248, 0.095),
-        transparent 56%
-      ),
-      radial-gradient(
-        92% 66% at 94% 4%,
-        rgba(129, 140, 248, 0.085),
-        transparent 54%
-      ),
-      radial-gradient(
-        80% 60% at 50% 100%,
-        rgba(52, 211, 153, 0.04),
-        transparent 58%
-      );
-    --surface: #0e1525;
-    --surface-subtle: #121b2f;
-    --elevated: #17233b;
-    --ink: #ecf2ff;
-    --muted: #8ea1c2;
-    --line: rgba(148, 174, 219, 0.145);
-    --line-strong: rgba(148, 174, 219, 0.26);
-    --backdrop: rgba(3, 8, 20, 0.62);
-
-    /* Multi-tone accents: Cyan + Cobalt + Indigo/Violet + Amber + Emerald + Fuchsia + Rose + Teal */
-    --accent: #38bdf8;
-    --accent-blue: #60a5fa;
-    --accent-violet: #a78bfa;
-    --accent-amber: #fbbf24;
-    --accent-emerald: #34d399;
-    --accent-fuchsia: #e879f9;
-    --accent-rose: #fb7185;
-    --accent-teal: #2dd4bf;
-    --accent-slate: #94a3b8;
-    --accent-soft: rgba(56, 189, 248, 0.13);
-    --accent-blue-soft: rgba(96, 165, 250, 0.14);
-    --accent-violet-soft: rgba(167, 139, 250, 0.15);
-    --accent-amber-soft: rgba(251, 191, 36, 0.14);
-    --accent-emerald-soft: rgba(52, 211, 153, 0.14);
-    --accent-fuchsia-soft: rgba(232, 121, 249, 0.14);
-    --accent-rose-soft: rgba(251, 113, 133, 0.14);
-    --accent-teal-soft: rgba(45, 212, 191, 0.13);
-    --accent-slate-soft: rgba(148, 163, 184, 0.13);
-    --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.055);
-    --focus-ring: 0 0 0 3px var(--accent-soft);
+    /* Five sizes of type, and no other. */
+    --text-xs: 11px;
+    --text-sm: 12px;
+    --text-md: 13px;
+    --text-lg: 15px;
+    --text-xl: 20px;
     --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    --primary-gradient: linear-gradient(
-      135deg,
-      #38bdf8 0%,
-      #60a5fa 58%,
-      #818cf8 100%
-    );
-    --on-primary: #051322;
-    --hover: rgba(148, 174, 219, 0.09);
-    --active-line: rgba(148, 174, 219, 0.065);
-    --selection: rgba(56, 189, 248, 0.14);
 
-    /* Semantic & telemetry palette */
-    --success: #34d399;
-    --success-soft: rgba(52, 211, 153, 0.14);
-    --warning: #fbbf24;
-    --warning-soft: rgba(251, 191, 36, 0.15);
-    --error: #fb7185;
-    --error-soft: rgba(251, 113, 133, 0.15);
+    /* Controls stand 28 high, 24 where they sit in a row. */
+    --control: 28px;
+    --control-sm: 24px;
+    --page: 20px;
 
-    --latency-good: #34d399;
-    --latency-warn: #fbbf24;
-    --latency-slow: #fb923c;
-    --latency-critical: #fb7185;
-    --tps: #cbd5e1;
-
-    /* Rounded radius & soft elevation tokens */
-    --radius-xs: 8px;
-    --radius-sm: 10px;
-    --radius-md: 14px;
-    --radius-lg: 18px;
-    --radius-xl: 22px;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 12px;
     --radius-pill: 999px;
 
-    --shadow-sm: 0 2px 8px rgba(3, 8, 20, 0.24);
-    --shadow-md: 0 10px 28px rgba(3, 8, 20, 0.38);
-    --shadow-lg: 0 24px 60px rgba(2, 6, 17, 0.58);
-    /* The glow under a selected card. */
-    --shadow-selected: 0 6px 20px color-mix(in srgb, var(--accent) 12%, transparent);
+    /* Grounds: the content area, a group on it, a field or a table's head
+       in that group, and what is raised or under the pointer. */
+    --canvas: #1e1e1e;
+    --surface: #292929;
+    --surface-subtle: #242424;
+    --elevated: #373737;
+    --popover: #2f2f30;
+    --sidebar: #262627;
+    --ink: #ececec;
+    --muted: #a3a3a8;
+    --line: rgb(255 255 255 / 10%);
+    --line-strong: rgb(255 255 255 / 20%);
+    --hover: rgb(255 255 255 / 7%);
+    --pressed: rgb(255 255 255 / 12%);
+    --segment: #5b5b5e;
+    --backdrop: rgb(0 0 0 / 45%);
+    --active-line: rgb(255 255 255 / 5%);
+
+    --accent: var(--accent-dark, #4ea1ff);
+    --accent-fill: var(--accent-fill-dark, #0a66d6);
+    --on-accent: var(--on-accent-dark, #ffffff);
+    --selection: color-mix(in srgb, var(--accent) 24%, transparent);
+
+    --success: #34d058;
+    --warning: #ffab2e;
+    --error: #ff7369;
+    --error-fill: #c4222b;
+
+    /* The platforms' colours, for a dot or a name; `--client-tone` below picks
+       one by `data-client`. Charts take their series from the same six. */
+    --teal: #4cc9de;
+    --orange: #f0935f;
+    --purple: #c192ff;
+    --yellow: #f2cf3d;
+    --blue: #7fb0ff;
+    --pink: #ff8bbd;
+
+    --shadow-sm: 0 0.5px 1.5px rgb(0 0 0 / 40%);
+    --shadow-md: 0 8px 24px rgb(0 0 0 / 40%);
+    --shadow-lg: 0 20px 50px rgb(0 0 0 / 50%);
+
+    /* What a hue is laid on, and the ring around what has the focus. */
+    --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+    --success-soft: color-mix(in srgb, var(--success) 13%, transparent);
+    --warning-soft: color-mix(in srgb, var(--warning) 13%, transparent);
+    --error-soft: color-mix(in srgb, var(--error) 13%, transparent);
+    --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
 
     color: var(--ink);
-    background: var(--canvas);
   }
 
   :root[data-theme="light"] {
     color-scheme: light;
 
-    --canvas: #f3f6fc;
-    --canvas-glow:
-      radial-gradient(
-        110% 72% at 6% 0%,
-        rgba(14, 165, 233, 0.085),
-        transparent 56%
-      ),
-      radial-gradient(
-        92% 66% at 94% 4%,
-        rgba(99, 102, 241, 0.07),
-        transparent 54%
-      ),
-      radial-gradient(
-        80% 60% at 50% 100%,
-        rgba(5, 150, 105, 0.035),
-        transparent 58%
-      );
+    --canvas: #f6f6f7;
     --surface: #ffffff;
-    --surface-subtle: #edf2fa;
-    --elevated: #e5ecf7;
-    --ink: #0f172a;
-    --muted: #526480;
-    --line: rgba(15, 23, 42, 0.095);
-    --line-strong: rgba(15, 23, 42, 0.18);
-    --backdrop: rgba(15, 23, 42, 0.36);
+    --surface-subtle: #f0f0f2;
+    --elevated: #e5e5e8;
+    --popover: #ffffff;
+    --sidebar: #ebebed;
+    --ink: #1d1d1f;
+    --muted: #5f5f66;
+    --line: rgb(0 0 0 / 9%);
+    --line-strong: rgb(0 0 0 / 20%);
+    --hover: rgb(0 0 0 / 5%);
+    --pressed: rgb(0 0 0 / 9%);
+    --segment: #ffffff;
+    --backdrop: rgb(0 0 0 / 25%);
+    --active-line: rgb(0 0 0 / 4%);
 
-    --accent: #0369a1;
-    --accent-blue: #2563eb;
-    --accent-violet: #6d28d9;
-    --accent-amber: #9a4508;
-    --accent-emerald: #046c4e;
-    --accent-fuchsia: #c026d3;
-    --accent-rose: #b91239;
-    --accent-teal: #0f766e;
-    --accent-slate: #475569;
-    --accent-soft: rgba(2, 132, 199, 0.11);
-    --accent-blue-soft: rgba(37, 99, 235, 0.1);
-    --accent-violet-soft: rgba(109, 40, 217, 0.1);
-    --accent-amber-soft: rgba(217, 119, 6, 0.11);
-    --accent-emerald-soft: rgba(5, 150, 105, 0.11);
-    --accent-fuchsia-soft: rgba(192, 38, 211, 0.1);
-    --accent-rose-soft: rgba(225, 29, 72, 0.1);
-    --accent-teal-soft: rgba(13, 148, 136, 0.1);
-    --accent-slate-soft: rgba(71, 85, 105, 0.1);
-    --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.78);
-    --primary-gradient: linear-gradient(
-      135deg,
-      #0278b8 0%,
-      #2563eb 60%,
-      #4f46e5 100%
-    );
-    --on-primary: #ffffff;
-    --hover: rgba(15, 23, 42, 0.055);
-    --active-line: rgba(15, 23, 42, 0.04);
-    --selection: rgba(2, 132, 199, 0.1);
+    --accent: var(--accent-light, #0062cc);
+    --accent-fill: var(--accent-fill-light, #0a66d6);
+    --on-accent: var(--on-accent-light, #ffffff);
+    --selection: color-mix(in srgb, var(--accent) 18%, transparent);
 
-    --success: #046c4e;
-    --success-soft: rgba(5, 150, 105, 0.12);
-    --warning: #9a4508;
-    --warning-soft: rgba(217, 119, 6, 0.12);
-    --error: #b91239;
-    --error-soft: rgba(225, 29, 72, 0.11);
+    --success: #1a7433;
+    --warning: #8f5300;
+    --error: #c4222b;
 
-    --latency-good: #047857;
-    --latency-warn: #b45309;
-    --latency-slow: #c2410c;
-    --latency-critical: #dc2626;
-    --tps: #334155;
+    --teal: #0b6b7d;
+    --orange: #a8431a;
+    --purple: #7439bd;
+    --yellow: #725800;
+    --blue: #2858c4;
+    --pink: #ad2467;
 
-    --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.045);
-    --shadow-md: 0 10px 26px rgba(15, 23, 42, 0.085);
-    --shadow-lg: 0 24px 56px rgba(15, 23, 42, 0.16);
-
-    color: var(--ink);
-    background: var(--canvas);
+    --shadow-sm: 0 0.5px 1.5px rgb(0 0 0 / 18%);
+    --shadow-md: 0 8px 24px rgb(0 0 0 / 14%);
+    --shadow-lg: 0 20px 50px rgb(0 0 0 / 22%);
   }
 
-  :root[data-theme="dark"] {
-    color-scheme: dark;
+  /* The platforms' colours, in one place: whatever names its client with
+     data-client reads its tone from here. */
+  [data-client="codex"] {
+    --client-tone: var(--teal);
+  }
+  [data-client="claude"] {
+    --client-tone: var(--orange);
+  }
+  [data-client="agy"],
+  [data-client="antigravity"] {
+    --client-tone: var(--purple);
+  }
+  [data-client="grok"] {
+    --client-tone: var(--yellow);
+  }
+  [data-client="dsh"] {
+    --client-tone: var(--blue);
+  }
+  [data-client="pi"] {
+    --client-tone: var(--pink);
+  }
+  [data-client] {
+    --client-soft: color-mix(in srgb, var(--client-tone) 13%, transparent);
   }
 }

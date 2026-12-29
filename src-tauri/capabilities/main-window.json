@@ -1,0 +1,6 @@
+{
+  "identifier": "main-window",
+  "description": "The main window is moved by its own bars, which take the title bar's place on macOS",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-start-dragging"]
+}

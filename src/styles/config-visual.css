@@ -3,7 +3,7 @@
 .config-switch {
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--muted);
 }
 
@@ -39,7 +39,7 @@
   flex: 1;
   min-width: 0;
   min-height: 32px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--muted);
 }
 
@@ -60,18 +60,18 @@
   min-width: 0;
   max-width: 60%;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--ink);
 }
 
 .config-tree-settings .tree-scalar > span {
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .settings-section {
   margin: 20px 0 2px;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--muted);

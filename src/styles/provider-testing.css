@@ -6,7 +6,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--text-md);
   line-height: 20px;
 }
 .provider-testing > .modal-heading {
@@ -62,7 +62,7 @@
   min-width: 0;
 }
 .provider-test-field > span {
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
   line-height: 16px;
   color: var(--muted);
@@ -102,12 +102,12 @@
 }
 .provider-test-reply-heading h3 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 600;
 }
 .provider-test-reply-heading > span {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 .provider-test-reply-heading button {
   margin-left: auto;
@@ -165,7 +165,7 @@
   min-height: 36px;
   background: var(--surface-subtle);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 .provider-test-result-head > :nth-child(4) {
@@ -225,7 +225,7 @@
 }
 .provider-test-summary dt {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 .provider-test-summary dd {
   margin: 0;
@@ -248,7 +248,7 @@
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -257,9 +257,9 @@
 .provider-test-verdict[data-verdict="pass"],
 .provider-test-status-pill[data-status="completed"],
 .provider-test-status-pill[data-status="waiting"] {
-  color: var(--accent-emerald);
-  background: var(--accent-emerald-soft);
-  border-color: color-mix(in srgb, var(--accent-emerald) 32%, var(--line));
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: color-mix(in srgb, var(--success) 32%, var(--line));
 }
 .provider-test-verdict[data-verdict="running"],
 .provider-test-status-pill[data-status="running"],
@@ -271,28 +271,28 @@
 .provider-test-verdict[data-verdict="ambiguous"],
 .provider-test-status-pill[data-status="cancelled"],
 .provider-test-status-pill[data-status="idle"] {
-  color: var(--accent-amber);
-  background: var(--accent-amber-soft);
-  border-color: color-mix(in srgb, var(--accent-amber) 34%, var(--line));
+  color: var(--warning);
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 34%, var(--line));
 }
 .provider-test-verdict[data-verdict="downgrade"],
 .provider-test-status-pill[data-status="degraded"],
 .provider-test-status-pill[data-status="failed"],
 .provider-test-status-pill[data-status="error"] {
-  color: var(--accent-rose);
-  background: var(--accent-rose-soft);
-  border-color: color-mix(in srgb, var(--accent-rose) 36%, var(--line));
+  color: var(--error);
+  background: var(--error-soft);
+  border-color: color-mix(in srgb, var(--error) 36%, var(--line));
 }
 .provider-test-inline-meta {
   display: inline-flex;
   align-items: center;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 .provider-test-hint,
 .provider-test-empty {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 .provider-test-output {
   padding: 12px;
@@ -307,7 +307,7 @@
   overflow-wrap: anywhere;
   max-height: 260px;
   overflow: auto;
-  font-size: 13px;
+  font-size: var(--text-md);
   line-height: 20px;
 }
 .provider-test-groups,
@@ -331,7 +331,7 @@
 .provider-test-ranking > div:first-child {
   background: var(--surface-subtle);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 .provider-test-group-head > :nth-last-child(-n + 2),
@@ -403,7 +403,7 @@
 .provider-test-mark > span:last-child {
   flex-basis: 100%;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 .provider-test-diagnostics {
   margin-top: 16px;
@@ -421,7 +421,7 @@
   border-bottom: 1px solid var(--line);
   background: var(--surface-subtle);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 /* As many columns as the panel has room for. Every name is ruled off below,
@@ -524,7 +524,7 @@
 }
 .provider-test-bank-status h3 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 600;
 }
 .provider-test-bank-status p {

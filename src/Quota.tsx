@@ -13,6 +13,7 @@ import {
   type ProviderQuota,
   type QuotaPlan,
 } from "./types";
+import "./styles/providers.css";
 
 export function useProviderQuota(
   providers: Provider[],

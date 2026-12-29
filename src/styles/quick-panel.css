@@ -15,8 +15,8 @@ body:has(.quick-panel),
   gap: 8px;
   padding: 10px;
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-xl);
-  background: var(--canvas-glow), var(--canvas);
+  border-radius: var(--radius-lg);
+  background: var(--canvas);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
 }
@@ -78,7 +78,7 @@ body:has(.quick-panel),
 }
 
 .quick-instance-status {
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   color: var(--muted);
 }
 
@@ -104,11 +104,11 @@ body:has(.quick-panel),
     ),
     radial-gradient(
       110% 140% at 100% 100%,
-      color-mix(in srgb, var(--accent-violet) 8%, transparent),
+      color-mix(in srgb, var(--purple) 8%, transparent),
       transparent 60%
     ),
     var(--surface);
-  box-shadow: var(--surface-highlight), var(--shadow-sm);
+  box-shadow: var(--shadow-sm);
 }
 
 .quick-speed-clients {
@@ -206,7 +206,7 @@ body:has(.quick-panel),
   border-radius: var(--radius-pill);
   background: var(--warning-soft);
   border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--line));
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--warning);
@@ -230,7 +230,7 @@ body:has(.quick-panel),
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 5px 8px;
   padding: 10px 12px;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .quick-wait-row + .quick-wait-row {
@@ -304,12 +304,12 @@ body:has(.quick-panel),
     linear-gradient(
       135deg,
       var(--accent-soft) 0%,
-      var(--accent-blue-soft) 100%
+      var(--accent-soft) 100%
     ),
     var(--surface);
   border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
   box-shadow:
-    var(--shadow-selected),
+    var(--shadow-sm),
     var(--shadow-sm);
 }
 
@@ -330,8 +330,8 @@ body:has(.quick-panel),
   padding: 0 6px;
   border-radius: var(--radius-pill);
   background: var(--surface-subtle);
-  color: var(--accent-blue);
-  font-size: 11px;
+  color: var(--accent);
+  font-size: var(--text-xs);
   font-weight: 640;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
@@ -356,7 +356,7 @@ body:has(.quick-panel),
    plan badge give way, and the amount is never cut short. */
 .quick-provider-main .quota-compact {
   display: contents;
-  font-size: 13px;
+  font-size: var(--text-md);
   white-space: nowrap;
 }
 
@@ -394,7 +394,7 @@ body:has(.quick-panel),
   border-radius: var(--radius-pill);
   border: 1px solid var(--line);
   background: var(--surface-subtle);
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--ink);
   white-space: nowrap;
@@ -428,7 +428,7 @@ body:has(.quick-panel),
   padding: 3px 8px;
   min-height: 0;
   border: 0;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--warning-soft);
   color: var(--warning);
   text-align: left;
@@ -463,12 +463,12 @@ body:has(.quick-panel),
 .quick-provider-secondary .provider-takeover {
   height: 24px;
   padding: 0 5px;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
 }
 
 .quick-feedback {
   padding: 9px 12px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   border-radius: var(--radius-md);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
   background: var(--selection);
@@ -511,7 +511,7 @@ body:has(.quick-panel),
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
   text-align: center;
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 
@@ -527,7 +527,7 @@ body:has(.quick-panel),
 }
 
 .quick-quit-actions button {
-  font-size: 12px;
+  font-size: var(--text-sm);
   min-height: 32px;
   padding: 4px 8px;
   white-space: nowrap;
@@ -537,7 +537,7 @@ body:has(.quick-panel),
   display: flex;
   gap: 8px;
   padding: 0 4px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .quick-power .switch input {
@@ -547,7 +547,7 @@ body:has(.quick-panel),
 
 .quick-power > span {
   color: var(--error);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .quick-force:hover:not(:disabled) {
@@ -563,7 +563,7 @@ body:has(.quick-panel),
   flex-shrink: 0;
   padding: 0 6px;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--text-sm);
 }
 
 .quick-footer button {

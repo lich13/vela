@@ -29,6 +29,11 @@ export function useWindowDialog(
 export const windowDialogsUnsaved = () =>
   [...open].some(({ current }) => current.unsaved());
 
+/** Closes them, and tells whether none had to stay for its answer. */
 export function closeWindowDialogs() {
-  for (const { current } of [...open]) if (!current.busy) current.close();
+  let all = true;
+  for (const { current } of [...open])
+    if (current.busy) all = false;
+    else current.close();
+  return all;
 }
