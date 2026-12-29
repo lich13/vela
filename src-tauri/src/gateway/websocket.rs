@@ -981,6 +981,14 @@ async fn turn_cancelled(
     request_budget.complete(request_budget.deadline());
     cancellation(client).await
 }
+/// The account provider `upstream` was opened to, by its id, and whose login
+/// it was opened as; `None` for any other provider's.
+fn opened_as(route: &Route, upstream: &Upstream) -> Option<(String, String)> {
+    let Upstream::Native(peer) = upstream else {
+        return None;
+    };
+    Some((route.provider.id.clone(), peer.login.clone()?))
+}
 /// The state a turn shares with the search for its first upstream connection.
 struct Connecting<'a> {
     g: &'a Gateway,
@@ -1682,6 +1690,8 @@ struct Session<'a> {
     usage_trace: Option<crate::usage::Trace>,
     failover: super::failover::Tracker,
     upstream: Upstream,
+    /// Whose the last connection was (`opened_as`), once it is closed too.
+    login: Option<(String, String)>,
     route: Route,
     connection_request_only: bool,
     /// The slot of the turn in flight; `None` between turns.
@@ -1904,6 +1914,7 @@ impl<'a> Session<'a> {
             ..
         } = trail;
         let route = admission.route.clone();
+        let login = opened_as(&route, &upstream);
         // A connection established only for a model/cursor detour does not gain
         // authority to reopen arbitrary subsequent turns on a different provider.
         let connection_request_only = ownership.as_ref().is_some_and(|lease| lease.request_only());
@@ -2008,6 +2019,7 @@ impl<'a> Session<'a> {
             usage_trace,
             failover,
             upstream,
+            login,
             route,
             connection_request_only,
             turn,
@@ -2350,6 +2362,9 @@ impl<'a> Session<'a> {
                         .finish(super::failover::Exit::NoEligibleProvider);
                     return Err((1008, code::CONFLICT));
                 }
+                if !movable && self.login_lost() {
+                    return Err((1008, code::ACCOUNT));
+                }
                 let queue = self.g.routing_ids(None);
                 if reselectable
                     && (!queue.is_empty() || !movable)
@@ -2398,6 +2413,10 @@ impl<'a> Session<'a> {
             }
             self.retry_immediately = true;
             return Ok(Flow::Again);
+        }
+        if self.login_lost() {
+            admission.permits.neutral(self.cfg);
+            return Err((1008, code::ACCOUNT));
         }
         admission.route = self.route.clone();
         if previous != self.route.provider.id {
@@ -2502,6 +2521,7 @@ impl<'a> Session<'a> {
                     }
                 }
                 self.upstream = opened;
+                self.login = opened_as(&self.route, &self.upstream);
             }
         }
         self.retry_pending = false;
@@ -2564,10 +2584,19 @@ impl<'a> Session<'a> {
             tokio::time::Instant::now() + Duration::from_secs(self.cfg.first_byte_seconds);
         Ok(Flow::Proceed)
     }
-    /// Whether an account provider's connection may take another turn: it is
-    /// still bound to the login it was opened as, and that login has not
-    /// ended. So may one of a provider that follows a key while there is one
-    /// to follow, and any other provider's always.
+    /// The turn's provider is the account the last connection was opened to,
+    /// and another connection would not go on as the same login.
+    fn login_lost(&self) -> bool {
+        self.login
+            .as_ref()
+            .is_some_and(|(provider, _)| *provider == self.route.provider.id)
+            && !self.account_holds()
+    }
+    /// Whether an account provider may take another turn, over its connection
+    /// or the next one it is opened: it is still bound to the login the last
+    /// was opened as, and that login has not ended. So may one of a provider
+    /// that follows a key while there is one to follow, and any other
+    /// provider's always.
     fn account_holds(&self) -> bool {
         if self.route.provider.key_from.is_some() {
             let route = self.g.route(&self.route.provider.id);
@@ -2585,10 +2614,9 @@ impl<'a> Session<'a> {
         else {
             return false;
         };
-        match &self.upstream {
-            Upstream::Native(peer) => peer.login.as_deref() == Some(login.identity()),
-            Upstream::Disconnected => true,
-        }
+        self.login.as_ref().is_none_or(|(provider, opened)| {
+            *provider != self.route.provider.id || opened == login.identity()
+        })
     }
     /// Starts the queued turn on this connection, or returns the handoff
     /// signal when the turn belongs on another provider.
@@ -2985,6 +3013,11 @@ impl<'a> Session<'a> {
                     *self.next_turn = Some(frame);
                     return Err(HANDOFF);
                 }
+                // Its login may be another by the end of a wait.
+                if matches!(self.upstream, Upstream::Disconnected) && self.login_lost() {
+                    admission.permits.neutral(self.cfg);
+                    return Err((1008, code::ACCOUNT));
+                }
                 admission.commit_rpm();
                 self.turn = Some(admission)
             }
@@ -3053,7 +3086,10 @@ impl<'a> Session<'a> {
                 )
                 .await?
                 {
-                    Ok(peer) => self.upstream = Upstream::Native(peer),
+                    Ok(peer) => {
+                        self.upstream = Upstream::Native(peer);
+                        self.login = opened_as(&self.route, &self.upstream);
+                    }
                     Err(failure) => {
                         let wait_same = self.prepare_turn_failure(&failure);
                         self.retry_fallback = self.free();

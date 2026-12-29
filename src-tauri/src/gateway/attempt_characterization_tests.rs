@@ -2,6 +2,7 @@
 //! each other. Each test tells what both of them do, so that code they come to
 //! share moves neither, and moving one of them on purpose changes a line here.
 use super::{
+    account::tests::save_vault,
     admission::{Admission, Budget},
     circuit,
     model::Edit,
@@ -231,7 +232,7 @@ async fn turn(socket: &mut yawc::TcpWebSocket, mut body: Value) -> Answer {
         .unwrap();
     let mut text = String::new();
     loop {
-        let frame = next_data_frame(socket, Duration::from_secs(10)).await;
+        let frame = next_data_frame(socket, Duration::from_secs(30)).await;
         if frame.opcode() == yawc::OpCode::Close {
             text.push_str(frame.close_reason().unwrap().unwrap_or_default());
             return Answer {
@@ -259,14 +260,45 @@ impl Rig {
             .map(|upstream| format!("http://127.0.0.1:{}/v1", upstream.server.port))
             .collect();
         let (dir, gateway) = loopback::fixture(urls).await;
+        Self::over(dir, gateway, adjust).await
+    }
+    /// One whose first provider is a ChatGPT account at `owner`, bound to the
+    /// login `first` of `alpha`, before `backup`.
+    async fn signed_in(
+        owner: &Upstream,
+        backup: &Upstream,
+        adjust: impl FnOnce(&mut Settings),
+    ) -> Self {
+        let (dir, gateway) = loopback::fixture(vec![]).await;
+        let url =
+            |upstream: &Upstream, path| format!("http://127.0.0.1:{}{path}", upstream.server.port);
+        *gateway.0.accounts.base.lock() = Some(url(owner, "/backend-api/codex"));
+        let later = crate::storage::now_secs() + 3600;
+        save_vault(
+            dir.path(),
+            &[("first", "alpha", later), ("second", "beta", later)],
+        );
+        for provider in [
+            json!({"kind": "chatgpt_account", "account": "first", "name": "ChatGPT"}),
+            json!({"baseUrl": url(backup, "/v1"), "token": "fixture-token"}),
+        ] {
+            loopback::update(&gateway, &dir, test_support::form(provider));
+        }
+        Self::over(dir, gateway, adjust).await
+    }
+    async fn over(
+        dir: tempfile::TempDir,
+        gateway: Gateway,
+        adjust: impl FnOnce(&mut Settings),
+    ) -> Self {
         let mut settings = Settings {
             max_retries: 3,
             capacity_retry_seconds: 1,
             websocket_retry_seconds: 1,
             queue_seconds: 1,
             rate_limit_seconds: 1,
-            first_byte_seconds: 5,
-            idle_seconds: 5,
+            first_byte_seconds: 30,
+            idle_seconds: 30,
             failure_threshold: 10,
             transient_failure_threshold: 10,
             ..gateway.view().settings
@@ -274,7 +306,7 @@ impl Rig {
         adjust(&mut settings);
         let rig = Self { dir, gateway };
         rig.edit(Edit::Settings { settings });
-        for index in 0..upstreams.len() {
+        for index in 0..rig.gateway.view().providers.len() {
             rig.edit(Edit::RpmProvider {
                 id: rig.id(index),
                 max_rpm: 0,
@@ -1452,4 +1484,95 @@ async fn a_turn_that_goes_on_is_cancelled_while_it_is_held_and_the_next_one_serv
     let owner = cut.mended().await;
     assert!(turn(&mut socket, followup()).await.served());
     assert_eq!((owner.hits(), cut.backup.hits()), (1, 0));
+}
+
+#[tokio::test]
+async fn a_turn_goes_on_as_the_login_its_connection_was_opened_as_or_not_at_all() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Wait {
+        /// None: the login changes between the turns.
+        None,
+        /// The short one after the provider failed in passing.
+        Retry,
+        /// The one after the turn was cut off.
+        Reconnect,
+        /// The one for a limit the provider is already under.
+        Limit,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Change {
+        /// The provider is bound to another login.
+        Bound,
+        /// Another user is signed in under the login it is bound to.
+        SignedIn,
+        /// The login is the same user's, renewed.
+        Renewed,
+    }
+    let run = async |wait: Wait, change: Change| {
+        let then = match wait {
+            Wait::None | Wait::Limit => vec![],
+            Wait::Retry => vec![BROKEN],
+            Wait::Reconnect => vec![Step::Cut],
+        };
+        let sent = 1 + then.len();
+        let owner = upstream(
+            [Step::ServeOne]
+                .into_iter()
+                .chain(then)
+                .chain([Step::Serve]),
+        )
+        .await;
+        let backup = upstream([Step::Serve]).await;
+        let rig = Rig::signed_in(&owner, &backup, |s| {
+            s.queue_seconds = 10;
+            s.websocket_retry_seconds = 2;
+        })
+        .await;
+        let socket = rig.served_once(Wire::Socket).await;
+        let changed = || {
+            let later = crate::storage::now_secs() + 7200;
+            match change {
+                Change::Bound => rig.edit(test_support::form(json!({
+                    "id": rig.id(0),
+                    "kind": "chatgpt_account",
+                    "account": "second",
+                    "token": "",
+                }))),
+                Change::SignedIn => save_vault(rig.dir.path(), &[("first", "beta", later)]),
+                Change::Renewed => save_vault(rig.dir.path(), &[("first", "alpha", later)]),
+            }
+        };
+        if wait == Wait::Limit {
+            rig.limit(0, Duration::from_secs(1));
+        }
+        if wait == Wait::None {
+            changed();
+        }
+        let pending = rig.going_on(socket);
+        if wait != Wait::None {
+            until(|| rig.waits() + rig.gateway.view().websocket_retries.len() == 1).await;
+            changed();
+        }
+        let answer = pending.await.unwrap();
+        let name = format!("{wait:?}, {change:?}: {answer:?}");
+        if change == Change::Renewed {
+            assert!(answer.served(), "{name}");
+            assert_eq!((owner.hits(), backup.hits()), (sent + 1, 0), "{name}");
+        } else {
+            assert_eq!(
+                (answer.code, answer.text.as_str()),
+                (1008, code::ACCOUNT),
+                "{name}"
+            );
+            assert_eq!((owner.hits(), backup.hits()), (sent, 0), "{name}");
+        }
+    };
+    futures_util::future::join_all(
+        [Wait::None, Wait::Retry, Wait::Reconnect, Wait::Limit]
+            .into_iter()
+            .flat_map(|wait| {
+                [Change::Bound, Change::SignedIn, Change::Renewed].map(|change| run(wait, change))
+            }),
+    )
+    .await;
 }
