@@ -1900,6 +1900,7 @@ impl<'a> Session<'a> {
             capacity,
             mut failover,
             last_error,
+            transient_retries,
             ..
         } = trail;
         let route = admission.route.clone();
@@ -2020,7 +2021,7 @@ impl<'a> Session<'a> {
             retry_fallback,
             owner_capacity_wait,
             owner_retry: None,
-            transient_retries: 0,
+            transient_retries,
             fallback_capacity,
             turn_failed,
             rejected_frame,
@@ -2223,13 +2224,7 @@ impl<'a> Session<'a> {
             .await
         };
         let exhausted = match waited {
-            Err(TURN_CANCELLED) => {
-                self.failover.finish(super::failover::Exit::Cancelled);
-                self.retry_pending = false;
-                self.release();
-                turn_cancelled(client, &self.traffic, self.request_budget).await?;
-                return Ok(Flow::Again);
-            }
+            Err(TURN_CANCELLED) => return self.cancelled(client).await,
             Err(error) => return Err(error),
             Ok(result) => result.map_err(rejected)?,
         };
@@ -2322,7 +2317,7 @@ impl<'a> Session<'a> {
             .collect();
         self.failover.candidates(
             self.g,
-            if movable || owner_retry.is_some() {
+            if movable || (owner_retry.is_some() && reselectable) {
                 super::failover::Stage::FailureFallback
             } else if self.unknown_affinity {
                 super::failover::Stage::UnknownOwner
@@ -2346,13 +2341,7 @@ impl<'a> Session<'a> {
         )
         .await;
         let mut admission = match acquired {
-            Err(TURN_CANCELLED) => {
-                self.failover.finish(super::failover::Exit::Cancelled);
-                self.retry_pending = false;
-                self.release();
-                turn_cancelled(client, &self.traffic, self.request_budget).await?;
-                return Ok(Flow::Again);
-            }
+            Err(TURN_CANCELLED) => return self.cancelled(client).await,
             Err(error) => return Err(error),
             Ok(Err(Rejected::Unavailable)) => {
                 self.manual = self.g.request_state().store.mode == "manual";
@@ -2448,32 +2437,20 @@ impl<'a> Session<'a> {
         .await;
         match opened {
             Err(TURN_CANCELLED) => {
-                self.failover.finish(super::failover::Exit::Cancelled);
                 self.turn = None;
                 if let Some(u) = &mut self.protocol {
                     u.finish(None, code::CANCELLED);
                 }
-                self.release();
-                self.retry_pending = false;
-                turn_cancelled(client, &self.traffic, self.request_budget).await?;
-                return Ok(Flow::Again);
+                return self.cancelled(client).await;
             }
             Err(error) => return Err(error),
             Ok(Err(failure)) => {
                 let wait_same = self.prepare_turn_failure(&failure);
                 let mut admission = self.turn.take().unwrap();
-                let can_fail_over = !wait_same
-                    && self.retry_fallback
-                    && !self.manual
-                    && !self.unknown_affinity
-                    && hints
-                        .as_ref()
-                        .is_some_and(|h| h.previous_response_id.is_none());
-                if can_fail_over && owner_retry.is_some() && self.owner_failed_in_passing(&failure)
-                {
-                    self.retry_owner(admission, &failure);
-                    return Ok(Flow::Again);
+                if self.owner_failed_in_passing(&failure) {
+                    return self.retry_owner(client, admission, &failure).await;
                 }
+                let can_fail_over = !wait_same && self.retry_fallback && self.free();
                 let action = self.handshake_action(&failure, wait_same);
                 self.emit_turn_failure(
                     &mut admission,
@@ -3015,10 +2992,7 @@ impl<'a> Session<'a> {
                 // The turn's own routing record and lease are settled here,
                 // as `reconnect` settles them, and not left for the next
                 // turn or the connection's end to drop.
-                self.failover.finish(super::failover::Exit::Cancelled);
-                self.release();
-                turn_cancelled(client, &self.traffic, self.request_budget).await?;
-                return Ok(Flow::Again);
+                return self.cancelled(client).await;
             }
             Err(error) if !self.g.is_mode_eligible(&self.route.provider.id) => {
                 if !cursor_bound && !self.connection_request_only {
@@ -3082,22 +3056,18 @@ impl<'a> Session<'a> {
                     Ok(peer) => self.upstream = Upstream::Native(peer),
                     Err(failure) => {
                         let wait_same = self.prepare_turn_failure(&failure);
-                        let can_fail_over = !self.manual
-                            && !wait_same
-                            && !self.unknown_affinity
-                            && hints
-                                .as_ref()
-                                .is_some_and(|h| h.previous_response_id.is_none())
+                        self.retry_fallback = self.free();
+                        if self.owner_failed_in_passing(&failure) {
+                            if let Some(admission) = self.turn.take() {
+                                return self.retry_owner(client, admission, &failure).await;
+                            }
+                        }
+                        let can_fail_over = !wait_same
+                            && self.free()
                             && (failure.capacity
                                 || failure.hard_rejection()
                                 || failure.model_unavailable
                                 || failure.retryable());
-                        if can_fail_over && self.owner_failed_in_passing(&failure) {
-                            if let Some(admission) = self.turn.take() {
-                                self.retry_owner(admission, &failure);
-                                return Ok(Flow::Again);
-                            }
-                        }
                         if can_fail_over {
                             self.record_failed_provider(failure.hard_rejection());
                         }
@@ -3740,6 +3710,14 @@ impl<'a> Session<'a> {
     fn whole(&self) -> bool {
         self.route.provider.buffer_complete_response
     }
+    /// The client took the turn back while nothing was sent of it.
+    async fn cancelled(&mut self, client: &Peer) -> Result<Flow, Failure> {
+        self.failover.finish(super::failover::Exit::Cancelled);
+        self.retry_pending = false;
+        self.release();
+        turn_cancelled(client, &self.traffic, self.request_budget).await?;
+        Ok(Flow::Again)
+    }
     /// Drops the accounting of a turn that can no longer report anything.
     fn release(&mut self) {
         self.protocol = None;
@@ -3847,10 +3825,21 @@ impl<'a> Session<'a> {
                 && self.g.admits(r, needs)
         })
     }
+    /// The turn is not held to its provider, by a response it follows or by
+    /// hand.
+    fn free(&self) -> bool {
+        !self.manual
+            && !self.unknown_affinity
+            && self
+                .replay_hints
+                .as_ref()
+                .is_some_and(|h| h.previous_response_id.is_none())
+    }
     /// The provider the thread is at failed the turn's connection in
     /// passing, and the turn has an attempt left to make there.
     fn owner_failed_in_passing(&self, failure: &AttemptFailure) -> bool {
         failure.in_passing()
+            && !self.unknown_affinity
             && super::attempt::stays(
                 &self.route,
                 None,
@@ -3861,25 +3850,33 @@ impl<'a> Session<'a> {
             )
     }
     /// Settles that failure and has the turn sent again: to the same provider
-    /// after a short wait, up to twice and while its health lets it, and then
-    /// to another.
-    fn retry_owner(&mut self, mut admission: Admission, failure: &AttemptFailure) {
-        let id = self.route.provider.id.clone();
-        self.turn_failed.insert(id.clone());
+    /// after a short wait, up to twice and while its health and the network
+    /// let it, and then as it would have been without.
+    async fn retry_owner(
+        &mut self,
+        client: &mut Peer,
+        mut admission: Admission,
+        failure: &AttemptFailure,
+    ) -> Result<Flow, Failure> {
         if let Some(u) = self.protocol.as_mut() {
             u.finish(failure.status, failure.category());
         }
+        let action = if self.retry_fallback && self.free() {
+            self.fallback_action(failure)
+        } else {
+            self.handshake_action(failure, false)
+        };
         let mut event = prepare_failure(
             &mut admission.permits,
             self.g,
             &self.route,
             self.current_model.as_deref(),
             failure,
-            self.fallback_action(failure),
+            action,
             self.attempts,
         );
         settle_failure(&mut admission.permits, self.cfg, failure);
-        let delay = super::attempt::same_provider_delay(
+        let mut delay = super::attempt::same_provider_delay(
             true,
             &self
                 .route
@@ -3890,21 +3887,54 @@ impl<'a> Session<'a> {
         if let Some(delay) = delay {
             event.action = crate::events::Action::RetryingSame;
             event.details.wait_seconds = Some(told_seconds(delay));
-            self.turn_failed.remove(&id);
-            self.owner_retry = Some((
-                CapacitySource {
-                    provider_id: id,
-                    reset_generation: admission.reset_generation,
-                },
-                delay,
-            ));
         }
         self.last_error = Some(self.failover.report_failure(self.protocol.as_ref(), || {
             super::health_settlement::publish(self.g, event)
         }));
         self.protocol = None;
-        self.retry_fallback = true;
         self.retry_pending = true;
+        let source = CapacitySource {
+            provider_id: self.route.provider.id.clone(),
+            reset_generation: admission.reset_generation,
+        };
+        // The slot is another's from here on: a wait may be a long one.
+        drop(admission);
+        let stranded = action != crate::events::Action::TryingNext;
+        if super::connectivity::connection_failure(failure.details.local_code.as_deref())
+            && (delay.is_some() || stranded)
+        {
+            let settled = while_connecting(
+                client,
+                super::connectivity::settle(
+                    self.g,
+                    &self.route,
+                    self.cfg,
+                    self.request_budget,
+                    self.current_model.as_deref(),
+                    stranded,
+                    false,
+                ),
+            )
+            .await;
+            match settled {
+                Err(TURN_CANCELLED) => return self.cancelled(client).await,
+                Err(error) => return Err(error),
+                Ok(super::connectivity::Verdict::Reachable) => {}
+                Ok(super::connectivity::Verdict::Unreachable) => delay = None,
+                Ok(super::connectivity::Verdict::Restored) => {
+                    self.ordinary_attempts = self.ordinary_attempts.saturating_sub(1);
+                    self.transient_retries = 0;
+                    delay = Some(Duration::ZERO);
+                }
+            }
+        }
+        match delay {
+            Some(delay) => self.owner_retry = Some((source, delay)),
+            None => {
+                self.turn_failed.insert(source.provider_id);
+            }
+        }
+        Ok(Flow::Again)
     }
     fn note_capacity_failure(&mut self, capacity: bool) {
         if capacity {
@@ -3963,14 +3993,7 @@ impl<'a> Session<'a> {
             self.uri.path(),
             self.ownership.as_deref(),
             self.g.client_id() == super::ClientId::Codex,
-            !self.manual
-                && !self.unknown_affinity
-                && self.pinned.is_none()
-                && self
-                    .replay_hints
-                    .as_ref()
-                    .is_some_and(|h| h.previous_response_id.is_none())
-                && (failure.capacity || self.ordinary_attempts <= self.cfg.max_retries),
+            self.free() && (failure.capacity || self.ordinary_attempts <= self.cfg.max_retries),
         )
     }
 }
