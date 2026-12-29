@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import {
   Plus,
   RotateCcw,
@@ -50,6 +50,20 @@ export function sourceOnlySecret(
   if (!editing.secret(path)) return false;
   if (String(path.at(-1)) === "ANTHROPIC_CUSTOM_HEADERS") return true;
   return typeof value === "string" && /[\r\n]/.test(value);
+}
+/**
+ * A field that holds a credential. React writes the value of a controlled
+ * input into the markup as well, so this one is only given it as a property.
+ */
+export function SecretInput({
+  value,
+  ...rest
+}: ComponentProps<"input"> & { value: string }) {
+  const ref = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (ref.current!.value !== value) ref.current!.value = value;
+  });
+  return <input ref={ref} type="password" defaultValue="" {...rest} />;
 }
 /** `on` is undefined while the key is absent and the client's default is not known. */
 function Switch({
@@ -139,6 +153,7 @@ export function Scalar({
       (turned ??
         (draft === null && typeof last === "string" && !countable(last))));
   const numeric = kind === "number" || typeof value === "number";
+  const Input = secret ? SecretInput : "input";
   const control =
     state && asSwitch ? (
       <Switch
@@ -150,7 +165,7 @@ export function Scalar({
         onChange={(on) => editing.change(path, state.write(on))}
       />
     ) : (
-      <input
+      <Input
         id={id}
         aria-label={label}
         type={
@@ -447,6 +462,7 @@ function StringMap({
     (value === null || typeof value !== "object" || Array.isArray(value));
   const rows = value && !fixed ? Object.entries(value) : [];
   const valid = key.trim() !== "" && !rows.some(([k]) => k === key.trim());
+  const Value = editing.secret([...path, key.trim()]) ? SecretInput : "input";
   return (
     <section className="settings-list-group">
       <h3 title={hint}>{label}</h3>
@@ -493,7 +509,8 @@ function StringMap({
             value={key}
             onChange={(e) => setKey(e.target.value)}
           />
-          <input
+          <Value
+            type="text"
             aria-label={`${label} 新值`}
             placeholder="值"
             autoComplete="off"

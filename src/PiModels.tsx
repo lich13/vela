@@ -3,8 +3,10 @@ import { Plus, Trash2 } from "lucide-react";
 import { useTransientError } from "./transient-error";
 import type { Json, Path } from "./claude-settings";
 import {
+  SecretInput,
   Setting,
   SubTabs,
+  secretRow,
   sourceOnly,
   type Editing,
 } from "./config-controls";
@@ -105,12 +107,18 @@ function Text({
 }) {
   const value = editing.get(path);
   const [draft, setDraft] = useState<string | null>(null);
+  const secret = editing.secret(path);
   if (value !== undefined && typeof value !== "string")
-    return <code title={JSON.stringify(value)}>{JSON.stringify(value)}</code>;
+    return secret ? (
+      secretRow
+    ) : (
+      <code title={JSON.stringify(value)}>{JSON.stringify(value)}</code>
+    );
+  const Input = secret ? SecretInput : "input";
   return (
-    <input
+    <Input
       aria-label={label}
-      type={editing.secret(path) ? "password" : "text"}
+      type={secret ? "password" : "text"}
       autoComplete="off"
       spellCheck={false}
       placeholder={placeholder}

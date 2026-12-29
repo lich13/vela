@@ -261,6 +261,9 @@ it("leaves the gateway's node alone and edits the other providers of models.json
     "type",
     "password",
   );
+  expect(screen.getByLabelText("relay Key")).toHaveValue("fixture-relay-key");
+  expect(document.body.innerHTML).not.toContain("fixture-relay-key");
+  expect(document.body.innerHTML).not.toContain("fixture-header-value");
   const address = screen.getByLabelText("relay 地址");
   await user.clear(address);
   await user.type(address, "https://other.example.invalid/v1");

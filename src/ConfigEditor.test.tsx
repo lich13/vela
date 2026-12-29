@@ -178,6 +178,11 @@ it("locks managed connection fields and keeps preferences editable", async () =>
     "type",
     "password",
   );
+  // It is in the field, and nowhere in the page's markup.
+  expect(screen.getByLabelText("ANTHROPIC_AUTH_TOKEN")).toHaveValue(
+    "fixture-secret",
+  );
+  expect(document.body.innerHTML).not.toContain("fixture-secret");
   await u.click(screen.getByRole("button", { name: "偏好" }));
   // An absent boolean reads "默认"; the switch then writes an explicit value.
   const memory = screen.getByRole("switch", { name: "自动记忆" });
