@@ -3,7 +3,7 @@
 //! replay a generation after downstream output.
 use super::{
     admission::{Admission, Budget, CapacitySource, Rejected},
-    attempt::{Terms, Trail, Wait},
+    attempt::{told_seconds, Terms, Trail, Wait},
     circuit, forward,
     model::Settings,
     replay,
@@ -221,9 +221,7 @@ fn prepare_failure(
         super::failure_policy::decision(failure.status, &failure.details).reason
     };
     let mut details = (*failure.details).clone();
-    details.wait_seconds = failure
-        .retry
-        .map(|d| d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0)));
+    details.wait_seconds = failure.retry.map(told_seconds);
     details
         .phase
         .get_or_insert(crate::events::Phase::WsHandshake);
@@ -1526,7 +1524,7 @@ async fn connect(
                 if let Some(delay) = retry_delay {
                     trail.failover.wait(
                         super::failover::WaitKind::TransientRetry,
-                        Some(delay.as_secs()),
+                        Some(told_seconds(delay)),
                     );
                     request_budget.describe(None, current_model.as_deref(), "retry");
                     let provider_id = route.provider.id.clone();
@@ -2156,7 +2154,7 @@ impl<'a> Session<'a> {
             .route
             .health_for(&Requirement::model(self.current_model.as_deref()));
         let (delay, told) = match &owner_retry {
-            Some((_, delay)) => (*delay, Some(delay.as_secs())),
+            Some((_, delay)) => (*delay, Some(told_seconds(*delay))),
             None => (
                 Duration::from_secs(least.max(health.retry_in)),
                 health.retry_seconds().map(|seconds| least.max(seconds)),
@@ -3886,7 +3884,7 @@ impl<'a> Session<'a> {
         );
         if let Some(delay) = delay {
             event.action = crate::events::Action::RetryingSame;
-            event.details.wait_seconds = Some(delay.as_secs());
+            event.details.wait_seconds = Some(told_seconds(delay));
             self.turn_failed.remove(&id);
             self.owner_retry = Some((
                 CapacitySource {

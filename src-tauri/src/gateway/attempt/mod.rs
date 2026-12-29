@@ -127,6 +127,12 @@ impl Trail {
     }
 }
 
+/// The seconds told of a wait: a part of one is told as a whole.
+pub(super) fn told_seconds(wait: Duration) -> u64 {
+    wait.as_secs()
+        .saturating_add(u64::from(wait.subsec_nanos() > 0))
+}
+
 /// Transport failures are replayable only before any response data arrives.
 /// Explicit, fully parsed first-event rejections have a separate eligibility path.
 pub(super) fn transport_retry(received: bool, eligible: bool, failure: &str) -> bool {

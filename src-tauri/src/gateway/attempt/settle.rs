@@ -1,6 +1,6 @@
 //! What a failed attempt leaves the trail with. What the failure is, and what
 //! it says of the provider's health, each transport reads in its own answer.
-use super::Trail;
+use super::{told_seconds, Trail};
 use crate::{
     events::{Action, Record},
     gateway::{
@@ -66,7 +66,7 @@ impl Trail {
     ) {
         if let Some(delay) = again {
             event.action = Action::RetryingSame;
-            event.details.wait_seconds = Some(delay.as_secs());
+            event.details.wait_seconds = Some(told_seconds(delay));
         }
         self.last_error = Some(self.failover.report_failure(Some(protocol), || {
             health_settlement::publish(gateway, event)

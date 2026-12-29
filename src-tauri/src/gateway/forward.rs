@@ -1847,7 +1847,7 @@ impl Exchange<'_> {
     ) -> Result<(), End> {
         self.trail.failover.wait(
             super::failover::WaitKind::TransientRetry,
-            Some(delay.as_secs()),
+            Some(super::attempt::told_seconds(delay)),
         );
         self.request_budget
             .describe(None, self.plan.model.as_deref(), "retry");
@@ -2425,8 +2425,7 @@ impl Exchange<'_> {
         };
         details.phase = Some(crate::events::Phase::Response);
         details.counted_failure = Some(!compact_error && policy.counted_failure);
-        details.wait_seconds =
-            cooldown.map(|d| d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0)));
+        details.wait_seconds = cooldown.map(super::attempt::told_seconds);
         protocol.finish(
             Some(status.as_u16()),
             match &captured {
@@ -3198,8 +3197,7 @@ impl Exchange<'_> {
             let mut details = protocol.observation.error.clone();
             details.phase = Some(crate::events::Phase::Response);
             details.counted_failure = Some(!initial_compact_error && policy.counted_failure);
-            details.wait_seconds =
-                cooldown.map(|d| d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0)));
+            details.wait_seconds = cooldown.map(super::attempt::told_seconds);
             let event = admission.permits.prepare_report(
                 self.gateway,
                 &route,

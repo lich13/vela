@@ -1,7 +1,7 @@
 //! Waiting for a provider to have capacity again. The trail changes before
 //! the wait and after it, never during it, so that a transport may drop the
 //! wait at any moment.
-use super::Trail;
+use super::{told_seconds, Trail};
 use crate::{
     events::Record,
     gateway::{
@@ -79,7 +79,7 @@ impl Trail {
             } else {
                 WaitKind::CapacityRetry
             },
-            Some(delay.as_secs()),
+            Some(told_seconds(delay)),
         );
         let route = self
             .capacity
@@ -118,7 +118,7 @@ impl Trail {
         let wait = Wait::for_owner(gateway, route, established, requirement, model)?;
         self.budget.protect_capacity();
         self.failover
-            .wait(WaitKind::CapacityRetry, Some(wait.delay.as_secs()));
+            .wait(WaitKind::CapacityRetry, Some(told_seconds(wait.delay)));
         Some(wait)
     }
     /// The provider waited for has no quota left. The request is another's.

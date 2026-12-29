@@ -1212,3 +1212,45 @@ async fn a_provider_that_turned_a_request_away_is_asked_again_once_it_is_edited(
         );
     }
 }
+
+#[tokio::test]
+async fn a_part_of_a_second_to_wait_is_told_as_a_whole_one() {
+    let later = Step::RefuseFor(503, r#"{"error":{"message":"fixture 503"}}"#, "1.2");
+    for (wire, goes_on) in [
+        (Wire::Http, false),
+        (Wire::Socket, false),
+        (Wire::Socket, true),
+    ] {
+        let owner = upstream([Step::ServeOne, later.clone(), Step::Serve]).await;
+        let rig = Rig::new(&[&owner], |_| {}).await;
+        let socket = if goes_on {
+            rig.served_once(wire).await
+        } else {
+            rig.owned().await;
+            None
+        };
+        let (usage, diagnostics) = attach_observers(&rig.dir, &rig.gateway);
+        let answer = if goes_on {
+            rig.going_on(socket).await.unwrap()
+        } else {
+            rig.ask(wire, followup()).await
+        };
+        assert!(answer.served(), "{wire:?} {answer:?}");
+        assert_eq!(
+            evidence(&recorded(&usage, 1).await[0]),
+            json!({"kind": "transient_retry", "seconds": 2}),
+            "{wire:?}, goes on: {goes_on}"
+        );
+        let told: Vec<_> = rig
+            .events(&diagnostics)
+            .await
+            .into_iter()
+            .map(|record| (record.action, record.details.wait_seconds))
+            .collect();
+        assert_eq!(
+            told,
+            [(Action::RetryingSame, Some(2))],
+            "{wire:?}, goes on: {goes_on}"
+        );
+    }
+}
