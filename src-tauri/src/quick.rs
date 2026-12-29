@@ -11,8 +11,12 @@ use tauri::Emitter;
 #[cfg(not(target_os = "macos"))]
 use tauri::Manager;
 
-#[cfg(not(target_os = "macos"))]
-pub const QUICK_DEFAULT_HEIGHT: f64 = 720.;
+#[cfg(any(not(target_os = "macos"), test))]
+const WIDTH: f64 = 440.;
+/// What the panel's height is kept within, whatever its page asks for. The
+/// native panel goes by the same.
+#[cfg(any(not(target_os = "macos"), test))]
+const HEIGHTS: (f64, f64) = (300., 860.);
 #[cfg(any(not(target_os = "macos"), test))]
 pub const QUICK_IDLE_DESTROY_DELAY: Duration = Duration::from_secs(60);
 #[cfg(not(target_os = "macos"))]
@@ -118,8 +122,12 @@ struct Lifecycle {
     want_show: bool,
     focused: bool,
     showing: bool,
+    /// The tray icon the panel was opened from, which it stays beside.
     #[cfg(not(target_os = "macos"))]
-    pending_anchor: Option<tauri::Rect>,
+    anchor: Option<tauri::Rect>,
+    /// What the page last asked for: it opens as high again.
+    #[cfg(not(target_os = "macos"))]
+    height: f64,
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
@@ -312,7 +320,7 @@ impl Panel {
             let panel = app.state::<Panel>();
             let phase = {
                 let mut life = panel.lifecycle.lock();
-                life.pending_anchor = Some(resolved_anchor);
+                life.anchor = Some(resolved_anchor);
                 if life.phase == QuickWindowPhase::Ready
                     && app.get_webview_window("quick").is_none()
                 {
@@ -385,7 +393,7 @@ impl Panel {
                     tauri::WebviewUrl::App("index.html?panel=quick".into()),
                 )
                 .title("Vela 快捷面板")
-                .inner_size(420., QUICK_DEFAULT_HEIGHT)
+                .inner_size(WIDTH, HEIGHTS.0)
                 .decorations(false)
                 .resizable(false)
                 .always_on_top(true)
@@ -422,7 +430,7 @@ impl Panel {
         let (should_show, anchor) = {
             let mut life = panel.lifecycle.lock();
             let show = life.finish_ready(expected_gen);
-            (show, life.pending_anchor)
+            (show, life.anchor)
         };
         if !should_show {
             return;
@@ -449,9 +457,13 @@ impl Panel {
         anchor: tauri::Rect,
     ) -> Result<()> {
         let panel = app.state::<Panel>();
-        panel.lifecycle.lock().showing = true;
+        let height = {
+            let mut life = panel.lifecycle.lock();
+            life.showing = true;
+            life.height
+        };
         let result = (|| -> Result<()> {
-            position(window, anchor, QUICK_DEFAULT_HEIGHT)?;
+            position(window, anchor, height)?;
             window
                 .show()
                 .map_err(|_| AppError::new(code::PANEL, "无法显示快捷面板"))?;
@@ -543,8 +555,8 @@ fn bounds(
 ) -> (f64, f64, f64, f64) {
     let (ax, ay, aw, ah) = anchor;
     let (x, y, w, h) = area;
-    let width = (420. * scale).min(w);
-    let height = (height.clamp(128., 720.) * scale).min(h);
+    let width = (WIDTH * scale).min(w);
+    let height = (height.clamp(HEIGHTS.0, HEIGHTS.1) * scale).min(h);
     let left = (ax + aw / 2. - width / 2.).clamp(x, x + w - width);
     let top = if ay >= y + h / 2. {
         ay - height - 4. * scale
@@ -585,9 +597,11 @@ fn position(window: &tauri::WebviewWindow, anchor: tauri::Rect, height: f64) -> 
         monitor.scale_factor(),
         height,
     );
+    // Moved before it grows: a panel above the taskbar is not to reach below
+    // it in between.
     window
-        .set_size(tauri::PhysicalSize::new(width, height))
-        .and_then(|_| window.set_position(tauri::PhysicalPosition::new(x, y)))
+        .set_position(tauri::PhysicalPosition::new(x, y))
+        .and_then(|_| window.set_size(tauri::PhysicalSize::new(width, height)))
         .map_err(|_| AppError::new(code::PANEL, "无法定位快捷面板"))
 }
 
@@ -641,6 +655,34 @@ pub fn quick_ready(app: tauri::AppHandle) -> Result<()> {
         .map_err(|_| AppError::new(code::PANEL, "无法就绪快捷面板"))?;
     }
     Ok(())
+}
+
+/// The panel's page says how high its content is. Shown or not, the panel
+/// keeps to the side of the tray icon it was opened from.
+#[tauri::command]
+pub fn resize_quick(window: tauri::WebviewWindow, height: f64) -> Result<()> {
+    if window.label() != "quick" || !height.is_finite() {
+        return Err(AppError::new(code::PANEL, "无法调整快捷面板"));
+    }
+    #[cfg(target_os = "macos")]
+    return Ok(());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let anchor = {
+            let app = window.app_handle();
+            let panel = app.state::<Panel>();
+            let mut life = panel.lifecycle.lock();
+            life.height = height;
+            life.anchor
+                .filter(|_| life.phase == QuickWindowPhase::Ready)
+        };
+        match anchor {
+            Some(anchor) if window.is_visible().unwrap_or(false) => {
+                position(&window, anchor, height)
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 #[tauri::command]
@@ -717,21 +759,38 @@ mod tests {
             } else {
                 (1920., 48., 1920., 2072.)
             };
-            let (x, y, w, h) = bounds(anchor, area, 2., 720.);
+            let (x, y, w, h) = bounds(anchor, area, 2., 860.);
             assert!(
                 x >= area.0 && y >= area.1 && x + w <= area.0 + area.2 && y + h <= area.1 + area.3
             );
         }
     }
     #[test]
-    fn taller_panel_clamps_to_work_area_without_padding_short_content() {
+    fn the_panel_is_as_high_as_its_content_within_its_limits_and_the_screen() {
         let anchor = (500., 0., 22., 22.);
         let large = (0., 24., 1440., 900.);
-        assert_eq!(bounds(anchor, large, 1., 1000.).3, 720.);
-        assert_eq!(bounds(anchor, large, 1., 250.).3, 250.);
+        assert_eq!(bounds(anchor, large, 1., 1000.).3, 860.);
+        assert_eq!(bounds(anchor, large, 1., 412.).3, 412.);
+        assert_eq!(bounds(anchor, large, 1., 0.).3, 300.);
+        assert_eq!(bounds(anchor, large, 1.5, 412.).3, 618.);
         let (x, y, w, h) = bounds(anchor, (0., 24., 760., 480.), 1., 720.);
         assert_eq!(h, 480.);
         assert!(x >= 0. && x + w <= 760. && y >= 24. && y + h <= 504.);
+    }
+    #[test]
+    fn the_side_beside_the_tray_icon_stays_where_it_is_as_the_height_changes() {
+        // A taskbar below, on a screen at 150%: the lower edge stays.
+        let area = (1920., 0., 2560., 1392.);
+        let below = (4200., 1400., 36., 36.);
+        let edge = |height: f64| {
+            let (_, y, _, h) = bounds(below, area, 1.5, height);
+            y + h
+        };
+        assert_eq!(edge(320.), edge(700.));
+        // One above: the upper edge does.
+        let above = (4200., 0., 36., 36.);
+        let top = |height: f64| bounds(above, area, 1.5, height).1;
+        assert_eq!(top(320.), top(700.));
     }
 
     #[tokio::test(start_paused = true)]

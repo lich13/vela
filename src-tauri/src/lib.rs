@@ -1016,6 +1016,7 @@ pub fn run() {
             quick::get_quick,
             quick::set_quick,
             quick::quick_ready,
+            quick::resize_quick,
             quick::hide_quick,
             reveal_provider_token,
             commands::preview_account_import,
