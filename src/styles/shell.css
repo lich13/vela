@@ -74,6 +74,16 @@
   margin-top: 6px;
 }
 
+.instance-switch summary .dot {
+  width: 6px;
+  height: 6px;
+  background: var(--success);
+}
+
+.instance-status .status-pill {
+  background: none;
+}
+
 .instance-switch > .form-error {
   margin: 6px 2px 0;
 }
@@ -164,5 +174,85 @@
 .toast .icon-button {
   width: var(--control-sm);
   height: var(--control-sm);
+}
+
+/* --- Going anywhere by name: a field over a list, high in the window. */
+.quick-jump {
+  width: 480px;
+  margin-top: 14vh;
+}
+
+.quick-jump-field {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.quick-jump-field input,
+:root:not([data-theme="light"]) .quick-jump-field input {
+  flex: 1;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  font-size: var(--text-lg);
+}
+
+.quick-jump ul {
+  max-height: 320px;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.quick-jump li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+}
+
+.quick-jump li > svg {
+  color: var(--muted);
+}
+
+.quick-jump li > .dot {
+  margin: 0 4px;
+  background: var(--client-tone);
+}
+
+.quick-jump li > span:not(.dot) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-jump li small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.quick-jump li[aria-selected="true"] {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.quick-jump li[aria-selected="true"] :is(small, svg) {
+  color: inherit;
+}
+
+.quick-jump > .form-error {
+  margin: 0;
+  padding: 0 14px 12px;
 }
 }

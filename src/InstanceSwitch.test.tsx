@@ -585,7 +585,8 @@ it("shows a server dialed again in the background as connecting, and offers the 
   act(() => setInstanceState({ ...server, connection: gone }));
   expect(screen.getByRole("status")).toHaveTextContent("离线");
   expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
-  expect(screen.getByRole("alert")).toHaveTextContent("无法连接 tokyo：超时");
+  // Why is told over the page.
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   unmount();
 
   render(<QuickInstances />);
@@ -606,13 +607,19 @@ it("retries an offline server", async () => {
   const user = userEvent.setup();
   render(<InstanceSwitch confirm={confirm} />);
   expect(screen.getByRole("status")).toHaveTextContent("离线");
-  expect(screen.getByRole("alert")).toHaveTextContent("连接已断开");
+  failure.select_instance = { code: "SSH", message: "连接已断开" };
   await user.click(screen.getByRole("button", { name: "重试" }));
+  // The same reason, which is told over the page, is not told here as well.
+  await waitFor(() => expect(calls("select_instance")).toHaveLength(1));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  failure = {};
+  await user.click(await screen.findByRole("button", { name: "重试" }));
   await waitFor(() =>
     expect(screen.getByRole("status")).toHaveTextContent("已连接"),
   );
-  expect(calls("select_instance")).toEqual([
-    ["select_instance", { id: "m1", expectedRevision: "r1" }],
+  expect(calls("select_instance").at(-1)).toEqual([
+    "select_instance",
+    { id: "m1", expectedRevision: "r1" },
   ]);
   // Retrying the instance already shown leaves no draft behind to ask about.
   expect(confirm).not.toHaveBeenCalled();

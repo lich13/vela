@@ -43,6 +43,7 @@ const read = (): OfficialQuota["clients"] => [
   {
     client: "codex",
     reading: false,
+    asked: true,
     accounts: [
       account("personal", "日常开发", "Plus", ["62", "41"]),
       account("work", "工作空间", "Business", ["8", "73"], { current: false }),
@@ -52,6 +53,7 @@ const read = (): OfficialQuota["clients"] => [
   {
     client: "claude",
     reading: false,
+    asked: true,
     accounts:
       shown === "partial"
         ? []
@@ -62,6 +64,7 @@ const read = (): OfficialQuota["clients"] => [
   {
     client: "antigravity",
     reading: false,
+    asked: true,
     accounts: [
       account("ag-oauth-1", "Antigravity OAuth", "Pro", ["100", "96"], {
         tracks: ["Gemini", "Claude / GPT"].map((name, index) => ({
@@ -75,10 +78,11 @@ const read = (): OfficialQuota["clients"] => [
     ],
     error: null,
   },
-  { client: "grok", reading: false, accounts: [], error: null },
+  { client: "grok", reading: false, asked: true, accounts: [], error: null },
   {
     client: "pi",
     reading: false,
+    asked: true,
     accounts: [
       account("pi-anthropic-work", "工作账号", "Max", ["71", "18"]),
       account("pi-codex-team", "团队账号", "Plus", ["95", "80"]),
@@ -87,7 +91,12 @@ const read = (): OfficialQuota["clients"] => [
   },
 ];
 const unread = (): OfficialQuota["clients"] =>
-  read().map((entry) => ({ ...entry, accounts: [], error: null }));
+  read().map((entry) => ({
+    ...entry,
+    asked: false,
+    accounts: [],
+    error: null,
+  }));
 
 let clients = shown === "none" ? unread() : read();
 export const officialQuotaCommands = [

@@ -37,7 +37,7 @@ const quota = (
   instance = "local",
 ): OfficialQuota => ({
   instance,
-  clients: [{ client, reading: false, accounts, error: null }],
+  clients: [{ client, reading: false, asked: true, accounts, error: null }],
 });
 const left = (name: string) =>
   within(screen.getByText(name).closest<HTMLElement>(".account-row")!)

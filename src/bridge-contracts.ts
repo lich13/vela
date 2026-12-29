@@ -785,6 +785,8 @@ export type OfficialQuota = {
     client: "codex" | "claude" | "antigravity" | "grok" | "pi";
     /** The accounts are being asked now. */
     reading: boolean;
+    /** They have been, however that went. */
+    asked: boolean;
     accounts: TrayQuotaAccount[];
     error: string | null;
   }[];

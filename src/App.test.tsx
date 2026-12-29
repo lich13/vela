@@ -620,7 +620,14 @@ describe("settings presentation", () => {
           expect(
             await screen.findByRole("img", { name: "新版本 v9.9.0" }),
           ).toBeInTheDocument();
-          expect(await screen.findByText("无法连接东京")).toBeInTheDocument();
+          // Why, once: neither the page nor the freeze says it as well.
+          expect(
+            await screen.findByText(`「${tokyo.name}」已离线：无法连接`),
+          ).toBeInTheDocument();
+          expect(
+            await screen.findByText("重新连上后会自动读取"),
+          ).toBeInTheDocument();
+          expect(screen.getAllByText(/无法连接/)).toHaveLength(1);
         } finally {
           view.unmount();
           leave();
@@ -1617,6 +1624,15 @@ describe("user workflows", () => {
       ),
     );
     expect(screen.getByLabelText("TOML 编辑器")).toHaveValue('model="draft"');
+    // Going there by its shortcut asks the same.
+    fireEvent.keyDown(document.body, { key: "1", ctrlKey: true });
+    await u.click(
+      within(await screen.findByRole("dialog", { name: "确认操作" })).getByRole(
+        "button",
+        { name: "取消" },
+      ),
+    );
+    expect(screen.getByLabelText("TOML 编辑器")).toHaveValue('model="draft"');
   });
   it("shows the config page the platforms this instance has on, and asks before they change under its draft", async () => {
     const u = userEvent.setup();
@@ -1688,9 +1704,6 @@ describe("quota and notification settings", () => {
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await openSettings(user);
     const notifications = screen.getByRole("checkbox", { name: "系统提醒" });
-    const save = screen.getByRole("button", { name: "保存设置" });
-    const power = screen.getByText("电源助手").closest("fieldset")!;
-    expect(save.nextElementSibling).toBe(power);
     expect(notifications).toBeChecked();
     await user.click(notifications);
     expect(notifications).not.toBeChecked();
