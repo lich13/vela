@@ -49,7 +49,7 @@ import { get } from "./claude-settings";
 let doc: ConfigDocument;
 beforeEach(() => {
   localStorage.clear();
-  localStorage.setItem("vela.config.client", "claude");
+  localStorage.setItem("vela.client", "claude");
   mocks.listeners.clear();
   mocks.command.mockReset();
   mocks.local.mockReset();
@@ -113,7 +113,7 @@ it("shares visual/source drafts, edits the effective model, and saves once with 
     "save_config",
     expect.objectContaining({ clientId: "claude", expectedRevision: "r1" }),
   );
-  expect(localStorage.getItem("vela.config.client")).toBe("claude");
+  expect(localStorage.getItem("vela.client")).toBe("claude");
   expect(Object.values(localStorage).join()).not.toContain("fixture-secret");
 });
 it("keeps invalid source, and protects drafts from other-client and external events", async () => {
@@ -229,7 +229,7 @@ it("restores previous configuration only into the draft and confirms client chan
 
 it("edits Antigravity app config across visual and JSON modes, diffs, restores backup, and guards conflicts", async () => {
   const u = userEvent.setup();
-  localStorage.setItem("vela.config.client", "antigravity");
+  localStorage.setItem("vela.client", "agy");
   const enumPrefixes: Record<string, string> = {
     themeMode: "THEME_MODE_",
     autoExecutionPolicy: "CASCADE_COMMANDS_AUTO_EXECUTION_",
@@ -399,7 +399,7 @@ const order = [
 
 it("DSH 视图的切换列包含 Antigravity，顺序固定，可切过去再切回来", async () => {
   const u = userEvent.setup();
-  localStorage.setItem("vela.config.client", "dsh");
+  localStorage.setItem("vela.client", "dsh");
   mocks.command.mockImplementation(async (name) => {
     if (name === "read_dsh_file")
       return {
@@ -430,7 +430,7 @@ it("DSH 视图的切换列包含 Antigravity，顺序固定，可切过去再切
   await u.click(screen.getByRole("button", { name: "Antigravity" }));
   expect(await screen.findByLabelText("Antigravity 配置分组")).toBeVisible();
   expect(switcher()).toEqual(order);
-  expect(localStorage.getItem("vela.config.client")).toBe("antigravity");
+  expect(localStorage.getItem("vela.client")).toBe("agy");
   await u.click(screen.getByRole("button", { name: "DSH" }));
   expect(await screen.findByLabelText("DSH 配置 profile")).toBeVisible();
   expect(screen.queryByLabelText("Antigravity 配置分组")).toBeNull();
@@ -442,7 +442,7 @@ it.each([["codex"], ["grok"]])(
   "%s 的可视化与原文共用草稿，切换模式不保存",
   async (clientId) => {
     const u = userEvent.setup();
-    localStorage.setItem("vela.config.client", clientId);
+    localStorage.setItem("vela.client", clientId);
     const toml: ConfigDocument = {
       ...doc,
       clientId: clientId as ConfigDocument["clientId"],
@@ -497,7 +497,7 @@ it.each([["codex"], ["grok"]])(
 
 it("结构树在本机读取和修改，所选实例只读写文件", async () => {
   const u = userEvent.setup();
-  localStorage.setItem("vela.config.client", "codex");
+  localStorage.setItem("vela.client", "codex");
   const toml: ConfigDocument = {
     ...doc,
     clientId: "codex",
@@ -549,7 +549,7 @@ it("结构树在本机读取和修改，所选实例只读写文件", async () =
 
 it("表单的修改还在写入草稿时连按两次保存，只保存一次", async () => {
   const u = userEvent.setup();
-  localStorage.setItem("vela.config.client", "codex");
+  localStorage.setItem("vela.client", "codex");
   doc = {
     ...doc,
     clientId: "codex",
@@ -593,7 +593,7 @@ it("表单的修改还在写入草稿时连按两次保存，只保存一次", a
 });
 
 it("结构树读不出来时 Codex 留在原文模式并显示原因", async () => {
-  localStorage.setItem("vela.config.client", "codex");
+  localStorage.setItem("vela.client", "codex");
   mocks.command.mockImplementation(async (name) => {
     if (name === "read_config")
       return { ...doc, clientId: "codex", text: "model = 1\n" };
@@ -617,7 +617,7 @@ it("结构树读不出来时 Codex 留在原文模式并显示原因", async () 
 });
 
 function antigravityFiles(missing = false) {
-  localStorage.setItem("vela.config.client", "antigravity");
+  localStorage.setItem("vela.client", "agy");
   const app = {
     ...doc,
     clientId: "antigravity" as const,
@@ -765,7 +765,7 @@ it("修改 Claude promptCacheTtl 或 subagentPromptCacheTtl 保存后提示重�
 
 it("Codex 与 Grok TOML 视图在表单和全部设置中展示中文释义", async () => {
   const u = userEvent.setup();
-  localStorage.setItem("vela.config.client", "codex");
+  localStorage.setItem("vela.client", "codex");
   mocks.command.mockImplementation(async (name) => {
     if (name === "read_config")
       return {
@@ -790,7 +790,7 @@ it("Codex 与 Grok TOML 视图在表单和全部设置中展示中文释义", as
   ).toBeInTheDocument();
   first.unmount();
 
-  localStorage.setItem("vela.config.client", "grok");
+  localStorage.setItem("vela.client", "grok");
   mocks.command.mockImplementation(async (name) => {
     if (name === "read_config")
       return {
@@ -868,7 +868,7 @@ it("shows the platforms the instance has on, Antigravity by agy, and the first o
     "aria-pressed",
     "true",
   );
-  expect(localStorage.getItem("vela.config.client")).toBe("claude");
+  expect(localStorage.getItem("vela.client")).toBe("claude");
   expect(calls("read_config")).toHaveLength(0);
   // The DSH view offers the same platforms.
   await u.click(screen.getByRole("button", { name: "DSH" }));
@@ -932,7 +932,7 @@ it("does not flag its own save when the notice arrives before the save returns",
 
 it("does not flag a Codex save whose revision reaches the page first", async () => {
   const u = userEvent.setup();
-  localStorage.setItem("vela.config.client", "codex");
+  localStorage.setItem("vela.client", "codex");
   doc = { ...doc, clientId: "codex", text: "model = 1\n" };
   const gate = pendingSave();
   const editor = (revision: string) => (
@@ -1049,4 +1049,38 @@ it("lets a failed save go after eight seconds and keeps a syntax error until the
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("saves the draft first where that is chosen, and stays with one whose save is refused", async () => {
+  const u = userEvent.setup();
+  mount();
+  fireEvent.change(await screen.findByLabelText("默认模型"), {
+    target: { value: "manual-model" },
+  });
+  doc.revision = "elsewhere";
+  const leave = async (choice: string) => {
+    await u.click(screen.getByRole("button", { name: "Grok Build" }));
+    await u.click(
+      within(await screen.findByRole("dialog", { name: "确认操作" })).getByRole(
+        "button",
+        { name: choice },
+      ),
+    );
+  };
+  await leave("保存");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "配置已变化，草稿已保留",
+  );
+  expect(screen.getByLabelText("默认模型")).toHaveValue("manual-model");
+  expect(localStorage.getItem("vela.client")).toBe("claude");
+
+  doc.revision = "r1";
+  await leave("保存");
+  await waitFor(() => expect(localStorage.getItem("vela.client")).toBe("grok"));
+  expect(doc.text).toContain("manual-model");
+  expect(calls("save_config")).toHaveLength(2);
+  expect(calls("read_config").at(-1)).toEqual([
+    "read_config",
+    { clientId: "grok" },
+  ]);
 });

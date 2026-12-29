@@ -12,7 +12,7 @@ import {
 } from "./ConfigToolbar";
 import { useConfigFile } from "./config-file";
 import ConfigSource from "./ConfigSource";
-import { confirmAction } from "./confirmation";
+import { settleDrafts } from "./drafts";
 import PiModels from "./PiModels";
 import PiSettings from "./PiSettings";
 import { jsonc, piSecret, piSecretKey, piSyntax } from "./pi-config";
@@ -141,10 +141,7 @@ export default function PiConfigEditor({
   const { doc, text, dirty, busy, update } = file;
   const editable = !!doc && !doc.readOnly;
   async function switchFile(next: PiFileKey) {
-    if (
-      next !== key &&
-      (!dirty || (await confirmAction("切换文件会丢弃未保存的修改。")))
-    )
+    if (next !== key && (await settleDrafts("切换文件会丢弃未保存的修改。")))
       setKey(next);
   }
   const preview = useChangesPreview(

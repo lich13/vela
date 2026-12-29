@@ -10,7 +10,11 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { DshFileView } from "./bridge-contracts";
 import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
+vi.mock("./confirmation", () => ({
+  confirmAction: mock.confirm,
+  confirmSave: async (question: string) =>
+    (await mock.confirm(question)) ? "discard" : "cancel",
+}));
 vi.mock("./CodeMirrorSurface", () => ({
   default: ({
     value,

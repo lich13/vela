@@ -3,6 +3,7 @@ import { local } from "./bridge";
 import type { ConfigTreeFormat, ConfigTreeNode } from "./config-tree";
 import type { ConfigTreeControl } from "./config-tree-patches";
 import { useDirtyReport } from "./draft-report";
+import { useDraft } from "./drafts";
 import { subscriptions } from "./subscriptions";
 import { useTransientError } from "./transient-error";
 import { errorOf, type AppError, type ConfigClientId } from "./types";
@@ -144,7 +145,14 @@ export function useConfigFile<D extends FileView>(options: {
   docRef.current = doc;
   textRef.current = text;
   treePendingRef.current = treePending;
-  const dirty = !!doc && !doc.readOnly && (treePending || text !== doc.text);
+  const drafted = useCallback(
+    () =>
+      !!docRef.current &&
+      !docRef.current.readOnly &&
+      (treePendingRef.current || textRef.current !== docRef.current.text),
+    [],
+  );
+  const dirty = drafted();
   useDirtyReport(dirty, options.onDirty);
 
   const load = useCallback(
@@ -198,21 +206,16 @@ export function useConfigFile<D extends FileView>(options: {
       const seq = ++checkSeq.current;
       // An unreadable file is a change too.
       const disk = await latest.current.read().catch(() => undefined);
-      const current = docRef.current;
       if (
         seq !== checkSeq.current ||
-        !current ||
-        disk?.revision === current.revision
+        !docRef.current ||
+        disk?.revision === docRef.current.revision
       )
         return;
-      if (
-        !current.readOnly &&
-        (treePendingRef.current || textRef.current !== current.text)
-      )
-        setChanged(true);
+      if (drafted()) setChanged(true);
       else void load(disk);
     },
-    [load],
+    [load, drafted],
   );
   useEffect(() => {
     if (!watched) return;
@@ -287,6 +290,18 @@ export function useConfigFile<D extends FileView>(options: {
     [clearErrors, fail, observe],
   );
   useSaveShortcut(dirty && !busy, () => void save());
+  useDraft({
+    dirty: drafted,
+    save,
+    discard: () => {
+      treeControl.current?.discard();
+      treePendingRef.current = false;
+      textRef.current = docRef.current?.text ?? "";
+      setText(textRef.current);
+      clearErrors();
+      if (changed) void load();
+    },
+  });
   // An editor locked while a save is out loses the focus with that.
   useEffect(() => {
     if (busy) return;

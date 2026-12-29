@@ -8,6 +8,7 @@ import ConfigSource from "./ConfigSource";
 import { ConfigHeading, ConfigProblems } from "./ConfigToolbar";
 import ConfigTreeSettings from "./ConfigTreeSettings";
 import { confirmAction } from "./confirmation";
+import { settleDrafts } from "./drafts";
 import { preferredDshProfile, rememberDshProfile } from "./dsh-profile";
 import Modal from "./Modal";
 import { errorOf, type ConfigClientId } from "./types";
@@ -93,11 +94,7 @@ export default function DshConfigEditor({
       if (!doc) file.load();
       return;
     }
-    if (
-      dirty &&
-      !(await confirmAction("切换文件或 profile 会丢弃未保存的修改。"))
-    )
-      return;
+    if (!(await settleDrafts("切换文件或 profile 会丢弃未保存的修改。"))) return;
     rememberDshProfile(nextProfile);
     ask({ profile: nextProfile, key: selectedKey });
   }

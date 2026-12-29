@@ -4,7 +4,11 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { PiFileKey, PiFileView } from "./bridge-contracts";
 import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
+vi.mock("./confirmation", () => ({
+  confirmAction: mock.confirm,
+  confirmSave: async (question: string) =>
+    (await mock.confirm(question)) ? "discard" : "cancel",
+}));
 vi.mock("./CodeMirrorSurface", () => ({
   default: ({
     value,
@@ -71,7 +75,7 @@ const openAccounts = vi.fn();
 
 beforeEach(() => {
   localStorage.clear();
-  localStorage.setItem("vela.config.client", "pi");
+  localStorage.setItem("vela.client", "pi");
   notify.mockReset();
   openAccounts.mockReset();
   previous = {};

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { command } from "./bridge";
 import {
   errorOf,
@@ -9,7 +9,7 @@ import {
 import { useChangesPreview } from "./config-draft";
 import { readTree, useConfigFile } from "./config-file";
 import ConfigSource from "./ConfigSource";
-import { clientName, useClientSelection } from "./ClientSelection";
+import { clientName } from "./ClientSelection";
 import {
   ConfigHeading,
   ConfigProblems,
@@ -23,7 +23,8 @@ import {
   grokFields,
 } from "./config-fields";
 import { describeCodexPath, describeGrokPath } from "./config-descriptions";
-import { confirmAction } from "./confirmation";
+import { settleDrafts } from "./drafts";
+import { usePreferredClient } from "./preferred-client";
 import "./styles/modals-config.css";
 
 const DshConfigEditor = lazy(() => import("./DshConfigEditor"));
@@ -78,27 +79,21 @@ export default function ConfigEditor({
   onOpenPiAccounts,
   ...props
 }: Props) {
-  const [stored, select] = useClientSelection("config");
   // Antigravity's files go with `agy`, the gateway's name for it.
   const visibleClients = enabledClients
     ? configClients.filter((id) =>
         enabledClients.includes(id === "antigravity" ? "agy" : id),
       )
     : configClients;
-  // A choice the instance has off gives way to the first it has on, and is kept.
-  const clientId = visibleClients.includes(stored) ? stored : visibleClients[0];
+  const [clientId, prefer] = usePreferredClient(visibleClients);
   const [file, setFile] = useState<AntigravityFile>("app");
-  const dirty = useRef(false);
-  const changed = useCallback(
-    (value: boolean) => {
-      dirty.current = value;
-      props.onDirty(value);
-    },
-    [props.onDirty],
-  );
-  // The one shown may not be the one stored: choosing it changes nothing.
-  const choose = (id: ConfigClientId) => {
-    if (id !== clientId) void select(id, dirty.current);
+  // The one shown may not be the one preferred: choosing it changes nothing.
+  const choose = async (id: ConfigClientId) => {
+    if (
+      id !== clientId &&
+      (await settleDrafts("切换客户端会丢弃未保存的修改。"))
+    )
+      prefer(id);
   };
   const home =
     clientId === "claude"
@@ -119,7 +114,7 @@ export default function ConfigEditor({
           theme={props.theme}
           visibleClients={visibleClients}
           select={choose}
-          onDirty={changed}
+          onDirty={props.onDirty}
           onMessage={props.onMessage}
         />
       </Suspense>
@@ -133,7 +128,7 @@ export default function ConfigEditor({
           theme={props.theme}
           visibleClients={visibleClients}
           select={choose}
-          onDirty={changed}
+          onDirty={props.onDirty}
           onMessage={props.onMessage}
           onOpenAccounts={onOpenPiAccounts}
         />
@@ -149,7 +144,6 @@ export default function ConfigEditor({
       file={file}
       setFile={setFile}
       select={choose}
-      onDirty={changed}
     />
   );
 }
@@ -253,10 +247,7 @@ function EditorContent({
               disabled={busy}
               onChange={async (e) => {
                 const next = e.target.value as AntigravityFile;
-                if (
-                  !dirty ||
-                  (await confirmAction("切换文件会丢弃未保存的修改。"))
-                )
+                if (await settleDrafts("切换文件会丢弃未保存的修改。"))
                   setFile(next);
               }}
             >
