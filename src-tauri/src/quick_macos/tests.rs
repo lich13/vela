@@ -514,6 +514,43 @@ fn quota_tone_tiers_and_gateway_power_switch_follow_their_thresholds() {
     );
 }
 
+#[test]
+fn a_platform_says_how_it_stands_and_what_it_needs_before_it_can_run() {
+    let mut view = view_of(vec![sample_provider("p1", "甲")]);
+    let card =
+        |view: &gateway::View| derive_gateway_card(view, &HashMap::new(), 1000, &HashSet::new());
+    view.recovery_pending = false;
+    for (client, name) in [
+        (ClientId::Codex, None),
+        (ClientId::Grok, Some("Grok")),
+        (ClientId::Dsh, Some("DSH")),
+    ] {
+        view.client_id = client;
+        view.running = false;
+        assert_eq!(platform_state(&view), "stopped");
+        assert_eq!(card(&view).unattached.as_deref(), name);
+        // One that already runs, or is halfway there, needs something else.
+        view.running = true;
+        assert_eq!(platform_state(&view), "running");
+        assert_eq!(card(&view).unattached, None);
+        view.running = false;
+        view.recovery_pending = true;
+        assert_eq!(platform_state(&view), "attention");
+        assert_eq!(card(&view).unattached, None);
+        view.recovery_pending = false;
+    }
+    view.pi_only = true;
+    assert_eq!(platform_state(&view), "piOnly");
+    view.resume_error = Some("fixture failure".into());
+    assert_eq!(platform_state(&view), "attention");
+
+    // A reset is offered for what it clears, not for a queue that is full.
+    let reset = |view: &gateway::View| card(view).providers[0].can_reset;
+    assert_eq!(reset(&view), Some(false));
+    view.providers[0].health.available = false;
+    assert_eq!(reset(&view), Some(true));
+}
+
 /// The Swift panel decodes exactly what Rust serializes: every model
 /// struct has the same property names on both sides.
 #[test]
@@ -560,6 +597,7 @@ fn swift_models_declare_the_same_properties_as_the_rust_view_model() {
         "FreezeStageModel",
         "FreezeCardModel",
         "ClientTabModel",
+        "AbsentModel",
         "InstanceTabModel",
         "LongWaitModel",
         "QuotaPlanRowModel",
@@ -595,7 +633,7 @@ fn swift_models_declare_the_same_properties_as_the_rust_view_model() {
 }
 
 #[test]
-fn the_instance_row_appears_with_a_server_and_says_when_it_is_not_connected() {
+fn the_instances_are_there_with_a_server_and_what_is_absent_says_why() {
     let state = |active: &str, status, error: Option<&str>| InstanceState {
         revision: "r".into(),
         active: active.into(),
@@ -614,36 +652,56 @@ fn the_instance_row_appears_with_a_server_and_says_when_it_is_not_connected() {
             unsupported: Vec::new(),
         },
     };
-    assert_eq!(instance_row(None), (Vec::new(), None, false));
+    assert_eq!(instance_tabs(None), []);
     let alone = InstanceState {
         machines: Vec::new(),
         ..state(instances::LOCAL, instances::Status::Local, None)
     };
-    assert_eq!(instance_row(Some(&alone)), (Vec::new(), None, false));
+    assert_eq!(instance_tabs(Some(&alone)), []);
 
-    let (tabs, status, retry) = instance_row(Some(&state(
-        "m1",
-        instances::Status::Offline,
-        Some("fixture failure"),
-    )));
-    let shown: Vec<_> = tabs
-        .iter()
-        .map(|tab| (tab.id.as_str(), tab.label.as_str(), tab.selected))
+    let offline = state("m1", instances::Status::Offline, Some("fixture failure"));
+    let shown: Vec<_> = instance_tabs(Some(&offline))
+        .into_iter()
+        .map(|tab| (tab.id, tab.label, tab.selected))
         .collect();
     assert_eq!(
         shown,
-        [(instances::LOCAL, "本机", false), ("m1", "fixture", true)]
+        [
+            (instances::LOCAL.into(), "本机".into(), false),
+            ("m1".into(), "fixture".into(), true)
+        ]
     );
-    assert_eq!(status.as_deref(), Some("离线：fixture failure"));
-    assert!(retry);
+    let absent = |state, error: Option<&str>| {
+        let absent = absence(state, error.map(str::to_owned));
+        (absent.title, absent.detail, absent.busy, absent.retry)
+    };
+    // What was said of a server before it went away gives way to why it did.
+    assert_eq!(
+        absent(Some(&offline), Some("读取失败")),
+        ("离线".into(), Some("fixture failure".into()), false, true)
+    );
 
     let connecting = state("m1", instances::Status::Connecting, None);
     assert_eq!(
-        instance_row(Some(&connecting)).1.as_deref(),
-        Some("连接中…")
+        absent(Some(&connecting), None),
+        ("连接中…".into(), None, true, false)
     );
     let connected = state("m1", instances::Status::Connected, None);
-    assert_eq!(instance_row(Some(&connected)).1, None);
+    for here in [None, Some(&alone), Some(&connected)] {
+        assert_eq!(
+            absent(here, None),
+            ("正在读取供应商…".into(), None, true, false)
+        );
+        assert_eq!(
+            absent(here, Some("读取失败")),
+            (
+                "无法读取供应商".into(),
+                Some("读取失败".into()),
+                false,
+                false
+            )
+        );
+    }
 
     // This machine tells how fast it spends, and so does a server that
     // is connected.
@@ -780,11 +838,11 @@ fn turning_pis_gateway_on_or_choosing_its_provider_asks_for_no_reopening() {
 #[test]
 fn every_platform_of_the_panel_has_a_colour_of_its_own_in_swift() {
     let swift = include_str!("../../native/quick_panel.swift");
+    // Codex has the one that is there without a name.
     for client in ALL_CLIENTS.iter().filter(|id| **id != ClientId::Codex) {
         let id = serde_json::to_value(client).unwrap();
-        let case = format!("case {id}: return accent");
-        // Once for the colour and once for its soft fill.
-        assert_eq!(swift.matches(&case).count(), 2, "{case}");
+        let case = format!("case {id}: return pick(");
+        assert_eq!(swift.matches(&case).count(), 1, "{case}");
     }
 }
 
@@ -855,9 +913,14 @@ fn the_speed_card_reads_every_shown_client_and_all_of_them_together() {
             .collect::<Vec<_>>()
     );
     assert_eq!(card.marks.len(), 4);
+    assert!(!card.idle);
+    // What has no price is spent all the same.
+    speed.total = rate("0", 0.0, true);
+    assert!(!derive_speed_card(&speed, &ALL_CLIENTS).idle);
 
     // Before anything was read every dial rests.
-    let resting = derive_speed_card(&Speed::idle(0), ALL_CLIENTS);
+    let resting = derive_speed_card(&Speed::idle(0), &ALL_CLIENTS);
+    assert!(resting.idle);
     assert_eq!(
         resting.total,
         dial("", "总速率", "$0.00", "/h", "$0/h", 0.0)
@@ -892,6 +955,22 @@ fn a_servers_cards_are_shown_with_what_only_this_panel_knows() {
     );
     assert_eq!((waits[0].cancelling, waits[1].cancelling), (false, true));
     assert_eq!(cards.resume_error.as_deref(), Some("上次未恢复"));
+    // It does not say how its other platforms stand, nor whether a reset
+    // would do anything: without an alert there is nothing to reset.
+    assert_eq!(cards.platform(ClientId::Codex), None);
+    assert_eq!(
+        cards.gateway.as_ref().unwrap().providers[0].can_reset,
+        Some(false)
+    );
+
+    let mut agy = server_answer();
+    agy["gateway"]["clientId"] = json!("agy");
+    agy["gateway"]["providers"][0]["runtimeAlert"] = json!("冷却 3 秒");
+    let mut agy: Snapshot = serde_json::from_value(agy).unwrap();
+    lay_over(&mut agy, &HashSet::new());
+    let agy = agy.gateway.unwrap();
+    assert_eq!(agy.providers[0].can_reset, Some(true));
+    assert!(agy.power_blocked.is_some());
 
     // The oldest server the panel shows and one of a later version: what
     // it adds is not this panel's to read.
@@ -1267,6 +1346,23 @@ fn a_resume_notice_waits_for_the_banner_and_then_has_all_of_its_time() {
     m.say(Speaker::Action, "切换失败".into(), over + ERROR_TTL);
     assert_eq!(draw(m, None, over).0, shown("切换失败"));
     assert_eq!(draw(m, None, over + ERROR_TTL), (None, false));
+}
+
+#[test]
+fn a_banner_put_away_does_not_come_back_and_the_next_has_its_turn() {
+    let now = Instant::now();
+    let tab = Some((None::<String>, ClientId::Codex));
+    let mut messages = Messages::default();
+    messages.stand(
+        Speaker::Resume(tab.clone().unwrap()),
+        shown("上次未恢复").as_deref(),
+    );
+    messages.say(Speaker::Action, "切换失败".into(), now + ERROR_TTL);
+    assert_eq!(messages.banner(tab.clone(), now).0, shown("切换失败"));
+    messages.dismiss_banner(now);
+    assert_eq!(messages.banner(tab.clone(), now).0, shown("上次未恢复"));
+    messages.dismiss_banner(now);
+    assert_eq!(messages.banner(tab, now), (None, false));
 }
 
 #[test]

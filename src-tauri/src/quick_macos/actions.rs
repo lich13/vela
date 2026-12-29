@@ -41,6 +41,8 @@ enum Action {
         provider_action: Option<crate::ProviderAction>,
     },
     ClearLimitError,
+    DismissError,
+    DismissNotice,
     DismissPowerError,
     ToggleClamshell,
     ForceQuit {
@@ -195,6 +197,14 @@ impl Host {
             }
             Action::ClearLimitError => {
                 self.state.lock().messages.hush(&Speaker::Limit);
+                self.render_if_visible();
+            }
+            Action::DismissError => {
+                self.state.lock().messages.dismiss_banner(Instant::now());
+                self.render_if_visible();
+            }
+            Action::DismissNotice => {
+                self.state.lock().messages.hush(&Speaker::Notice);
                 self.render_if_visible();
             }
             Action::DismissPowerError => {
@@ -410,6 +420,9 @@ impl Host {
         let Some(seen) = &spot.seen.gateway else {
             return;
         };
+        if let Some(name) = &seen.unattached {
+            return self.ask_to_attach(spot.client, name).await;
+        }
         let on = !seen.running && !spot.seen.recovery_pending;
         let mut args = json!({
             "clientId": spot.client,
@@ -421,6 +434,16 @@ impl Host {
         let name = if on { "start_gateway" } else { "stop_gateway" };
         if self.change(spot, name, args, Speaker::Action).await && spot.place == Place::Here {
             self.set_notice(power_notice(spot.client, on));
+        }
+    }
+
+    /// Taking in a client's configuration has a page of its own.
+    async fn ask_to_attach(&'static self, client: ClientId, name: &str) {
+        let page = Some("gateway".into());
+        let app = self.app.clone();
+        match crate::open_main(app, page, None, Some(client), None, None).await {
+            Ok(()) => self.set_notice(format!("请先在主窗口导入并接入 {name}")),
+            Err(e) => self.set_error(e.message),
         }
     }
 

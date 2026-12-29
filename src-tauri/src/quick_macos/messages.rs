@@ -102,6 +102,15 @@ impl Messages {
         }
         (banner, fresh)
     }
+    /// The banner was read and put away.
+    pub(super) fn dismiss_banner(&mut self, now: Instant) {
+        for message in &mut self.0 {
+            let aside = matches!(message.speaker, Speaker::Notice | Speaker::Limit);
+            if !aside && message.until.is_some() {
+                message.until = Some(now);
+            }
+        }
+    }
     /// A new action takes away what the last one failed with, and what is
     /// being said of the start.
     pub(super) fn clear_banner(&mut self, now: Instant) {

@@ -67,6 +67,20 @@ pub struct ClientTabModel {
     pub id: ClientId,
     pub label: String,
     pub selected: bool,
+    /// How its gateway stands; none while that is not known.
+    pub state: Option<String>,
+}
+
+/// What stands where the gateway would, while there is none to show.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AbsentModel {
+    pub title: String,
+    pub detail: Option<String>,
+    /// It is on its way.
+    pub busy: bool,
+    /// The instance can be dialled again.
+    pub retry: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -119,6 +133,8 @@ pub struct SpeedCardModel {
     /// The marks of the total's dial, as the instance that was read has them.
     pub marks: Vec<SpeedMarkModel>,
     pub clients: Vec<SpeedDialModel>,
+    /// Nothing is being spent.
+    pub idle: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -129,18 +145,20 @@ pub struct QuickPanelViewModel {
     pub busy: bool,
     pub freeze: FreezeCardModel,
     pub clients: Vec<ClientTabModel>,
+    /// None while every platform is hidden.
     pub selected_client: Option<ClientId>,
-    pub client_visible: bool,
+    /// Said for a while, over what is shown.
     pub error_banner: Option<String>,
     pub notice_banner: Option<String>,
+    /// What is wrong for as long as it lasts, beside what it is wrong with.
+    pub standing_error: Option<String>,
     pub gateway: Option<GatewayCardModel>,
+    pub absent: Option<AbsentModel>,
     pub controls: ControlsCardModel,
     pub limit_error: Option<String>,
     pub limit_close_seq: u64,
     /// This machine and the servers, once there is a server to switch to.
     pub instances: Vec<InstanceTabModel>,
-    pub instance_status: Option<String>,
-    pub instance_retry: bool,
     /// A server is shown: what belongs to this machine alone is left out.
     pub remote: bool,
     /// How fast the shown instance is spending; none where it cannot say.
@@ -148,15 +166,6 @@ pub struct QuickPanelViewModel {
 }
 
 // MARK: - Pure Derivation & Validation Logic
-
-pub const ALL_CLIENTS: &[ClientId] = &[
-    ClientId::Codex,
-    ClientId::Claude,
-    ClientId::Agy,
-    ClientId::Grok,
-    ClientId::Dsh,
-    ClientId::Pi,
-];
 
 /// The platforms the panel shows for the instance shown, in the order of the
 /// tabs: those it has not hidden there.
@@ -291,30 +300,48 @@ fn due_quotas(
     (due, next)
 }
 
-/// The row that switches instances: empty until there is a server, then this
-/// machine first. The status is only said while it is not simply connected.
-pub fn instance_row(
-    state: Option<&InstanceState>,
-) -> (Vec<InstanceTabModel>, Option<String>, bool) {
+/// The instances to switch between: empty until there is a server, then this
+/// machine first.
+pub fn instance_tabs(state: Option<&InstanceState>) -> Vec<InstanceTabModel> {
     let Some(state) = state.filter(|state| !state.machines.is_empty()) else {
-        return (Vec::new(), None, false);
+        return Vec::new();
     };
     let tab = |id: &str, label: &str| InstanceTabModel {
         id: id.into(),
         label: label.into(),
         selected: state.active == id,
     };
-    let tabs = std::iter::once(tab(instances::LOCAL, "本机"))
+    std::iter::once(tab(instances::LOCAL, "本机"))
         .chain(state.machines.iter().map(|m| tab(&m.id, &m.name)))
-        .collect();
-    let offline = state.connection.status == instances::Status::Offline;
-    let status = match (state.connection.status, &state.connection.error) {
-        (instances::Status::Connecting, _) => Some("连接中…".into()),
-        (instances::Status::Offline, Some(error)) => Some(format!("离线：{error}")),
-        (instances::Status::Offline, None) => Some("离线".into()),
-        _ => None,
+        .collect()
+}
+
+/// Why there is no gateway to show. `error` is why it could not be read
+/// where the instance itself is there.
+pub fn absence(state: Option<&InstanceState>, error: Option<String>) -> AbsentModel {
+    let connection = state
+        .filter(|state| state.active != instances::LOCAL)
+        .map(|state| &state.connection);
+    let (title, detail) = match connection.map(|c| c.status) {
+        Some(instances::Status::Offline) => {
+            let error = connection.and_then(|c| c.error.clone());
+            return AbsentModel {
+                title: "离线".into(),
+                detail: error,
+                busy: false,
+                retry: true,
+            };
+        }
+        Some(instances::Status::Connecting) => ("连接中…", None),
+        _ if error.is_some() => ("无法读取供应商", error),
+        _ => ("正在读取供应商…", None),
     };
-    (tabs, status, offline)
+    AbsentModel {
+        title: title.into(),
+        busy: detail.is_none(),
+        detail,
+        retry: false,
+    }
 }
 
 /// How often the server shown is asked again while the panel is up.
@@ -374,6 +401,7 @@ fn speed_dial(id: &str, label: &str, rate: &Rate) -> SpeedDialModel {
 /// one for each of `visible`, in their order.
 pub fn derive_speed_card(speed: &Speed, visible: &[ClientId]) -> SpeedCardModel {
     SpeedCardModel {
+        idle: speed.total.level <= 0.0 && !speed.total.unpriced,
         total: speed_dial("", "总速率", &speed.total),
         marks: speed
             .dial
@@ -407,6 +435,17 @@ pub fn lay_over(cards: &mut Snapshot, cancelling: &HashSet<String>) {
     for wait in cards.gateway.iter_mut().flat_map(|g| &mut g.long_waits) {
         wait.started_at_text = clock_time(wait.started_at);
         wait.cancelling |= cancelling.contains(&wait.request_id);
+    }
+    let Some(gateway) = &mut cards.gateway else {
+        return;
+    };
+    if gateway.client_id == ClientId::Agy {
+        gateway.power_blocked = Some("服务器版暂不支持接管 agy".into());
+    }
+    for provider in &mut gateway.providers {
+        provider
+            .can_reset
+            .get_or_insert(provider.runtime_alert.is_some());
     }
 }
 
@@ -503,6 +542,8 @@ struct EphemeralState {
     /// An answer is on its way, and another is wanted after it.
     server_reading: bool,
     server_stale: bool,
+    /// How this machine's gateways stand, by client.
+    platforms: HashMap<ClientId, &'static str>,
     speed: Option<SpeedRead>,
 }
 
@@ -706,6 +747,21 @@ impl Host {
         }
     }
 
+    /// Reads how every gateway of this machine stands, for the dots on the
+    /// tabs; from then on each says so itself.
+    fn read_platforms(&'static self) {
+        tauri::async_runtime::spawn_blocking(move || {
+            let r = self.app.state::<Arc<Runtime>>();
+            for id in ALL_CLIENTS {
+                if let Ok(view) = r.gateway(id).try_view() {
+                    let mut st = self.state.lock();
+                    st.platforms.insert(id, platform_state(&view));
+                }
+            }
+            self.render_if_visible();
+        });
+    }
+
     /// Keeps what the instances service told. Touches nothing but the panel's
     /// own state, so the service may call it while it holds its own.
     fn keep_instances(&self, state: &InstanceState) {
@@ -753,7 +809,6 @@ impl Host {
         let server = self.server();
         let visible_clients = shown_clients(&prefs, self.state.lock().instances.as_ref());
         let selected_client = shown_client(&prefs, &visible_clients);
-        let client_visible = selected_client.is_some();
 
         let appearance_mode = match r.core.lock().preferences().theme.as_str() {
             theme @ ("dark" | "light") => theme.to_owned(),
@@ -785,6 +840,9 @@ impl Host {
         let startup = startup_now.as_ref().map(|e| e.message.as_str());
         st.messages.stand(Speaker::Startup, startup);
 
+        if let Some(Ok(view)) = own {
+            st.platforms.insert(view.client_id, platform_state(view));
+        }
         let answer = st
             .server
             .as_ref()
@@ -795,6 +853,19 @@ impl Host {
             (_, None) => derive_freeze_card(None),
         };
         freeze.disabled |= st.freeze_busy;
+        let clients = visible_clients
+            .iter()
+            .map(|&id| ClientTabModel {
+                id,
+                label: quick_client_label(id).into(),
+                selected: Some(id) == selected_client,
+                state: match (&server, answer) {
+                    (None, _) => st.platforms.get(&id).map(|state| (*state).into()),
+                    (_, Some(answer)) => answer.snapshot.platform(id),
+                    (_, None) => None,
+                },
+            })
+            .collect();
         let cards = match own {
             Some(view) => Some(self.own_cards(&r, view, &st)),
             None => answer
@@ -811,16 +882,17 @@ impl Host {
             st.messages.stand(speaker, cards.resume_error.as_deref());
         }
         let (banner, fresh) = st.messages.banner(tab, now_inst);
-        let notice_banner = st.messages.said(&Speaker::Notice, now_inst);
-        let limit_error = st.messages.said(&Speaker::Limit, now_inst);
         // What is wrong with this machine's accounts says nothing of a server's.
         let lasting = match &server {
             None => st.accounts_error.clone(),
             Some(_) => st.server_error.clone(),
         };
         let (gateway, error) = cards.map_or((None, None), |cards| (cards.gateway, cards.error));
-        let error_banner = banner.or(error).or(lasting);
-        let (instances, instance_status, instance_retry) = instance_row(st.instances.as_ref());
+        let error = error.or(lasting);
+        let (absent, standing_error) = match (&gateway, selected_client) {
+            (None, Some(_)) => (Some(absence(st.instances.as_ref(), error)), None),
+            _ => (None, error),
+        };
         // The dials rest until the shown instance has been read.
         let speed = speed_supported(st.instances.as_ref()).then(|| {
             let read = st.speed.as_ref().filter(|read| {
@@ -832,14 +904,6 @@ impl Host {
                 None => derive_speed_card(&Speed::idle(0), &visible_clients),
             }
         });
-        let clients = visible_clients
-            .iter()
-            .map(|&cid| ClientTabModel {
-                id: cid,
-                label: quick_client_label(cid).into(),
-                selected: Some(cid) == selected_client,
-            })
-            .collect();
         let controls = ControlsCardModel {
             power_error: st.power_error.clone(),
             show_clamshell: st.power_state.as_ref().is_some_and(|p| p.supported)
@@ -858,16 +922,15 @@ impl Host {
             freeze,
             clients,
             selected_client,
-            client_visible,
-            error_banner,
-            notice_banner,
+            error_banner: banner,
+            notice_banner: st.messages.said(&Speaker::Notice, now_inst),
+            standing_error,
             gateway,
+            absent,
             controls,
-            limit_error,
+            limit_error: st.messages.said(&Speaker::Limit, now_inst),
             limit_close_seq: st.limit_close_seq,
-            instances,
-            instance_status,
-            instance_retry,
+            instances: instance_tabs(st.instances.as_ref()),
             remote: server.is_some(),
             speed,
         };
@@ -1243,6 +1306,7 @@ pub fn toggle(app: &tauri::AppHandle) {
         }
         host.bump_wake();
         host.bump_power_wake();
+        host.read_platforms();
     };
     if objc2::MainThreadMarker::new().is_some() {
         do_toggle();
@@ -1301,7 +1365,14 @@ pub fn gateway_changed(app: &tauri::AppHandle, view: &gateway::View) {
     let Some(host) = PANEL_HOST.get().filter(|_| is_visible()) else {
         return;
     };
-    if host.server().is_some() || host.current_selected_client() != Some(view.client_id) {
+    if host.server().is_some() {
+        return;
+    }
+    if host.current_selected_client() != Some(view.client_id) {
+        let state = platform_state(view);
+        if host.state.lock().platforms.insert(view.client_id, state) != Some(state) {
+            host.render_if_visible();
+        }
         return;
     }
     let current = app.state::<Arc<Runtime>>();
