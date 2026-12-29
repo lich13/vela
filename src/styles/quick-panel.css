@@ -383,8 +383,15 @@ body:has(.quick-panel),
   font-variant-numeric: tabular-nums;
 }
 
+/* A block, not a flex container: only a block draws the ellipsis of its own text. */
 .quick-provider .provider-title {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* A balance is plain text until there is something to see to. */
@@ -393,42 +400,25 @@ body:has(.quick-panel),
   gap: 0;
 }
 
-.quick-provider .quota-subscription {
-  display: none;
-}
-
-.quick-provider .quota-compact .quota-value {
+.quick-provider .quota-value {
   height: var(--control-sm);
   padding: 0 5px;
-  border: 0;
   border-radius: var(--radius-sm);
-  background: none;
-  color: var(--ink);
   font-weight: 500;
 }
 
-.quick-provider .quota-compact .quota-value:not(:disabled):hover {
-  background: var(--hover);
+.quick-provider .quota-compact[data-tone="good"] .quota-value {
   color: var(--ink);
-  filter: none;
 }
 
-.quick-provider .quota-compact[data-tone="neutral"] .quota-value {
-  color: var(--muted);
-}
-
-.quick-provider .quota-compact[data-tone="warn"] .quota-value {
-  color: var(--warning);
-}
-
-.quick-provider .quota-compact[data-tone="critical"] .quota-value {
-  color: var(--error);
+.quick-provider .quota-value:not(:disabled):hover {
+  background: var(--hover);
+  text-decoration: none;
 }
 
 .quick-provider .quota-compact .icon-button,
 .quick-panel .quick-more {
   width: 20px;
-  border-radius: var(--radius-sm);
 }
 
 .quick-provider .quota-query-error {
@@ -472,16 +462,17 @@ body:has(.quick-panel),
 
 .quick-provider-says > * {
   flex: none;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
   font-size: inherit;
   font-weight: inherit;
+  white-space: nowrap;
 }
 
 .quick-provider-says .provider-binding {
   color: var(--muted);
+}
+
+.quick-provider-says :is(.provider-handoff, .quick-provider-reset) {
+  color: var(--accent);
 }
 
 .quick-provider-says .quick-provider-alert {
@@ -490,17 +481,12 @@ body:has(.quick-panel),
   flex: 0 1 auto;
   gap: 2px;
   min-width: 0;
+  color: var(--warning);
 }
 
 .quick-provider-alert span {
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.quick-provider-says .quick-provider-reset {
-  width: auto;
-  height: auto;
-  color: var(--accent);
 }
 
 .quick-provider-says button:hover:not(:disabled) {
