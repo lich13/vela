@@ -137,8 +137,9 @@ describe("event log", () => {
     fireEvent.change(screen.getByLabelText("开始时间"), {
       target: { value: "2026-10-05T10:00" },
     });
+    // The last minute of the day, and all of it.
     fireEvent.change(screen.getByLabelText("结束时间"), {
-      target: { value: "2026-10-05T11:00" },
+      target: { value: "2026-10-05T23:59" },
     });
 
     await waitFor(() => {
@@ -151,8 +152,8 @@ describe("event log", () => {
           reason: "model_unavailable",
           statusGroup: "client_error",
           page: 1,
-          from: expect.any(Number),
-          to: expect.any(Number),
+          from: new Date(2026, 9, 5, 10).getTime() / 1000,
+          to: new Date(2026, 9, 6).getTime() / 1000 - 1,
         }),
       });
     });

@@ -21,7 +21,7 @@ import {
   useReading,
 } from "./usage-readings";
 import { useUsageSpeed } from "./usage-speed";
-import { dayOf, endOf, firstPages, initialView, type UsageView } from "./usage-view";
+import { dayOf, firstPages, initialView, type UsageView } from "./usage-view";
 import {
   Suspense,
   lazy,
@@ -42,6 +42,7 @@ import { usePageRefresh } from "./page-refresh";
 import { errorOf, type ClientId } from "./types";
 import { useTransientError } from "./transient-error";
 import { claudeCycles, findCycle, isCycle } from "./usage-cycles";
+import { endOf } from "./usage-format";
 import { confirmAction } from "./confirmation";
 import {
   type ClaudeUsageQuota,

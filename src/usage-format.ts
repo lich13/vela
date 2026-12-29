@@ -27,6 +27,13 @@ export const localSecond = (at: number) => {
     .toISOString()
     .slice(0, 19);
 };
+/**
+ * When a range that ends at `to` does. Times are chosen by the minute, and
+ * the last one of a day stands for all that is left of it: a day no longer
+ * kept request by request counts only where the range takes in the whole of it.
+ */
+export const endOf = (to: string) =>
+  new Date(to).getTime() + (to.endsWith("T23:59") ? 59_999 : 0);
 export const date = (n: number) =>
   validTime(n) ? DATE_FORMAT.format(n) : "Invalid Date";
 export const preciseDate = (n: number) =>

@@ -23,6 +23,7 @@ import { subscriptions } from "./subscriptions";
 import Tabs from "./Tabs";
 import { useTransientError } from "./transient-error";
 import { errorOf, type ClientId } from "./types";
+import { endOf } from "./usage-format";
 import { useReading } from "./usage-readings";
 import type { RoutingDetails } from "./usage-types";
 import { useVisible } from "./visibility";
@@ -189,8 +190,8 @@ export default function EventLog({
     scope,
     shown: visible,
     read: () => {
-      const second = (time: string) =>
-        time ? Math.floor(new Date(time).getTime() / 1000) : null;
+      const second = (at: number) =>
+        Number.isFinite(at) ? Math.floor(at / 1000) : null;
       return command("get_app_events", {
         filter: {
           ...Object.fromEntries(
@@ -198,8 +199,8 @@ export default function EventLog({
           ),
           origin,
           page,
-          from: second(filters.from),
-          to: second(filters.to),
+          from: second(new Date(filters.from).getTime()),
+          to: second(endOf(filters.to)),
         },
       });
     },
