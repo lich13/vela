@@ -1,6 +1,5 @@
 import { memo, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import UsagePagination from "./UsagePagination";
 import {
   averageFirstToken,
   compact,
@@ -41,6 +40,10 @@ function NumberValue({
     </span>
   );
 }
+/** The page of the ranking shown: there may be fewer than when it was turned to. */
+export const rankingPage = (view: RankingView, groups: Group[]) =>
+  Math.min(view.page, Math.max(1, Math.ceil(groups.length / 20)));
+
 const UsageRanking = memo(function UsageRanking({
   groups,
   unread,
@@ -87,54 +90,31 @@ const UsageRanking = memo(function UsageRanking({
     }
     return { sorted: keyed, maxMetric: max };
   }, [groups, view.sort, view.asc]);
-  const page = Math.min(view.page, Math.max(1, Math.ceil(sorted.length / 20)));
+  const page = rankingPage(view, groups);
   return (
     <>
-      <div className="usage-table-scroll">
-        <table className="usage-table usage-ranking">
-          <thead>
-            <tr>
-              <th>{kind}</th>
-              {[
-                ["requests", "请求"],
-                ["tokens", "Token"],
-                ["cost", "费用"],
-              ].map(([key, label]) => (
-                <th key={key}>
-                  <button
-                    onClick={() =>
-                      onChange({
-                        ...view,
-                        page: 1,
-                        sort: key as RankingView["sort"],
-                        asc: view.sort === key ? !view.asc : false,
-                      })
-                    }
-                  >
-                    {label}
-                    {view.sort === key &&
-                      (view.asc ? (
-                        <ArrowUp size={12} />
-                      ) : (
-                        <ArrowDown size={12} />
-                      ))}
-                  </button>
-                </th>
-              ))}
-              <th>成功率</th>
-              <th>
+      <table className="usage-table usage-ranking">
+        <thead>
+          <tr>
+            <th>{kind}</th>
+            {[
+              ["requests", "请求"],
+              ["tokens", "Token"],
+              ["cost", "费用"],
+            ].map(([key, label]) => (
+              <th key={key} className="is-end">
                 <button
                   onClick={() =>
                     onChange({
                       ...view,
                       page: 1,
-                      sort: "firstToken",
-                      asc: view.sort === "firstToken" ? !view.asc : true,
+                      sort: key as RankingView["sort"],
+                      asc: view.sort === key ? !view.asc : false,
                     })
                   }
                 >
-                  平均首字
-                  {view.sort === "firstToken" &&
+                  {label}
+                  {view.sort === key &&
                     (view.asc ? (
                       <ArrowUp size={12} />
                     ) : (
@@ -142,52 +122,68 @@ const UsageRanking = memo(function UsageRanking({
                     ))}
                 </button>
               </th>
-            </tr>
-          </thead>
-          <tbody>
-            {sorted.slice((page - 1) * 20, page * 20).map(({ group, bar }) => {
-              const { id, totals: t } = group;
-              const ratio =
-                maxMetric > 0
-                  ? Math.min(100, Math.max(2, (bar / maxMetric) * 100))
-                  : 0;
-              return (
-                <tr key={id}>
-                  <td title={name(id)}>
-                    <div className="usage-rank-cell">
-                      <span>{name(id)}</span>
-                      <i className="usage-rank-bar" aria-hidden="true">
-                        <b style={{ width: `${ratio}%` }} />
-                      </i>
-                    </div>
-                  </td>
-                  <td>
-                    <NumberValue value={t.requests} />
-                  </td>
-                  <td>
-                    <NumberValue value={tokenTotal(t.tokens)} />
-                  </td>
-                  <td title={t.cost}>{money(t.cost)}</td>
-                  <td>
-                    <SuccessRate totals={t} />
-                  </td>
-                  <td>
-                    <FirstTokenValue totals={t} />
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {!sorted.length && !unread && (
-          <div className="usage-empty">暂无数据</div>
-        )}
-      </div>
-      <UsagePagination
-        page={page}
-        total={sorted.length}
-        onChange={(page) => onChange({ ...view, page })}
-      />
+            ))}
+            <th className="is-end">成功率</th>
+            <th className="is-end">
+              <button
+                onClick={() =>
+                  onChange({
+                    ...view,
+                    page: 1,
+                    sort: "firstToken",
+                    asc: view.sort === "firstToken" ? !view.asc : true,
+                  })
+                }
+              >
+                平均首字
+                {view.sort === "firstToken" &&
+                  (view.asc ? (
+                    <ArrowUp size={12} />
+                  ) : (
+                    <ArrowDown size={12} />
+                  ))}
+              </button>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.slice((page - 1) * 20, page * 20).map(({ group, bar }) => {
+            const { id, totals: t } = group;
+            const ratio =
+              maxMetric > 0
+                ? Math.min(100, Math.max(2, (bar / maxMetric) * 100))
+                : 0;
+            return (
+              <tr key={id}>
+                <td title={name(id)}>
+                  <div className="usage-rank-cell">
+                    <span>{name(id)}</span>
+                    <i className="usage-rank-bar" aria-hidden="true">
+                      <b style={{ width: `${ratio}%` }} />
+                    </i>
+                  </div>
+                </td>
+                <td className="is-end">
+                  <NumberValue value={t.requests} />
+                </td>
+                <td className="is-end">
+                  <NumberValue value={tokenTotal(t.tokens)} />
+                </td>
+                <td className="is-end" title={t.cost}>{money(t.cost)}</td>
+                <td className="is-end">
+                  <SuccessRate totals={t} />
+                </td>
+                <td className="is-end">
+                  <FirstTokenValue totals={t} />
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {!sorted.length && !unread && (
+        <div className="usage-empty">暂无数据</div>
+      )}
     </>
   );
 });

@@ -1,3 +1,4 @@
+import "./styles/usage-forms.css";
 import { subscriptions } from "./subscriptions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -268,6 +269,7 @@ export default function Pricing({
           />
         </label>
         <button
+          className="secondary compact"
           disabled={busy}
           onClick={(e) => {
             e.currentTarget.focus();
@@ -278,6 +280,7 @@ export default function Pricing({
           添加
         </button>
         <button
+          className="secondary compact"
           onClick={(e) => {
             e.currentTarget.focus();
             setSync(true);
@@ -286,6 +289,7 @@ export default function Pricing({
           自动同步
         </button>
         <button
+          className="secondary compact"
           onClick={(e) => {
             e.currentTarget.focus();
             setBilling(true);
@@ -293,11 +297,16 @@ export default function Pricing({
         >
           计费设置
         </button>
-        <button onClick={() => void action("update_pricing")} disabled={busy}>
+        <button
+          className="secondary compact"
+          onClick={() => void action("update_pricing")}
+          disabled={busy}
+        >
           <Download size={14} />
           立即更新
         </button>
         <button
+          className="secondary compact"
           onClick={(e) => {
             e.currentTarget.focus();
             setCalculator(true);
@@ -342,6 +351,7 @@ export default function Pricing({
       </div>
       <div className="usage-pricing-toolbar">
         <button
+          className="secondary compact"
           disabled={busy}
           onClick={async () => {
             setBusy(true);
@@ -374,89 +384,88 @@ export default function Pricing({
           {error || (view ? "" : readError) || view?.error}
         </p>
       )}
-      <div className="usage-table-scroll">
-        <table className="usage-table usage-price-table">
-          <thead>
-            <tr>
-              <th>模型</th>
-              {fields.map(([k, n]) => (
-                <th key={k}>{n} / 百万</th>
-              ))}
-              <th>来源</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {page.rows.map((row) => {
-              const id = row.model,
-                p = row.data;
-              return (
-                <tr key={id}>
-                  <td>
-                    <button
-                      className="usage-model-button"
-                      disabled={busy || !view}
-                      title={row.name ? `${id} · ${row.name}` : id}
-                      onClick={(e) => {
-                        e.currentTarget.focus();
-                        setEditor(id);
-                      }}
-                    >
-                      {id}
-                    </button>
-                  </td>
-                  {fields.map(([k]) => (
-                    <td key={k}>{millions(p[k])}</td>
-                  ))}
-                  <td
-                    title={
-                      row.matchedBy === "exact"
-                        ? row.matchedModel
-                        : `${row.matchedModel} · ${{ known_alias: "已知别名", user_alias: "自定义映射", normalized: "名称匹配", pinned: "指定来源" }[row.matchedBy] ?? "来源匹配"}`
+      <table className="usage-table usage-price-table">
+        <thead>
+          <tr>
+            <th>模型</th>
+            {fields.map(([k, n]) => (
+              <th key={k} className="is-end">{n} / 百万</th>
+            ))}
+            <th>来源</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {page.rows.map((row) => {
+            const id = row.model,
+              p = row.data;
+            return (
+              <tr key={id}>
+                <td>
+                  <button
+                    className="usage-model-button"
+                    disabled={busy || !view}
+                    title={row.name ? `${id} · ${row.name}` : id}
+                    onClick={(e) => {
+                      e.currentTarget.focus();
+                      setEditor(id);
+                    }}
+                  >
+                    {id}
+                  </button>
+                </td>
+                {fields.map(([k]) => (
+                  <td key={k} className="is-end">{millions(p[k])}</td>
+                ))}
+                <td
+                  title={
+                    row.matchedBy === "exact"
+                      ? row.matchedModel
+                      : `${row.matchedModel} · ${{ known_alias: "已知别名", user_alias: "自定义映射", normalized: "名称匹配", pinned: "指定来源" }[row.matchedBy] ?? "来源匹配"}`
+                  }
+                >
+                  {{
+                    fixed: "固定",
+                    sub2api: "Sub2API",
+                    sub2api_builtin: "Sub2API 内置",
+                    "models.dev": "models.dev",
+                  }[row.source] ?? row.source}
+                </td>
+                <td>
+                  <button
+                    className="text-button"
+                    disabled={busy}
+                    aria-label={`核对价格 ${id}`}
+                    onClick={() => setComparison(id)}
+                  >
+                    核对
+                  </button>
+                  <button
+                    className="icon-button"
+                    disabled={busy || !view}
+                    aria-label={`删除价格 ${id}`}
+                    onClick={() =>
+                      void confirmAction(`删除 ${id} 的价格？`, "删除").then(
+                        (ok) => {
+                        if (ok && view) {
+                          const config = structuredClone(view.config);
+                          delete config.fixed[id];
+                          config.excluded = [
+                            ...new Set([...config.excluded, id]),
+                          ];
+                          void save(config).catch(() => {});
+                        }
+                      })
                     }
                   >
-                    {{
-                      fixed: "固定",
-                      sub2api: "Sub2API",
-                      sub2api_builtin: "Sub2API 内置",
-                      "models.dev": "models.dev",
-                    }[row.source] ?? row.source}
-                  </td>
-                  <td>
-                    <button
-                      disabled={busy}
-                      aria-label={`核对价格 ${id}`}
-                      onClick={() => setComparison(id)}
-                    >
-                      核对
-                    </button>
-                    <button
-                      className="icon-button"
-                      disabled={busy || !view}
-                      aria-label={`删除价格 ${id}`}
-                      onClick={() =>
-                        void confirmAction(`删除 ${id} 的价格？`, "删除").then(
-                          (ok) => {
-                          if (ok && view) {
-                            const config = structuredClone(view.config);
-                            delete config.fixed[id];
-                            config.excluded = [
-                              ...new Set([...config.excluded, id]),
-                            ];
-                            void save(config).catch(() => {});
-                          }
-                        })
-                      }
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+                    <Trash2 size={14} />
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
       {page.total > page.rows.length && (
         <button
           className="usage-load-more"
@@ -581,8 +590,8 @@ function PriceReference({
   return (
     <Drawer title="价格核对 · 当前参考" onClose={onClose}>
       <p>{model}</p>
-      <label>
-        完整输入 token{" "}
+      <label className="usage-field">
+        完整输入 token
         <input
           type="number"
           min="0"
@@ -605,8 +614,8 @@ function PriceReference({
         <thead>
           <tr>
             <th>项目</th>
-            <th>当前价格 / 百万</th>
-            <th>models.dev / 百万</th>
+            <th className="is-end">当前价格 / 百万</th>
+            <th className="is-end">models.dev / 百万</th>
             <th>偏差</th>
           </tr>
         </thead>
@@ -614,8 +623,8 @@ function PriceReference({
           {view?.fields.map((f) => (
             <tr key={f.field}>
               <td>{labels[f.field]}</td>
-              <td>{millions(f.weiShaw)}</td>
-              <td>{millions(f.modelsDev)}</td>
+              <td className="is-end">{millions(f.weiShaw)}</td>
+              <td className="is-end">{millions(f.modelsDev)}</td>
               <td>
                 {levels[f.level]}
                 {f.deviationPercent != null && f.level !== "equal"
@@ -737,10 +746,11 @@ function PriceEditor({
             {error}
           </p>
         )}
-        <div className="usage-form-actions">
+        <div className="form-actions">
           {model && (
             <button
               type="button"
+              className="secondary"
               disabled={busy}
               onClick={async () => {
                 try {
@@ -757,7 +767,12 @@ function PriceEditor({
               恢复自动价格
             </button>
           )}
-          <button type="button" disabled={busy} onClick={() => void close()}>
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => void close()}
+          >
             取消
           </button>
           <button className="primary" disabled={busy}>
@@ -819,14 +834,18 @@ function SyncPrices({
   };
   return (
     <Drawer title="价格自动同步" onClose={() => void close()}>
-      <label className="usage-setting">
-        自动更新
-        <input
-          type="checkbox"
-          checked={draft.autoUpdate}
-          onChange={(e) => setDraft({ ...draft, autoUpdate: e.target.checked })}
-        />
-      </label>
+      <div className="group">
+        <label className="group-row">
+          <span className="row-copy">自动更新</span>
+          <input
+            type="checkbox"
+            checked={draft.autoUpdate}
+            onChange={(e) =>
+              setDraft({ ...draft, autoUpdate: e.target.checked })
+            }
+          />
+        </label>
+      </div>
       <label className="search">
         <Search size={15} />
         <input
@@ -841,6 +860,7 @@ function SyncPrices({
       </label>
       <div className="usage-actions">
         <button
+          className="secondary compact"
           onClick={() =>
             setDraft({
               ...draft,
@@ -852,6 +872,7 @@ function SyncPrices({
           全选结果
         </button>
         <button
+          className="secondary compact"
           onClick={() =>
             setDraft({
               ...draft,
@@ -862,6 +883,7 @@ function SyncPrices({
           清空结果
         </button>
         <button
+          className="secondary compact"
           onClick={() => setDraft({ ...draft, selected: null, excluded: [] })}
         >
           全部模型
@@ -905,8 +927,12 @@ function SyncPrices({
           {error}
         </p>
       )}
-      <div className="usage-form-actions">
-        <button disabled={busy} onClick={() => void update()}>
+      <div className="form-actions">
+        <button
+          className="secondary"
+          disabled={busy}
+          onClick={() => void update()}
+        >
           立即更新
         </button>
         <button
@@ -990,9 +1016,9 @@ function BillingSettings({
         }}
       >
         {draft && (
-          <>
-            <label className="usage-setting">
-              计价模型
+          <div className="group">
+            <label className="group-row">
+              <span className="row-copy">计价模型</span>
               <select
                 value={draft.pricingModel}
                 onChange={(e) =>
@@ -1006,8 +1032,8 @@ function BillingSettings({
                 <option value="request">优先请求模型</option>
               </select>
             </label>
-            <label className="usage-setting">
-              成本倍率
+            <label className="group-row">
+              <span className="row-copy">成本倍率</span>
               <input
                 type="number"
                 min="0"
@@ -1020,11 +1046,12 @@ function BillingSettings({
                 }
               />
             </label>
-          </>
+          </div>
         )}
         <div className="usage-billing-mapping">
           <button
             type="button"
+            className="secondary compact"
             onClick={(e) => {
               e.currentTarget.focus();
               onMappings();
@@ -1038,8 +1065,13 @@ function BillingSettings({
             {error || readError}
           </p>
         )}
-        <div className="usage-form-actions">
-          <button type="button" disabled={busy} onClick={() => void close()}>
+        <div className="form-actions">
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => void close()}
+          >
             取消
           </button>
           <button className="primary" disabled={busy || !draft}>

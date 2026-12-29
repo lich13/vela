@@ -274,7 +274,7 @@ describe("usage records", () => {
     const toolbar = screen.getByRole("group", { name: "请求日志工具" });
     await userEvent.click(within(toolbar).getByText("列表设置"));
     const status = within(toolbar).getByRole("combobox", { name: "请求状态" });
-    const columns = within(toolbar).getByText("列表设置");
+    const columns = within(toolbar).getByText("列表设置").closest("summary");
     const format = within(toolbar).getByRole("combobox", {
       name: "日志数字格式",
     });
@@ -450,9 +450,10 @@ describe("usage records", () => {
     await waitFor(() => expect(reportedTokenMetric()).toHaveTextContent("420"));
     expect(calls("get_usage_dashboard")).toHaveLength(1);
     expect(calls("get_usage_logs")).toHaveLength(1);
-    expect(
-      screen.getByRole("table").querySelector("tbody"),
-    ).toBeEmptyDOMElement();
+    // The head alone: what stands in for the rows is told to no one.
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(
+      1,
+    );
 
     await act(async () =>
       resolveLogs({
@@ -681,18 +682,18 @@ describe("usage records", () => {
     dashboard.totals.tokens = absentTokens;
     await renderUsage(2);
     const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
-    const unavailable = within(rows[0]).getAllByRole("cell");
-    const zero = within(rows[1]).getAllByRole("cell");
+    const [unavailable, zero] = rows;
+    const cost = (row: HTMLElement) => row.querySelector('[data-field="cost"]');
     for (const label of ["输入", "输出", "缓存读", "缓存写"]) {
       expect(
-        within(unavailable[1]).getByTitle(label).querySelector(".usage-number"),
+        within(unavailable).getByTitle(label).querySelector(".usage-number"),
       ).toHaveTextContent(/^—$/);
       expect(
-        within(zero[1]).getByTitle(label).querySelector(".usage-number"),
+        within(zero).getByTitle(label).querySelector(".usage-number"),
       ).toHaveTextContent(/^0$/);
     }
-    expect(unavailable[2]).toHaveTextContent(/^未定价$/);
-    expect(zero[2]).toHaveTextContent(/^\$0$/);
+    expect(cost(unavailable)).toHaveTextContent(/^未定价$/);
+    expect(cost(zero)).toHaveTextContent(/^\$0$/);
     const tokenMetric = screen.getByText("已报告 Token").parentElement!;
     expect(within(tokenMetric).getByText("—")).toBeInTheDocument();
 
@@ -721,18 +722,27 @@ describe("usage records", () => {
       within(table)
         .getAllByRole("columnheader")
         .map((cell) => cell.textContent),
-    ).toEqual(["时间 / 供应商 / 模型", "Token", "费用", "性能"]);
+    ).toEqual([
+        "时间",
+        "供应商",
+        "模型",
+        "输入缓存读",
+        "输出缓存写",
+        "费用",
+        "首字耗时",
+        "TPS",
+      ]);
     const row = within(table).getAllByRole("row")[1];
     const cells = within(row).getAllByRole("cell");
-    expect(cells).toHaveLength(4);
-    expect(cells[0]).toHaveTextContent(/Fixture Provider/);
-    expect(cells[0]).toHaveTextContent(/Codex/);
-    expect(cells[0]).toHaveTextContent(/fixture-response-model/);
-    expect(within(cells[1]).getByTitle("输入")).toHaveTextContent("0");
-    expect(within(cells[1]).getByTitle("输出")).toHaveTextContent("400");
-    expect(within(cells[1]).getByTitle("缓存读")).toHaveTextContent("20");
-    expect(cells[2]).toHaveTextContent("$0.004568×1.5");
-    expect(cells[2]).toHaveAttribute("title", "0.0045678");
+    expect(cells).toHaveLength(8);
+    expect(cells[1]).toHaveTextContent(/Fixture Provider/);
+    expect(cells[1]).toHaveTextContent(/Codex/);
+    expect(cells[2]).toHaveTextContent(/fixture-response-model/);
+    expect(within(cells[3]).getByTitle("输入")).toHaveTextContent("0");
+    expect(within(cells[4]).getByTitle("输出")).toHaveTextContent("400");
+    expect(within(cells[3]).getByTitle("缓存读")).toHaveTextContent("20");
+    expect(cells[5]).toHaveTextContent("$0.004568×1.5");
+    expect(within(cells[5]).getByTitle("0.0045678")).toBeInTheDocument();
     expect(within(row).queryByText("First Provider")).not.toBeInTheDocument();
     expect(within(row).queryByTitle("HTTP 503")).not.toBeInTheDocument();
 
@@ -778,7 +788,7 @@ describe("usage records", () => {
 
     const modelCell = within(screen.getByRole("table"))
       .getAllByRole("row")[1]
-      .querySelectorAll("td")[0];
+      .querySelector<HTMLElement>('[data-field="model"]')!;
     expect(
       within(modelCell).getByText("网络搜索", { exact: true }),
     ).toBeInTheDocument();
@@ -802,7 +812,7 @@ describe("usage records", () => {
     await renderUsage();
     const modelCell = within(screen.getByRole("table"))
       .getAllByRole("row")[1]
-      .querySelectorAll("td")[0];
+      .querySelector<HTMLElement>('[data-field="model"]')!;
     expect(within(modelCell).getByText("流式")).toBeInTheDocument();
     expect(within(modelCell).getByText("压缩")).toBeInTheDocument();
   });
@@ -909,7 +919,16 @@ describe("usage records", () => {
       within(table)
         .getAllByRole("columnheader")
         .map((cell) => cell.textContent),
-    ).toEqual(["时间 / 供应商 / 模型", "Token", "费用", "性能"]);
+    ).toEqual([
+        "时间",
+        "供应商",
+        "模型",
+        "输入缓存读",
+        "输出缓存写",
+        "费用",
+        "首字耗时",
+        "TPS",
+      ]);
     const rows = within(table).getAllByRole("row").slice(1);
     expect(rows).toHaveLength(1);
 

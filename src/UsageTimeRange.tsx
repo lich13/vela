@@ -230,11 +230,11 @@ export default function UsageTimeRange({
               {error}
             </p>
           )}
-          <div className="usage-form-actions">
-            <button type="button" onClick={close}>
+          <div className="form-actions">
+            <button type="button" className="secondary compact" onClick={close}>
               取消
             </button>
-            <button className="primary">确定</button>
+            <button className="primary compact">确定</button>
           </div>
         </form>
       )}

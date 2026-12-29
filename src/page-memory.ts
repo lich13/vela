@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { instanceKey } from "./instance";
 import { held } from "./live-cache";
 
@@ -21,4 +21,24 @@ export function useKept<T>(name: string, initial: () => T) {
   const [value, setValue] = useState<T>(() => recall<T>(name) ?? initial());
   useEffect(() => remember(name, value), [name, value]);
   return [value, setValue] as const;
+}
+
+/**
+ * The ref of a scroller that is found where it was left, for as long as it is
+ * still scrolled through the same: `of` says what of. Anything else begins at
+ * its top.
+ */
+export function useKeptScroll<E extends HTMLElement>(name: string, of: string) {
+  const ref = useRef<E>(null);
+  const key = `scroll:${name}`;
+  useLayoutEffect(() => {
+    const scroller = ref.current;
+    if (!scroller) return;
+    const was = recall<{ of: string; top: number }>(key);
+    scroller.scrollTop = was?.of === of ? was.top : 0;
+    const left = () => remember(key, { of, top: scroller.scrollTop });
+    scroller.addEventListener("scroll", left, { passive: true });
+    return () => scroller.removeEventListener("scroll", left);
+  }, [key, of]);
+  return ref;
 }

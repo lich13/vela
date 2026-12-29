@@ -486,7 +486,16 @@ describe("rankings", () => {
     await renderUsage();
     expect(
       screen.getAllByRole("columnheader").map((header) => header.textContent),
-    ).toEqual(["时间 / 供应商 / 模型", "Token", "费用", "性能"]);
+    ).toEqual([
+      "时间",
+      "供应商",
+      "模型",
+      "输入缓存读",
+      "输出缓存写",
+      "费用",
+      "首字耗时",
+      "TPS",
+    ]);
     await user.click(screen.getByRole("tab", { name: "供应商" }));
     expect(
       screen.getAllByRole("columnheader").map((header) => header.textContent),
@@ -710,7 +719,7 @@ describe("request details and sources", () => {
       await userEvent.click(bodyRows()[0]);
       const detail = await screen.findByRole("dialog", { name: "请求详情" });
       expect(
-        [...detail.querySelectorAll(".usage-drawer-body > h3")].map(
+        [...detail.querySelectorAll(".drawer-body > h3")].map(
           (heading) => heading.textContent,
         ),
       ).toEqual(["基本信息", "Token", "费用", "性能"]);

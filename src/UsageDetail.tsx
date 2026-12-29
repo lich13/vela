@@ -1,3 +1,4 @@
+import "./styles/usage-forms.css";
 import {
   OPERATION_LABELS,
   OPERATION_UNITS,
@@ -678,7 +679,7 @@ function AttemptDetails({
                   relation.mapped ? (
                     <>
                       {a.upstreamModel}{" "}
-                      <span className="usage-badge" title={relation.title}>
+                      <span className="tag" title={relation.title}>
                         映射
                       </span>
                     </>
@@ -693,7 +694,7 @@ function AttemptDetails({
             relation.mismatch ? (
               <>
                 {a.responseModel}{" "}
-                <span className="usage-badge mismatch" title={relation.title}>
+                <span className="tag warning" title={relation.title}>
                   响应不一致
                 </span>
               </>
@@ -856,7 +857,7 @@ function AttemptDetails({
                 {priceMark && (
                   <>
                     {" "}
-                    <span className="usage-badge">{priceMark}</span>
+                    <span className="tag">{priceMark}</span>
                   </>
                 )}
               </>

@@ -1,4 +1,5 @@
-import { memo, useMemo } from "react";
+import { memo, useMemo, type ReactNode } from "react";
+import { AlertTriangle, SlidersHorizontal } from "lucide-react";
 import { useDetailsMenu } from "./DetailsMenu";
 import {
   clientName,
@@ -15,15 +16,6 @@ import {
   seconds,
 } from "./usage-format";
 import { durationSeverity, firstTokenSeverity } from "./latency-health";
-import {
-  AlertTriangle,
-  ArrowDown,
-  ArrowUp,
-  Archive,
-  SquarePen,
-  Brain,
-  Percent,
-} from "lucide-react";
 import {
   cacheHitRate,
   columnVisible,
@@ -60,9 +52,16 @@ export function UsageLogControls({
   const { props } = useDetailsMenu();
   return (
     <div className="usage-log-controls" role="group" aria-label="请求日志工具">
-      <details className="usage-more" {...props}>
-        <summary>列表设置</summary>
-        <div>
+      <details className="usage-log-settings" {...props}>
+        <summary
+          className={`secondary compact${status ? " is-narrowed" : ""}`}
+          title={status ? "请求状态已筛选" : undefined}
+        >
+          <SlidersHorizontal size={13} aria-hidden="true" />
+          <span>列表设置</span>
+          {status && <b>{status === "none" ? "无状态码" : status}</b>}
+        </summary>
+        <div className="menu-popover">
           <label className="usage-list-setting">
             状态
             <select
@@ -111,6 +110,8 @@ export function UsageLogControls({
             ))}
           </div>
           <button
+            type="button"
+            className="usage-list-reset"
             disabled={!settings}
             onClick={() => change(() => ({ logColumns: {} }))}
           >
@@ -122,80 +123,63 @@ export function UsageLogControls({
   );
 }
 
-const TOKEN_FIELDS = [
-  "input",
-  "output",
-  "cacheRead",
-  "cacheWrite",
-  "reasoning",
-  "hitRate",
-] as const;
-const PERFORMANCE_FIELDS = ["firstToken", "duration", "speed"] as const;
-const TOKEN_LABELS = {
+/**
+ * The columns of the table. Two figures that are read together stand one over
+ * the other, and the head names them in the same order.
+ */
+const COLUMNS: { id: string; fields: LogColumn[]; end?: boolean }[] = [
+  { id: "time", fields: ["time"] },
+  { id: "provider", fields: ["provider"] },
+  { id: "model", fields: ["model"] },
+  { id: "input", fields: ["input", "cacheRead"], end: true },
+  { id: "output", fields: ["output", "cacheWrite"], end: true },
+  { id: "reasoning", fields: ["reasoning", "hitRate"], end: true },
+  { id: "cost", fields: ["cost"], end: true },
+  { id: "timing", fields: ["firstToken", "duration"], end: true },
+  { id: "speed", fields: ["speed", "status"], end: true },
+];
+const HEADS: Record<LogColumn, string> = {
+  time: "时间",
+  provider: "供应商",
+  model: "模型",
   input: "输入",
   output: "输出",
   cacheRead: "缓存读",
   cacheWrite: "缓存写",
   reasoning: "推理",
   hitRate: "命中率",
-} as const;
-const METRIC_LABELS = {
-  ...TOKEN_LABELS,
+  cost: "费用",
   firstToken: "首字",
+  duration: "耗时",
+  speed: "TPS",
+  status: "HTTP",
+};
+/** What a figure is called on its own, where the head is out of sight. */
+const LABELS: Partial<Record<LogColumn, string>> = {
+  ...HEADS,
   duration: "总耗时",
   speed: "输出 TPS",
-  status: "HTTP",
-} as const;
-const TOKEN_ICONS = {
-  input: ArrowDown,
-  output: ArrowUp,
-  cacheRead: Archive,
-  cacheWrite: SquarePen,
-  reasoning: Brain,
-  hitRate: Percent,
-} as const;
-
-type ColumnSpec = {
-  id: "identity" | "tokens" | "cost" | "performance";
-  label: string;
-  width: string;
 };
 
 const UsageLogRow = memo(function UsageLogRow({
   row: r,
   columns,
-  settings,
   exact,
   name,
   open,
 }: {
   row: UsageRecord;
-  columns: ColumnSpec[];
-  settings: UsageSettings | undefined;
+  columns: typeof COLUMNS;
   exact: boolean;
   name: (id: string | null) => string;
   open: (r: UsageRecord) => void;
 }) {
   const a = r.attempts.at(-1);
   if (!a) return null;
-  const visible = (id: LogColumn) => columnVisible(id, settings);
   const native = r.source === "grok";
   const state = native ? "" : interruptionLabel(a);
-  const providerVisible = visible("provider");
-  const modelVisible = visible("model");
-  const visibleTokenFields = TOKEN_FIELDS.filter(visible);
-  const visiblePerfFields = [...PERFORMANCE_FIELDS, "status" as const].filter(
-    visible,
-  );
-  const costVisible = visible("cost");
-
-  const t = visibleTokenFields.length
-    ? native
-      ? promptTokens(r.attempts)
-      : a.tokens
-    : null;
-  const timing =
-    visiblePerfFields.length && !native ? logTiming(a, r.source) : null;
+  const t = native ? promptTokens(r.attempts) : a.tokens;
+  const timing = native ? null : logTiming(a, r.source);
   const approx = timing?.estimated ? "≈" : "";
   const estimated = approx && ` · ${estimatedTimeNote}`;
 
@@ -221,9 +205,13 @@ const UsageLogRow = memo(function UsageLogRow({
       {logNumber(value, exact)}
     </span>
   );
+  const metric = (tone: string, title: string, value: string) => (
+    <span className={`usage-metric-value ${tone}`} tabIndex={0} title={title}>
+      {value}
+    </span>
+  );
 
-  const renderTokenField = (field: (typeof TOKEN_FIELDS)[number]) => {
-    if (!t) return null;
+  const figure = (field: LogColumn): ReactNode => {
     if (field === "input")
       return token(
         t.input,
@@ -242,90 +230,70 @@ const UsageLogRow = memo(function UsageLogRow({
         `5m ${logNumber(t.cacheWrite5m, true)} · 1h ${logNumber(t.cacheWrite1h, true)}`,
       );
     if (field === "reasoning") return token(t.reasoning, "reasoning");
-    const rate = cacheHitRate(t);
-    return (
-      <span
-        title={rate == null ? "完整输入口径不足或分母为零" : `${rate}%`}
-      >
-        {rate == null ? "—" : `${rate.toFixed(1)}%`}
-      </span>
-    );
-  };
-
-  const renderPerfField = (
-    field: (typeof PERFORMANCE_FIELDS)[number] | "status",
-  ) => {
-    if (field === "status") return native ? "—" : (a.status ?? "—");
+    if (field === "hitRate") {
+      const rate = cacheHitRate(t);
+      return (
+        <span title={rate == null ? "完整输入口径不足或分母为零" : `${rate}%`}>
+          {rate == null ? "—" : `${rate.toFixed(1)}%`}
+        </span>
+      );
+    }
+    if (field === "status")
+      return (
+        <span
+          className={
+            !native && a.status != null && a.status >= 400
+              ? "error"
+              : undefined
+          }
+        >
+          {native ? "—" : (a.status ?? "—")}
+        </span>
+      );
     if (field === "firstToken") {
       const measured = measuredFirstToken(a, r.source);
       const inferred = native ? null : estimatedFirstToken(a, r.source);
       const first = native ? null : (measured ?? inferred);
-      return (
-        <span
-          className={`usage-metric-value ${
-            first == null ? "is-empty" : `latency-${firstTokenSeverity(first)}`
-          }`}
-          tabIndex={0}
-          title={
-            native
-              ? "无可靠轮次首字时间"
-              : measured != null
-                ? `${measured} ms`
-                : inferred != null
-                  ? `≈${inferred} ms · ${estimatedFirstTokenNote}`
-                  : missingReason(a, "first_token", r.source)
-          }
-        >
-          {first == null
-            ? "—"
-            : `${measured == null ? "≈" : ""}${seconds(first, 2)}`}
-        </span>
+      return metric(
+        first == null ? "is-empty" : `latency-${firstTokenSeverity(first)}`,
+        native
+          ? "无可靠轮次首字时间"
+          : measured != null
+            ? `${measured} ms`
+            : inferred != null
+              ? `≈${inferred} ms · ${estimatedFirstTokenNote}`
+              : missingReason(a, "first_token", r.source),
+        first == null
+          ? "—"
+          : `${measured == null ? "≈" : ""}${seconds(first, 2)}`,
       );
     }
     if (field === "duration") {
       const elapsed = timing?.duration ?? null;
-      return (
-        <span
-          className={`usage-metric-value ${
-            elapsed == null ? "is-empty" : `latency-${durationSeverity(elapsed)}`
-          }`}
-          tabIndex={0}
-          title={
-            state ||
-            (native
-              ? "无可靠轮次耗时"
-              : elapsed == null
-                ? missingReason(a, "duration", r.source)
-                : `${approx}${elapsed} ms${estimated}`)
-          }
-        >
-          {elapsed == null ? "—" : `${approx}${seconds(elapsed, 2)}`}
-          {state && (
-            <span className="usage-interruption" aria-hidden="true">
-              <AlertTriangle size={12} />
-            </span>
-          )}
-        </span>
+      return metric(
+        elapsed == null ? "is-empty" : `latency-${durationSeverity(elapsed)}`,
+        state ||
+          (native
+            ? "无可靠轮次耗时"
+            : elapsed == null
+              ? missingReason(a, "duration", r.source)
+              : `${approx}${elapsed} ms${estimated}`),
+        elapsed == null ? "—" : `${approx}${seconds(elapsed, 2)}`,
       );
     }
     const speed = timing?.speed ?? null;
-    return (
-      <span
-        className={`usage-metric-value ${speed == null ? "is-empty" : "tps"}`}
-        tabIndex={0}
-        title={
-          speed == null
-            ? (timing?.speedNote ?? "需要有效的输出 Token 和请求总耗时")
-            : `${approx}${speed} tok/s${estimated}`
-        }
-      >
-        {speed == null ? "—" : `${approx}${speed.toFixed(1)}`}
-      </span>
+    return metric(
+      speed == null ? "is-empty" : "tps",
+      speed == null
+        ? (timing?.speedNote ?? "需要有效的输出 Token 和请求总耗时")
+        : `${approx}${speed} tok/s${estimated}`,
+      speed == null ? "—" : `${approx}${speed.toFixed(1)}`,
     );
   };
 
   const finishedTs = r.finishedAt ?? r.startedAt;
   const formattedDate = date(finishedTs);
+  const [day, clock] = formattedDate.split(" ");
   const formattedPrecise = preciseDate(finishedTs);
   // A request of pi's sessions that went to its provider directly is named
   // by pi's provider.
@@ -335,182 +303,77 @@ const UsageLogRow = memo(function UsageLogRow({
     ? `${name(null)} · ${piProvider}`
     : name(a.provider);
 
-  const renderCell = (id: ColumnSpec["id"]) => {
-    if (id === "identity") {
-      const model = modelVisible
-        ? native && r.attempts.length > 1
-          ? `多个模型（${r.attempts.length}）`
-          : TOOL_OPERATIONS.has(a.operation ?? "model")
-            ? (operationName(a.operation) ?? "—")
-            : (a.modelDisplayName ??
-              (a.upstreamModel ? a.requestedModel : a.responseModel) ??
-              a.requestedModel ??
-              "—")
-        : "";
-      const relation =
-        !modelVisible ||
-        (native && r.attempts.length > 1) ||
-        TOOL_OPERATIONS.has(a.operation ?? "model")
-          ? null
-          : modelRelation(a);
-      const modelChain = modelVisible
-        ? [
-            ...new Set(
-              [
-                a.modelDisplayName,
-                a.requestedModel,
-                a.upstreamModel,
-                a.responseModel,
-              ].filter(Boolean),
-            ),
-          ].join(" → ") || model
-        : "";
-      return (
-        <div className="usage-identity-grid">
-          <div className="usage-identity-time">
-            <span
-              title={
-                a.status != null && a.status >= 400
-                  ? `HTTP ${a.status}`
-                  : undefined
-              }
-              className={
-                a.status != null && a.status >= 400 && !native
-                  ? "usage-error-dot"
-                  : undefined
-              }
-            />
-            {state && (
-              <span
-                className="usage-interruption"
-                title={state}
-                aria-label={state}
-              >
-                <AlertTriangle size={12} aria-hidden="true" />
-              </span>
-            )}
-            <time title={formattedPrecise}>{formattedDate}</time>
-          </div>
-          {providerVisible && (
-            <div className="usage-identity-provider">
-              <span
-                className="usage-provider-inline"
-                tabIndex={0}
-                aria-label={`${providerLabel} · ${clientName(r.client)}`}
-                title={`${providerLabel} · ${clientName(r.client)}`}
-              >
-                {(a.provider || piProvider) && <strong>{providerLabel}</strong>}
-                <small data-client={r.client}>{clientName(r.client)}</small>
-              </span>
-            </div>
-          )}
-          {modelVisible && (
-            <div className="usage-identity-model">
-              <span
-                className="usage-model-name"
-                tabIndex={0}
-                aria-label={modelChain}
-                title={modelChain}
-              >
-                <span className="usage-model-lines">
-                  <strong>{relation?.mapped ? a.requestedModel : model}</strong>
-                  {relation?.mapped && (
-                    <small title={relation.title}>↳ 映射 {a.upstreamModel}</small>
-                  )}
-                  {relation?.mismatch && (
-                    <small title={relation.title}>↳ 返回 {a.responseModel}</small>
-                  )}
-                </span>
-                <span className="usage-badges">
-                  {a.reasoningEffort && (
-                    <span className="usage-badge">
-                      思考{" "}
-                      {a.reasoningEffort[0].toUpperCase() +
-                        a.reasoningEffort.slice(1)}
-                    </span>
-                  )}
-                  {a.stream && !native && (
-                    <span className="usage-badge stream">流式</span>
-                  )}
-                  {(a.operation === "compaction" || a.compactionKind) && (
-                    <span className="usage-badge compaction">压缩</span>
-                  )}
-                  {a.operation &&
-                    a.operation !== "model" &&
-                    a.operation !== "compaction" && (
-                      <span className="usage-badge search">
-                        {OPERATION_LABELS[a.operation]?.short}
-                      </span>
-                    )}
-                </span>
-              </span>
-            </div>
-          )}
-        </div>
-      );
-    }
-    if (id === "tokens") {
-      return (
-        <div
-          className={`usage-token-grid${visible("reasoning") || visible("hitRate") ? " has-extra" : ""}`}
-        >
-          {visibleTokenFields.map((field) => {
-            const Icon = TOKEN_ICONS[field];
-            return (
-              <span
-                key={field}
-                className={`usage-token-item ${field}`}
-                aria-label={TOKEN_LABELS[field]}
-                title={TOKEN_LABELS[field]}
-              >
-                <Icon size={13} aria-hidden="true" />
-                {renderTokenField(field)}
-              </span>
-            );
-          })}
-        </div>
-      );
-    }
-    if (id === "cost") {
-      if (!costVisible) return null;
-      const costTitle = native
-        ? "轮次汇总不估算费用"
-        : (a.price?.cost ?? unpricedReason(a));
-      return (
-        <span tabIndex={0} aria-label={costTitle} title={costTitle}>
-          {native ? "—" : a.price ? logMoney(a.price.cost, exact) : "未定价"}
-          {!native && a.price && Number(a.price.multiplier) !== 1 && (
-            <span className="usage-multiplier">×{a.price.multiplier}</span>
-          )}
-        </span>
-      );
-    }
+  const modelCell = () => {
+    const several = native && r.attempts.length > 1;
+    const tool = TOOL_OPERATIONS.has(a.operation ?? "model");
+    const model = several
+      ? `多个模型（${r.attempts.length}）`
+      : tool
+        ? (operationName(a.operation) ?? "—")
+        : (a.modelDisplayName ??
+          (a.upstreamModel ? a.requestedModel : a.responseModel) ??
+          a.requestedModel ??
+          "—");
+    const relation = several || tool ? null : modelRelation(a);
+    const chain =
+      [
+        ...new Set(
+          [
+            a.modelDisplayName,
+            a.requestedModel,
+            a.upstreamModel,
+            a.responseModel,
+          ].filter(Boolean),
+        ),
+      ].join(" → ") || model;
     return (
-      <div className="usage-performance-grid">
-        {visiblePerfFields.map((field) => (
-          <span
-            key={field}
-            className={`usage-token-item ${field}`}
-            aria-label={METRIC_LABELS[field]}
-            title={METRIC_LABELS[field]}
-          >
-            <small>{METRIC_LABELS[field]}</small>
-            {renderPerfField(field)}
-          </span>
-        ))}
-        {state && a.transfer && (
-          <span
-            className="usage-token-item"
-            aria-label="已收"
-            title="中断前从上游读取的数据量"
-          >
-            <small>已收</small>
-            {formatBytes(a.transfer.upstreamBytes)}
-          </span>
-        )}
-      </div>
+      <>
+        <strong tabIndex={0} aria-label={chain} title={chain}>
+          {relation?.mapped ? a.requestedModel : model}
+        </strong>
+        <small className="usage-log-notes">
+          {!native && a.status != null && a.status >= 400 && (
+            <span className="error">HTTP {a.status}</span>
+          )}
+          {state && (
+            <span className="warning" title={state} aria-label={state}>
+              <AlertTriangle size={11} aria-hidden="true" />
+              {state}
+            </span>
+          )}
+          {state && a.transfer && (
+            <span aria-label="已收" title="中断前从上游读取的数据量">
+              已收 {formatBytes(a.transfer.upstreamBytes)}
+            </span>
+          )}
+          {relation?.mapped && (
+            <span title={relation.title}>↳ 映射 {a.upstreamModel}</span>
+          )}
+          {relation?.mismatch && (
+            <span title={relation.title}>↳ 返回 {a.responseModel}</span>
+          )}
+          {a.reasoningEffort && (
+            <span>
+              思考{" "}
+              {a.reasoningEffort[0].toUpperCase() + a.reasoningEffort.slice(1)}
+            </span>
+          )}
+          {a.stream && !native && <span>流式</span>}
+          {(a.operation === "compaction" || a.compactionKind) && (
+            <span>压缩</span>
+          )}
+          {a.operation &&
+            a.operation !== "model" &&
+            a.operation !== "compaction" && (
+              <span>{OPERATION_LABELS[a.operation]?.short}</span>
+            )}
+        </small>
+      </>
     );
   };
+  const costTitle = native
+    ? "轮次汇总不估算费用"
+    : (a.price?.cost ?? unpricedReason(a));
 
   return (
     <tr
@@ -524,22 +387,60 @@ const UsageLogRow = memo(function UsageLogRow({
       }}
       aria-label={`${formattedDate} ${providerLabel} ${native ? "轮次详情" : "请求详情"}`}
     >
-      {columns.map((c) => (
+      {columns.map((column) => (
         <td
-          key={c.id}
-          data-field={c.id}
-          data-label={c.label}
-          title={
-            c.id === "identity"
-              ? formattedPrecise
-              : c.id === "cost" && !native
-                ? (a.price?.cost ?? unpricedReason(a))
-                : undefined
-          }
+          key={column.id}
+          data-field={column.id}
+          className={column.end ? "is-end" : undefined}
         >
-          <div className={`usage-cell usage-cell-${c.id}`}>
-            {renderCell(c.id)}
-          </div>
+          {column.id === "time" ? (
+            <time title={formattedPrecise}>
+              <span>{clock}</span>
+              <small>{day}</small>
+            </time>
+          ) : column.id === "provider" ? (
+            <span
+              className="usage-log-provider"
+              tabIndex={0}
+              aria-label={`${providerLabel} · ${clientName(r.client)}`}
+              title={`${providerLabel} · ${clientName(r.client)}`}
+            >
+              <strong>{providerLabel}</strong>
+              <small data-client={r.client}>
+                <i className="dot" aria-hidden="true" />
+                {clientName(r.client)}
+              </small>
+            </span>
+          ) : column.id === "model" ? (
+            modelCell()
+          ) : column.id === "cost" ? (
+            <span
+              className={native || a.price ? undefined : "muted"}
+              tabIndex={0}
+              aria-label={costTitle}
+              title={costTitle}
+            >
+              {native
+                ? "—"
+                : a.price
+                  ? logMoney(a.price.cost, exact)
+                  : "未定价"}
+              {!native && a.price && Number(a.price.multiplier) !== 1 && (
+                <small>×{a.price.multiplier}</small>
+              )}
+            </span>
+          ) : (
+            column.fields.map((field) => (
+              <span
+                key={field}
+                className="usage-log-figure"
+                aria-label={LABELS[field]}
+                title={LABELS[field]}
+              >
+                {figure(field)}
+              </span>
+            ))
+          )}
         </td>
       ))}
     </tr>
@@ -562,136 +463,63 @@ export default function UsageLogTable({
   name: (id: string | null) => string;
   open: (r: UsageRecord) => void;
 }) {
-  const visible = (id: LogColumn) => columnVisible(id, settings);
-  const columns = useMemo<ColumnSpec[]>(
+  const columns = useMemo(
     () =>
-      (
-        [
-          {
-            id: "identity",
-            label: "时间 / 供应商 / 模型",
-            visible: true,
-            width: "minmax(240px, 1.6fr)",
-          },
-          {
-            id: "tokens",
-            label: "Token",
-            visible: TOKEN_FIELDS.some((id) => columnVisible(id, settings)),
-            width: "minmax(max-content, 1fr)",
-          },
-          {
-            id: "cost",
-            label: "费用",
-            visible: columnVisible("cost", settings),
-            width: "minmax(max-content, 0.65fr)",
-          },
-          {
-            id: "performance",
-            label: "性能",
-            visible: [...PERFORMANCE_FIELDS, "status" as const].some((id) =>
-              columnVisible(id, settings),
-            ),
-            width: "minmax(132px, 0.8fr)",
-          },
-        ] as const
-      )
-        .filter((c) => c.visible)
-        .map(({ id, label, width }) => ({ id, label, width })),
+      COLUMNS.map((column) => ({
+        ...column,
+        fields: column.fields.filter((id) => columnVisible(id, settings)),
+      })).filter((column) => column.fields.length > 0),
     [settings],
   );
-  const secondary = columns.filter((c) => c.id !== "identity");
-  const exact = settings?.logNumberMode === "exact";
-  const tokenWidths = useMemo(
-    () =>
-      [
-        ["input", "cacheRead"],
-        ["output", "cacheWrite"],
-        ["reasoning", "hitRate"],
-      ].map((fields) => {
-        const activeFields = fields.filter((field) =>
-          columnVisible(field as LogColumn, settings),
-        );
-        if (!activeFields.length) return "calc(4ch + 20px)";
-        let maxLen = 4;
-        for (const row of rows) {
-          const attempt = row.attempts.at(-1);
-          if (!attempt) continue;
-          const tokens =
-            row.source === "grok" ? promptTokens(row.attempts) : attempt.tokens;
-          for (const field of activeFields) {
-            const len =
-              field === "hitRate"
-                ? 6
-                : logNumber(
-                    tokens[field as keyof typeof tokens] as number | null,
-                    exact,
-                  ).length;
-            if (len > maxLen) maxLen = len;
-          }
-        }
-        return `calc(${maxLen}ch + 20px)`;
-      }),
-    [rows, settings, exact],
-  );
-  const tokenColumnCount = visible("reasoning") || visible("hitRate") ? 3 : 2;
-  const performanceCount = [...PERFORMANCE_FIELDS, "status" as const].filter(
-    visible,
-  ).length;
-
   return (
     <>
-      <div className="usage-table-scroll">
-        <table
-          className={`usage-table usage-request-table${exact ? " exact" : ""}`}
-          aria-label="请求记录"
-          aria-busy={busy}
-          style={
-            {
-              "--usage-token-columns": tokenWidths
-                .slice(0, tokenColumnCount)
-                .join(" "),
-              "--usage-row-height": `${Math.max(64, performanceCount * 16 + 16)}px`,
-              "--usage-columns": columns.map((c) => c.width).join(" "),
-              "--usage-areas": `"${columns.map((c) => c.id).join(" ")}"`,
-              "--usage-narrow-columns":
-                secondary
-                  .map((c) =>
-                    c.id === "performance"
-                      ? c.width
-                      : `minmax(0, ${c.id === "cost" ? "0.65" : "1"}fr)`,
-                  )
-                  .join(" ") || "minmax(0, 1fr)",
-              "--usage-narrow-areas": secondary.length
-                ? `"${secondary.map(() => "identity").join(" ")}" "${secondary.map((c) => c.id).join(" ")}"`
-                : '"identity"',
-            } as React.CSSProperties
-          }
-        >
-          <thead>
-            <tr>
-              {columns.map((c) => (
-                <th key={c.id}>{c.label}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <UsageLogRow
-                key={r.id}
-                row={r}
-                columns={columns}
-                settings={settings}
-                exact={exact}
-                name={name}
-                open={open}
-              />
+      <table
+        className="usage-table usage-request-table"
+        aria-label="请求记录"
+        aria-busy={busy}
+      >
+        <thead>
+          <tr>
+            {columns.map(({ id, fields, end }) => (
+              <th
+                key={id}
+                data-field={id}
+                className={end ? "is-end" : undefined}
+              >
+                {fields.map((field) => (
+                  <span key={field}>{HEADS[field]}</span>
+                ))}
+              </th>
             ))}
-          </tbody>
-        </table>
-        {rows.length === 0 && !unread && (
-          <div className="usage-empty">暂无请求</div>
-        )}
-      </div>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <UsageLogRow
+              key={r.id}
+              row={r}
+              columns={columns}
+              exact={settings?.logNumberMode === "exact"}
+              name={name}
+              open={open}
+            />
+          ))}
+          {unread &&
+            busy &&
+            Array.from({ length: 10 }, (_, row) => (
+              <tr key={row} aria-hidden="true">
+                {columns.map((column) => (
+                  <td key={column.id} data-field={column.id}>
+                    <span className="skeleton" />
+                  </td>
+                ))}
+              </tr>
+            ))}
+        </tbody>
+      </table>
+      {rows.length === 0 && !unread && (
+        <div className="usage-empty">暂无请求</div>
+      )}
     </>
   );
 }

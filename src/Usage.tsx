@@ -1,16 +1,12 @@
-import {
-  OPERATION_LABELS,
-  operationName,
-  TOOL_OPERATIONS,
-} from "./usage-operations";
+import { operationName, TOOL_OPERATIONS } from "./usage-operations";
 import { useInstance } from "./instance";
 import Detail from "./UsageDetail";
 import Sources from "./UsageSources";
 import UsageLogTable, { UsageLogControls } from "./UsageLogTable";
-import UsageMetric from "./UsageMetric";
+import UsageFilters from "./UsageFilters";
+import UsageMetrics from "./UsageMetrics";
 import UsagePagination from "./UsagePagination";
-import UsageRanking, { type RankingView } from "./UsageRanking";
-import UsageTimeRange, { ranges } from "./UsageTimeRange";
+import UsageRanking, { rankingPage, type RankingView } from "./UsageRanking";
 import { syncReason, syncStatus } from "./usage-sync";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
@@ -37,37 +33,21 @@ import {
   useState,
   type ComponentProps,
 } from "react";
-import {
-  Download,
-  Database,
-  RefreshCw,
-  ChevronDown,
-  CalendarDays,
-} from "lucide-react";
+import { Database, Download, RefreshCw } from "lucide-react";
 import { command } from "./bridge";
-import { useKept } from "./page-memory";
+import PageBar from "./PageBar";
+import Skeleton from "./Skeleton";
+import { useKept, useKeptScroll } from "./page-memory";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
-import {
-  claudeCycles,
-  cycleBrief,
-  cycleExact,
-  findCycle,
-  isCycle,
-} from "./usage-cycles";
+import { claudeCycles, findCycle, isCycle } from "./usage-cycles";
 import { confirmAction } from "./confirmation";
 import {
   type ClaudeUsageQuota,
-  averageFirstToken,
   clientName,
   deletedKeyName,
-  firstTokenLabel,
-  firstTokenTitle,
   ownEntryKey,
-  compact,
-  money,
   numeric,
-  tokenTotal,
   type Group,
   type UsageFilter,
   type UsageRecord,
@@ -123,8 +103,7 @@ export default function Usage({
   const { range, from, to, live } = view;
   const [selected, setSelected] = useState<UsageRecord | null>(null),
     [sheet, setSheet] = useState(false),
-    [error, setError] = useTransientError(),
-    [timeOpen, setTimeOpen] = useState(false);
+    [error, setError] = useTransientError();
   const visible = useVisible("app-visibility", (message) => setError(message));
   const state = usageState.use(undefined, visible);
   const settings = state.value?.settings;
@@ -251,9 +230,10 @@ export default function Usage({
         filter: { ...span(), client: client || undefined },
       }),
   });
+  const rowsScope = JSON.stringify([...narrowed, status, page]);
   const rows = useReading({
     name: "rows",
-    scope: JSON.stringify([...narrowed, status, page]),
+    scope: rowsScope,
     shown: visible && activeTab === "requests",
     read: () =>
       command("get_usage_logs", {
@@ -361,7 +341,6 @@ export default function Usage({
     if (before !== undefined) onAccounts();
   }, [signedIn]);
 
-  const timeButton = useRef<HTMLButtonElement>(null);
   const pricingDirty = useRef(false);
   useEffect(() => {
     onDirtyChange?.(sheet || billOpen || pricingDirty.current);
@@ -453,10 +432,6 @@ export default function Usage({
       ? !claudeStats.lost && claudeStats.value
       : !antigravity.lost && antigravity.value) || null;
   const data = overview.lost ? undefined : overview.value;
-  const t = data?.totals;
-  const cacheRate = t?.cacheInputEligible
-    ? (100 * (t.cacheReadEligible ?? 0)) / t.cacheInputEligible
-    : null;
   const rankingGroups = useMemo(
     () =>
       activeTab === "providers"
@@ -497,246 +472,125 @@ export default function Usage({
     (activeTab === "requests" && rows.error) ||
     state.error ||
     state.value?.error;
+  const ranked = ["providers", "models", "keys"].includes(activeTab);
+  const ranking = view.rankings[activeTab];
+  const body = useKeptScroll<HTMLDivElement>(
+    `usage:${activeTab}`,
+    activeTab === "requests"
+      ? rowsScope
+      : ranked
+        ? JSON.stringify(ranking)
+        : "",
+  );
   return (
-    <section className="usage-page">
-      <header className="usage-heading">
-        <h1>用量</h1>
-        <div className="usage-actions">
-          <span
-            className="usage-sync-status"
-            aria-live="polite"
-            title={syncReason(state.value ?? null, client)}
-          >
-            {syncStatus(state.value ?? null, client)}
-          </span>
-          <select
-            aria-label="用量刷新频率"
-            value={refreshSeconds ?? 30}
-            disabled={!settings}
-            onChange={(e) => {
-              const refreshSeconds = Number(e.target.value);
-              void changeSettings(() => ({ refreshSeconds }));
-            }}
-          >
-            {[0, 5, 10, 30, 60].map((n) => (
-              <option key={n} value={n}>
-                {n ? `${n} 秒刷新` : "手动刷新"}
-              </option>
-            ))}
-          </select>
-          <button
-            disabled={overview.busy || state.value?.syncing || remote}
-            title={remote ? "账单导出到本机文件，仅本机实例可用" : undefined}
-            onClick={() => {
-              setBillResult("");
-              setBillOpen(true);
-            }}
-          >
-            <Download size={16} />
-            导出账单
-          </button>
-          <button
-            className="icon-button"
-            title="数据来源"
-            aria-label="数据来源"
-            onClick={(e) => {
-              e.currentTarget.focus();
-              setSheet(true);
-              if (!totalled) void overview.load();
-            }}
-          >
-            <Database size={17} />
-          </button>
-          <button
-            className="icon-button"
-            aria-label="刷新用量"
-            disabled={reading.busy}
-            onClick={() => {
-              refresh();
-              void names.refresh();
-            }}
-          >
-            <RefreshCw size={17} />
-          </button>
-        </div>
-      </header>
+    <section className="page usage-page">
+      <PageBar
+        title="用量"
+        end={
+          <>
+            <span
+              className="usage-sync-status"
+              aria-live="polite"
+              title={syncReason(state.value ?? null, client)}
+            >
+              {syncStatus(state.value ?? null, client)}
+            </span>
+            <select
+              className="compact"
+              aria-label="用量刷新频率"
+              value={refreshSeconds ?? 30}
+              disabled={!settings}
+              onChange={(e) => {
+                const refreshSeconds = Number(e.target.value);
+                void changeSettings(() => ({ refreshSeconds }));
+              }}
+            >
+              {[0, 5, 10, 30, 60].map((n) => (
+                <option key={n} value={n}>
+                  {n ? `${n} 秒刷新` : "手动刷新"}
+                </option>
+              ))}
+            </select>
+            <button
+              className="secondary compact"
+              disabled={overview.busy || state.value?.syncing || remote}
+              title={remote ? "账单导出到本机文件，仅本机实例可用" : undefined}
+              onClick={() => {
+                setBillResult("");
+                setBillOpen(true);
+              }}
+            >
+              <Download size={14} aria-hidden="true" />
+              导出账单
+            </button>
+            <button
+              className="icon-button"
+              title="数据来源"
+              aria-label="数据来源"
+              onClick={(e) => {
+                e.currentTarget.focus();
+                setSheet(true);
+                if (!totalled) void overview.load();
+              }}
+            >
+              <Database size={16} />
+            </button>
+            <button
+              className="icon-button"
+              title="刷新用量"
+              aria-label="刷新用量"
+              disabled={reading.busy}
+              onClick={() => {
+                refresh();
+                void names.refresh();
+              }}
+            >
+              <RefreshCw size={16} />
+            </button>
+          </>
+        }
+      />
+      <div className="usage-strip">
+        <UsageFilters
+          view={view}
+          narrow={narrow}
+          independent={independent}
+          curved={curved}
+          providers={providerOptions}
+          name={name}
+          keyed={keyed}
+          entryKey={activeEntryKey}
+          keyOptions={keyOptions}
+          keyLabel={keyLabel}
+          range={activeRange}
+          picked={picked}
+          cycles={cycles}
+        />
+        {totalled && <UsageMetrics totals={data?.totals} />}
+      </div>
       {billResult && (
-        <p role="status" className="usage-bill-result">
+        <p role="status" className="usage-told">
           {billResult}
         </p>
       )}
-      {totalled && (
-        <div className="usage-metrics">
-          <UsageMetric
-            label="估算费用"
-            value={t ? money(t.cost) : "—"}
-            title={t?.cost}
-          />
-          <UsageMetric
-            label="已报告 Token"
-            value={t ? compact(tokenTotal(t.tokens)) : "—"}
-            title={t ? numeric(tokenTotal(t.tokens)) : undefined}
-          />
-          <UsageMetric
-            label="缓存命中率"
-            value={cacheRate == null ? "—" : `${cacheRate.toFixed(1)}%`}
-            title={
-              cacheRate == null
-                ? "无有效缓存样本"
-                : `${numeric(t?.cacheReadEligible)} / ${numeric(t?.cacheInputEligible)}`
-            }
-          />
-          <UsageMetric
-            label="平均首字"
-            value={firstTokenLabel(averageFirstToken(t))}
-            title={firstTokenTitle(t)}
-          />
-        </div>
-      )}
-      <div
-        className={[
-          "usage-filters",
-          keyed && "with-key",
-          picked && !picked.live && "cycle-wide",
-        ]
-          .filter(Boolean)
-          .join(" ")}
-      >
-        <select
-          aria-label="用量客户端"
-          value={client}
-          disabled={independent}
-          onChange={(e) => {
-            narrow({
-              client: e.target.value,
-              provider: "",
-              curvePick: "",
-              entryKey: "",
-            });
-          }}
-        >
-          <option value="">全部客户端</option>
-          <option value="codex">Codex</option>
-          <option value="claude">Claude Code</option>
-          <option value="antigravity">Antigravity</option>
-          <option value="grok">Grok Build</option>
-          <option value="dsh">DeepSeek Harness</option>
-          <option value="pi">pi</option>
-        </select>
-        <select
-          aria-label="用量供应商"
-          value={provider}
-          onChange={(e) => {
-            narrow({ provider: e.target.value, curvePick: "" });
-          }}
-        >
-          <option value="">全部供应商</option>
-          {Object.entries(providerOptions).map(([id, n]) => (
-            <option key={id} value={id}>
-              {n}
-            </option>
-          ))}
-          {/* The curves list every provider the records know: one deleted
-              since, and under Antigravity the agy gateway's, where the
-              choices are its accounts. Chosen there, it is a choice here. */}
-          {provider &&
-            provider !== "session" &&
-            !Object.hasOwn(providerOptions, provider) && (
-              <option value={provider}>{name(provider)}</option>
-            )}
-          {(client === "antigravity" ||
-            activeTab === "antigravity" ||
-            client === "claude" ||
-            client === "pi" ||
-            provider === "session") && (
-            <option value="session">本机会话（未归属）</option>
-          )}
-        </select>
-        <select
-          aria-label="请求类型"
-          value={operation}
-          // The curves know nothing of a request but its client and provider.
-          disabled={curved}
-          onChange={(e) => narrow({ operation: e.target.value })}
-        >
-          <option value="">全部类型</option>
-          {Object.entries(OPERATION_LABELS).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label.short}
-            </option>
-          ))}
-        </select>
-        {keyed && (
-          <select
-            aria-label="用量 Key"
-            value={activeEntryKey}
-            disabled={independent || curved}
-            onChange={(e) => narrow({ entryKey: e.target.value })}
-          >
-            <option value="">全部 Key</option>
-            <option value={ownEntryKey}>本机 Key</option>
-            {keyOptions.map((id) => (
-              <option key={id} value={id}>
-                {keyLabel(id)}
-              </option>
-            ))}
-          </select>
-        )}
-        <button
-          ref={timeButton}
-          className="usage-time-button"
-          aria-label="用量时间范围"
-          aria-haspopup="dialog"
-          aria-expanded={timeOpen}
-          title={picked ? cycleExact(picked) : undefined}
-          onClick={() => setTimeOpen(true)}
-        >
-          <CalendarDays size={14} />
-          <span>
-            {picked
-              ? cycleBrief(picked)
-              : ranges.find(([id]) => id === activeRange)?.[1]}
-          </span>
-          <ChevronDown size={13} />
-        </button>
-      </div>
-      {timeOpen && (
-        <UsageTimeRange
-          range={activeRange}
-          from={from}
-          to={to}
-          live={live}
-          cycles={
-            activeTab === "claude" && cycles.supported ? cycles : undefined
-          }
-          chosen={picked}
-          anchor={timeButton.current}
-          close={() => setTimeOpen(false)}
-          apply={(next) => {
-            narrow(next);
-            setTimeOpen(false);
-          }}
-        />
-      )}
       {problem && (
-        <p role="alert" className="form-error">
+        <p role="alert" className="usage-told form-error">
           {problem}
         </p>
       )}
       <div className="usage-navigation">
         <Tabs
           label="用量明细"
-          className="usage-tabs"
           tabs={[
             ["requests", "请求日志"],
-            ["providers", "供应商", "blue"],
-            ["curves", "曲线", "rose"],
-            ["models", "模型", "emerald"],
-            ...(keyed ? [["keys", "Key", "teal"] as const] : []),
-            ["claude", "Claude Code", "blue"],
-            ["antigravity", "Antigravity", "violet"],
-            ["pi", "pi", "fuchsia"],
-            ["pricing", "定价", "amber"],
+            ["providers", "供应商"],
+            ["curves", "曲线"],
+            ["models", "模型"],
+            ...(keyed ? [["keys", "Key"] as const] : []),
+            ["claude", "Claude Code"],
+            ["antigravity", "Antigravity"],
+            ["pi", "pi"],
+            ["pricing", "定价"],
           ]}
           shown={activeTab}
           onPick={(id) => void selectTab(id)}
@@ -750,8 +604,20 @@ export default function Usage({
           />
         )}
       </div>
-      {activeTab === "requests" ? (
-        <>
+      <div
+        ref={body}
+        className="page-body usage-body"
+        // What was read for other filters stays up, dimmed, until what was
+        // asked for is.
+        data-stale={
+          (reading.stale && !reading.lost) ||
+          (activeTab === "requests" && rows.stale && !rows.lost) ||
+          undefined
+        }
+      >
+        {ranked && !overview.value && overview.busy ? (
+          <Skeleton rows={8} />
+        ) : activeTab === "requests" ? (
           <UsageLogTable
             rows={(!rows.lost && rows.value?.rows) || noRows}
             unread={rows.lost || !rows.value}
@@ -760,98 +626,108 @@ export default function Usage({
             name={name}
             open={open}
           />
-          <UsagePagination page={rows.value?.page ?? 1}
-            total={rows.value?.total ?? 0}
-            onChange={(page) => change({ page })} />
-        </>
-      ) : independent ? (
-        <Suspense fallback={null}>
-          {activeTab === "claude" && (
-            <UsageClaudeQuota
-              quota={quota}
-              account={view.claudeAccount}
-              onAccountChange={(claudeAccount) => change({ claudeAccount })}
+        ) : ranked ? (
+          <UsageRanking
+            groups={rankingGroups}
+            unread={!data}
+            name={rankingName}
+            kind={
+              activeTab === "providers"
+                ? "供应商"
+                : activeTab === "keys"
+                  ? "Key"
+                  : "模型"
+            }
+            view={ranking}
+            onChange={onRankingChange}
+          />
+        ) : activeTab === "pricing" ? (
+          <Suspense fallback={null}>
+            <Pricing
+              onDirtyChange={priceDirty}
+              filter={{ ...query(), client: client || keyOwner }}
             />
-          )}
-          {activeTab === "pi" ? (
-            <UsagePi
-              stats={(!piStats.lost && piStats.value) || null}
-              busy={piStats.busy}
-              quota={pi.value ?? null}
-            />
-          ) : (
-            <UsageAntigravityWithSpeed
-              visible={visible}
-              client={activeTab as "claude" | "antigravity"}
-              stats={clientStats}
-              quotaError={
-                activeTab === "antigravity" ? antigravity.quotaError : null
+          </Suspense>
+        ) : curved ? (
+          <Suspense fallback={null}>
+            <UsageCurvesPanel
+              curves={(!curves.lost && curves.value) || null}
+              stale={curves.stale && !curves.lost}
+              unread={curves.lost}
+              unrecorded={settings?.recording === false}
+              selected={provider}
+              picked={view.curvePick}
+              split={settings?.curveSplit ?? unsplit}
+              name={(id) => name(id === "session" ? null : id)}
+              onSelect={(id, filter) =>
+                narrow({ curvePick: id, provider: filter })
               }
-              busy={reading.busy}
-              currentAccountId={
-                names.accounts.value?.accounts.find((a) => a.current)?.id ??
-                null
-              }
-              selectedProvider={provider}
-              providerName={name}
-              onSelectProvider={(nextProvider) => {
-                narrow({
-                  ...(nextProvider && { client: activeTab }),
-                  provider: nextProvider,
-                  curvePick: "",
+              onPart={(host, apart, id, filter) => {
+                // The rows change once the instance has kept the choice, and
+                // the row to go to is among them only then.
+                void changeSettings(({ curveSplit = [] }) => {
+                  const rest = curveSplit.filter((other) => other !== host);
+                  return { curveSplit: apart ? [...rest, host].sort() : rest };
+                }).then((kept) => {
+                  if (kept) narrow({ curvePick: id, provider: filter });
                 });
               }}
             />
-          )}
-        </Suspense>
-      ) : curved ? (
-        <Suspense fallback={null}>
-          <UsageCurvesPanel
-            curves={(!curves.lost && curves.value) || null}
-            stale={curves.stale && !curves.lost}
-            unread={curves.lost}
-            unrecorded={settings?.recording === false}
-            selected={provider}
-            picked={view.curvePick}
-            split={settings?.curveSplit ?? unsplit}
-            name={(id) => name(id === "session" ? null : id)}
-            onSelect={(id, filter) => {
-              narrow({ curvePick: id, provider: filter });
-            }}
-            onPart={(host, apart, id, filter) => {
-              // The rows change once the instance has kept the choice, and the
-              // row to go to is among them only then.
-              void changeSettings(({ curveSplit = [] }) => {
-                const rest = curveSplit.filter((other) => other !== host);
-                return { curveSplit: apart ? [...rest, host].sort() : rest };
-              }).then((kept) => {
-                if (!kept) return;
-                narrow({ curvePick: id, provider: filter });
-              });
-            }}
-          />
-        </Suspense>
-      ) : activeTab === "pricing" ? (
-        <Suspense fallback={null}>
-          <Pricing
-            onDirtyChange={priceDirty}
-            filter={{ ...query(), client: client || keyOwner }}
-          />
-        </Suspense>
-      ) : (
-        <UsageRanking
-          groups={rankingGroups}
-          unread={!data}
-          name={rankingName}
-          kind={
-            activeTab === "providers"
-              ? "供应商"
-              : activeTab === "keys"
-                ? "Key"
-                : "模型"
-          }
-          view={view.rankings[activeTab]}
-          onChange={onRankingChange}
+          </Suspense>
+        ) : (
+          <Suspense fallback={null}>
+            {activeTab === "claude" && (
+              <UsageClaudeQuota
+                quota={quota}
+                account={view.claudeAccount}
+                onAccountChange={(claudeAccount) => change({ claudeAccount })}
+              />
+            )}
+            {activeTab === "pi" ? (
+              <UsagePi
+                stats={(!piStats.lost && piStats.value) || null}
+                busy={piStats.busy}
+                quota={pi.value ?? null}
+              />
+            ) : (
+              <UsageAntigravityWithSpeed
+                visible={visible}
+                client={activeTab as "claude" | "antigravity"}
+                stats={clientStats}
+                quotaError={
+                  activeTab === "antigravity" ? antigravity.quotaError : null
+                }
+                busy={reading.busy}
+                currentAccountId={
+                  names.accounts.value?.accounts.find((a) => a.current)?.id ??
+                  null
+                }
+                selectedProvider={provider}
+                providerName={name}
+                onSelectProvider={(nextProvider) =>
+                  narrow({
+                    ...(nextProvider && { client: activeTab }),
+                    provider: nextProvider,
+                    curvePick: "",
+                  })
+                }
+              />
+            )}
+          </Suspense>
+        )}
+      </div>
+      {activeTab === "requests" && rows.value && (
+        <UsagePagination
+          page={rows.value.page}
+          total={rows.value.total}
+          onChange={(page) => change({ page })}
+        />
+      )}
+      {ranked && overview.value && (
+        <UsagePagination
+          page={rankingPage(ranking, rankingGroups)}
+          total={rankingGroups.length}
+          onChange={(page) => onRankingChange({ ...ranking, page })}
         />
       )}
       {selected && (

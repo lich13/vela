@@ -86,12 +86,10 @@ describe("when it ended", () => {
     await renderUsage();
     const table = screen.getByRole("table");
     expect(
-      within(table).getByRole("columnheader", {
-        name: "时间 / 供应商 / 模型",
-      }),
+      within(table).getByRole("columnheader", { name: "时间" }),
     ).toBeInTheDocument();
     const row = screen.getByRole("row", { name: /请求详情$/ });
-    const cell = within(row).getAllByRole("cell")[0];
+    const cell = within(row).getAllByRole("cell")[0].firstElementChild!;
     expect(cell).toHaveAttribute(
       "title",
       new Date(finishedAt).toLocaleString("zh-CN", {
@@ -105,16 +103,18 @@ describe("when it ended", () => {
         hour12: false,
       }),
     );
-    expect(cell).toHaveTextContent(
-      new Date(finishedAt).toLocaleString("zh-CN", {
+    const [day, clock] = new Date(finishedAt)
+      .toLocaleString("zh-CN", {
         month: "2-digit",
         day: "2-digit",
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
         hour12: false,
-      }),
-    );
+      })
+      .split(" ");
+    expect(within(row).getByText(clock)).toBeInTheDocument();
+    expect(within(row).getByText(day)).toBeInTheDocument();
   });
 
   it("opens one detail request and preserves protocol end precision and event-time basis", async () => {
@@ -353,7 +353,7 @@ describe("what was carried", () => {
     await renderUsage(2);
     const interrupted = screen.getByText("fixture-interrupted").closest("tr")!;
     expect(within(interrupted).getByLabelText("已收")).toHaveTextContent(
-      "已收718.6 KB",
+      "已收 718.6 KB",
     );
     const finished = screen.getByText("fixture-response").closest("tr")!;
     expect(within(finished).queryByLabelText("已收")).not.toBeInTheDocument();
@@ -456,13 +456,10 @@ describe("what was not reported", () => {
     expect(within(compactRow).getByText("1,234")).toBeInTheDocument();
     const missingRow = within(screen.getByRole("table")).getAllByRole("row")[1];
     expect(
-      missingRow.querySelector('[data-field="identity"] .usage-identity-model'),
+      missingRow.querySelector('[data-field="model"] strong'),
     ).toHaveTextContent("—");
-    const missingTokens = within(
-      missingRow.querySelector<HTMLElement>('[data-field="tokens"]')!,
-    );
     for (const label of ["输入", "输出"])
-      expect(missingTokens.getByLabelText(label)).toHaveTextContent(/^—$/);
+      expect(within(missingRow).getByLabelText(label)).toHaveTextContent(/^—$/);
   });
 
   it("shows reasoned missing token fields and preserves a real zero duration", async () => {
