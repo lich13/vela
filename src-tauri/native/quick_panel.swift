@@ -1198,9 +1198,9 @@ struct PlatformTabs: View, Equatable {
     private static func says(_ state: String?) -> String {
         switch state {
         case "running": return "运行中"
-        case "piOnly": return "仅 pi 运行"
+        case "piOnly": return "仅为 pi 运行"
         case "attention": return "需处理"
-        case "stopped": return "已关闭"
+        case "stopped": return "已停用"
         default: return ""
         }
     }

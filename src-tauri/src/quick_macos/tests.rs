@@ -510,7 +510,7 @@ fn quota_tone_tiers_and_gateway_power_switch_follow_their_thresholds() {
     assert!(!pi_only.running);
     assert_eq!(
         (pi_only.status_label.as_str(), pi_only.power_label.as_str()),
-        ("仅 pi 运行", "启用网关")
+        ("仅为 pi 运行", "启用网关")
     );
 }
 

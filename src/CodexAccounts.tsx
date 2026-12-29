@@ -23,6 +23,7 @@ import { confirmAction } from "./confirmation";
 import { MenuItem } from "./DetailsMenu";
 import { useInstance } from "./instance";
 import { AppModal } from "./Modal";
+import { usePageRefresh } from "./page-refresh";
 import { subscriptions } from "./subscriptions";
 import { useWindowDialog } from "./window-dialogs";
 import {
@@ -69,6 +70,7 @@ export default function CodexAccounts({
 }) {
   // Signing in acts on this machine only.
   const { remote } = useInstance();
+  usePageRefresh(retry);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);

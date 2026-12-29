@@ -28,7 +28,7 @@ Designed for developers working across **Codex**, **Claude Code**, **Grok Build*
 ## Key Features
 
 ### 1. Real-Time Quota Tracking & Cache Savings Analytics (Claude Code, Antigravity & pi)
-- **Remaining Quota Indicators**: Displays real-time remaining quota percentages across **Claude Code** windows (`5h`, `7d`, `Sonnet`, `Opus`), **Antigravity** dual-track windows (`Gemini` & `Claude / GPT` `5h` / `7d`), and the Anthropic (Claude Pro/Max) and ChatGPT Plus/Pro (Codex) subscription sign-ins of **pi**, complete with status color coding and a header ring indicator highlighting the most constrained window. A period reset ahead of its time, such as a limit reset used on claude.ai or in the desktop app, is detected and its usage is counted from the reset.
+- **Remaining Quota Indicators**: Displays real-time remaining quota percentages across **Claude Code** windows (`5h`, `7d`, and the weekly limits listed per model), **Antigravity** dual-track windows (`Gemini` & `Claude / GPT` `5h` / `7d`), and the Anthropic (Claude Pro/Max) and ChatGPT Plus/Pro (Codex) subscription sign-ins of **pi**, with status color coding for what is left. A period reset ahead of its time, such as a limit reset used on claude.ai or in the desktop app, is detected and its usage is counted from the reset.
 - **Token Breakdown & Cache Savings (USD)**: Automatically separates fresh input, cache reads, cache writes, visible output, and reasoning tokens. Visual meters display **cache hit rates** and **reasoning token ratios**, while calculating exact **estimated cache savings in USD** from historical pricing snapshots.
 - **Bidirectional Deduplication & Bill Export**: Correlates live gateway streaming metrics (TTFT, generation TPS, cache TTL tiers, reasoning tokens, and web search billing) with incremental local session file cursors across all clients to prevent double-counting. Supports exporting second-accurate bills for **Claude Code**, **Antigravity app**, and **pi**, with optional atomic pruning of settled history.
 
@@ -101,7 +101,7 @@ flowchart LR
   end
 
   subgraph UI["Code-Split Frontend (React 19)"]
-    Main["Main Window (AppEntry)\nAccounts / Config / Gateway / Usage / Logs"]
+    Main["Main Window (AppEntry)\nOverview / Gateway / Usage / Logs / Accounts / Config"]
     Quick["Tray Quick Panel (QuickEntry)\nCodex · Claude · agy · Grok · DSH · pi"]
   end
 
@@ -148,7 +148,7 @@ See [RELEASE.md](./RELEASE.md) for the full release history.
 
 1. **Configure & Enable the Gateway**: Open the **Gateway** tab in the main window, select your target client (Codex / Claude Code / Antigravity `agy` / Grok Build / DSH / pi), add upstream providers, and configure queue order, concurrency, and RPM limits. Set the run state at the top of the page to **启用** (on) and restart the corresponding client to apply (switching providers while running only affects new requests without interrupting active streams). pi needs no restart: once the gateway is on, pick `vela/<model>` in pi's `/model`.
 2. **Control from the Quick Panel**: Click the menu bar / system tray icon to open the Quick Panel. Switch between **`Codex` / `Claude` / `agy` / `Grok` / `DSH` / `pi`** in one click to reorder providers, check balances, resend long-waiting requests, or engage **Global Freeze**.
-3. **Monitor Quotas & Export Bills**: Switch to the **Claude Code**, **Antigravity**, or **pi** view under the **Usage** tab to inspect remaining quota percentages, token mix breakdowns, estimated cache savings, and session rankings, or click **Export Bill** to generate an itemized statement.
+3. **Monitor Quotas & Export Bills**: Switch to the **Claude Code**, **Antigravity**, or **pi** view under the **Usage** tab to inspect remaining quota percentages, token mix breakdowns, and estimated cache savings, or click **Export Bill** to generate an itemized statement.
 4. **Edit Configs Safely**: Use the visual form or code editor under the **Config** tab to maintain client configurations. Preview redacted diffs before saving, and restore the previous backup with one click if needed.
 
 Further documentation:

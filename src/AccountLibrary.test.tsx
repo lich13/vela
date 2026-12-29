@@ -10,6 +10,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AntigravityAccounts from "./AntigravityAccounts";
 import ClaudeAccounts from "./ClaudeAccounts";
+import { refreshPage } from "./page-refresh";
 import { mock } from "./test-bridge";
 import { antigravityAuthState, claudeAuthState } from "./test-fixtures";
 vi.mock(
@@ -110,6 +111,17 @@ describe.each([
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText(page.current)).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("reads the saved accounts again with the page", async () => {
+    page.serve();
+    render(<page.Page notify={vi.fn()} setError={vi.fn()} />);
+    await screen.findByText(page.current);
+    const reads = () =>
+      mock.command.mock.calls.filter(([name]) => name === page.read).length;
+    const before = reads();
+    await act(async () => refreshPage());
+    expect(reads()).toBe(before + 1);
   });
 
   it("keeps a failed rename in the dialog with its error", async () => {

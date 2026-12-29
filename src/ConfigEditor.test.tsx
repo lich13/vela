@@ -46,6 +46,7 @@ vi.mock("./AntigravityCliSettings", () => ({
 }));
 import ConfigEditor from "./ConfigEditor";
 import { get } from "./claude-settings";
+import { refreshPage } from "./page-refresh";
 let doc: ConfigDocument;
 beforeEach(() => {
   localStorage.clear();
@@ -148,6 +149,21 @@ it("keeps invalid source, and protects drafts from other-client and external eve
     ),
   ).toBeInTheDocument();
   expect(source).toHaveValue('{"env":');
+});
+it("reads the file again when the page is read again, and keeps a draft", async () => {
+  mount();
+  const model = await screen.findByLabelText("默认模型");
+  doc.revision = "r2";
+  doc.text = JSON.stringify({ env: { ANTHROPIC_MODEL: "from-elsewhere" } });
+  await act(async () => refreshPage());
+  await waitFor(() => expect(model).toHaveValue("from-elsewhere"));
+
+  fireEvent.change(model, { target: { value: "draft" } });
+  doc.revision = "r3";
+  doc.text = JSON.stringify({ env: { ANTHROPIC_MODEL: "again" } });
+  await act(async () => refreshPage());
+  expect(await screen.findByText(/已被其他操作修改/)).toBeInTheDocument();
+  expect(screen.getByLabelText("默认模型")).toHaveValue("draft");
 });
 it("格式化 JSON 只重排版，大整数、数字和转义的写法原样保留", async () => {
   const u = userEvent.setup();

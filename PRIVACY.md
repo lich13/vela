@@ -9,7 +9,7 @@ Vela 面向本机使用。账号、供应商地址、访问令牌和客户端配
 - 主地址及辅助端点只保存于对应客户端的供应商库。线程端点归属只保存标识与地址摘要，最多 8192 项、保留七天；响应游标端点映射仅在内存中有界保留，不记录正文或凭据。
 - 图片、文件与缓存（v0.60.0）：经网关发出的图片编辑、Gemini 文件上传与缓存建立请求，会把客户端提交的图片、文件内容和缓存内容原样转发给所选供应商，Vela 不检查、不改写、不另存这些内容（请求体只在转发期间暂存于应用私有目录，与其他请求相同）。为把引用资源的请求发回原供应商，各客户端目录的 `resources.json` 记录经网关建立的 Gemini 文件与缓存的名称（如 `files/<id>`）、所属供应商 ID、端点地址摘要和到期时间，不含文件名、内容、地址或凭据，到期或删除后移除。供应商返回的上传地址可能本身可以直接上传，Vela 只在内存中保存它（最长 24 小时），交给客户端的是指向本机网关的地址，不写入日志、用量或磁盘。
 - DeepSeek 文字识别、语音与文件（v0.60.0）：经 DSH 网关发出的文字识别、语音识别、语音合成与文件上传（含文档解析）请求，会把客户端提交的文档或图片、录音、要朗读的文字和文件内容原样转发给所选供应商，供应商返回的识别文字、合成音频和文件信息原样交给客户端；Vela 不检查、不改写、不另存这些内容（请求体只在转发期间暂存于应用私有目录，与其他请求相同）。为判断请求类型和计费，网关只读上传表单开头的 `purpose` 字段、语音合成请求的 `text` 字段（读取时只数字数，不保存文本）和对话请求里引用的 `file_id`。用量只记请求类型、页数、音频时长或计费字数和价格快照。DSH 网关的 `resources.json` 记录经网关上传的 DeepSeek 文件 ID（如 `file-api-<id>`）、所属供应商 ID、端点地址摘要和到期时间（没有到期时间的文件保留 10 年或到删除为止），不含文件名、内容、地址或凭据。DSH 自带的语音插件按自己的设置直连 DeepSeek，Vela 不改写，这些录音与文字默认不经过 Vela。
-- 异常日志索引与完整上游错误附件分开保存在本机私有目录，保留最近 7 天，不设总量上限，可在日志页清空。索引只保存客户端、模型标识、时间、错误分类、HTTP 状态、处理结果及交付计数等元数据，供应商名称从当前列表解析。附件保留错误响应头与事件／响应正文，供详情、复制与故障规则匹配；响应头与错误原文不做内容脱敏，可能含上游回显的凭据、用户路径、账号信息或请求片段。Vela 不主动附加请求认证头。附件不保存正常响应正文，也不上传到项目服务器；分享前应核对内容。列表缩略不改变附件，索引与附件同步清理。手动清空时在索引文件头保存清空时间、源文件身份摘要及读取偏移，避免外部旧记录在重启后重新出现；摘要不保存源路径或日志内容，外部文件不被修改。
+- 异常日志索引与完整上游错误附件分开保存在本机私有目录，保留最近 7 天，且最多约 1 万条，可在日志页清空。索引只保存客户端、模型标识、时间、错误分类、HTTP 状态、处理结果及交付计数等元数据，供应商名称从当前列表解析。附件保留错误响应头与事件／响应正文，供详情、复制与故障规则匹配；响应头与错误原文不做内容脱敏，可能含上游回显的凭据、用户路径、账号信息或请求片段。Vela 不主动附加请求认证头。附件不保存正常响应正文，也不上传到项目服务器；分享前应核对内容。列表缩略不改变附件，索引与附件同步清理。手动清空时在索引文件头保存清空时间、源文件身份摘要及读取偏移，避免外部旧记录在重启后重新出现；摘要不保存源路径或日志内容，外部文件不被修改。
 - 系统通知使用同一事件源，可包含上游错误消息；可以在设置关闭，相同问题在五分钟内合并。日志和通知不会上传到项目服务器。
 - 通知授权、查询与发送通过操作系统原生通道完成。只有系统接受后才记录提醒时间；失败保留脱敏原因，可在设置发送测试通知。系统接受不代表通知已被用户看到。
 - 用量功能的会话采集只读取用户配置的 Codex 活跃／归档会话、Claude Code 主／子代理会话和 Grok 活跃／归档会话更新。文件只读，只提取模型、Token、时间及不可逆 ID 摘要，不保存消息正文、工具参数、完整路径或认证信息；Antigravity app 与 pi 的采集范围见下文，官方账号额度的读取见“网络访问”。
@@ -32,7 +32,7 @@ Vela 面向本机使用。账号、供应商地址、访问令牌和客户端配
 | 用户配置的目标 | 已保存供应商主、副地址：业务转发、额度、模型列表、端点测速、连接测试、模型指纹及可选分词器探测 | 按用户启用的功能与现有刷新间隔 |
 | 模型检测资源 | `api.github.com` 与 `raw.githubusercontent.com`：校验并下载 LM Detector 的公开指纹资源 | 仅用户在指纹库点击“一键更新”；全部文件固定同一提交，无供应商凭据 |
 | 系统浏览器 | `github.com`：项目仓库和发布页 | 用户主动打开 |
-| pi 的登录 | `api.anthropic.com/api/oauth/profile`：识别 pi 的 Anthropic 登录属于哪个账号；`openidconnect.googleapis.com/v1/userinfo`：识别 pi 的 Google AI Ultra 登录属于哪个账号；`api.anthropic.com/api/oauth/usage` 与 `chatgpt.com/backend-api/wham/usage`：读取 pi 的 Anthropic、ChatGPT 登录的官方额度。四者都原样使用 pi `auth.json` 里的访问令牌，不续期 | 账号资料：每份新出现的 Anthropic 或 Google AI Ultra 登录在访问令牌未过期时最多一次，Google AI Ultra 同一次登录已识别后不再查询；额度：账号页或用量页的 pi 视图需要显示额度时（结果在内存保留 5 分钟），手动刷新、右键打开托盘菜单和在总览页的“官方额度”点“刷新”时 |
+| pi 的登录 | `api.anthropic.com/api/oauth/profile`：识别 pi 的 Anthropic 登录属于哪个账号；`openidconnect.googleapis.com/v1/userinfo`：识别 pi 的 Google AI Ultra 登录属于哪个账号；`api.anthropic.com/api/oauth/usage` 与 `chatgpt.com/backend-api/wham/usage`：读取 pi 的 Anthropic、ChatGPT 登录的官方额度。四者都原样使用 pi `auth.json` 里的访问令牌，不续期 | 账号资料：每份新出现的 Anthropic 或 Google AI Ultra 登录在访问令牌未过期时最多一次，Google AI Ultra 同一次登录已识别后不再查询；额度：用量页的 pi 视图需要显示额度时（结果在内存保留 5 分钟），手动刷新、右键打开托盘菜单和在总览页的“官方额度”点“刷新”时 |
 | 官方账号额度 | `api.anthropic.com/api/oauth/usage`：Claude Code 当前登录账号的额度；`chatgpt.com/backend-api/wham/usage`：账号库里每个 ChatGPT 账号及 Codex 当前登录账号的额度；`cli-chat-proxy.grok.com/v1/billing`：Grok Build 官方登录的额度；`daily-cloudcode-pa.googleapis.com`、`daily-cloudcode-pa.sandbox.googleapis.com`、`cloudcode-pa.googleapis.com` 的 `v1internal:loadCodeAssist` 与 `v1internal:retrieveUserQuotaSummary`：账号库里每个 Antigravity 账号所属的项目与额度。都原样使用该账号已有的访问令牌，不续期，不写回任何登录文件 | 右键打开托盘菜单、或在总览页的“官方额度”点“刷新”时四者都查询（打开总览只显示内存里已有的结果，不发请求）；用量页的 Claude Code 视图可见时查询 Claude（结果在内存保留 5 分钟，手动刷新除外）；用量页的 Antigravity 视图可见时按“用量刷新频率”（默认 30 秒，可改为手动刷新）查询 Antigravity；Codex 与 Grok Build 没有其他查询时机。选中服务器或远端 Mac 时由对方机器用对方的登录发出 |
 | 账号型供应商 | `chatgpt.com/backend-api/codex/…`：用户添加的“ChatGPT 账号”供应商转发 Codex 的 Responses（含 WebSocket）、压缩、AlphaSearch、图片、记忆摘要与模型列表请求，发送 `Authorization: Bearer <访问令牌>`、`ChatGPT-Account-Id: <工作区 ID>`、`originator`（客户端未带时为 `codex_cli_rs`）及客户端原有的其他请求头；令牌与工作区 ID 读自 `~/.vela/accounts.json` 中所绑定的账号，原样使用、不续期。`api.deepseek.com/v1/tools/…`：“DeepSeek 账号”供应商转发 DSH 的搜索、抓取、语音识别与语音合成请求，发送 `x-dsh-auth-token: <账号令牌>`、`x-client-platform`、`x-client-version`；令牌读自 DSH 目录（默认 `~/.dsh`）的 `.credentials.yaml`，版本号读自本机 DSH 安装的 `package.json`。两者都不发送网关凭据或供应商 Key，不写回读取的文件 | 仅用户添加该供应商、且网关有相应请求交给它时；默认不存在 |
 | 原生 CLI 登录 | Codex 官方 CLI 自行完成认证及网络通信；应用识别 Codex 的 `auth.openai.com`／`chatgpt.com` 登录链接并转交浏览器 | 用户主动登录或刷新 |
@@ -61,7 +61,7 @@ Vela 面向本机使用。账号、供应商地址、访问令牌和客户端配
   - 访问 Key 的“复制”（v0.44.0 起）：对方把这把 Key 的明文交给本机，本机直接写入系统剪贴板，界面不显示明文；Key 留在剪贴板里直到被覆盖，本机上能读取剪贴板的其他程序也能读到。
 - 选中其他实例时，配置页显示和编辑的是对方机器上客户端配置文件的原文，其中用户自己写入的 Key 会随原文到达本机界面（pi 的 `apiKey` 与各层 `headers` 在界面上默认遮蔽，Vela 网关节点的 Key 与 pi 的 `auth.json` 不发送原文）；异常日志的错误附件同样按对方保存的原文显示。
 - macOS 上“允许其他设备经 SSH 控制这台 Mac”默认关闭。开启后 app 在 `~/.vela/rpc.sock` 监听，仅当前用户可读写，不开放网络端口；能以该用户经 SSH 登录这台 Mac 的设备可以查看和操作这里的网关、账号、配置和用量，范围与服务器实例相同，已保存的令牌同样不能被对方查看；上面列出的四种操作（创建副本、复制账号、账号导入导出、复制访问 Key）对方同样可以发起，届时这台 Mac 上的相应凭据会交给对方。关闭开关或退出 app 即断开全部连接并删除 socket。
-- DSH 的 `web_search`、`web_fetch` 工具默认直连 DeepSeek 的搜索与抓取接口。有供应商开启“接管网络搜索请求”或“接管网页抓取请求”时，接入期间 Vela 在 DSH profile 里把对应工具指向本机网关，这类请求（请求体含搜索词或要抓取的网址）原样转发到承接供应商的 `/tools/search`、`/tools/fetch`，认证换成该供应商的 Key。用量只记操作类型、数量和价格快照，不保存搜索词、网址或返回内容。
+- DSH 的 `web_search`、`web_fetch` 工具默认直连 DeepSeek 的搜索与抓取接口。有供应商勾选“网络搜索”或“网页抓取”时，接入期间 Vela 在 DSH profile 里把对应工具指向本机网关，这类请求（请求体含搜索词或要抓取的网址）原样转发到承接供应商的 `/tools/search`、`/tools/fetch`，认证换成该供应商的 Key。用量只记操作类型、数量和价格快照，不保存搜索词、网址或返回内容。
 - 应用不包含广告、遥测或使用行为上报服务。
 
 ## 公开仓库与发布包
@@ -136,7 +136,7 @@ Grok 会话只提取轮次与会话标识摘要、模型、时间、调用次数
 Vela 读写 pi 的配置目录（`PI_CODING_AGENT_DIR`，未设置时为 `~/.pi/agent`）里的三个文件，各只动自己负责的部分：
 
 - `models.json`：网关运行期间写 `providers.vela` 节点，用户在 pi 网关页开启“接入其他平台”时另为每个接入的平台写一个 `vela-<平台>` 节点；节点内容是回环地址、令牌（`vela` 为 pi 网关的本机令牌，`vela-*` 为该平台网关为 pi 发放的受管访问 Key）和模型清单；用户自己的 provider、注释和其他内容按原字节保留。停用网关或退出 Vela 时，节点仍是写入时的内容才移除。配置页可以编辑这个文件的其余部分，`apiKey` 与各层 `headers` 在界面上默认遮蔽。
-- `settings.json`：只在用户勾选“设为 pi 默认模型”时写 `defaultProvider`、`defaultModel`（已有非空 `enabledModels` 且不含该模型时追加 `vela/*`），停用时只还原未被外部改动的值；配置页保存时同样只写用户改动的内容。写入时取 pi 自己的 `settings.json.lock`。
+- `settings.json`：只在用户为“pi 默认模型”选了模型时写 `defaultProvider`、`defaultModel`（已有非空 `enabledModels` 且不含该模型时追加 `<节点>/*`），停用时只还原未被外部改动的值；配置页保存时同样只写用户改动的内容。写入时取 pi 自己的 `settings.json.lock`。
 - `auth.json`：只有账号页的切换会写它，并且只替换所选 provider 那一项登录，取 pi 自己的 `auth.json.lock`；配置页只显示登录摘要（provider、类型、是否过期），原文不离开 Rust。
 
 装有 pi-web-access 并在 pi 网关页打开“pi 网络搜索走 Vela”时，pi 网关运行期间另写 pi-web-access 的 `web-search.json`（位置按 pi-web-access 自己的查找规则，可能在 pi 目录之外，如 `~/.pi/web-search.json`）：只写已接入平台对应搜索源的回环地址、该平台为 pi 发放的访问 Key 和所选搜索模型，以及 `searchRouting`、`openaiSearchProviders`，暂时移除 `searchProvider`／`provider`；其余内容保留。关闭开关、断开平台、停用 pi 网关或退出 Vela 时，仍是写入值的键还原为写入前的原文，网关创建的文件还原后为空即删除。打开期间 pi 的网络搜索，以及共用这组设置的 DeepSeek 网页抓取、Gemini 视频理解（含视频上传）和网页读取，都经本机 Vela 网关转给对应平台的供应商，由该供应商按其规则处理，不再直连 DeepSeek、OpenAI、xAI、Google。为提示环境变量会覆盖写入的设置，Vela 在开关打开时读取家目录下的 shell 启动文件（`.zshrc`、`.bashrc`、`.profile`、fish 的 `config.fish` 等），只找出 pi-web-access 相关变量的名字，不读取、不保存变量的值。

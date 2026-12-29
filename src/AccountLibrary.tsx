@@ -22,6 +22,7 @@ import type { live } from "./live";
 import LoadFailure from "./LoadFailure";
 import Modal, { AppModal } from "./Modal";
 import PageBar from "./PageBar";
+import { usePageRefresh } from "./page-refresh";
 import Skeleton from "./Skeleton";
 import { useTransientError } from "./transient-error";
 import { errorOf } from "./types";
@@ -49,6 +50,7 @@ export function useAccountLibrary<State>(
   setError: (msg: string) => void,
 ) {
   const { value: state = null, error: readError, refresh } = source.use();
+  usePageRefresh(refresh);
   const held = source.entry();
   const [busy, setBusy] = useState(false);
 

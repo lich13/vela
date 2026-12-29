@@ -4,6 +4,7 @@ import type { ConfigTreeFormat, ConfigTreeNode } from "./config-tree";
 import type { ConfigTreeControl } from "./config-tree-patches";
 import { useDirtyReport } from "./draft-report";
 import { useDraft } from "./drafts";
+import { usePageRefresh } from "./page-refresh";
 import { subscriptions } from "./subscriptions";
 import { useTransientError } from "./transient-error";
 import { errorOf, type AppError, type ConfigClientId } from "./types";
@@ -196,27 +197,30 @@ export function useConfigFile<D extends FileView>(options: {
 
   // Notices can be stale (our own save, a poll of another file), so nothing is
   // done until the file on disk really differs from the one that was read.
+  const look = useCallback(async () => {
+    const seq = ++checkSeq.current;
+    // An unreadable file is a change too.
+    const disk = await latest.current.read().catch(() => undefined);
+    if (
+      seq !== checkSeq.current ||
+      !docRef.current ||
+      disk?.revision === docRef.current.revision
+    )
+      return;
+    if (drafted()) setChanged(true);
+    else void load(disk);
+  }, [load, drafted]);
   const observe = useCallback(
     async (revision: string) => {
-      if (saving.current) {
-        heard.current = revision;
-        return;
-      }
-      if (!docRef.current || revision === docRef.current.revision) return;
-      const seq = ++checkSeq.current;
-      // An unreadable file is a change too.
-      const disk = await latest.current.read().catch(() => undefined);
-      if (
-        seq !== checkSeq.current ||
-        !docRef.current ||
-        disk?.revision === docRef.current.revision
-      )
-        return;
-      if (drafted()) setChanged(true);
-      else void load(disk);
+      if (saving.current) heard.current = revision;
+      else if (docRef.current && revision !== docRef.current.revision)
+        await look();
     },
-    [load, drafted],
+    [look],
   );
+  usePageRefresh(() => {
+    if (!saving.current) void (docRef.current ? look() : load());
+  });
   useEffect(() => {
     if (!watched) return;
     const events = subscriptions((e) => setFailure(errorOf(e)));

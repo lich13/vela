@@ -609,8 +609,8 @@ function QuickContent({
             {state.running
               ? "运行中"
               : state.piOnly
-                ? "仅 pi 运行"
-                : "已关闭"}
+                ? "仅为 pi 运行"
+                : "已停用"}
           </strong>
           {state.waitingRequests > 0 && (
             <span className="warning">等待 {state.waitingRequests}</span>

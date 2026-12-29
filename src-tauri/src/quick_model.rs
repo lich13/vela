@@ -1166,9 +1166,9 @@ pub(crate) fn derive_gateway_card(
         status_label: if view.running {
             "运行中"
         } else if view.pi_only {
-            "仅 pi 运行"
+            "仅为 pi 运行"
         } else {
-            "已关闭"
+            "已停用"
         }
         .into(),
         mode: view.mode.clone(),

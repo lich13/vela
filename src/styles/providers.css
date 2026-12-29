@@ -99,7 +99,7 @@
 .quota-headline {
   color: var(--ink);
   font-size: var(--text-xl);
-  font-weight: 640;
+  font-weight: 600;
   letter-spacing: -0.4px;
   overflow-wrap: anywhere;
 }

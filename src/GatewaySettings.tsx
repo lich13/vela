@@ -280,7 +280,7 @@ export default function GatewaySettingsPane({
                   ? "运行中"
                   : state.piOnly
                     ? "仅为 pi 运行"
-                    : "已关闭"}
+                    : "已停用"}
               </small>
             </span>
             <span className="muted">活动连接 {state.activeConnections}</span>

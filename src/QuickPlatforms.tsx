@@ -8,8 +8,8 @@ import type { ClientId, GatewayState } from "./types";
 const stands = {
   attention: "需处理",
   running: "运行中",
-  piOnly: "仅 pi 运行",
-  stopped: "已关闭",
+  piOnly: "仅为 pi 运行",
+  stopped: "已停用",
 };
 
 /** How a gateway stands, what needs the user's hand before what runs. */

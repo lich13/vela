@@ -505,7 +505,7 @@ it("shows a gateway run for pi alone as such, with its power still taking the cl
       : original(name, args),
   );
   render(<QuickPanel />);
-  expect(await screen.findByText("仅 pi 运行")).not.toHaveClass("online");
+  expect(await screen.findByText("仅为 pi 运行")).not.toHaveClass("online");
   const power = screen.getByRole("switch", { name: "启用网关" });
   expect(power).not.toBeChecked();
   expect(power).toBeEnabled();
