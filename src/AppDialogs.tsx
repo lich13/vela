@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type Dispatch,
@@ -31,6 +32,7 @@ import { useInstance } from "./instance";
 import NotificationPermission from "./NotificationPermission";
 import PlatformSettings from "./PlatformSettings";
 import PowerSettings from "./PowerSettings";
+import SettingsGroup from "./SettingsGroup";
 import StartupSettings from "./StartupSettings";
 import {
   errorOf,
@@ -278,6 +280,38 @@ export function AddAccount({
   );
 }
 
+const onMac = navigator.userAgent.includes("Macintosh");
+
+/** A setting the form saves; one that takes effect as it is turned is a `Switch`. */
+function CheckRow({
+  name,
+  hint,
+  checked,
+  onChange,
+}: {
+  name: string;
+  hint?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const id = useId();
+  return (
+    <label className="group-row">
+      <span className="row-copy">
+        <span id={id}>{name}</span>
+        {hint && <small id={`${id}-hint`}>{hint}</small>}
+      </span>
+      <input
+        type="checkbox"
+        aria-labelledby={id}
+        aria-describedby={hint && `${id}-hint`}
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+    </label>
+  );
+}
+
 export function SettingsForm({
   preferences,
   onThemePreview,
@@ -340,7 +374,7 @@ export function SettingsForm({
   };
   return (
     <form
-      className="modal-content"
+      className="settings-form"
       noValidate
       onSubmit={(e) => {
         e.preventDefault();
@@ -354,135 +388,130 @@ export function SettingsForm({
           .finally(() => setBusy(false));
       }}
     >
-      <label className="field">外观</label>
-      <div
-        className="segmented wide theme-options"
-        role="group"
-        aria-label="外观"
-      >
-        {(["system", "dark", "light"] as const).map((t) => (
-          <button
-            key={t}
-            type="button"
-            aria-pressed={prefs.theme === t}
-            onClick={() => {
-              setPrefs({ ...prefs, theme: t });
-              onThemePreview(t);
-            }}
-          >
-            {t === "system" ? (
-              <Monitor size={16} />
-            ) : t === "dark" ? (
-              <Moon size={16} />
-            ) : (
-              <Sun size={16} />
-            )}
-            {{ system: "跟随系统", dark: "深色", light: "浅色" }[t]}
-          </button>
-        ))}
-      </div>
-      <div className="preference-rows">
-        <label className="setting-row">
-          <span>系统提醒</span>
-          <input
-            type="checkbox"
+      <div className="settings-groups">
+        <SettingsGroup title="外观">
+          <div className="group-row">
+            <span className="row-copy">主题</span>
+            <div className="segmented" role="group" aria-label="主题">
+              {(["system", "dark", "light"] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  aria-pressed={prefs.theme === t}
+                  onClick={() => {
+                    setPrefs({ ...prefs, theme: t });
+                    onThemePreview(t);
+                  }}
+                >
+                  {t === "system" ? (
+                    <Monitor size={14} />
+                  ) : t === "dark" ? (
+                    <Moon size={14} />
+                  ) : (
+                    <Sun size={14} />
+                  )}
+                  {{ system: "跟随系统", dark: "深色", light: "浅色" }[t]}
+                </button>
+              ))}
+            </div>
+          </div>
+        </SettingsGroup>
+        <SettingsGroup title="通知">
+          <CheckRow
+            name="系统提醒"
             checked={prefs.systemNotifications}
-            onChange={(e) =>
-              setPrefs({ ...prefs, systemNotifications: e.target.checked })
+            onChange={(systemNotifications) =>
+              setPrefs({ ...prefs, systemNotifications })
             }
           />
-        </label>
-        <NotificationPermission />
-        <label
-          className="setting-row"
-          title="启动后和之后每天检查一次 GitHub 上的新版本；下载只在你确认后进行。"
-        >
-          <span>自动检查更新</span>
-          <input
-            type="checkbox"
-            checked={prefs.autoCheckUpdates}
-            onChange={(e) =>
-              setPrefs({ ...prefs, autoCheckUpdates: e.target.checked })
-            }
-          />
-        </label>
-        {/* Only a Mac's app can be the far end of another machine. */}
-        {navigator.userAgent.includes("Macintosh") && (
-          <label
-            className="setting-row"
-            title="开启后，其他设备上的 Vela 可以经 SSH 登录本机当前用户来查看和操作这里的网关、账号、配置和用量；Vela 需保持打开，系统设置里需开启“远程登录”。"
-          >
-            <span>允许其他设备经 SSH 控制这台 Mac</span>
-            <input
-              type="checkbox"
+          <NotificationPermission />
+        </SettingsGroup>
+        <PlatformSettings confirmChange={confirmPlatformChange} />
+        <SettingsGroup title={onMac ? "启动与远程控制" : "启动"}>
+          <StartupSettings />
+          {/* Only a Mac's app can be the far end of another machine. */}
+          {onMac && (
+            <CheckRow
+              name="允许其他设备经 SSH 控制这台 Mac"
+              hint="开启后，其他设备上的 Vela 可以经 SSH 登录本机当前用户来查看和操作这里的网关、账号、配置和用量；Vela 需保持打开，系统设置里需开启“远程登录”。"
               checked={prefs.remoteControl}
-              onChange={(e) =>
-                setPrefs({ ...prefs, remoteControl: e.target.checked })
+              onChange={(remoteControl) =>
+                setPrefs({ ...prefs, remoteControl })
               }
             />
-          </label>
-        )}
-      </div>
-      <PlatformSettings confirmChange={confirmPlatformChange} />
-      <StartupSettings />
-      {error && (
-        <p className="form-error" role="alert">
-          {error}
-        </p>
-      )}
-      <button className="primary full" disabled={busy}>
-        保存设置
-      </button>
-      {/* The lid setting belongs to this machine, not to the server shown. */}
-      {!remote && <PowerSettings />}
-      <div className="settings-update-row">
-        <button
-          type="button"
-          className="secondary"
-          disabled={checking || installing}
-          onClick={checkForUpdates}
-        >
-          <RefreshCw
-            size={15}
-            className={checking ? "spin" : undefined}
+          )}
+        </SettingsGroup>
+        {/* The lid setting belongs to this machine, not to the server shown. */}
+        {!remote && <PowerSettings />}
+        <SettingsGroup title="更新">
+          <CheckRow
+            name="自动检查更新"
+            hint="启动后和之后每天检查一次 GitHub 上的新版本；下载只在你确认后进行。"
+            checked={prefs.autoCheckUpdates}
+            onChange={(autoCheckUpdates) =>
+              setPrefs({ ...prefs, autoCheckUpdates })
+            }
           />
-          检查更新
-        </button>
-        <button type="button" className="secondary" onClick={openGitHub}>
-          <Github size={15} />
-          GitHub
-        </button>
-        <AgentUpdates />
-        {update?.hasUpdate && (
-          <button
-            type="button"
-            className="text-button"
-            aria-expanded={updateOpen}
-            disabled={installing}
-            onClick={() => setUpdateOpen(!updateOpen)}
-          >
-            更新到 v{update.latestVersion}
-            <ChevronRight
-              size={14}
-              className={
-                updateOpen ? "app-update-chevron open" : "app-update-chevron"
-              }
+          <div className="group-row">
+            <span className="row-copy">
+              <span>Vela</span>
+              {checked && update && !update.hasUpdate && (
+                <small role="status">已是最新版本</small>
+              )}
+            </span>
+            {update?.hasUpdate && (
+              <button
+                type="button"
+                className="text-button"
+                aria-expanded={updateOpen}
+                disabled={installing}
+                onClick={() => setUpdateOpen(!updateOpen)}
+              >
+                更新到 v{update.latestVersion}
+                <ChevronRight
+                  size={14}
+                  className={
+                    updateOpen
+                      ? "app-update-chevron open"
+                      : "app-update-chevron"
+                  }
+                />
+              </button>
+            )}
+            <button
+              type="button"
+              className="secondary"
+              disabled={checking || installing}
+              onClick={checkForUpdates}
+            >
+              <RefreshCw size={14} className={checking ? "spin" : undefined} />
+              检查更新
+            </button>
+            <button type="button" className="secondary" onClick={openGitHub}>
+              <Github size={14} />
+              GitHub
+            </button>
+          </div>
+          {update?.hasUpdate && updateOpen && (
+            <AppUpdate
+              key={update.latestVersion}
+              update={update}
+              install={appInstall}
             />
-          </button>
-        )}
-        {checked && update && !update.hasUpdate && (
-          <span className="settings-update-status" role="status">
-            已是最新版本
-          </span>
-        )}
+          )}
+          <AgentUpdates />
+        </SettingsGroup>
       </div>
-      {update?.hasUpdate && updateOpen && (
-        <AppUpdate
-          key={update.latestVersion}
-          update={update}
-          install={appInstall}
-        />
-      )}
+      <div className="settings-save">
+        {error && (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
+        <button className="primary" disabled={busy}>
+          保存设置
+        </button>
+      </div>
     </form>
   );
 }

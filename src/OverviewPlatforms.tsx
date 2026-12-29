@@ -1,0 +1,456 @@
+import { useState } from "react";
+import { CalendarClock, RotateCcw, Snowflake, X } from "lucide-react";
+import type { ClientFreeze } from "./bridge-contracts";
+import { clientName } from "./ClientSelection";
+import type { Go } from "./destination";
+import { gatewayActions, useGateway } from "./gateway-actions";
+import GatewaySwitches from "./GatewaySwitches";
+import { useInstance } from "./instance";
+import { useFreeze } from "./MainFreeze";
+import { circuitTripped, providerRuntimeStatus } from "./provider-status";
+import { useTransientError } from "./transient-error";
+import { errorOf, type ClientId, type GatewayState, type Provider } from "./types";
+import { localSecond } from "./usage-format";
+
+/** The providers held back that a row names before it only counts them. */
+const NAMED = 2;
+const stages = [
+  ["receiving", "接收中"],
+  ["waiting", "等待发送"],
+  ["headers", "等待响应"],
+  ["streaming", "传输中"],
+  ["finishing", "收尾中"],
+] as const;
+
+const standing = (state: GatewayState): string => {
+  if (!state.running && state.recoveryPending) return "有未完成的事务";
+  if (state.running || state.piOnly) {
+    const requests = state.pendingRequests.length;
+    return [
+      state.running ? "运行中" : "仅为 pi 运行",
+      requests > 0 && `${requests} 个请求`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  // These two are read into the gateway as they are first taken over.
+  return (state.clientId === "grok" && !state.grokManaged) ||
+    (state.clientId === "dsh" && !state.dshProfile)
+    ? "未接入"
+    : "已停用";
+};
+
+/** Whether a provider may be sent a request that nothing takes over. */
+const ordinary = (p: Provider) => p.queued && !p.specialOnly;
+
+/**
+ * Where a platform's requests go: the provider chosen, to be changed in place,
+ * or in auto mode the one last used, which nobody chose.
+ */
+function Exit({
+  state,
+  name,
+  disabled,
+  choose,
+  go,
+}: {
+  state: GatewayState;
+  name: string;
+  disabled: boolean;
+  choose: (provider: Provider) => void;
+  go: Go;
+}) {
+  const { clientId, providers } = state;
+  if (!providers.length)
+    return (
+      <button
+        type="button"
+        className="text-button platform-exit"
+        disabled={disabled}
+        onClick={() =>
+          go({ page: "gateway", clientId, dialog: { kind: "provider" } })
+        }
+      >
+        添加供应商
+      </button>
+    );
+  if (state.mode === "manual") {
+    const offered = providers.filter((p) => !p.specialOnly);
+    const chosen = offered.some((p) => p.id === state.selected);
+    return (
+      <select
+        className="platform-exit"
+        aria-label={`${name} 供应商`}
+        value={chosen ? state.selected! : ""}
+        disabled={disabled || !offered.length}
+        onChange={(e) => {
+          const next = offered.find((p) => p.id === e.target.value);
+          if (next) choose(next);
+        }}
+      >
+        {!chosen && (
+          <option value="" disabled>
+            {offered.length ? "选择供应商" : "没有可选的供应商"}
+          </option>
+        )}
+        {offered.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+          </option>
+        ))}
+      </select>
+    );
+  }
+  const queue = providers.filter(ordinary);
+  const last = providers.find((p) => p.id === state.lastSuccessful);
+  const shown = last ?? queue[0];
+  return shown ? (
+    <span className="platform-exit">
+      <span className="platform-exit-name" title={shown.name}>
+        {shown.name}
+      </span>
+      <small>
+        {last ? "最近使用" : "队列首位"} · 共 {queue.length} 家
+      </small>
+    </span>
+  ) : (
+    <span className="platform-exit">
+      <span className="platform-exit-name warning">队列为空</span>
+      <small>在网关页把供应商加入队列</small>
+    </span>
+  );
+}
+
+/** What a platform being frozen still waits for, and when it goes on by itself. */
+function FreezeNote({
+  state,
+  name,
+  time,
+  setTime,
+  disabled,
+  attempt,
+}: {
+  state: ClientFreeze;
+  name: string;
+  /** The time being set, by what the field holds; null while none is. */
+  time: string | null;
+  setTime: (time: string | null) => void;
+  disabled: boolean;
+  /** Resolves to whether it was done; why not is told by the row. */
+  attempt: (action: () => Promise<void>) => Promise<boolean>;
+}) {
+  const { setResume } = useFreeze();
+  const { clientId, resumeAt } = state;
+  const resume = async (at: number | null) => {
+    if (await attempt(() => setResume(clientId, at))) setTime(null);
+  };
+  if (time !== null)
+    return (
+      <form
+        className="platform-note"
+        data-tone="ice"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const at = new Date(time).getTime();
+          void (Number.isFinite(at)
+            ? resume(Math.trunc(at))
+            : attempt(() => Promise.reject({ message: "请选择有效的恢复时间" })));
+        }}
+      >
+        <CalendarClock size={13} aria-hidden="true" />
+        <input
+          type="datetime-local"
+          step="1"
+          aria-label="恢复时间"
+          value={time}
+          required
+          autoFocus
+          onChange={(e) => setTime(e.target.value)}
+        />
+        <button className="primary compact" disabled={disabled}>
+          保存
+        </button>
+        <button
+          type="button"
+          className="secondary compact"
+          disabled={disabled}
+          onClick={() => setTime(null)}
+        >
+          取消
+        </button>
+      </form>
+    );
+  if (resumeAt !== null)
+    return (
+      <div className="platform-note" data-tone="ice">
+        <CalendarClock size={13} aria-hidden="true" />
+        <span>
+          <time dateTime={new Date(resumeAt).toISOString()}>
+            {localSecond(resumeAt).replace("T", " ")}
+          </time>{" "}
+          自动恢复
+        </span>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label={`取消 ${name} 定时恢复`}
+          title="取消定时恢复"
+          disabled={disabled}
+          onClick={() => void resume(null)}
+        >
+          <X size={13} />
+        </button>
+      </div>
+    );
+  const counts = stages
+    .filter(([key]) => state[key] > 0)
+    .map(([key, label]) => `${label} ${state[key]}`);
+  return counts.length ? (
+    <div className="platform-note" data-tone="yellow">
+      <Snowflake size={13} aria-hidden="true" />
+      <span>{counts.join(" · ")}</span>
+    </div>
+  ) : null;
+}
+
+/**
+ * A platform at a glance: whether its gateway runs and for whom, where its
+ * requests go, what holds them up, and what can be done about it from here.
+ */
+export default function Platform({
+  clientId,
+  visibleClients,
+  offline,
+  notify,
+  go,
+}: {
+  clientId: ClientId;
+  visibleClients: readonly ClientId[];
+  /** The instance does not answer: what was known of it stays, untouched. */
+  offline: boolean;
+  notify: (message: string) => void;
+  go: Go;
+}) {
+  const instance = useInstance();
+  const name = clientName(clientId);
+  const { state, readError, refresh, update, busy, error, run, edit } =
+    useGateway(clientId);
+  const control = useFreeze();
+  const freeze = control.state?.clients.find((c) => c.clientId === clientId);
+  const [refused, setRefused] = useTransientError();
+  const attempt = async (action: () => Promise<void>) => {
+    setRefused("");
+    try {
+      await action();
+      return true;
+    } catch (e) {
+      setRefused(errorOf(e).message);
+      return false;
+    }
+  };
+  const [time, setTime] = useState<string | null>(null);
+  const draining = !!freeze?.frozen && freeze.draining > 0;
+  const ready = !!freeze?.frozen && !draining;
+  const status = freeze?.frozen
+    ? [
+        ready ? "已冻结" : "等待收尾",
+        freeze.queued > 0 && `暂存 ${freeze.queued}`,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : state && standing(state);
+  const tone = freeze?.frozen
+    ? ready
+      ? "frozen"
+      : "warning"
+    : state && (state.running || state.piOnly)
+      ? "online"
+      : undefined;
+  const title = (
+    <button
+      type="button"
+      className="platform-name"
+      title={`打开 ${name} 网关`}
+      onClick={() => go({ page: "gateway", clientId })}
+    >
+      <span className="dot" />
+      <span>
+        <strong>{name}</strong>
+        <small className={state && tone}>
+          {state
+            ? status
+            : offline
+              ? "离线"
+              : readError
+                ? "读取失败"
+                : "正在读取…"}
+        </small>
+      </span>
+    </button>
+  );
+  if (!state)
+    return (
+      <section className="platform-row" data-client={clientId} aria-label={name}>
+        {title}
+        {readError && !offline ? (
+          <div className="platform-notes">
+            <p className="form-error" role="alert">
+              {readError}
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => void refresh()}
+              >
+                重试
+              </button>
+            </p>
+          </div>
+        ) : (
+          <span className="skeleton platform-waiting" aria-hidden="true" />
+        )}
+      </section>
+    );
+  const actions = gatewayActions({
+    clientId,
+    state,
+    instance,
+    visibleClients,
+    run,
+    edit,
+    update,
+    open: (dialog) => go({ page: "gateway", clientId, dialog }),
+    notify,
+  });
+  const reset = (p: Provider) =>
+    run(async () => {
+      await edit({ op: "reset", id: p.id });
+      notify("已重置熔断");
+    });
+  // Held back among those that may be sent something: the one chosen, or
+  // those queued; what is only taken over counts wherever it is queued.
+  const held = state.providers.filter(
+    (p) =>
+      circuitTripped(p) &&
+      (state.mode === "manual" && !p.specialOnly
+        ? p.id === state.selected
+        : p.queued),
+  );
+  const errors = [
+    ...new Set(
+      [
+        error,
+        refused,
+        offline ? "" : readError,
+        state.error,
+        state.configError,
+        state.resumeError,
+      ].filter(Boolean),
+    ),
+  ];
+  const pending =
+    freeze && (draining || freeze.resumeAt !== null || (ready && time !== null));
+  return (
+    <section className="platform-row" data-client={clientId} aria-label={name}>
+      {title}
+      <GatewaySwitches
+        state={state}
+        actions={actions}
+        name={name}
+        busy={busy || offline}
+        takeover={instance.takeover(clientId)}
+      />
+      <Exit
+        state={state}
+        name={name}
+        disabled={busy || offline}
+        choose={actions.choose}
+        go={go}
+      />
+      <span className="platform-freeze">
+        {ready && (
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={freeze.resumeAt === null ? "定时恢复" : "修改时间"}
+            title={freeze.resumeAt === null ? "定时恢复" : "修改恢复时间"}
+            disabled={control.busy || offline}
+            onClick={() =>
+              setTime(localSecond(freeze.resumeAt ?? Date.now()))
+            }
+          >
+            <CalendarClock size={15} />
+          </button>
+        )}
+        <button
+          type="button"
+          className="secondary compact"
+          disabled={!freeze || control.busy || draining || offline}
+          title={
+            draining
+              ? "进行中的请求收尾后才能解冻"
+              : freeze?.frozen
+                ? `恢复 ${name} 的请求`
+                : `暂存 ${name} 的新请求，等进行中的请求收尾`
+          }
+          onClick={() =>
+            void attempt(async () => {
+              await control.setFrozen(!freeze!.frozen, clientId);
+              setTime(null);
+            })
+          }
+        >
+          {freeze?.frozen ? "解冻" : "冻结"}
+        </button>
+      </span>
+      {(pending || held.length > 0 || errors.length > 0) && (
+        <div className="platform-notes">
+          {errors.map((text) => (
+            <p key={text} className="form-error" role="alert">
+              {text}
+            </p>
+          ))}
+          {pending && (
+            <FreezeNote
+              state={freeze}
+              name={name}
+              time={ready ? time : null}
+              setTime={setTime}
+              disabled={control.busy || offline}
+              attempt={attempt}
+            />
+          )}
+          {held.slice(0, NAMED).map((p) => (
+            <div key={p.id} className="platform-note" data-tone="yellow">
+              <span className="platform-held" title={p.name}>
+                {p.name}
+              </span>
+              <span>{providerRuntimeStatus(p, state)}</span>
+              <button
+                type="button"
+                className="text-button"
+                aria-label={`重置 ${p.name}`}
+                disabled={busy || offline}
+                onClick={() => reset(p)}
+              >
+                <RotateCcw size={13} />
+                重置
+              </button>
+            </div>
+          ))}
+          {held.length > NAMED && (
+            <div className="platform-note">
+              <span>另有 {held.length - NAMED} 家暂不可用</span>
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => go({ page: "gateway", clientId })}
+              >
+                查看
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

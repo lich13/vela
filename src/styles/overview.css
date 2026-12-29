@@ -1,0 +1,432 @@
+@layer pages {
+  .overview .page-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .overview .page-body > * {
+    flex: none;
+    min-width: 0;
+  }
+
+  /* --- Today in five figures */
+  .overview-today {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    width: 100%;
+    padding: 10px 0;
+    text-align: left;
+  }
+
+  .overview-today:hover {
+    border-color: var(--line-strong);
+  }
+
+  .overview-today > span {
+    min-width: 0;
+    padding: 0 14px;
+  }
+
+  .overview-today > span + span {
+    border-left: 1px solid var(--line);
+  }
+
+  .overview-today small {
+    display: block;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .overview-today strong {
+    display: block;
+    overflow: hidden;
+    font-size: var(--text-xl);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 28px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .overview-today .skeleton {
+    width: 70%;
+    margin: 8px 0;
+  }
+
+  /* --- A platform to a row. The widths hold from row to row: whom it runs
+     for, how it picks, where it goes and its freeze stand under each other. */
+  .platform-row {
+    display: grid;
+    grid-template-columns: minmax(118px, 1fr) 176px 92px minmax(128px, 1.4fr) var(--freeze-width, 46px);
+    align-items: center;
+    gap: 0 12px;
+    min-height: 48px;
+    padding: 5px 12px 5px 6px;
+  }
+
+  /* The clock beside the freeze of one row leaves the others in line. */
+  .overview-platforms:has(.platform-freeze .icon-button) {
+    --freeze-width: 74px;
+  }
+
+  .platform-row + .platform-row {
+    border-top: 1px solid var(--line);
+  }
+
+  .platform-row > .segmented {
+    justify-self: start;
+  }
+
+  .platform-row > .primary {
+    justify-self: start;
+  }
+
+  .platform-row .dot,
+  .overview-columns .dot {
+    background: var(--client-tone);
+  }
+
+  .platform-name {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    padding: 3px 6px;
+    border-radius: var(--radius-sm);
+    text-align: left;
+  }
+
+  .platform-name:hover {
+    background: var(--hover);
+  }
+
+  .platform-name > span:last-child {
+    min-width: 0;
+  }
+
+  .platform-name strong,
+  .platform-name small,
+  .platform-exit-name,
+  .platform-exit small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .platform-name strong {
+    font-weight: 600;
+    line-height: 17px;
+  }
+
+  .platform-name small,
+  .platform-exit small {
+    color: var(--muted);
+    font-size: var(--text-xs);
+    line-height: 15px;
+  }
+
+  .platform-name small.online {
+    color: var(--success);
+  }
+
+  .platform-name small.frozen {
+    color: var(--accent);
+  }
+
+  .platform-name small.warning {
+    color: var(--warning);
+  }
+
+  .platform-exit {
+    min-width: 0;
+    line-height: 17px;
+  }
+
+  select.platform-exit {
+    width: 100%;
+  }
+
+  .platform-exit.text-button {
+    justify-self: start;
+  }
+
+  .platform-freeze {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .platform-freeze .secondary {
+    min-width: 46px;
+  }
+
+  .platform-freeze .icon-button {
+    width: var(--control-sm);
+    height: var(--control-sm);
+  }
+
+  .platform-waiting {
+    grid-column: 2 / 5;
+  }
+
+  /* What holds a platform up, under the name it is of. */
+  .platform-notes {
+    grid-column: 1 / -1;
+    display: grid;
+    gap: 2px;
+    padding: 2px 0 4px 22px;
+  }
+
+  .platform-notes > .form-error {
+    margin: 2px 0;
+  }
+
+  .platform-note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 8px;
+    min-height: var(--control-sm);
+    color: var(--muted);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .platform-note > svg {
+    color: var(--note-tone);
+  }
+
+  .platform-note[data-tone="ice"] {
+    --note-tone: var(--accent);
+  }
+
+  .platform-note[data-tone="yellow"] {
+    --note-tone: var(--warning);
+  }
+
+  .platform-note[data-tone="yellow"] > span:not(.platform-held) {
+    color: var(--warning);
+  }
+
+  .platform-held {
+    max-width: 180px;
+    overflow: hidden;
+    color: var(--ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .platform-note .icon-button {
+    width: 20px;
+    height: 20px;
+  }
+
+  .platform-note input {
+    width: 196px;
+    height: var(--control-sm);
+    font-size: var(--text-sm);
+  }
+
+  /* --- The quota and what last went wrong, beside each other where there is
+     room for both. */
+  .overview-columns {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    align-items: start;
+    gap: 16px;
+  }
+
+  .overview-columns > section {
+    min-width: 0;
+  }
+
+  .overview-columns .group > .form-error {
+    margin: 0;
+    padding: 8px 12px;
+  }
+
+  .overview-columns .group > * + * {
+    border-top: 1px solid var(--line);
+  }
+
+  .overview-columns .empty {
+    padding: 24px 20px;
+    font-size: var(--text-sm);
+  }
+
+  .quota-client {
+    padding: 8px 12px 10px;
+  }
+
+  .quota-client h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--text-sm);
+  }
+
+  .quota-account {
+    margin-top: 6px;
+    padding-left: 15px;
+  }
+
+  .quota-account-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: var(--text-sm);
+  }
+
+  .quota-account-name > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .quota-account-name small {
+    color: var(--muted);
+    font-size: var(--text-xs);
+  }
+
+  .quota-account > p {
+    margin: 2px 0 0;
+    font-size: var(--text-sm);
+  }
+
+  .quota-periods {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 6px 16px;
+    margin-top: 4px;
+  }
+
+  .quota-period {
+    --quota-tone: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 3px 6px;
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .quota-period[data-tone="healthy"] {
+    --quota-tone: var(--success);
+  }
+
+  .quota-period[data-tone="warning"] {
+    --quota-tone: var(--warning);
+  }
+
+  .quota-period[data-tone="danger"] {
+    --quota-tone: var(--error);
+  }
+
+  .quota-period > span {
+    color: var(--muted);
+  }
+
+  .quota-period strong {
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .quota-period:is([data-tone="warning"], [data-tone="danger"]) strong {
+    color: var(--quota-tone);
+  }
+
+  .quota-period small {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: var(--text-xs);
+  }
+
+  .quota-period [role="meter"] {
+    flex-basis: 100%;
+    height: 4px;
+    overflow: hidden;
+    border-radius: var(--radius-pill);
+    background: var(--pressed);
+  }
+
+  .quota-period i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--quota-tone);
+  }
+
+  .fault {
+    display: block;
+    width: 100%;
+    padding: 7px 12px 8px;
+    text-align: left;
+  }
+
+  .fault:hover {
+    background: var(--hover);
+  }
+
+  .fault:first-child {
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+  }
+
+  .fault:last-child {
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
+  }
+
+  .fault-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .fault-head strong {
+    overflow: hidden;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fault-head :is(small, time) {
+    color: var(--muted);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .fault-head time {
+    margin-left: auto;
+    white-space: nowrap;
+  }
+
+  .fault-text {
+    display: block;
+    padding-left: 15px;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 1000px) {
+    .overview-today strong {
+      font-size: var(--text-lg);
+    }
+
+    .overview-today > span {
+      padding: 0 10px;
+    }
+
+    .platform-row {
+      grid-template-columns: minmax(112px, 1fr) 176px 92px minmax(108px, 1.2fr) var(--freeze-width, 46px);
+      gap: 0 8px;
+    }
+  }
+}

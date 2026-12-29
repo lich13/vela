@@ -209,18 +209,21 @@ export default function AgentUpdates() {
   const updatable = (rows ?? []).filter(ready);
   return (
     <>
-      <button
-        type="button"
-        className="secondary"
-        disabled={busy || !enabled}
-        onClick={check}
-      >
-        <PackageCheck
-          size={15}
-          className={checking ? "spin" : undefined}
-        />
-        Agent 更新
-      </button>
+      <div className="group-row">
+        <span className="row-copy">平台 CLI</span>
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy || !enabled}
+          onClick={check}
+        >
+          <PackageCheck
+            size={15}
+            className={checking ? "spin" : undefined}
+          />
+          Agent 更新
+        </button>
+      </div>
       {(rows || error) && (
         <section className="agent-updates" aria-label="Agent 更新">
           {(machine || updatable.length > 1) && (

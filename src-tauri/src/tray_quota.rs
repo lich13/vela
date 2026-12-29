@@ -4,12 +4,18 @@
 //! open. Nothing is asked while it is closed; what someone else saves of an
 //! Antigravity account meanwhile is listed. This machine's accounts are read
 //! as another instance reads its own for the menu, in process.
+//!
+//! The overview of the main window shows the same accounts out of the same
+//! memory. Reading them there asks nobody; its refresh asks the way the
+//! opening of the menu does.
 use crate::{
     errors::code,
     gateway::ClientId,
     instances,
+    main_window::main_visible_window,
     remote::Target,
     runtime::Runtime,
+    storage::{AppError, Result},
     tray_quota_rpc::{
         self, TrayQuotaAccount, TrayQuotaBounds, TrayQuotaClient as Client, TrayQuotaResponse,
         TrayQuotaTrack,
@@ -30,7 +36,7 @@ use std::{
 };
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
-    AppHandle, Wry,
+    AppHandle, Emitter, Wry,
 };
 use tokio::sync::broadcast::error::RecvError;
 
@@ -112,6 +118,8 @@ struct Account {
     /// What is said under them: that the account is being read, or why it
     /// could not be.
     note: Option<String>,
+    /// Why it could not be read is that its login is over.
+    expired: bool,
 }
 /// Whose the rows under it are.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -158,7 +166,43 @@ impl Account {
             self.title.refreshed_at = None;
         }
         self.note = Some(why);
+        self.expired = over;
     }
+    /// The account as the overview is told of it, an address that names it
+    /// masked. That it is being read is told once for its client instead.
+    fn told(&self) -> TrayQuotaAccount {
+        TrayQuotaAccount {
+            id: self.id.clone(),
+            name: self
+                .title
+                .name
+                .as_deref()
+                .map(tray_quota_rpc::mask_email_display_name),
+            plan: self.title.plan.clone(),
+            current: self.title.current,
+            refreshed_at: self.refreshed_at,
+            tracks: self.tracks.clone(),
+            note: self.note.clone().filter(|note| note != READING),
+            expired: self.expired,
+        }
+    }
+}
+/// What the overview shows of an instance's official accounts.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct OfficialQuota {
+    instance: String,
+    clients: Vec<ClientQuota>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct ClientQuota {
+    client: Client,
+    /// The accounts are being asked now.
+    reading: bool,
+    /// They have been, however that went: with neither accounts nor an error
+    /// nobody is signed in.
+    asked: bool,
+    accounts: Vec<TrayQuotaAccount>,
+    error: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 enum Entry {
@@ -493,6 +537,7 @@ fn listed(earlier: &[Account], id: String, title: Title) -> Account {
         refreshed_at,
         tracks,
         note,
+        expired: false,
     }
 }
 
@@ -518,6 +563,9 @@ struct InstanceCache {
     errors: [Option<String>; CLIENTS.len()],
     /// Whether at least one listing/query has completed for this instance.
     loaded: bool,
+    /// Whether each client's accounts have been asked since the app started,
+    /// not only listed.
+    asked: [bool; CLIENTS.len()],
 }
 
 fn client_label(client: Client) -> &'static str {
@@ -696,7 +744,11 @@ impl TrayState {
         if just_connected_remote {
             if let ActiveTarget::Remote { id, .. } = &self.target {
                 if let Some(cache) = self.caches.get_mut(id) {
-                    cache.errors = Default::default();
+                    for (error, asked) in cache.errors.iter_mut().zip(&mut cache.asked) {
+                        // What could not be read while it was away is as good
+                        // as never asked.
+                        *asked &= error.take().is_none();
+                    }
                 }
             }
         }
@@ -734,9 +786,51 @@ impl TrayState {
         if !self.matches(instance, generation) {
             return false;
         }
-        let (next, go) = self.reading[client as usize].end();
-        self.reading[client as usize] = next;
+        let reading = &mut self.reading[client as usize];
+        if *reading == Reading::Asking {
+            self.caches.entry(instance.to_owned()).or_default().asked[client as usize] = true;
+        }
+        let (next, go) = reading.end();
+        *reading = next;
         go
+    }
+
+    /// What is known of the accounts on `instance`, which may not be the one
+    /// shown any longer.
+    fn official(&self, instance: &str) -> OfficialQuota {
+        let cache = self.caches.get(instance);
+        let shown = self.active_id() == Some(instance);
+        OfficialQuota {
+            instance: instance.to_owned(),
+            clients: CLIENTS
+                .into_iter()
+                .map(|client| {
+                    let at = client as usize;
+                    ClientQuota {
+                        client,
+                        reading: shown
+                            && matches!(
+                                self.reading[at],
+                                Reading::Asking | Reading::ListingThenAsking
+                            ),
+                        asked: cache.is_some_and(|cache| cache.asked[at]),
+                        accounts: cache
+                            .map(|cache| cache.accounts[at].iter().map(Account::told).collect())
+                            .unwrap_or_default(),
+                        error: cache.and_then(|cache| cache.errors[at].clone()),
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether the accounts on `instance` are those a reading now would ask.
+    fn shows(&self, instance: &str) -> Result<()> {
+        match &self.target {
+            ActiveTarget::Invalid(error) => Err(AppError::new(code::IO, error)),
+            _ if self.active_id() == Some(instance) => Ok(()),
+            _ => Err(AppError::new(code::STALE, "实例已切换，请重试")),
+        }
     }
 
     fn set_accounts(
@@ -906,6 +1000,7 @@ fn apply_codex_account(accounts: &mut [Account], item: TrayQuotaAccount) {
         account.refreshed_at = item.refreshed_at;
         account.tracks = item.tracks;
         account.note = None;
+        account.expired = false;
     }
 }
 
@@ -923,6 +1018,7 @@ fn apply_claude(accounts: &mut Vec<Account>, told: Vec<TrayQuotaAccount>) {
             refreshed_at: item.refreshed_at,
             tracks: item.tracks,
             note: item.note,
+            expired: item.expired,
         });
     }
 }
@@ -964,6 +1060,7 @@ fn apply_antigravity(accounts: &mut Vec<Account>, told: Vec<TrayQuotaAccount>, a
                 refreshed_at: item.refreshed_at,
                 tracks,
                 note,
+                expired: item.expired,
             }
         })
         .collect();
@@ -1020,6 +1117,7 @@ fn apply_grok(accounts: &mut Vec<Account>, told: Vec<TrayQuotaAccount>) {
         periods,
     }];
     account.note = item.note;
+    account.expired = item.expired;
     accounts.push(account);
 }
 
@@ -1041,6 +1139,7 @@ fn apply_pi(accounts: &mut Vec<Account>, told: Vec<TrayQuotaAccount>) {
             refreshed_at: item.refreshed_at,
             tracks: item.tracks,
             note: item.note,
+            expired: item.expired,
         })
         .collect();
 }
@@ -1052,11 +1151,7 @@ type Change = Box<dyn FnOnce(&mut Vec<Account>) + Send>;
 /// of each, handing `put` every change as it comes. The logins are read once,
 /// for the listing and every question: asked for one by one the way another
 /// instance's accounts are, each question would read them all again.
-async fn codex_here(
-    runtime: &Arc<Runtime>,
-    ask: bool,
-    put: impl Fn(Change),
-) -> crate::storage::Result<()> {
+async fn codex_here(runtime: &Arc<Runtime>, ask: bool, put: impl Fn(Change)) -> Result<()> {
     let logins = tray_quota_rpc::codex_logins(runtime).await?;
     let listed = logins.iter().map(tray_quota_rpc::codex_listed).collect();
     put(Box::new(|accounts: &mut Vec<Account>| {
@@ -1208,6 +1303,12 @@ impl Tray {
     /// The menu is about to open: every client's accounts on the active
     /// instance are asked.
     pub(crate) fn opened(self: &Arc<Self>) {
+        self.resolve();
+        self.read(true);
+    }
+
+    /// Finds out which instance is active where that is not known yet.
+    fn resolve(self: &Arc<Self>) {
         let unready = matches!(
             self.state.lock().target,
             ActiveTarget::Loading | ActiveTarget::Invalid(_)
@@ -1215,15 +1316,23 @@ impl Tray {
         if unready {
             self.sync_instances();
         }
-        self.read(true);
     }
 
+    /// What has changed is put into the menu, and told to the main window
+    /// where that is open.
     fn schedule_draw(self: &Arc<Self>) {
         let tray = self.clone();
         // The main thread takes this while the menu is open as well: see
         // `tray_macos::context_menu`.
         let _ = self.app.run_on_main_thread(move || {
             let _ = tray.draw();
+            if let Some(window) = main_visible_window(&tray.app) {
+                let state = tray.state.lock();
+                if let Some(told) = state.active_id().map(|id| state.official(id)) {
+                    drop(state);
+                    let _ = window.emit("official-quota", told);
+                }
+            }
         });
     }
 
@@ -1287,7 +1396,7 @@ impl Tray {
         instance: &str,
         generation: u64,
         client: Client,
-        error: crate::storage::AppError,
+        error: AppError,
     ) {
         if error.code == code::STALE {
             return;
@@ -1308,7 +1417,7 @@ impl Tray {
         client: Client,
         ask: bool,
         account_key: Option<&str>,
-    ) -> crate::storage::Result<(u64, TrayQuotaResponse)> {
+    ) -> Result<(u64, TrayQuotaResponse)> {
         let mut args = json!({
             "client": client,
             "ask": ask,
@@ -1321,7 +1430,7 @@ impl Tray {
             .call_on_channel(instance, expected_channel, TRAY_QUOTA_CMD, args)
             .await?;
         let resp = serde_json::from_value(raw)
-            .map_err(|_| crate::storage::AppError::new(code::JSON, "远端额度响应无法解析"))?;
+            .map_err(|_| AppError::new(code::JSON, "远端额度响应无法解析"))?;
         Ok((channel, resp))
     }
 
@@ -1414,7 +1523,7 @@ impl Tray {
         channel: Option<u64>,
         client: Client,
         ask: bool,
-    ) -> crate::storage::Result<(Option<u64>, TrayQuotaResponse)> {
+    ) -> Result<(Option<u64>, TrayQuotaResponse)> {
         if instance == instances::LOCAL {
             let told = tray_quota_rpc::read(&self.runtime, client, ask, None).await?;
             return Ok((None, told));
@@ -1550,6 +1659,30 @@ impl Tray {
             Err(error) => self.record_error(instance, generation, Client::Pi, error),
         }
     }
+}
+
+/// The official accounts of `instance` as they were last read: nobody is asked
+/// for them, and no login is read.
+#[tauri::command]
+pub(crate) fn get_official_quota(
+    tray: tauri::State<'_, Arc<Tray>>,
+    instance: String,
+) -> OfficialQuota {
+    tray.state.lock().official(&instance)
+}
+
+/// Asks every official account of `instance` for its quota, as opening the
+/// menu does: one that is still being asked is left to answer. The answers
+/// come as `official-quota`.
+#[tauri::command]
+pub(crate) async fn refresh_official_quota(
+    tray: tauri::State<'_, Arc<Tray>>,
+    instance: String,
+) -> Result<()> {
+    tray.resolve();
+    tray.state.lock().shows(&instance)?;
+    tray.read(true);
+    Ok(())
 }
 
 #[cfg(test)]

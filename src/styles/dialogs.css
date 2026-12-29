@@ -97,122 +97,93 @@
   color: var(--accent);
 }
 
-.theme-options {
-  margin-bottom: 16px;
+/* Settings: the groups scroll, saving stays under them. */
+.modal:has(> .settings-form) {
+  width: 580px;
 }
 
-.preference-rows {
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.settings-groups {
   display: grid;
-  gap: 12px;
-  margin: 20px 0;
+  gap: 14px;
+  min-height: 0;
+  padding: 0 20px 20px;
+  overflow-y: auto;
 }
 
-.preference-rows .setting-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 30px;
+.settings-groups .group-heading h3 {
+  margin-left: 0;
 }
 
-.preference-rows .setting-row > label,
-.preference-rows .setting-row > span {
-  font-size: var(--text-md);
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-
-.preference-rows .setting-row input[type="number"] {
-  width: 116px;
-  height: 32px;
-}
-
-.permission-value {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-.quick-platform-settings {
-  border: 0;
-  margin: 20px 0;
+.settings-groups fieldset {
+  margin: 0;
   padding: 0;
-  min-width: 0;
 }
 
-.quick-platform-settings legend {
-  margin-bottom: 12px;
-  font-weight: 600;
+.settings-groups .form-error {
+  margin: 0;
+  padding: 0 12px 8px;
+}
+
+.settings-groups .group-row > button {
+  flex: none;
+}
+
+/* The words first and the switch at the end, as the other rows have it. */
+.settings-switch .switch {
+  flex: 1;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+}
+
+.settings-value {
+  color: var(--muted);
+}
+
+.settings-save {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+}
+
+.settings-save .form-error {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.settings-save .primary {
+  flex: none;
+  margin-left: auto;
 }
 
 /* A row for each instance, a column for each platform. */
-.quick-platform-settings > div:first-of-type {
+.platform-table {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) repeat(6, 48px);
+  grid-template-columns: minmax(0, 1fr) repeat(6, 52px);
   align-items: center;
   justify-items: center;
-  gap: 12px 6px;
+  gap: 10px 4px;
+  padding: 10px 12px;
 }
 
-.quick-platform-settings .platform-name {
+.platform-table .platform-name {
   color: var(--muted);
   font-size: var(--text-sm);
 }
 
-.quick-platform-settings .instance-name {
+.platform-table .instance-name {
   justify-self: stretch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.startup-settings {
-  display: grid;
-  gap: 12px;
-  margin: 4px 0 8px;
-  padding: 12px 0 0;
-  border: 0;
-  border-top: 1px solid var(--line);
-}
-
-.startup-settings legend {
-  font-size: var(--text-md);
-  font-weight: 600;
-  padding-right: 8px;
-}
-
-.power-helper-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.power-helper-actions > span {
-  margin-right: auto;
-  font-size: var(--text-md);
-  color: var(--muted);
-}
-
-.notification-controls {
-  display: grid;
-  gap: 8px;
-}
-
-.settings-update-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin: 18px 0 4px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-
-.settings-update-row button {
-  min-height: 32px;
 }
 
 .settings-update-status {
@@ -231,7 +202,16 @@
 .app-update {
   display: grid;
   gap: 10px;
-  margin-top: 4px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.app-update > * {
+  margin: 0;
+}
+
+.app-update + .group-row {
+  border-top: 1px solid var(--line);
 }
 
 .app-update-notes {
@@ -247,13 +227,20 @@
   overflow-wrap: anywhere;
 }
 
-/* Settings: the platforms' CLIs, under the update row */
+/* Settings: the platforms' CLIs, under the row that checks them */
 .agent-updates {
-  order: 1;
-  flex-basis: 100%;
   display: grid;
   gap: 2px;
-  margin-top: 4px;
+  padding: 4px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.agent-updates > .agent-update-row:first-child {
+  border-top: 0;
+}
+
+.agent-updates .form-error {
+  padding: 4px 0;
 }
 
 .agent-updates-head {
@@ -276,7 +263,10 @@
 
 .agent-update-row {
   display: grid;
-  grid-template-columns: minmax(96px, auto) minmax(0, 1fr) auto auto auto;
+  /* The versions are read; the command is copied, so it is the one cut short. */
+  grid-template-columns:
+    minmax(96px, auto) minmax(max-content, 1fr) auto auto
+    minmax(0, auto);
   align-items: center;
   gap: 4px 10px;
   padding: 6px 0;
@@ -293,8 +283,6 @@
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .agent-update-status,
@@ -335,7 +323,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 280px;
+  min-width: 0;
   padding: 4px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -416,10 +404,6 @@
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.app-update-actions button {
-  min-height: 32px;
 }
 
 /* Shared main-window helpers: FailureRuleDialog */

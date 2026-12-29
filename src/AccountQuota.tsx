@@ -1,26 +1,14 @@
-import { command } from "./bridge";
 import type { OfficialQuota } from "./bridge-contracts";
 import { currentInstance } from "./instance";
-import { live } from "./live";
+import { officialQuota } from "./official-quota";
 import { date } from "./usage-format";
 import type { TrayQuotaAccount } from "./usage-types";
-
-// Reading this asks no service: it is what the accounts' own services were
-// last heard to say, and stays empty until something else has asked them.
-const officialQuota = live<void, OfficialQuota>({
-  read: () => command("get_official_quota", { instance: currentInstance() }),
-  watch: (held) => ({
-    "official-quota": (next) => {
-      if (next.instance === currentInstance()) held.set(next);
-    },
-  }),
-});
 
 /** What is known of the quota of a client's accounts. */
 export function useAccountQuota(
   client: OfficialQuota["clients"][number]["client"],
 ): TrayQuotaAccount[] {
-  const { value } = officialQuota.use();
+  const { value } = officialQuota.use(currentInstance());
   return value?.clients.find((entry) => entry.client === client)?.accounts ?? [];
 }
 

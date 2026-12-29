@@ -1,0 +1,110 @@
+import type { EventRecord } from "./EventLog";
+import { limitLabel, quotaCheckLabel } from "./limit-labels";
+import { routingOutcome } from "./routing-labels";
+
+// What an event of the log says in a line, wherever it is listed.
+
+export const reasons = {
+  model_unavailable: "模型不支持",
+  authentication: "认证失败",
+  upstream_service: "上游服务异常",
+  network: "连接失败",
+  rate_limit: "上游限流",
+  capacity: "容量不足",
+  failover_exhausted: "请求未完成",
+  failover: "自动换商",
+  circuit_open: "供应商熔断",
+  thread_handoff: "线程已接管",
+  thread_routing: "线程路由结果",
+  config_conflict: "配置冲突",
+  startup_recovery: "启动恢复失败",
+  account_sync: "账号同步异常",
+  protocol_error: "返回了应用错误",
+  request_interrupted: "请求交付提前结束",
+  network_hold: "断网暂存",
+  network_restored: "网络已恢复",
+  instance_link: "实例连接",
+} as const;
+
+/** Events the summary names by what happened; their records may carry a narrower code. */
+const eventCodes: Partial<Record<keyof typeof reasons, string>> = {
+  failover_exhausted: "FAILOVER_EXHAUSTED",
+  failover: "FAILOVER",
+  circuit_open: "CIRCUIT_OPEN",
+  thread_handoff: "THREAD_HANDOFF",
+  thread_routing: "THREAD_ROUTING",
+  network_hold: "NETWORK_HOLD",
+  network_restored: "NETWORK_RESTORED",
+  instance_link: "INSTANCE_LINK",
+};
+
+export function reasonText(r: EventRecord) {
+  if (
+    r.details?.delivery?.terminalReceived &&
+    !r.details.delivery.terminalHandedOff &&
+    r.reason === "request_interrupted"
+  )
+    return "上游已结束，下游未完成交付";
+  if (r.reason === "circuit_open") {
+    if (r.details?.healthScope === "model") return "模型熔断";
+    return r.details?.healthScope === "provider" ? "供应商熔断" : "熔断";
+  }
+  if (r.origin === "upstream" || r.details?.quotaCheck) {
+    const limit = limitLabel(r.details);
+    if (limit) return limit;
+  }
+  return reasons[r.reason];
+}
+
+export function circuitTrigger(r: EventRecord) {
+  const c = r.details?.circuit;
+  if (!c) return "触发条件未记录";
+  switch (c.trigger) {
+    case "transient_failures":
+    case "consecutive_failures":
+      return `连续失败 ${c.failures}/${c.failureThreshold}`;
+    case "probe_failed":
+      return "恢复探测失败";
+    default:
+      return "触发条件未记录";
+  }
+}
+
+export function primaryCode(r: EventRecord) {
+  if (r.origin === "gateway")
+    return eventCodes[r.reason] || r.details?.localCode || r.errorCode;
+  return (
+    r.details?.upstreamCode ??
+    r.details?.upstreamReason ??
+    r.details?.upstreamType ??
+    r.details?.localCode ??
+    r.errorCode
+  );
+}
+
+export function summaryMessage(r: EventRecord) {
+  if (r.reason === "circuit_open")
+    return [reasonText(r), circuitTrigger(r)].filter(Boolean).join(" · ");
+  if (r.reason === "thread_routing" && r.details?.routing)
+    return [reasonText(r), routingOutcome(r.details.routing.outcome)]
+      .filter(Boolean)
+      .join(" · ");
+  // What became of the connection is all in the message.
+  if (r.reason === "instance_link") return r.details?.message || reasonText(r);
+  if (r.origin === "gateway") return reasonText(r);
+  return [
+    r.details?.message || reasonText(r),
+    r.details?.upstreamReason !== primaryCode(r)
+      ? r.details?.upstreamReason
+      : null,
+    r.details?.quotaCheck ? quotaCheckLabel(r.details.quotaCheck) : null,
+  ]
+    .filter((v, i, all) => v && all.indexOf(v) === i)
+    .join(" · ");
+}
+
+export function summary(r: EventRecord) {
+  return [primaryCode(r), summaryMessage(r)]
+    .filter((v, i, all) => v && all.indexOf(v) === i)
+    .join(" · ");
+}

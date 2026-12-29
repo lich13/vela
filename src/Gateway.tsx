@@ -14,7 +14,11 @@ import ClientSelection, {
   clientName,
 } from "./ClientSelection";
 import { GATEWAY_CLIENTS, type ClientId } from "./types";
-import { gatewayActions, useGateway } from "./gateway-actions";
+import {
+  gatewayActions,
+  useGateway,
+  type GatewayDialog as GatewayAsk,
+} from "./gateway-actions";
 import { confirmAction } from "./confirmation";
 import ProviderRow, { type RowAction } from "./GatewayProviderRow";
 import SortableProviders, { type ProviderCommit } from "./SortableProviders";
@@ -67,11 +71,13 @@ type GatewayProps = {
   notify: (s: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onFocusHandled?: () => void;
+  /** What to show here: a dialog of the platform's, or a provider and one of its own. */
   focusProvider?: {
-    id: string;
     sequence: number;
     clientId: ClientId;
+    id?: string;
     action?: ProviderAction;
+    dialog?: GatewayAsk;
   } | null;
   /** The platforms the instance shown has on; every one where it is not said. */
   enabledClients?: readonly ClientId[];
@@ -142,11 +148,7 @@ function GatewayContent({
   notify: (s: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onFocusHandled?: () => void;
-  focusProvider?: {
-    id: string;
-    sequence: number;
-    action?: ProviderAction;
-  } | null;
+  focusProvider?: GatewayProps["focusProvider"];
 }) {
   const at = useInstance();
   const { takeover, state: instance } = at;
@@ -204,7 +206,8 @@ function GatewayContent({
     ) {
       const p = state.providers.find((p) => p.id === focusProvider.id);
       focusHandled.current = focusProvider.sequence;
-      if (p) {
+      if (focusProvider.dialog) setDialog(focusProvider.dialog);
+      else if (p) {
         setDialogVersion(focusProvider.sequence);
         // The model rules live in the edit dialog: the whitelist tab, or the
         // model mapping for DSH, which has no whitelist.
@@ -222,7 +225,7 @@ function GatewayContent({
                       : "whitelist",
               },
         );
-      } else {
+      } else if (focusProvider.id) {
         setError("该供应商已不存在，请刷新后重试");
       }
       onFocusHandled?.();
