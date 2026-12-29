@@ -55,7 +55,6 @@ export const Spark = memo(function Spark({
       viewBox="0 0 56 16"
       aria-hidden="true"
     >
-      <rect className="curve-spark-bg" x={0} y={0} width={56} height={16} rx={3} />
       {pts.length >= 2 ? (
         <>
           <path className="curve-spark-area" d={area} />
@@ -173,7 +172,7 @@ export const RatePlotStatic = memo(function RatePlotStatic({
               ),
           )}
         </g>
-        <g className="curve-glow" mask={rateSure}>
+        <g mask={rateSure}>
           <path className="curve-line" data-line="total" d={drawn.total} />
         </g>
       </svg>
@@ -269,7 +268,7 @@ export const TimePlotStatic = memo(function TimePlotStatic({
           <path className="curve-reach" d={drawn.reach} />
           <path className="curve-line" data-line="p90" d={drawn.slow} />
         </g>
-        <g className="curve-glow" mask={timeSure}>
+        <g mask={timeSure}>
           <path className="curve-line" data-line="p50" d={drawn.middle} />
         </g>
       </svg>

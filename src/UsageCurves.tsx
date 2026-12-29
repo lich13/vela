@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Search } from "lucide-react";
+import UsageSearch from "./UsageSearch";
 import { Spark } from "./UsageCurvePlots";
 import Stage from "./UsageCurveStage";
 import {
@@ -146,18 +146,9 @@ export default function UsageCurvesPanel({
       ? curves.groups.find((group) => group.members?.includes(chosen.id))
       : undefined;
   return (
-    <section className="usage-curves" aria-busy={stale}>
+    <section className="group usage-curves" aria-busy={stale}>
       <aside className="curve-rail" aria-label="供应商">
-        <label className="search">
-          <Search size={14} aria-hidden="true" />
-          <input
-            type="search"
-            value={find}
-            placeholder="筛选供应商"
-            aria-label="筛选供应商"
-            onChange={(event) => setFind(event.target.value)}
-          />
-        </label>
+        <UsageSearch label="筛选供应商" onSearch={setFind} />
         {listed.length ? (
           <ul className="curve-picks">
             {listed.map((row) => {
@@ -212,7 +203,7 @@ export default function UsageCurvesPanel({
                   {chosen.kind === "group" && chosen.host != null && (
                     <button
                       type="button"
-                      className="curve-part"
+                      className="secondary compact"
                       onClick={() => {
                         const first = curves.providers
                           .filter((provider) =>
@@ -233,7 +224,7 @@ export default function UsageCurvesPanel({
                   {whole && (
                     <button
                       type="button"
-                      className="curve-part"
+                      className="secondary compact"
                       onClick={() =>
                         onPart(whole.host as string, false, whole.id, "")
                       }
@@ -274,7 +265,7 @@ export default function UsageCurvesPanel({
                 网关记录已关闭
               </p>
             )}
-            <dl className="curve-figures" data-since={since ? "" : undefined}>
+            <dl className="curve-figures">
               <div>
                 <dt>错误率</dt>
                 <dd>

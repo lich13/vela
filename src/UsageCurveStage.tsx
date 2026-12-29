@@ -295,8 +295,11 @@ function ChartTooltip({
     >
       <strong>{when(shown.at)}</strong>
       <dl>
-        <div>
-          <dt>错误率</dt>
+        <div data-line="total">
+          <dt>
+            <i />
+            错误率
+          </dt>
           <dd>
             {!shown.failures
               ? "不可知"
@@ -319,19 +322,31 @@ function ChartTooltip({
             ),
         )}
         <div>
-          <dt>成功</dt>
+          <dt>
+            <i />
+            成功
+          </dt>
           <dd>{numeric(shown.ok)}</dd>
         </div>
-        <div>
-          <dt>首字 P50</dt>
+        <div data-line="p50">
+          <dt>
+            <i />
+            首字 P50
+          </dt>
           <dd>{firstTokenLabel(shown.p50)}</dd>
         </div>
-        <div>
-          <dt>首字 P90</dt>
+        <div data-line="p90">
+          <dt>
+            <i />
+            首字 P90
+          </dt>
           <dd>{firstTokenLabel(shown.p90)}</dd>
         </div>
         <div>
-          <dt>首字样本</dt>
+          <dt>
+            <i />
+            首字样本
+          </dt>
           <dd>{numeric(shown.samples)}</dd>
         </div>
       </dl>

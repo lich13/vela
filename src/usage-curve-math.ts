@@ -330,9 +330,7 @@ export function draw(
   return {
     rateTop,
     timeTop,
-    grid: `M0 0H${wide}M0 ${tall / 2}H${wide}M0 ${tall}H${wide}${ticks
-      .map((tick) => `M${px(tick.x)} 0V${tall}`)
-      .join("")}`,
+    grid: `M0 0H${wide}M0 ${tall / 2}H${wide}M0 ${tall}H${wide}`,
     bands: kinds.map(({ key }, kind) => ({
       key,
       d: rateRun.some((p) => (p.failures?.[key] ?? 0) > 0)

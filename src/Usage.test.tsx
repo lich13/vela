@@ -1220,7 +1220,7 @@ describe("usage pricing", () => {
   it("filters model prices and preserves zero and missing rate displays", async () => {
     render(<Pricing />);
     await screen.findByRole("button", { name: "gpt-alpha" });
-    fireEvent.change(screen.getByRole("textbox", { name: "搜索价格模型" }), {
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索价格模型" }), {
       target: { value: "GPT-ALPHA" },
     });
     await waitFor(() =>
@@ -1307,7 +1307,7 @@ describe("usage pricing", () => {
     const menu = summary.closest("details")!;
     await user.click(summary);
     expect(menu).toHaveAttribute("open");
-    await user.click(screen.getByRole("textbox", { name: "搜索价格模型" }));
+    await user.click(screen.getByRole("searchbox", { name: "搜索价格模型" }));
     expect(menu).not.toHaveAttribute("open");
 
     const prices = '{"fixture-imported":{"input_cost_per_token":"0.000007"}}';
@@ -1390,7 +1390,7 @@ describe("usage pricing", () => {
     await user.click(screen.getByRole("button", { name: "自动同步" }));
     const dialog = screen.getByRole("dialog");
     fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "搜索同步模型" }),
+      within(dialog).getByRole("searchbox", { name: "搜索同步模型" }),
       { target: { value: "GPT-" } },
     );
     expect(

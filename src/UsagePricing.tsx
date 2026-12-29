@@ -7,7 +7,6 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
-  Search,
   Trash2,
   Upload,
   X,
@@ -21,6 +20,7 @@ import { confirmAction } from "./confirmation";
 import ProviderPriceMappings from "./ProviderPriceMappings";
 import UsageCostCalculator from "./UsageCostCalculator";
 import { Drawer } from "./Drawer";
+import UsageSearch from "./UsageSearch";
 import DetailsMenu, { MenuItem } from "./DetailsMenu";
 import { changeUsageSettings } from "./usage-settings";
 import type {
@@ -257,17 +257,11 @@ export default function Pricing({
   return (
     <section className="usage-pricing">
       <div className="usage-pricing-toolbar">
-        <label className="search">
-          <Search size={15} />
-          <input
-            aria-label="搜索价格模型"
-            placeholder="搜索模型"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-            }}
-          />
-        </label>
+        <UsageSearch
+          label="搜索价格模型"
+          placeholder="搜索模型"
+          onSearch={setSearch}
+        />
         <button
           className="secondary compact"
           disabled={busy}
@@ -846,18 +840,14 @@ function SyncPrices({
           />
         </label>
       </div>
-      <label className="search">
-        <Search size={15} />
-        <input
-          aria-label="搜索同步模型"
-          placeholder="搜索模型"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setShown(100);
-          }}
-        />
-      </label>
+      <UsageSearch
+        label="搜索同步模型"
+        placeholder="搜索模型"
+        onSearch={(text) => {
+          setSearch(text);
+          setShown(100);
+        }}
+      />
       <div className="usage-actions">
         <button
           className="secondary compact"
