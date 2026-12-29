@@ -1286,8 +1286,6 @@ pub fn name(value: &str) -> Result<String> {
         Ok(value.to_owned())
     }
 }
-/// The name of a provider's copy: the original with a suffix, shortened to
-/// stay within the name limit.
 /// A provider with everything kept beside it, as a copy of it is made here
 /// or handed to another instance. It holds the provider's tokens, so it goes
 /// from one Rust to the other and is never shown.
@@ -1324,6 +1322,12 @@ impl ProviderCopy {
         self.provider.base_url = base_url(&self.provider.base_url, port)?.into();
         let endpoints = self.endpoints.iter().flatten().map(String::as_str);
         held_to_deepseek(&self.provider, endpoints)
+    }
+    /// Whether the copy may be one of `client`'s: an account is only of the
+    /// client it is for.
+    pub(super) fn of_client(&self, client: super::ClientId) -> bool {
+        let kind = self.provider.kind;
+        kind.is_none_or(|kind| kind.client() == client)
     }
     /// As `Delegate::of_use`, for one that comes from elsewhere.
     fn of_use(&self) -> Result<()> {

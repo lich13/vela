@@ -252,6 +252,17 @@ impl Inner {
     }
 }
 impl Gateway {
+    /// `gateway.json` as it stands, for a transaction to replace: refused
+    /// where it is not the one `s` holds any more.
+    pub(super) fn stored_text(&self, s: &Inner) -> Result<Option<String>> {
+        let raw = storage::read_optional(&self.0.data.join("gateway.json"))?;
+        if storage::revision(raw.as_deref()) != s.revision {
+            return Err(AppError::new(code::CONFLICT, "网关存储已被外部修改"));
+        }
+        raw.map(String::from_utf8)
+            .transpose()
+            .map_err(|_| AppError::new(code::UTF8, "网关存储必须使用 UTF-8 编码"))
+    }
     pub(super) fn replace_store(&self, state: &mut Inner, mut store: Store) {
         if store.follows() {
             // The key as it was last read: this is done under the lock, and

@@ -63,20 +63,17 @@ impl Gateway {
         home: &Path,
         config_revision: Option<&str>,
     ) -> Result<View> {
-        if self.0.client == ClientId::Agy {
-            return self.start_agy(home, expected).await;
-        }
-        if self.0.client == ClientId::Pi {
-            return self.start_pi(home, expected).await;
-        }
-        if self.0.client == ClientId::Dsh {
-            return self.restart_dsh(home, expected).await;
-        }
-        if self.0.client == ClientId::Codex && crate::official::blocks_gateway(&self.0.data) {
-            return Err(AppError::new(
-                code::OFFICIAL_MODE,
-                "请先关闭官方账号连接，再启动 Codex 网关",
-            ));
+        match self.0.client {
+            ClientId::Agy => return self.start_agy(home, expected).await,
+            ClientId::Pi => return self.start_pi(home, expected).await,
+            ClientId::Dsh => return self.restart_dsh(home, expected).await,
+            ClientId::Codex if crate::official::blocks_gateway(&self.0.data) => {
+                return Err(AppError::new(
+                    code::OFFICIAL_MODE,
+                    "请先关闭官方账号连接，再启动 Codex 网关",
+                ));
+            }
+            _ => {}
         }
         let _listener_guard = self.0.registry.lifecycle.lock().await;
         let _guard = self.0.lifecycle.lock().await;
@@ -99,94 +96,89 @@ impl Gateway {
         self.0.registry.update_ports();
         self.0.registry.listener.check_revision()?;
         let token = self.0.registry.unique_local_token(self.0.client, &token);
-        {
-            let mut s = self.0.inner.lock();
-            if self.view_revision_with_listener(&s, &listener.revision) != expected {
-                return Err(AppError::new(
-                    code::CONFLICT,
-                    "绑定端口期间设置已变化，请重试",
-                ));
-            }
-            let (current, original_pair) =
-                takeover::read_connection(self.0.client, home, &s.store.connection)?;
-            let exit = if s.store.official_login {
-                takeover::official(&original_pair)
-            } else {
-                match Self::exit_provider(&s.store, None) {
-                    Some(p) => takeover::Pair::direct(self.0.client, p),
-                    None => takeover::unprovided(
-                        self.0.client,
-                        &s.store.connection,
-                        &original_pair,
-                        &takeover::Pair::new(&self.0.client.address(listener.port), &token),
-                    ),
-                }
-            };
-            let grok_text = if self.0.client == ClientId::Grok {
-                Some(grok_config::read(home)?.1)
-            } else {
-                None
-            };
-            if let Some(text) = &grok_text {
-                if original_pair.is_gateway(
-                    self.0.client,
-                    &s.store.local_token,
-                    &[listener.port, s.store.settings.port],
-                ) {
-                    return Err(grok_config::missing_recovery(text));
-                }
-            }
-            let mut next = s.store.clone();
-            next.local_token.clone_from(&token);
-            next.pi_only = false;
-            if let Some(text) = &grok_text {
-                next.grok_resume = Some(grok_config::fingerprint(text)?);
-            }
-            next.resume = Some(model::Resume {
-                home: home.to_owned(),
-                desired: true,
-                pair_hash: if self.0.client == ClientId::Grok {
-                    original_pair.fingerprint()
-                } else {
-                    exit.fingerprint()
-                },
-            });
-            let before = storage::read_optional(&self.0.data.join("gateway.json"))?;
-            if storage::revision(before.as_deref()) != s.revision {
-                return Err(AppError::new(code::CONFLICT, "网关存储已被外部修改"));
-            }
-            let after = serde_json::to_string_pretty(&next)
-                .map_err(|_| AppError::new(code::STORE, "无法生成网关启动事务"))?;
-            self.0.registry.listener.activate_with(
-                self.0.client,
-                listener.socket,
-                self.0.registry.clone(),
-                || {
-                    let before_text = before
-                        .map(String::from_utf8)
-                        .transpose()
-                        .map_err(|_| AppError::new(code::UTF8, "网关存储必须使用 UTF-8 编码"))?;
-                    takeover::attach_store_for(
-                        self.0.client,
-                        &self.0.data,
-                        home,
-                        listener.port,
-                        &token,
-                        exit,
-                        config_revision.unwrap_or(&current),
-                        Some((before_text, after.clone())),
-                    )?;
-                    self.replace_store(&mut s, next);
-                    s.revision = storage::digest(after.as_bytes());
-                    self.began(&mut s, home);
-                    Ok(())
-                },
-            )?;
-        }
+        self.take_over(listener, &token, expected, home, config_revision)?;
         self.0.registry.changed();
         self.schedule_catalog_sync_if_enabled();
         self.pi_link_models_changed();
         self.try_view()
+    }
+    /// Points the client's own file at the gateway and serves over
+    /// `listener`, in one: neither is done where the other fails.
+    fn take_over(
+        &self,
+        listener: listener::Prepared,
+        token: &str,
+        expected: &str,
+        home: &Path,
+        config_revision: Option<&str>,
+    ) -> Result<()> {
+        let mut s = self.0.inner.lock();
+        if self.view_revision_with_listener(&s, &listener.revision) != expected {
+            return Err(AppError::new(
+                code::CONFLICT,
+                "绑定端口期间设置已变化，请重试",
+            ));
+        }
+        let (current, original) =
+            takeover::read_connection(self.0.client, home, &s.store.connection)?;
+        let exit = if s.store.official_login {
+            takeover::official(&original)
+        } else {
+            match Self::exit_provider(&s.store, None) {
+                Some(p) => takeover::Pair::direct(self.0.client, p),
+                None => takeover::unprovided(
+                    self.0.client,
+                    &s.store.connection,
+                    &original,
+                    &takeover::Pair::new(&self.0.client.address(listener.port), token),
+                ),
+            }
+        };
+        let mut next = s.store.clone();
+        next.local_token = token.to_owned();
+        next.pi_only = false;
+        let mut left = &exit;
+        if self.0.client == ClientId::Grok {
+            let text = grok_config::read(home)?.1;
+            if original.is_gateway(
+                self.0.client,
+                &s.store.local_token,
+                &[listener.port, s.store.settings.port],
+            ) {
+                return Err(grok_config::missing_recovery(&text));
+            }
+            next.grok_resume = Some(grok_config::fingerprint(&text)?);
+            left = &original;
+        }
+        next.resume = Some(model::Resume {
+            home: home.to_owned(),
+            desired: true,
+            pair_hash: left.fingerprint(),
+        });
+        let before = self.stored_text(&s)?;
+        let after = serde_json::to_string_pretty(&next)
+            .map_err(|_| AppError::new(code::STORE, "无法生成网关启动事务"))?;
+        self.0.registry.listener.activate_with(
+            self.0.client,
+            listener.socket,
+            self.0.registry.clone(),
+            || {
+                takeover::attach_store_for(
+                    self.0.client,
+                    &self.0.data,
+                    home,
+                    listener.port,
+                    token,
+                    exit,
+                    config_revision.unwrap_or(&current),
+                    Some((before, after.clone())),
+                )?;
+                self.replace_store(&mut s, next);
+                s.revision = storage::digest(after.as_bytes());
+                self.began(&mut s, home);
+                Ok(())
+            },
+        )
     }
     pub async fn stop_checked(&self, expected_config: Option<&str>) -> Result<View> {
         self.stop_internal(expected_config, false).await
@@ -360,71 +352,7 @@ impl Gateway {
             }
         }
         if let Some(pi_only) = pi_only {
-            let mut next = s.store.clone();
-            next.pi_only = pi_only;
-            if let Some(intent) = next.resume.as_mut().filter(|r| r.desired) {
-                intent.desired = false;
-                if s.running {
-                    let home = s
-                        .home
-                        .as_ref()
-                        .ok_or_else(|| AppError::new(code::STATE, "缺少运行目录"))?;
-                    let exit = takeover::exit_pair(&self.0.data)?;
-                    let target = match exit.as_ref() {
-                        Some(pair) => pair.clone(),
-                        None => {
-                            let (_, pair) = takeover::read_connection(
-                                self.0.client,
-                                home,
-                                &s.store.connection,
-                            )?;
-                            if pair.fingerprint() != intent.pair_hash {
-                                return Err(AppError::new(
-                                    code::RECOVERY,
-                                    "缺少停止目标且配置未恢复",
-                                ));
-                            }
-                            pair
-                        }
-                    };
-                    intent.pair_hash = target.fingerprint();
-                    let before = storage::read_optional(&self.0.data.join("gateway.json"))?;
-                    if storage::revision(before.as_deref()) != s.revision {
-                        return Err(AppError::new(code::CONFLICT, "网关存储已被外部修改"));
-                    }
-                    let after = serde_json::to_string_pretty(&next)
-                        .map_err(|_| AppError::new(code::STORE, "无法生成停止事务"))?;
-                    if exit.is_some() {
-                        let before_text =
-                            before.map(String::from_utf8).transpose().map_err(|_| {
-                                AppError::new(code::UTF8, "网关存储必须使用 UTF-8 编码")
-                            })?;
-                        takeover::commit_store_for(
-                            self.0.client,
-                            &self.0.data,
-                            home,
-                            before_text,
-                            after.clone(),
-                            target,
-                            true,
-                            expected_config,
-                        )?;
-                    } else {
-                        storage::atomic_write(
-                            &self.0.data.join("gateway.json"),
-                            after.as_bytes(),
-                            Some(&s.revision),
-                        )?;
-                    }
-                    s.revision = storage::digest(after.as_bytes());
-                } else {
-                    s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
-                }
-                self.replace_store(s, next);
-            } else if next.pi_only != s.store.pi_only {
-                s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
-                self.replace_store(s, next);
-            }
+            self.give_up_resume(s, expected_config, pi_only)?;
         }
         // Recovery can complete a store/config transaction interrupted by I/O.
         if was_running && s.recovery_error.is_none() {
@@ -443,6 +371,69 @@ impl Gateway {
             self.replace_store(s, store);
             s.revision = revision;
         }
+        Ok(())
+    }
+    /// Gives up the wish to come back as the client's own with the next start.
+    /// While the gateway runs, the client's file is given back in the same
+    /// transaction.
+    fn give_up_resume(
+        &self,
+        s: &mut Inner,
+        expected_config: Option<&str>,
+        pi_only: bool,
+    ) -> Result<()> {
+        let store = self.0.data.join("gateway.json");
+        let mut next = s.store.clone();
+        next.pi_only = pi_only;
+        let wish = next.resume.as_mut().filter(|r| r.desired);
+        if wish.is_none() && pi_only == s.store.pi_only {
+            return Ok(());
+        }
+        let Some(wish) = wish.filter(|_| s.running) else {
+            if let Some(wish) = next.resume.as_mut() {
+                wish.desired = false;
+            }
+            s.revision = next.persist(&store, &s.revision)?;
+            self.replace_store(s, next);
+            return Ok(());
+        };
+        wish.desired = false;
+        let home = s
+            .home
+            .as_ref()
+            .ok_or_else(|| AppError::new(code::STATE, "缺少运行目录"))?;
+        let exit = takeover::exit_pair(&self.0.data)?;
+        let target = match &exit {
+            Some(pair) => pair.clone(),
+            None => {
+                let (_, pair) =
+                    takeover::read_connection(self.0.client, home, &s.store.connection)?;
+                if pair.fingerprint() != wish.pair_hash {
+                    return Err(AppError::new(code::RECOVERY, "缺少停止目标且配置未恢复"));
+                }
+                pair
+            }
+        };
+        wish.pair_hash = target.fingerprint();
+        let before = self.stored_text(s)?;
+        let after = serde_json::to_string_pretty(&next)
+            .map_err(|_| AppError::new(code::STORE, "无法生成停止事务"))?;
+        if exit.is_some() {
+            takeover::commit_store_for(
+                self.0.client,
+                &self.0.data,
+                home,
+                before,
+                after.clone(),
+                target,
+                true,
+                expected_config,
+            )?;
+        } else {
+            storage::atomic_write(&store, after.as_bytes(), Some(&s.revision))?;
+        }
+        s.revision = storage::digest(after.as_bytes());
+        self.replace_store(s, next);
         Ok(())
     }
 }

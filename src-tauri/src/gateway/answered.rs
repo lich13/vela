@@ -91,21 +91,14 @@ impl Gateway {
                     desired: true,
                     pair_hash: pair_hash.clone(),
                 });
-                let before = storage::read_optional(&self.0.data.join("gateway.json"))?;
-                if storage::revision(before.as_deref()) != s.revision {
-                    return Err(AppError::new(code::CONFLICT, "网关存储已被外部修改"));
-                }
-                let before_text = before
-                    .map(String::from_utf8)
-                    .transpose()
-                    .map_err(|_| AppError::new(code::UTF8, "网关存储必须使用 UTF-8 编码"))?;
+                let before = self.stored_text(&s)?;
                 let after = serde_json::to_string_pretty(&next)
                     .map_err(|_| AppError::new(code::STORE, "无法记录最近供应商"))?;
                 takeover::commit_store_for(
                     self.0.client,
                     &self.0.data,
                     home,
-                    before_text,
+                    before,
                     after.clone(),
                     target,
                     true,
