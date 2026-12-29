@@ -270,7 +270,7 @@ function SortableRow({
       ref={setNodeRef}
       data-provider-id={provider.id}
       className={`${className}${isDragging ? " is-dragging" : ""}`}
-      style={{ transform: CSS.Transform.toString(transform), transition }}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
     >
       {children(
         provider,
