@@ -3,7 +3,7 @@
 //! replay a generation after downstream output.
 use super::{
     admission::{Admission, Budget, CapacitySource, Rejected},
-    attempt::Trail,
+    attempt::{Trail, Wait},
     circuit, forward,
     model::Settings,
     replay,
@@ -1072,48 +1072,12 @@ async fn connect(
             if *client.closed.borrow() {
                 return Ok(None);
             }
-            trail.failover.wait(
-                if trail.capacity.retry_after.is_some() {
-                    super::failover::WaitKind::RetryAfter
-                } else {
-                    super::failover::WaitKind::CapacityRetry
-                },
-                Some(super::attempt::capacity_delay(cfg, trail.capacity.retry_after).as_secs()),
-            );
-            let owner_route = trail
-                .capacity
-                .owner
-                .as_deref()
-                .or_else(|| {
-                    trail
-                        .last_error
-                        .as_ref()
-                        .and_then(|e| e.provider_id.as_deref())
-                })
-                .and_then(|id| trail.routes.get(id));
-            let exhausted = while_connecting(
-                client,
-                g.wait_capacity_checked(
-                    &trail.capacity.sources,
-                    super::attempt::capacity_delay(cfg, trail.capacity.retry_after),
-                    cfg.max_waiting,
-                    trail.capacity.owner.is_some(),
-                    owner_route,
-                    trail.last_error.as_deref(),
-                ),
-            )
-            .await?
-            .map_err(rejected)?;
-            if exhausted {
-                if let Some(route) = owner_route {
-                    trail
-                        .hard_denied
-                        .insert((route.provider.id.clone(), route.provider.version.clone()));
-                }
-                trail.capacity.owner = None;
-                trail
-                    .failover
-                    .failure(super::failover::Failure::AccountRejected);
+            let wait = trail.await_capacity(cfg);
+            if while_connecting(client, wait.run(g, cfg.max_waiting))
+                .await?
+                .map_err(rejected)?
+            {
+                trail.spent(&wait);
             }
             if cursor_pinned || (unknown_affinity && trail.attempted > 0) {
                 if pinned
@@ -1136,12 +1100,7 @@ async fn connect(
             if trail.ids.is_empty() {
                 return Err((1013, "provider queue is empty"));
             }
-            trail.retry_owner = trail
-                .capacity
-                .owner
-                .take()
-                .filter(|owner| trail.ids.contains(owner));
-            trail.capacity.clear();
+            trail.resume();
             continue;
         }
         let mut candidates: Vec<_> = trail
@@ -1171,43 +1130,22 @@ async fn connect(
         {
             candidates = super::compaction::unidentified_candidates(candidates);
         }
-        if trail.attempted == 0 && candidates.len() == 1 {
-            let owner = &candidates[0];
-            let source = g.0.admission.capacity_source(&owner.provider.id);
-            let health = owner.health_for(requirement);
-            if let Some(seconds) = super::routing::owner_wait(
-                established_capacity_owner.as_deref(),
-                &owner.provider.id,
-                &health,
-            ) {
-                trail.budget.protect_capacity();
-                trail
-                    .failover
-                    .wait(super::failover::WaitKind::CapacityRetry, Some(seconds));
-                let cause = g.capacity_cause(&owner.provider.id, current_model.as_deref(), &health);
-                let exhausted = while_connecting(
-                    client,
-                    g.wait_capacity_checked(
-                        &[source],
-                        Duration::from_secs(seconds),
-                        cfg.max_waiting,
-                        true,
-                        Some(owner),
-                        cause.as_ref(),
-                    ),
-                )
+        if let Some(wait) = trail.await_owner(
+            g,
+            &candidates,
+            established_capacity_owner.as_deref(),
+            requirement,
+            current_model.as_deref(),
+        ) {
+            if while_connecting(client, wait.run(g, cfg.max_waiting))
                 .await?
-                .map_err(rejected)?;
-                if exhausted {
-                    trail.turned_away(&owner.provider);
-                    trail
-                        .failover
-                        .failure(super::failover::Failure::AccountRejected);
-                    trail.last_error = cause.map(Into::into);
-                }
-                trail.requeue(g, g.routing_ids(pinned.as_deref()), uri.path());
-                continue;
+                .map_err(rejected)?
+            {
+                trail.spent(&wait);
+                trail.last_error = wait.cause.map(Into::into);
             }
+            trail.requeue(g, g.routing_ids(pinned.as_deref()), uri.path());
+            continue;
         }
         let stage = if unknown_affinity {
             super::failover::Stage::UnknownOwner
@@ -2888,30 +2826,17 @@ impl<'a> Session<'a> {
         let mut quota_denied = false;
         let mut quota_cause = None;
         loop {
-            let source = self.g.0.admission.capacity_source(&self.route.provider.id);
-            let health = self.route.health_for(&requirement);
-            let Some(seconds) = super::routing::owner_wait(
+            let Some(mut wait) = Wait::for_owner(
+                self.g,
+                &self.route,
                 self.established_capacity_owner.as_deref(),
-                &self.route.provider.id,
-                &health,
+                &requirement,
+                model.as_deref(),
             ) else {
                 break;
             };
-            let cause = self
-                .g
-                .capacity_cause(&self.route.provider.id, model.as_deref(), &health);
-            let waited = while_connecting(
-                client,
-                self.g.wait_capacity_checked(
-                    &[source],
-                    Duration::from_secs(seconds.max(1)),
-                    self.cfg.max_waiting,
-                    true,
-                    Some(&self.route),
-                    cause.as_ref(),
-                ),
-            )
-            .await;
+            wait.delay = wait.delay.max(Duration::from_secs(1));
+            let waited = while_connecting(client, wait.run(self.g, self.cfg.max_waiting)).await;
             match waited {
                 Err(TURN_CANCELLED) => {
                     turn_cancelled(client, &self.traffic, self.request_budget).await?;
@@ -2921,7 +2846,7 @@ impl<'a> Session<'a> {
                 Ok(result) => {
                     if result.map_err(rejected)? {
                         quota_denied = true;
-                        quota_cause = cause;
+                        quota_cause = wait.cause;
                         break;
                     }
                 }

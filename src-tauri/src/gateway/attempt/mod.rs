@@ -16,7 +16,7 @@ use std::{
 };
 
 mod wait;
-pub(super) use wait::capacity_delay;
+pub(super) use wait::{capacity_delay, Wait};
 
 /// What the attempts at a request, or at a turn over a socket, have left
 /// behind, and the queue it still has.
