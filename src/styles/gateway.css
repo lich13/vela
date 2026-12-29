@@ -1101,6 +1101,21 @@
   margin: 0;
 }
 
+/* A model of DSH's, and the provider's it is sent as. */
+.dsh-mapping-row {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dsh-mapping-row label {
+  min-width: 0;
+}
+
+.dsh-mapping-row :is(select, input) {
+  width: 100%;
+}
+
 /* --- The endpoints */
 .endpoint-toolbar,
 .endpoint-primary,

@@ -130,7 +130,7 @@ export default function ProviderEndpoints({
   };
   return (
     <form
-      className="gateway-form endpoint-form"
+      className="gateway-form"
       onSubmit={(e) => {
         e.preventDefault();
         void edit.submit();

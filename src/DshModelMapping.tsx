@@ -80,7 +80,7 @@ export default function DshModelMapping({
   };
   return (
     <form
-      className="gateway-form dsh-model-mapping"
+      className="gateway-form"
       onSubmit={(e) => {
         e.preventDefault();
         void edit.submit();

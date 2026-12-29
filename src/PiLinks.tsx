@@ -69,7 +69,6 @@ function DefaultModel({
         <small>pi 新会话使用的供应商与模型</small>
       </div>
       <select
-        className="pi-model"
         aria-label="pi 默认模型"
         value={current ? optionOf(current) : ""}
         disabled={busy}
@@ -206,7 +205,6 @@ export default function PiLinks({
                     </div>
                     {backend.models.length > 0 && (
                       <select
-                        className="pi-model"
                         aria-label={`${name}模型`}
                         value={backend.model ?? backend.models[0]}
                         disabled={busy}
