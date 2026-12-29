@@ -2227,11 +2227,9 @@ async fn a_cursor_is_read_once_and_again_only_to_be_read_on_from() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     // The app no longer lists the conversation; it told of its step 3 before.
-    let path = home
-        .join("antigravity")
-        .join("brain")
-        .join("unlisted")
-        .join("transcript.jsonl");
+    // Joined as the scan joins it: its cursor is found by the path as text.
+    let brain = home.join("antigravity/brain");
+    let path = brain.join("unlisted").join("transcript.jsonl");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let line = |step: u64| {
         format!("{{\"type\":\"PLANNER_RESPONSE\",\"step_index\":{step},\"model\":\"fixture-model\",\"created_at\":\"2026-01-01T00:00:00Z\",\"input_tokens\":3}}\n")
