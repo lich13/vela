@@ -52,6 +52,9 @@ const SPENT_EVENT: Step = Step::Event(
     r#"{"type":"error","error":{"code":"insufficient_quota","message":"insufficient balance","status":429}}"#,
 );
 
+/// The provider does not take turns over a socket, or requests like this one.
+const UNSERVED: Step = Step::Refuse(501, r#"{"error":{"message":"fixture 501"}}"#);
+
 /// What an upstream does with one request, or with one handshake.
 #[derive(Clone)]
 enum Step {
@@ -865,7 +868,8 @@ async fn a_thread_that_goes_on_asks_an_owner_that_fails_in_passing_twice_more() 
         /// Done to the queue before the turn, and while its owner is waited for.
         before: fn(&Rig),
         waiting: Option<fn(&Rig)>,
-        served: bool,
+        /// What a request that is not served ends with, over each of `WIRES`.
+        refused: Option<[u16; 2]>,
         hits: (usize, usize),
         /// The seconds told by each event of a retry at the owner.
         waits: Vec<u64>,
@@ -876,7 +880,7 @@ async fn a_thread_that_goes_on_asks_an_owner_that_fails_in_passing_twice_more() 
         adjust: |_| {},
         before: |_| {},
         waiting: None,
-        served: true,
+        refused: None,
         hits,
         waits: waits.to_vec(),
     };
@@ -899,12 +903,21 @@ async fn a_thread_that_goes_on_asks_an_owner_that_fails_in_passing_twice_more() 
             case("out of capacity", &[CAPACITY, Step::Serve], (3, 0), &[1]),
             case("turned away for good", &[SPENT], (2, 1), &[]),
             Case {
+                refused: Some([501, 1008]),
+                ..case(
+                    "turned down after one",
+                    &[BROKEN, UNSERVED, Step::Serve],
+                    (3, 0),
+                    &[1],
+                )
+            },
+            Case {
                 adjust: |s| s.transient_failure_threshold = 1,
                 ..case("shut by its failure", &[BROKEN], (2, 1), &[])
             },
             Case {
                 adjust: |s| s.max_retries = 1,
-                served: false,
+                refused: Some([500, 1013]),
                 ..case("no attempt left", &[BROKEN], (3, 0), &[1])
             },
             Case {
@@ -937,7 +950,10 @@ async fn a_thread_that_goes_on_asks_an_owner_that_fails_in_passing_twice_more() 
         }
         let answer = pending.await.unwrap();
         let name = format!("{wire:?}, {}", case.name);
-        assert_eq!(answer.served(), case.served, "{name}: {answer:?}");
+        match case.refused {
+            None => assert!(answer.served(), "{name}: {answer:?}"),
+            Some(codes) => assert_eq!(answer.code, codes[wire as usize], "{name}: {answer:?}"),
+        }
         assert_eq!((owner.hits(), backup.hits()), case.hits, "{name}");
         let waits: Vec<_> = rig
             .events(&diagnostics)

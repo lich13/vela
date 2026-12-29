@@ -2405,6 +2405,7 @@ impl Exchange<'_> {
         }
         let retryable = compact_error || model_error || hard_rejection || policy.retryable;
         let retry_same = circuit::is_server_error(status.as_u16())
+            && policy.retryable
             && !compact_error
             && !model_error
             && !capacity

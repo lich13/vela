@@ -167,10 +167,12 @@ impl AttemptFailure {
         }
     }
     /// The provider failed or could not be reached, which may be over in a
-    /// moment.
+    /// moment: not so what it turned down.
     fn in_passing(&self) -> bool {
         (self.status.is_some_and(circuit::is_server_error)
             || super::connectivity::connection_failure(self.details.local_code.as_deref()))
+            && self.retryable()
+            && !self.unsupported
             && !self.model_unavailable
             && !self.capacity
             && !self.hard_rejection()
