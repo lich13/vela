@@ -17,10 +17,10 @@ use std::{
 
 mod select;
 mod settle;
-mod wait;
+pub(super) mod wait;
 pub(super) use select::{Selection, Terms};
 pub(super) use settle::follows;
-pub(super) use wait::{capacity_delay, Wait};
+pub(super) use wait::Wait;
 
 /// What the attempts at a request, or at a turn over a socket, have left
 /// behind, and the queue it still has.

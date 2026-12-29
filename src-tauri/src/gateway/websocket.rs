@@ -2460,8 +2460,8 @@ impl<'a> Session<'a> {
                 return Ok(Flow::Again);
             }
             Err(error) => return Err(error),
-            Ok(Err(mut failure)) => {
-                let wait_same = self.prepare_turn_failure(&mut failure);
+            Ok(Err(failure)) => {
+                let wait_same = self.prepare_turn_failure(&failure);
                 let mut admission = self.turn.take().unwrap();
                 let can_fail_over = !wait_same
                     && self.retry_fallback
@@ -3077,8 +3077,8 @@ impl<'a> Session<'a> {
                 .await?
                 {
                     Ok(peer) => self.upstream = Upstream::Native(peer),
-                    Err(mut failure) => {
-                        let wait_same = self.prepare_turn_failure(&mut failure);
+                    Err(failure) => {
+                        let wait_same = self.prepare_turn_failure(&failure);
                         let can_fail_over = !self.manual
                             && !wait_same
                             && !self.unknown_affinity
@@ -3388,7 +3388,7 @@ impl<'a> Session<'a> {
         // Re-evaluate the same failure queue used by HTTP, retaining the
         // compaction claim and the exact original response.create frame.
         if self.turn.is_some() && !self.received {
-            if let Some(mut failure) = parsed
+            if let Some(failure) = parsed
                 .as_ref()
                 .and_then(|(v, _)| {
                     first_event_failure_value(
@@ -3405,7 +3405,7 @@ impl<'a> Session<'a> {
                         || f.details.error_basis == Some(crate::events::ErrorBasis::ServiceError)
                 })
             {
-                let wait_same = self.prepare_turn_failure(&mut failure);
+                let wait_same = self.prepare_turn_failure(&failure);
                 self.record_failed_provider(failure.hard_rejection());
                 if let (Some(u), Some((v, is_projected))) =
                     (self.protocol.as_mut(), parsed.as_ref())
@@ -3800,7 +3800,7 @@ impl<'a> Session<'a> {
         }
         protocol
     }
-    fn prepare_turn_failure(&mut self, failure: &mut AttemptFailure) -> bool {
+    fn prepare_turn_failure(&mut self, failure: &AttemptFailure) -> bool {
         self.failover.failure(failure.classification());
         let wait_same = failure.capacity
             && self.established_capacity_owner.as_deref() == Some(&self.route.provider.id);
@@ -3812,10 +3812,6 @@ impl<'a> Session<'a> {
         } else {
             None
         };
-        if wait_same {
-            failure.details.wait_seconds =
-                Some(super::attempt::capacity_delay(self.cfg, failure.retry).as_secs());
-        }
         wait_same
     }
     fn emit_turn_failure(

@@ -36,7 +36,7 @@ fn retry_after_floor_and_legacy_settings() {
         (circuit::retry_after("120"), 120),
     ] {
         assert_eq!(
-            attempt::capacity_delay(&settings, hint),
+            attempt::wait::capacity_delay(&settings, hint),
             Duration::from_secs(seconds)
         );
     }
