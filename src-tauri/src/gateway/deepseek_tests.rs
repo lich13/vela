@@ -4,7 +4,7 @@
 //! loopback one.
 use super::delegation_tests::{answered, message, send, upstream};
 use super::*;
-use crate::gateway::{forward::effort_patches, model::EFFORT_NONE};
+use crate::gateway::{model::EFFORT_NONE, upstream::effort_patches};
 use serde_json::Value;
 
 const VERTEX: &str =

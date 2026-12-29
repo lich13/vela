@@ -3,39 +3,34 @@
 //! replay a generation after downstream output.
 use super::{
     admission::{Admission, Budget, CapacitySource, Rejected},
+    attempt::{Terms, Trail, Wait},
     circuit, forward,
     model::Settings,
     replay,
     routing::Requirement,
+    websocket_peer::{
+        next_upstream, options, response_data_started, send_to_upstream, Failure, Held, Peer,
+        Upstream, KEEPALIVE,
+    },
     Active, Gateway, Route,
 };
 use crate::errors::code;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use hyper::{body::Incoming, header, HeaderMap, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
-use std::{collections::HashMap, future::Future, time::Duration};
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    sync::{mpsc, oneshot, watch},
-};
-use yawc::{Frame, OpCode, Options, WebSocket};
-type Failure = (u16, &'static str);
-/// This machine could not keep what the provider sent, or read it back.
-const UNKEPT: Failure = (1011, code::STORE);
+use std::{future::Future, time::Duration};
+use tokio::sync::watch;
+use yawc::{Frame, OpCode, WebSocket};
 /// Internal signal, never sent to the client: the turn must restart on the
 /// provider that received the compaction handoff.
 const HANDOFF: Failure = (1999, "compaction handoff");
-const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 /// What a turn on a socket needs of its provider, through the rule every
 /// place that picks a provider asks (`super::ability`): read from each
 /// turn's own `response.create`, as a request's is from its body.
 fn turn_needs(hints: Option<&super::replay::RequestHints>) -> super::ability::Needs {
     super::special::needs(None, crate::usage::model::Operation::Model, hints)
 }
-const KEEPALIVE: Duration = Duration::from_secs(20);
 // Only bounds late usage observation after a settled turn. It never closes
 // the upstream connection or limits forwarding / generation progress.
 const USAGE_TAIL: Duration = Duration::from_secs(2);
@@ -44,87 +39,6 @@ const HELD_KEEPALIVE: Duration = Duration::from_secs(5);
 /// Codex counts text messages alone against its idle limit and passes this
 /// one over.
 const IN_PROGRESS: &str = r#"{"type":"response.in_progress"}"#;
-const HELD_MEMORY: usize = 2 * 1024 * 1024;
-const HELD_LIMIT: u64 = 1024 * 1024 * 1024;
-
-/// The frames of a turn not handed to the client yet. A turn is held until
-/// its first output, which a few frames in memory are enough for; a provider
-/// answering whole holds it to its end, and what memory is not given to goes
-/// to a private file of the gateway's spool, each frame behind its length.
-#[derive(Default)]
-struct Held {
-    frames: Vec<Frame>,
-    bytes: usize,
-    spill: Option<(tempfile::NamedTempFile, tokio::fs::File, u64)>,
-}
-impl Held {
-    fn clear(&mut self) {
-        *self = Self::default();
-    }
-    async fn push(
-        &mut self,
-        frame: Frame,
-        spool: &super::spool::Spool,
-        whole: bool,
-    ) -> Result<(), Failure> {
-        use tokio::io::AsyncWriteExt;
-        const TOO_LARGE: Failure = (1011, code::UPSTREAM_BODY);
-        self.bytes = self.bytes.saturating_add(frame.payload().len());
-        if self.spill.is_none() && (self.bytes > HELD_MEMORY || self.frames.len() >= 4096) {
-            if !whole {
-                return Err(TOO_LARGE);
-            }
-            let (file, writer) = spool.file().await.map_err(|_| UNKEPT)?;
-            self.spill = Some((file, writer, 0));
-        }
-        let Some((_, writer, written)) = &mut self.spill else {
-            self.frames.push(frame);
-            return Ok(());
-        };
-        let payload = frame.payload();
-        *written += payload.len() as u64 + 5;
-        if *written > HELD_LIMIT {
-            return Err(TOO_LARGE);
-        }
-        let mut head = [u8::from(frame.opcode() == OpCode::Binary); 5];
-        head[1..].copy_from_slice(&(payload.len() as u32).to_be_bytes());
-        writer.write_all(&head).await.map_err(|_| UNKEPT)?;
-        writer.write_all(payload).await.map_err(|_| UNKEPT)
-    }
-    /// Hands everything held to `client`, in the order it came.
-    async fn send(&mut self, client: &Peer) -> Result<(), Failure> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let held = std::mem::take(self);
-        for frame in held.frames {
-            client.send(frame).await?;
-        }
-        let Some((file, mut writer, written)) = held.spill else {
-            return Ok(());
-        };
-        writer.flush().await.map_err(|_| UNKEPT)?;
-        let mut reader = tokio::io::BufReader::new(tokio::fs::File::from_std(
-            file.reopen().map_err(|_| UNKEPT)?,
-        ));
-        let mut read = 0;
-        while read < written {
-            let mut head = [0; 5];
-            reader.read_exact(&mut head).await.map_err(|_| UNKEPT)?;
-            let length = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
-            let mut payload = vec![0; length];
-            reader.read_exact(&mut payload).await.map_err(|_| UNKEPT)?;
-            read += length as u64 + 5;
-            client
-                .send(if head[0] == 1 {
-                    Frame::binary(payload)
-                } else {
-                    Frame::text(payload)
-                })
-                .await?;
-        }
-        Ok(())
-    }
-}
-
 async fn cancelled_usage_tail(
     upstream: &mut Upstream,
     protocol: &mut Option<super::protocol::Protocol>,
@@ -194,175 +108,6 @@ fn admit_ownership(
             (1013, reason)
         })
 }
-fn options() -> Options {
-    Options::default()
-        .with_balanced_compression()
-        .with_limits(MAX_MESSAGE, MAX_MESSAGE)
-        .with_utf8()
-}
-struct Outgoing {
-    frame: Frame,
-    ack: oneshot::Sender<bool>,
-}
-struct Peer {
-    incoming: mpsc::Receiver<Frame>,
-    outgoing: mpsc::Sender<Outgoing>,
-    closed: watch::Receiver<bool>,
-    tasks: Vec<tokio::task::JoinHandle<()>>,
-    activity: std::sync::Arc<super::wire_progress::Activity>,
-    // Retain handshake headers for complete error diagnostics on reused turns.
-    response_identifiers: HeaderMap,
-    /// Whose login an account provider's connection was opened as.
-    login: Option<String>,
-}
-impl Peer {
-    fn new<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
-        socket: WebSocket<S>,
-        keepalive: Option<Duration>,
-        activity: std::sync::Arc<super::wire_progress::Activity>,
-        idle_seconds: u64,
-    ) -> Self {
-        activity.websocket();
-        let (mut sink, mut stream) = socket.split();
-        let (tx, incoming) = mpsc::channel(2);
-        let (outgoing, mut rx) = mpsc::channel::<Outgoing>(1);
-        let (closed_tx, closed) = watch::channel(false);
-        let writer_closed = closed_tx.clone();
-        let ping = Bytes::from(format!("vela:{}", uuid::Uuid::new_v4()));
-        let pong = ping.clone();
-        let reader = tokio::spawn(async move {
-            while let Some(frame) = stream.next().await {
-                // Consume only replies to our own heartbeat; arbitrary control
-                // frames still pass through without touching the turn deadline.
-                if frame.opcode() == OpCode::Pong && frame.payload() == &pong {
-                    continue;
-                }
-                let close = frame.opcode() == OpCode::Close;
-                if tx.send(frame).await.is_err() || close {
-                    break;
-                }
-            }
-            let _ = closed_tx.send(true);
-        });
-        let writer_activity = activity.clone();
-        let writer = tokio::spawn(async move {
-            let interval = keepalive.unwrap_or(KEEPALIVE);
-            let heartbeat = tokio::time::sleep(interval);
-            tokio::pin!(heartbeat);
-            loop {
-                let outgoing = tokio::select! {
-                    outgoing = rx.recv() => outgoing,
-                    () = &mut heartbeat, if keepalive.is_some() => {
-                        if !matches!(super::wire_progress::writing(sink.send(Frame::ping(ping.clone())), &writer_activity, idle_seconds).await, Ok(Ok(()))) {
-                            break;
-                        }
-                        heartbeat.as_mut().reset(tokio::time::Instant::now() + interval);
-                        continue;
-                    }
-                };
-                let Some(Outgoing { frame, ack }) = outgoing else {
-                    break;
-                };
-                let ok = matches!(
-                    super::wire_progress::writing(sink.send(frame), &writer_activity, idle_seconds)
-                        .await,
-                    Ok(Ok(()))
-                );
-                let _ = ack.send(ok);
-                if !ok {
-                    break;
-                }
-                if keepalive.is_some() {
-                    heartbeat
-                        .as_mut()
-                        .reset(tokio::time::Instant::now() + interval);
-                }
-            }
-            let _ = writer_closed.send(true);
-        });
-        Self {
-            incoming,
-            outgoing,
-            closed,
-            tasks: vec![reader, writer],
-            activity,
-            response_identifiers: HeaderMap::new(),
-            login: None,
-        }
-    }
-    async fn send(&self, frame: Frame) -> Result<(), Failure> {
-        let closing = frame.opcode() == OpCode::Close;
-        let mut closed = self.closed.clone();
-        let sending = async {
-            let (ack, rx) = oneshot::channel();
-            self.outgoing
-                .send(Outgoing { frame, ack })
-                .await
-                .map_err(|_| (1011, "connection closed"))?;
-            if rx.await.unwrap_or(false) {
-                Ok(())
-            } else {
-                Err((1011, "connection write failed"))
-            }
-        };
-        // A close reply may still be written after the reader observes Close.
-        // Other backpressured writes must stop as soon as the peer disconnects.
-        if closing {
-            return sending.await;
-        }
-        if *closed.borrow() {
-            return Err((1011, "connection closed"));
-        }
-        tokio::select! {
-            biased;
-            result = sending => result,
-            _ = closed.changed() => Err((1011, "connection closed")),
-        }
-    }
-    async fn close(&self, code: u16, reason: &str) {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(2),
-            self.send(Frame::close(code.into(), reason)),
-        )
-        .await;
-    }
-}
-impl Drop for Peer {
-    fn drop(&mut self) {
-        for task in &self.tasks {
-            task.abort();
-        }
-    }
-}
-enum Upstream {
-    Native(Peer),
-    Disconnected,
-}
-fn response_data_started(upstream: &Upstream, received: bool, since: tokio::time::Instant) -> bool {
-    received
-        || matches!(upstream, Upstream::Native(peer) if peer.activity.read_at().is_some_and(|at| at >= since))
-}
-async fn next_upstream(upstream: &mut Upstream) -> Option<Result<Frame, Failure>> {
-    match upstream {
-        Upstream::Native(peer) => {
-            if *peer.closed.borrow() && peer.incoming.is_empty() {
-                return None;
-            }
-            tokio::select! {
-                biased;
-                frame = peer.incoming.recv() => frame.map(Ok),
-                _ = peer.closed.changed() => None,
-            }
-        }
-        Upstream::Disconnected => None,
-    }
-}
-async fn send_to_upstream(upstream: &mut Upstream, frame: Frame) -> Result<(), Failure> {
-    match upstream {
-        Upstream::Native(peer) => peer.send(frame).await,
-        Upstream::Disconnected => Err((1011, "upstream is disconnected")),
-    }
-}
 fn unsupported_status(status: u16) -> bool {
     matches!(status, 400 | 404 | 405 | 406 | 426 | 501)
 }
@@ -413,6 +158,23 @@ impl AttemptFailure {
                 )
             )
     }
+    /// What the attempt's usage record ends with.
+    fn category(&self) -> &'static str {
+        if self.transport_failure() {
+            code::NETWORK
+        } else {
+            code::HTTP
+        }
+    }
+    /// The provider failed or could not be reached, which may be over in a
+    /// moment.
+    fn in_passing(&self) -> bool {
+        (self.status.is_some_and(circuit::is_server_error)
+            || super::connectivity::connection_failure(self.details.local_code.as_deref()))
+            && !self.model_unavailable
+            && !self.capacity
+            && !self.hard_rejection()
+    }
     fn retryable(&self) -> bool {
         self.transport_failure()
             || self.model_unavailable
@@ -434,6 +196,20 @@ fn record_failure(
     action: crate::events::Action,
     attempt: usize,
 ) -> super::health_settlement::Reported {
+    let event = prepare_failure(permits, g, route, model, failure, action, attempt);
+    super::health_settlement::publish(g, event)
+}
+/// The event of a failed attempt, for `permits` to be settled by before it is
+/// published.
+fn prepare_failure(
+    permits: &mut super::health_settlement::Permits,
+    g: &Gateway,
+    route: &Route,
+    model: Option<&str>,
+    failure: &AttemptFailure,
+    action: crate::events::Action,
+    attempt: usize,
+) -> crate::events::Record {
     use crate::events::Reason;
     let reason = if failure.context_incompatible || failure.unsupported {
         Reason::ProtocolError
@@ -458,7 +234,7 @@ fn record_failure(
             && (failure.transport_failure()
                 || super::failure_policy::decision(failure.status, &details).counted_failure),
     );
-    permits.report(
+    permits.prepare_report(
         g,
         route,
         model,
@@ -1210,8 +986,7 @@ struct Connecting<'a> {
     g: &'a Gateway,
     client: &'a mut Peer,
     cfg: &'a Settings,
-    ids: Vec<String>,
-    routes: HashMap<String, Route>,
+    trail: &'a mut Trail,
     headers: &'a HeaderMap,
     uri: &'a Uri,
     entry_key: Option<&'a str>,
@@ -1229,28 +1004,16 @@ struct Connecting<'a> {
     auxiliary: bool,
     ownership: &'a Option<std::sync::Arc<super::compaction::Lease>>,
     established_capacity_owner: &'a Option<String>,
-    budget: &'a mut Budget,
-    attempts: &'a mut usize,
-    ordinary_attempts: &'a mut usize,
-    capacity_protected: &'a mut bool,
-    hard_denied: &'a mut std::collections::HashSet<(String, String)>,
-    last_error: &'a mut Option<super::health_settlement::Reported>,
     usage_trace: &'a Option<crate::usage::Trace>,
-    failover: &'a mut super::failover::Tracker,
 }
-/// The queue as the mode has it now, pinned to the provider a manual mode
-/// selects and to none otherwise.
-fn requeue(
-    g: &Gateway,
-    pinned: &mut Option<String>,
-    hard_denied: &std::collections::HashSet<(String, String)>,
-    path: &str,
-) -> (Vec<String>, HashMap<String, Route>) {
+/// Reads the queue as the mode has it now, pinned to the provider a manual
+/// mode selects and to none otherwise.
+fn requeue(g: &Gateway, pinned: &mut Option<String>, trail: &mut Trail, path: &str) {
     let manual = g.request_state().store.mode == "manual";
     *pinned = manual
         .then(|| g.routing_ids(None).into_iter().next())
         .flatten();
-    super::attempt::queue(g, g.routing_ids(pinned.as_deref()), hard_denied, path)
+    trail.requeue(g, g.routing_ids(pinned.as_deref()), path);
 }
 /// Admits and connects the first provider for a session, moving through the
 /// queue on failures. `None` means the client went away while connecting.
@@ -1261,8 +1024,7 @@ async fn connect(
         g,
         client,
         cfg,
-        mut ids,
-        mut routes,
+        trail,
         headers,
         uri,
         entry_key,
@@ -1280,36 +1042,24 @@ async fn connect(
         auxiliary,
         ownership,
         established_capacity_owner,
-        budget,
-        attempts,
-        ordinary_attempts,
-        capacity_protected,
-        hard_denied,
-        last_error,
         usage_trace,
-        failover,
     } = connecting;
-    let mut transient_retries = 0;
-    let mut retry_owner: Option<String> = None;
-    let mut capacity_pending = false;
-    let mut capacity_wait_owner: Option<String> = None;
-    let mut capacity_retry_after: Option<Duration> = None;
-    let mut capacity_sources = Vec::new();
     let mut last_model_payload: Option<Vec<u8>> = None;
-    let mut previous_provider: Option<String> = None;
     let mut unsupported_seen = false;
     let mut non_unsupported_failure = false;
     let needs = turn_needs(first_hints.as_ref());
     loop {
         let mut manual = g.request_state().store.mode == "manual";
-        let fixed_context = cursor_pinned || (unknown_affinity && *attempts > 0);
+        let fixed_context = cursor_pinned || (unknown_affinity && trail.attempted > 0);
         if fixed_context {
             if pinned
                 .as_deref()
-                .or(previous_provider.as_deref())
+                .or(trail.previous_provider.as_deref())
                 .is_some_and(|id| !g.is_mode_eligible(id))
             {
-                failover.finish(super::failover::Exit::NoEligibleProvider);
+                trail
+                    .failover
+                    .finish(super::failover::Exit::NoEligibleProvider);
                 return Err((1008, code::CONFLICT));
             }
         } else if manual {
@@ -1317,32 +1067,27 @@ async fn connect(
             let next_selected = live.first().cloned();
             if *pinned != next_selected {
                 *pinned = next_selected;
-                (ids, routes) = super::attempt::queue(
-                    g,
-                    g.routing_ids(pinned.as_deref()),
-                    hard_denied,
-                    uri.path(),
-                );
+                trail.requeue(g, g.routing_ids(pinned.as_deref()), uri.path());
             }
         } else if pinned.is_some() {
             *pinned = None;
-            (ids, routes) = super::attempt::queue(g, g.routing_ids(None), hard_denied, uri.path());
+            trail.requeue(g, g.routing_ids(None), uri.path());
         }
-        let attempts_spent = *ordinary_attempts > cfg.max_retries
-            || (unknown_affinity && !*capacity_protected && *attempts > 0);
-        if attempts_spent || (ids.is_empty() && !capacity_pending) {
-            failover.finish(if attempts_spent {
+        let attempts_spent = trail.ordinary_attempts > cfg.max_retries
+            || (unknown_affinity && !trail.capacity.protected && trail.attempted > 0);
+        if attempts_spent || (trail.ids.is_empty() && !trail.capacity.pending) {
+            trail.failover.finish(if attempts_spent {
                 super::failover::Exit::AttemptsExhausted
             } else {
                 super::failover::Exit::NoEligibleProvider
             });
             g.record_final(
-                last_error.as_ref(),
-                failover.failure_reported(),
-                previous_provider.as_deref(),
+                trail.last_error.as_ref(),
+                trail.failover.failure_reported(),
+                trail.previous_provider.as_deref(),
                 current_model.as_deref(),
                 None,
-                *attempts,
+                trail.attempted,
             );
             if let Some(payload) = last_model_payload.take() {
                 client.send(Frame::text(payload)).await?;
@@ -1354,163 +1099,93 @@ async fn connect(
                 (1013, "all providers failed")
             });
         }
-        if ids.is_empty() {
+        if trail.ids.is_empty() {
             if *client.closed.borrow() {
                 return Ok(None);
             }
-            failover.wait(
-                if capacity_retry_after.is_some() {
-                    super::failover::WaitKind::RetryAfter
-                } else {
-                    super::failover::WaitKind::CapacityRetry
-                },
-                Some(forward::capacity_delay(cfg, capacity_retry_after).as_secs()),
-            );
-            let owner_route = capacity_wait_owner
-                .as_deref()
-                .or_else(|| last_error.as_ref().and_then(|e| e.provider_id.as_deref()))
-                .and_then(|id| routes.get(id));
-            let exhausted = while_connecting(
-                client,
-                g.wait_capacity_checked(
-                    &capacity_sources,
-                    forward::capacity_delay(cfg, capacity_retry_after),
-                    cfg.max_waiting,
-                    capacity_wait_owner.is_some(),
-                    owner_route,
-                    last_error.as_deref(),
-                ),
-            )
-            .await?
-            .map_err(rejected)?;
-            if exhausted {
-                if let Some(route) = owner_route {
-                    hard_denied.insert((route.provider.id.clone(), route.provider.version.clone()));
-                }
-                capacity_wait_owner = None;
-                failover.failure(super::failover::Failure::AccountRejected);
+            let wait = trail.await_capacity(cfg);
+            request_budget.describe(None, current_model.as_deref(), "capacity");
+            if while_connecting(client, wait.run(g, cfg.max_waiting))
+                .await?
+                .map_err(rejected)?
+            {
+                trail.spent(&wait);
             }
-            (ids, routes) = if cursor_pinned || (unknown_affinity && *attempts > 0) {
+            if cursor_pinned || (unknown_affinity && trail.attempted > 0) {
                 if pinned
                     .as_deref()
-                    .or(previous_provider.as_deref())
+                    .or(trail.previous_provider.as_deref())
                     .is_some_and(|id| !g.is_mode_eligible(id))
                 {
-                    failover.finish(super::failover::Exit::NoEligibleProvider);
+                    trail
+                        .failover
+                        .finish(super::failover::Exit::NoEligibleProvider);
                     return Err((1008, code::CONFLICT));
                 }
-                super::attempt::queue(g, g.routing_ids(pinned.as_deref()), hard_denied, uri.path())
+                trail.requeue(g, g.routing_ids(pinned.as_deref()), uri.path());
             } else {
-                requeue(g, pinned, hard_denied, uri.path())
-            };
-            if unknown_affinity && *attempts == 0 {
-                ids.truncate(1);
+                requeue(g, pinned, trail, uri.path());
             }
-            if ids.is_empty() {
+            if unknown_affinity && trail.attempted == 0 {
+                trail.ids.truncate(1);
+            }
+            if trail.ids.is_empty() {
                 return Err((1013, "provider queue is empty"));
             }
-            retry_owner = capacity_wait_owner
-                .take()
-                .filter(|owner| ids.contains(owner));
-            capacity_pending = false;
-            capacity_retry_after = None;
-            capacity_sources.clear();
+            trail.resume();
             continue;
         }
-        let mut candidates: Vec<_> = ids
-            .iter()
-            .filter_map(|id| routes.get(id).cloned())
-            .filter(|r| r.accepts_protocol(uri.path()) && g.admits(r, needs))
-            .collect();
-        if *attempts > 0 || !hard_denied.is_empty() {
-            budget.handoff_owner = None;
-        }
-        let (matches_model, new_thread_model_denied) =
-            super::attempt::serving_model(&mut candidates, requirement, ownership.as_deref());
-        budget.capacity_owner = None;
-        if let Some(owner) = retry_owner.take() {
-            candidates.retain(|route| route.provider.id == owner);
-        } else if let Some(lease) = ownership.as_ref().filter(|_| pinned.is_none()) {
-            candidates = if *attempts > 0 || !hard_denied.is_empty() {
-                lease.candidates_after_failure(candidates, requirement)
-            } else {
-                lease.candidates_for_admission(candidates, requirement, budget)
-            };
-        } else if g.client_id() == super::ClientId::Codex
-            && !manual
-            && pinned.is_none()
-            && !auxiliary
-        {
-            candidates = super::compaction::unidentified_candidates(candidates);
-        }
-        if *attempts == 0 && candidates.len() == 1 {
-            let owner = &candidates[0];
-            let source = g.0.admission.capacity_source(&owner.provider.id);
-            let health = owner.health_for(requirement);
-            if let Some(seconds) = super::routing::owner_wait(
-                established_capacity_owner.as_deref(),
-                &owner.provider.id,
-                &health,
-            ) {
-                budget.protect_capacity();
-                failover.wait(super::failover::WaitKind::CapacityRetry, Some(seconds));
-                let cause = g.capacity_cause(&owner.provider.id, current_model.as_deref(), &health);
-                let exhausted = while_connecting(
-                    client,
-                    g.wait_capacity_checked(
-                        &[source],
-                        Duration::from_secs(seconds),
-                        cfg.max_waiting,
-                        true,
-                        Some(owner),
-                        cause.as_ref(),
-                    ),
-                )
-                .await?
-                .map_err(rejected)?;
-                if exhausted {
-                    hard_denied.insert((owner.provider.id.clone(), owner.provider.version.clone()));
-                    failover.failure(super::failover::Failure::AccountRejected);
-                    *last_error = cause.map(Into::into);
-                }
-                (ids, routes) = super::attempt::queue(
-                    g,
-                    g.routing_ids(pinned.as_deref()),
-                    hard_denied,
-                    uri.path(),
-                );
-                continue;
-            }
-        }
-        let stage = if unknown_affinity {
-            super::failover::Stage::UnknownOwner
-        } else if pinned.is_some() {
-            super::failover::Stage::CursorPinned
-        } else if *attempts > 0 || !hard_denied.is_empty() {
-            super::failover::Stage::FailureFallback
-        } else if ownership.as_ref().is_some_and(|l| l.handoff) {
-            super::failover::Stage::ProactiveHandoff
-        } else {
-            super::failover::Stage::Initial
+        let terms = Terms {
+            path: uri.path(),
+            requirement,
+            needs,
+            pinned: pinned.as_deref(),
+            unknown_affinity,
+            ownership: ownership.as_deref(),
+            unidentified: g.client_id() == super::ClientId::Codex
+                && !manual
+                && pinned.is_none()
+                && !auxiliary,
         };
+        let able = trail.able(g, &terms);
+        let selection = trail.select(able, &terms);
+        let candidates = &selection.candidates;
+        if let Some(wait) = trail.await_owner(
+            g,
+            candidates,
+            established_capacity_owner.as_deref(),
+            requirement,
+            current_model.as_deref(),
+        ) {
+            if while_connecting(client, wait.run(g, cfg.max_waiting))
+                .await?
+                .map_err(rejected)?
+            {
+                trail.spent(&wait);
+                trail.last_error = wait.cause.map(Into::into);
+            }
+            trail.requeue(g, g.routing_ids(pinned.as_deref()), uri.path());
+            continue;
+        }
         let observed_ids = g.routing_ids(pinned.as_deref());
         let observed_routes = g.routes_snapshot(Some(&observed_ids));
         let observed: Vec<_> = observed_ids
             .iter()
             .filter_map(|id| observed_routes.get(id).cloned())
-            .filter(|r| ids.contains(&r.provider.id) || !r.accepts_protocol(uri.path()))
+            .filter(|r| trail.ids.contains(&r.provider.id) || !r.accepts_protocol(uri.path()))
             .collect();
-        failover.candidates(g, stage, &observed, &candidates, requirement, uri.path());
-        if matches_model
-            && !candidates
-                .iter()
-                .any(|r| requirement.allows(r.provider.allowed_models.as_deref()))
-        {
-            if *attempts > 0 {
-                ids.clear();
+        let stage = trail.stage(&terms);
+        trail
+            .failover
+            .candidates(g, stage, &observed, candidates, requirement, uri.path());
+        if selection.refused(&terms) {
+            if trail.attempted > 0 {
+                trail.ids.clear();
                 continue;
             }
-            failover.finish(super::failover::Exit::NoEligibleProvider);
+            trail
+                .failover
+                .finish(super::failover::Exit::NoEligibleProvider);
             g.record_policy_rejection(
                 current_model.as_deref(),
                 true,
@@ -1518,27 +1193,22 @@ async fn connect(
             );
             return Err((1008, code::NO_ELIGIBLE_PROVIDER));
         }
-        if g.client_id() == super::ClientId::Codex && !manual && pinned.is_none() && !auxiliary {
-            let (intake, owner) = ownership
-                .as_ref()
-                .map_or((super::compaction::Intake::Ordinary, None), |lease| {
-                    lease.admission_policy()
-                });
-            budget.set_intake(intake, owner);
-        }
+        trail.hold_to_policy(&terms);
         let acquired = await_slot(
             g,
             client,
-            &candidates,
+            candidates,
             cfg,
-            budget,
+            &mut trail.budget,
             requirement,
-            capacity_pending,
+            trail.capacity.pending,
         )
         .await;
         if matches!(acquired, Ok(Err(Rejected::Unavailable))) {
             if fixed_context && pinned.as_deref().is_some_and(|id| !g.is_mode_eligible(id)) {
-                failover.finish(super::failover::Exit::NoEligibleProvider);
+                trail
+                    .failover
+                    .finish(super::failover::Exit::NoEligibleProvider);
                 return Err((1008, code::CONFLICT));
             }
             let live = g.routing_ids(None);
@@ -1548,24 +1218,20 @@ async fn connect(
             {
                 manual = g.request_state().store.mode == "manual";
                 *pinned = manual.then(|| live.first().cloned()).flatten();
-                (ids, routes) = super::attempt::queue(
-                    g,
-                    g.routing_ids(pinned.as_deref()),
-                    hard_denied,
-                    uri.path(),
-                );
+                trail.requeue(g, g.routing_ids(pinned.as_deref()), uri.path());
                 continue;
             }
         }
-        let acquired = acquired
-            .and_then(|slot| slot.map_err(|reason| refused(g, requirement, failover, reason)));
+        let acquired = acquired.and_then(|slot| {
+            slot.map_err(|reason| refused(g, requirement, &mut trail.failover, reason))
+        });
         let mut admission = match acquired {
             Ok(admission) => admission,
             Err((code, reason))
-                if capacity_pending
+                if trail.capacity.pending
                     && (code == 1013 || (code == 1008 && reason == code::NO_ELIGIBLE_PROVIDER)) =>
             {
-                ids.clear();
+                trail.ids.clear();
                 continue;
             }
             Err(error) => {
@@ -1606,24 +1272,21 @@ async fn connect(
         if !g.is_mode_eligible(&admission.route.provider.id) {
             admission.permits.neutral(cfg);
             if fixed_context {
-                failover.finish(super::failover::Exit::NoEligibleProvider);
+                trail
+                    .failover
+                    .finish(super::failover::Exit::NoEligibleProvider);
                 return Err((1008, code::CONFLICT));
             }
-            (ids, routes) = requeue(g, pinned, hard_denied, uri.path());
+            requeue(g, pinned, trail, uri.path());
             continue;
         }
         admission.commit_rpm();
-        ids.retain(|id| id != &admission.route.provider.id);
-        *attempts = (*attempts).saturating_add(1);
-        *ordinary_attempts = (*ordinary_attempts).saturating_add(1);
+        trail.ids.retain(|id| id != &admission.route.provider.id);
+        let rerouted = trail.attempt(&admission.route.provider.id);
         if unknown_affinity {
             *pinned = Some(admission.route.provider.id.clone());
-            budget.pin_provider();
+            trail.budget.pin_provider();
         }
-        let rerouted = previous_provider
-            .as_deref()
-            .is_some_and(|id| id != admission.route.provider.id);
-        previous_provider = Some(admission.route.provider.id.clone());
         let mut attempt_protocol = attempt_protocol(
             g,
             request_budget,
@@ -1631,7 +1294,7 @@ async fn connect(
             &admission.route.provider.id,
             current_model.as_deref(),
             ownership,
-            failover,
+            &trail.failover,
             headers,
             entry_key,
             turn_received_at,
@@ -1645,7 +1308,7 @@ async fn connect(
                 admission
                     .handoff_wait
                     .or(
-                        (new_thread_model_denied && !admission.route.provider.take_new_threads)
+                        (selection.new_thread_denied && !admission.route.provider.take_new_threads)
                             .then_some(crate::usage::model::RoutingDecision::NewThreadModelDenied),
                     )
                     .unwrap_or_else(|| {
@@ -1684,7 +1347,7 @@ async fn connect(
                         crate::events::Reason::Failover,
                         crate::events::Action::Routed,
                         None,
-                        Some((*attempts).min(u32::MAX as usize) as u32),
+                        Some(trail.attempted.min(u32::MAX as usize) as u32),
                     );
                 }
                 attempt_protocol.websocket_status(101);
@@ -1694,23 +1357,16 @@ async fn connect(
                 return Ok(Some((upstream, admission, attempt_protocol)));
             }
             Err(failure) => {
-                failover.failure(failure.classification());
-                attempt_protocol.finish(
-                    failure.status,
-                    if failure.transport_failure() {
-                        code::NETWORK
-                    } else {
-                        code::HTTP
-                    },
-                );
+                trail.failover.failure(failure.classification());
+                attempt_protocol.finish(failure.status, failure.category());
                 // What is reported of a failure that may move the turn on,
                 // by the attempts counted against it when it is asked.
-                let fallback_action = |ordinary_attempts: usize| {
+                let fallback_action = |trail: &Trail| {
                     super::attempt::retained_fallback(
                         g,
                         &admission.route.provider.id,
-                        &ids,
-                        &routes,
+                        &trail.ids,
+                        &trail.routes,
                         requirement,
                         needs,
                         uri.path(),
@@ -1720,31 +1376,26 @@ async fn connect(
                             manual,
                             pinned.as_deref(),
                             unknown_affinity,
-                            ordinary_attempts,
+                            trail.ordinary_attempts,
                             cfg.max_retries,
                         ),
                     )
                 };
                 if failure.context_incompatible {
-                    *last_error = Some(failover.report_failure(Some(&attempt_protocol), || {
-                        record_failure(
-                            &mut admission.permits,
-                            g,
-                            &admission.route,
-                            current_model.as_deref(),
-                            &failure,
-                            fallback_action(*ordinary_attempts),
-                            *attempts,
-                        )
-                    }));
+                    trail.last_error =
+                        Some(trail.failover.report_failure(Some(&attempt_protocol), || {
+                            record_failure(
+                                &mut admission.permits,
+                                g,
+                                &admission.route,
+                                current_model.as_deref(),
+                                &failure,
+                                fallback_action(trail),
+                                trail.attempted,
+                            )
+                        }));
                     admission.permits.neutral(cfg);
-                    if let Some(owner) = ownership
-                        .as_ref()
-                        .filter(|lease| lease.handoff)
-                        .and_then(|lease| lease.owner.as_ref())
-                        .filter(|id| ids.contains(id))
-                    {
-                        retry_owner = Some(owner.clone());
+                    if trail.return_to_owner(ownership.as_deref()) {
                         continue;
                     }
                     if let Some(payload) = failure.model_payload {
@@ -1757,97 +1408,76 @@ async fn connect(
                 }
                 if failure.unsupported {
                     unsupported_seen = true;
-                    *last_error = Some(failover.report_failure(Some(&attempt_protocol), || {
-                        record_failure(
-                            &mut admission.permits,
-                            g,
-                            &admission.route,
-                            current_model.as_deref(),
-                            &failure,
-                            fallback_action(*ordinary_attempts),
-                            *attempts,
-                        )
-                    }));
+                    trail.last_error =
+                        Some(trail.failover.report_failure(Some(&attempt_protocol), || {
+                            record_failure(
+                                &mut admission.permits,
+                                g,
+                                &admission.route,
+                                current_model.as_deref(),
+                                &failure,
+                                fallback_action(trail),
+                                trail.attempted,
+                            )
+                        }));
                     admission.permits.neutral(cfg);
                     continue;
                 }
                 non_unsupported_failure = true;
                 if failure.hard_rejection() {
-                    hard_denied.insert((
-                        admission.route.provider.id.clone(),
-                        admission.route.provider.version.clone(),
-                    ));
+                    trail.turned_away(&admission.route.provider);
                 }
                 if failure.capacity {
-                    *ordinary_attempts = (*ordinary_attempts).saturating_sub(1);
-                    *capacity_protected = true;
-                    budget.protect_capacity();
+                    trail.uncount();
                 }
                 let retryable =
                     failure.model_unavailable || failure.capacity || failure.retryable();
                 let wait_same = failure.capacity
                     && established_capacity_owner.as_deref() == Some(&admission.route.provider.id);
-                let retry_delay = if (failure.status.is_some_and(circuit::is_server_error)
-                    || super::connectivity::connection_failure(
-                        failure.details.local_code.as_deref(),
-                    ))
-                    && !failure.model_unavailable
-                    && !failure.capacity
-                    && !failure.hard_rejection()
+                let retry_delay = if failure.in_passing()
                     && !unknown_affinity
                     && super::attempt::stays(
                         &admission.route,
                         pinned.as_deref(),
                         ownership.as_deref(),
                         None,
-                        *ordinary_attempts,
+                        trail.ordinary_attempts,
                         cfg,
                     ) {
-                    super::routing::transient_delay(&mut transient_retries, failure.retry)
+                    super::routing::transient_delay(&mut trail.transient_retries, failure.retry)
                 } else {
                     None
                 };
-                let fallback = retryable
-                    && fallback_action(*ordinary_attempts) == crate::events::Action::TryingNext;
-                let mut failure = failure;
-                failure.details.wait_seconds = if wait_same {
-                    Some(forward::capacity_delay(cfg, failure.retry).as_secs())
-                } else {
-                    retry_delay.map(|delay| delay.as_secs())
-                };
-                *last_error = Some(failover.report_failure(Some(&attempt_protocol), || {
-                    record_failure(
-                        &mut admission.permits,
-                        g,
-                        &admission.route,
-                        current_model.as_deref(),
-                        &failure,
-                        if retry_delay.is_some() || wait_same {
-                            crate::events::Action::RetryingSame
-                        } else if fallback {
-                            crate::events::Action::TryingNext
-                        } else if failure.capacity {
-                            crate::events::Action::Waiting
-                        } else {
-                            crate::events::Action::Returned
-                        },
-                        *attempts,
-                    )
-                }));
+                let fallback =
+                    retryable && fallback_action(trail) == crate::events::Action::TryingNext;
+                let event = prepare_failure(
+                    &mut admission.permits,
+                    g,
+                    &admission.route,
+                    current_model.as_deref(),
+                    &failure,
+                    super::attempt::follows(wait_same, fallback, failure.capacity),
+                    trail.attempted,
+                );
                 if failure.model_unavailable {
                     admission.permits.neutral(cfg);
+                } else {
+                    settle_failure(&mut admission.permits, cfg, &failure);
+                }
+                trail.report(g, &attempt_protocol, event, retry_delay);
+                if failure.model_unavailable {
                     last_model_payload = failure.model_payload;
                     continue;
                 }
                 last_model_payload = None;
-                settle_failure(&mut admission.permits, cfg, &failure);
-                if failure.capacity {
-                    failure.retry = failure.retry.max(Some(Duration::from_secs(
-                        admission.route.health_for(requirement).retry_in,
-                    )));
-                }
+                // The slot is another's from here on: a wait may be a long one.
+                let route = admission.route.clone();
+                let reset_generation = admission.reset_generation;
+                drop(admission);
                 if !retryable {
-                    failover.finish(super::failover::Exit::PermanentRejection);
+                    trail
+                        .failover
+                        .finish(super::failover::Exit::PermanentRejection);
                     return Err((1008, "upstream rejected websocket handshake"));
                 }
                 // With nowhere else to go, a turn whose network is down is
@@ -1856,7 +1486,6 @@ async fn connect(
                 if super::connectivity::connection_failure(failure.details.local_code.as_deref())
                     && (retry_delay.is_some() || !fallback)
                 {
-                    let route = admission.route.clone();
                     match while_connecting(
                         client,
                         super::connectivity::settle(
@@ -1876,33 +1505,35 @@ async fn connect(
                             retry_delay = None;
                             if !g.is_mode_eligible(&route.provider.id) {
                                 if fixed_context {
-                                    failover.finish(super::failover::Exit::NoEligibleProvider);
+                                    trail
+                                        .failover
+                                        .finish(super::failover::Exit::NoEligibleProvider);
                                     return Err((1008, code::CONFLICT));
                                 }
-                                (ids, routes) = requeue(g, pinned, hard_denied, uri.path());
+                                requeue(g, pinned, trail, uri.path());
                                 if unknown_affinity {
-                                    ids.truncate(1);
+                                    trail.ids.truncate(1);
                                 }
                             }
                         }
                         super::connectivity::Verdict::Restored => {
-                            *ordinary_attempts = (*ordinary_attempts).saturating_sub(1);
-                            transient_retries = 0;
+                            trail.ordinary_attempts = trail.ordinary_attempts.saturating_sub(1);
+                            trail.transient_retries = 0;
                             retry_delay = Some(Duration::ZERO);
                         }
                     }
                 }
                 if let Some(delay) = retry_delay {
-                    failover.wait(
+                    trail.failover.wait(
                         super::failover::WaitKind::TransientRetry,
                         Some(delay.as_secs()),
                     );
+                    request_budget.describe(None, current_model.as_deref(), "retry");
+                    let provider_id = route.provider.id.clone();
                     let source = CapacitySource {
-                        provider_id: admission.route.provider.id.clone(),
-                        reset_generation: admission.reset_generation,
+                        provider_id: provider_id.clone(),
+                        reset_generation,
                     };
-                    let provider_id = source.provider_id.clone();
-                    drop(admission);
                     while_connecting(
                         client,
                         g.0.admission.wait_transient(source, delay, cfg.max_waiting),
@@ -1910,31 +1541,31 @@ async fn connect(
                     .await?
                     .map_err(rejected)?;
                     if g.routing_ids(pinned.as_deref()).contains(&provider_id)
-                        && routes
+                        && trail
+                            .routes
                             .get(&provider_id)
                             .is_some_and(|route| route.health_for(requirement).available)
                     {
-                        ids.insert(0, provider_id.clone());
-                        retry_owner = Some(provider_id);
+                        trail.ids.insert(0, provider_id.clone());
+                        trail.retry_owner = Some(provider_id);
                     } else if fixed_context && !g.is_mode_eligible(&provider_id) {
-                        failover.finish(super::failover::Exit::NoEligibleProvider);
+                        trail
+                            .failover
+                            .finish(super::failover::Exit::NoEligibleProvider);
                         return Err((1008, code::CONFLICT));
                     } else if !fixed_context && !g.is_mode_eligible(&provider_id) {
-                        (ids, routes) = requeue(g, pinned, hard_denied, uri.path());
+                        requeue(g, pinned, trail, uri.path());
                     }
                     continue;
                 }
                 if failure.capacity {
-                    if wait_same {
-                        capacity_wait_owner = Some(admission.route.provider.id.clone());
-                        ids.clear();
-                    }
-                    capacity_pending = true;
-                    capacity_sources.push(CapacitySource {
-                        provider_id: admission.route.provider.id.clone(),
-                        reset_generation: admission.reset_generation,
-                    });
-                    capacity_retry_after = capacity_retry_after.max(failure.retry);
+                    trail.wait_for(
+                        &route,
+                        reset_generation,
+                        requirement,
+                        failure.retry,
+                        wait_same,
+                    );
                 }
             }
         }
@@ -2065,6 +1696,11 @@ struct Session<'a> {
     retry_immediately: bool,
     retry_fallback: bool,
     owner_capacity_wait: Option<CapacitySource>,
+    /// The wait before the provider the thread is at, which failed the turn's
+    /// connection in passing, is asked for another.
+    owner_retry: Option<(CapacitySource, Duration)>,
+    /// How often it was, for this turn.
+    transient_retries: u8,
     fallback_capacity: bool,
     turn_failed: std::collections::HashSet<String>,
     rejected_frame: Option<Frame>,
@@ -2206,12 +1842,7 @@ impl<'a> Session<'a> {
         if cursor_pinned || unknown_affinity {
             budget.pin_provider();
         }
-        let mut attempts = 0usize;
-        let mut ordinary_attempts = 0usize;
-        let mut capacity_protected = false;
         let retry_capacity = false;
-        let mut hard_denied = std::collections::HashSet::new();
-        let mut last_error: Option<super::health_settlement::Reported> = None;
         let usage_trace = g.usage_operation(
             current_model.as_deref(),
             if first_hints.as_ref().is_some_and(|h| h.compaction_trigger) {
@@ -2234,12 +1865,12 @@ impl<'a> Session<'a> {
                 );
             }
         }
+        let mut trail = Trail::new(ids, routes, budget, failover);
         let Some((mut upstream, admission, initial_protocol)) = connect(Connecting {
             g,
             client,
             cfg,
-            ids,
-            routes,
+            trail: &mut trail,
             headers: &headers,
             uri: &uri,
             entry_key,
@@ -2257,19 +1888,21 @@ impl<'a> Session<'a> {
             auxiliary,
             ownership: &ownership,
             established_capacity_owner: &established_capacity_owner,
-            budget: &mut budget,
-            attempts: &mut attempts,
-            ordinary_attempts: &mut ordinary_attempts,
-            capacity_protected: &mut capacity_protected,
-            hard_denied: &mut hard_denied,
-            last_error: &mut last_error,
             usage_trace: &usage_trace,
-            failover: &mut failover,
         })
         .await?
         else {
             return Ok(None);
         };
+        let Trail {
+            attempted: attempts,
+            ordinary_attempts,
+            hard_denied,
+            capacity,
+            mut failover,
+            last_error,
+            ..
+        } = trail;
         let route = admission.route.clone();
         // A connection established only for a model/cursor detour does not gain
         // authority to reopen arbitrary subsequent turns on a different provider.
@@ -2368,7 +2001,7 @@ impl<'a> Session<'a> {
             established_capacity_owner,
             attempts,
             ordinary_attempts,
-            capacity_protected,
+            capacity_protected: capacity.protected,
             retry_capacity,
             hard_denied,
             last_error,
@@ -2387,6 +2020,8 @@ impl<'a> Session<'a> {
             retry_immediately,
             retry_fallback,
             owner_capacity_wait,
+            owner_retry: None,
+            transient_retries: 0,
             fallback_capacity,
             turn_failed,
             rejected_frame,
@@ -2427,15 +2062,19 @@ impl<'a> Session<'a> {
         }
         let reselectable = !cursor_bound;
         let left = reselectable && !live_ids.contains(&self.route.provider.id);
+        let owner_retry = self.owner_retry.take();
         if left {
             self.owner_capacity_wait = None;
             self.turn_failed.clear();
             self.pinned = self.manual.then(|| live_ids.first().cloned()).flatten();
         }
+        let owner_retry =
+            owner_retry.filter(|_| !left && self.serving(&requirement, needs).is_some());
         let movable = left
             || (!self.manual
                 && reselectable
                 && self.owner_capacity_wait.is_none()
+                && owner_retry.is_none()
                 && self.retry_fallback);
         let candidates_for = |failed: &std::collections::HashSet<String>, manual: bool| {
             let ids = self.g.routing_ids(None);
@@ -2465,6 +2104,8 @@ impl<'a> Session<'a> {
         };
         let mut retry_routes = if movable {
             candidates_for(&self.turn_failed, self.manual)
+        } else if owner_retry.is_some() {
+            self.serving(&requirement, needs).into_iter().collect()
         } else if self.owner_capacity_wait.is_some() {
             self.g
                 .route(&self.route.provider.id)
@@ -2514,7 +2155,13 @@ impl<'a> Session<'a> {
         let health = self
             .route
             .health_for(&Requirement::model(self.current_model.as_deref()));
-        let delay = least.max(health.retry_in);
+        let (delay, told) = match &owner_retry {
+            Some((_, delay)) => (*delay, Some(delay.as_secs())),
+            None => (
+                Duration::from_secs(least.max(health.retry_in)),
+                health.retry_seconds().map(|seconds| least.max(seconds)),
+            ),
+        };
         self.retry_immediately = false;
         if !alternative {
             self.failover.wait(
@@ -2523,7 +2170,7 @@ impl<'a> Session<'a> {
                 } else {
                     super::failover::WaitKind::TransientRetry
                 },
-                health.retry_seconds().map(|seconds| least.max(seconds)),
+                told,
             );
         }
         self.request_budget.describe(
@@ -2535,11 +2182,18 @@ impl<'a> Session<'a> {
             Ok(Ok(false))
         } else {
             while_connecting(client, async {
-                if let Some(source) = &self.owner_capacity_wait {
+                if let Some((source, _)) = &owner_retry {
+                    self.g
+                        .0
+                        .admission
+                        .wait_transient(source.clone(), delay, self.cfg.max_waiting)
+                        .await
+                        .map(|()| false)
+                } else if let Some(source) = &self.owner_capacity_wait {
                     self.g
                         .wait_capacity_checked(
                             std::slice::from_ref(source),
-                            Duration::from_secs(delay),
+                            delay,
                             self.cfg.max_waiting,
                             true,
                             Some(&self.route),
@@ -2551,7 +2205,7 @@ impl<'a> Session<'a> {
                     self.g
                         .wait_capacity_checked(
                             &[source],
-                            Duration::from_secs(delay),
+                            delay,
                             self.cfg.max_waiting,
                             false,
                             Some(&self.route),
@@ -2562,11 +2216,7 @@ impl<'a> Session<'a> {
                     self.g
                         .0
                         .admission
-                        .wait_websocket(
-                            &self.route.provider.id,
-                            Duration::from_secs(delay),
-                            self.cfg.max_waiting,
-                        )
+                        .wait_websocket(&self.route.provider.id, delay, self.cfg.max_waiting)
                         .await
                         .map(|()| false)
                 }
@@ -2605,6 +2255,18 @@ impl<'a> Session<'a> {
                 return Err((1008, code::CONFLICT));
             }
             if !movable {
+                self.retry_immediately = true;
+                return Ok(Flow::Again);
+            }
+        }
+        if owner_retry.is_some() {
+            retry_routes = self
+                .serving(&requirement, needs)
+                .filter(|r| r.health_for(&requirement).available)
+                .into_iter()
+                .collect();
+            if retry_routes.is_empty() {
+                self.turn_failed.insert(self.route.provider.id.clone());
                 self.retry_immediately = true;
                 return Ok(Flow::Again);
             }
@@ -2661,7 +2323,7 @@ impl<'a> Session<'a> {
             .collect();
         self.failover.candidates(
             self.g,
-            if movable {
+            if movable || owner_retry.is_some() {
                 super::failover::Stage::FailureFallback
             } else if self.unknown_affinity {
                 super::failover::Stage::UnknownOwner
@@ -2798,8 +2460,8 @@ impl<'a> Session<'a> {
                 return Ok(Flow::Again);
             }
             Err(error) => return Err(error),
-            Ok(Err(mut failure)) => {
-                let wait_same = self.prepare_turn_failure(&mut failure);
+            Ok(Err(failure)) => {
+                let wait_same = self.prepare_turn_failure(&failure);
                 let mut admission = self.turn.take().unwrap();
                 let can_fail_over = !wait_same
                     && self.retry_fallback
@@ -2808,16 +2470,17 @@ impl<'a> Session<'a> {
                     && hints
                         .as_ref()
                         .is_some_and(|h| h.previous_response_id.is_none());
+                if can_fail_over && owner_retry.is_some() && self.owner_failed_in_passing(&failure)
+                {
+                    self.retry_owner(admission, &failure);
+                    return Ok(Flow::Again);
+                }
                 let action = self.handshake_action(&failure, wait_same);
                 self.emit_turn_failure(
                     &mut admission,
                     &failure,
                     failure.status,
-                    if failure.transport_failure() {
-                        code::NETWORK
-                    } else {
-                        code::HTTP
-                    },
+                    failure.category(),
                     action,
                 );
                 self.note_capacity_failure(failure.capacity);
@@ -2853,6 +2516,9 @@ impl<'a> Session<'a> {
                 return Ok(Flow::Again);
             }
             Ok(Ok(opened)) => {
+                if owner_retry.is_some() {
+                    self.retry_fallback = false;
+                }
                 if let Some(u) = &mut self.protocol {
                     u.websocket_status(101);
                     if let Upstream::Native(peer) = &opened {
@@ -3158,30 +2824,17 @@ impl<'a> Session<'a> {
         let mut quota_denied = false;
         let mut quota_cause = None;
         loop {
-            let source = self.g.0.admission.capacity_source(&self.route.provider.id);
-            let health = self.route.health_for(&requirement);
-            let Some(seconds) = super::routing::owner_wait(
+            let Some(mut wait) = Wait::for_owner(
+                self.g,
+                &self.route,
                 self.established_capacity_owner.as_deref(),
-                &self.route.provider.id,
-                &health,
+                &requirement,
+                model.as_deref(),
             ) else {
                 break;
             };
-            let cause = self
-                .g
-                .capacity_cause(&self.route.provider.id, model.as_deref(), &health);
-            let waited = while_connecting(
-                client,
-                self.g.wait_capacity_checked(
-                    &[source],
-                    Duration::from_secs(seconds.max(1)),
-                    self.cfg.max_waiting,
-                    true,
-                    Some(&self.route),
-                    cause.as_ref(),
-                ),
-            )
-            .await;
+            wait.delay = wait.delay.max(Duration::from_secs(1));
+            let waited = while_connecting(client, wait.run(self.g, self.cfg.max_waiting)).await;
             match waited {
                 Err(TURN_CANCELLED) => {
                     turn_cancelled(client, &self.traffic, self.request_budget).await?;
@@ -3191,16 +2844,12 @@ impl<'a> Session<'a> {
                 Ok(result) => {
                     if result.map_err(rejected)? {
                         quota_denied = true;
-                        quota_cause = cause;
+                        quota_cause = wait.cause;
                         break;
                     }
                 }
             }
-            let refreshed = match self.g.route(&self.route.provider.id).filter(|r| {
-                self.g.is_mode_eligible(&r.provider.id)
-                    && requirement.allows(r.provider.allowed_models.as_deref())
-                    && self.g.admits(r, needs)
-            }) {
+            let refreshed = match self.serving(&requirement, needs) {
                 Some(refreshed) => refreshed,
                 None if !self.g.is_mode_eligible(&self.route.provider.id) => {
                     if !cursor_bound && !self.connection_request_only {
@@ -3299,6 +2948,7 @@ impl<'a> Session<'a> {
             self.retry_fallback = true;
             self.retry_immediately = true;
             self.owner_capacity_wait = None;
+            self.transient_retries = 0;
             self.fallback_capacity = false;
             self.turn_failed.clear();
             self.hard_denied.clear();
@@ -3387,6 +3037,7 @@ impl<'a> Session<'a> {
         self.retry_capacity = false;
         self.retry_fallback = false;
         self.owner_capacity_wait = None;
+        self.transient_retries = 0;
         self.fallback_capacity = false;
         self.turn_failed.clear();
         self.hard_denied.clear();
@@ -3426,8 +3077,8 @@ impl<'a> Session<'a> {
                 .await?
                 {
                     Ok(peer) => self.upstream = Upstream::Native(peer),
-                    Err(mut failure) => {
-                        let wait_same = self.prepare_turn_failure(&mut failure);
+                    Err(failure) => {
+                        let wait_same = self.prepare_turn_failure(&failure);
                         let can_fail_over = !self.manual
                             && !wait_same
                             && !self.unknown_affinity
@@ -3438,6 +3089,12 @@ impl<'a> Session<'a> {
                                 || failure.hard_rejection()
                                 || failure.model_unavailable
                                 || failure.retryable());
+                        if can_fail_over && self.owner_failed_in_passing(&failure) {
+                            if let Some(admission) = self.turn.take() {
+                                self.retry_owner(admission, &failure);
+                                return Ok(Flow::Again);
+                            }
+                        }
                         if can_fail_over {
                             self.record_failed_provider(failure.hard_rejection());
                         }
@@ -3453,11 +3110,7 @@ impl<'a> Session<'a> {
                                 &mut admission,
                                 &failure,
                                 failure.status,
-                                if failure.transport_failure() {
-                                    code::NETWORK
-                                } else {
-                                    code::HTTP
-                                },
+                                failure.category(),
                                 action,
                             );
                             if !can_fail_over
@@ -3735,7 +3388,7 @@ impl<'a> Session<'a> {
         // Re-evaluate the same failure queue used by HTTP, retaining the
         // compaction claim and the exact original response.create frame.
         if self.turn.is_some() && !self.received {
-            if let Some(mut failure) = parsed
+            if let Some(failure) = parsed
                 .as_ref()
                 .and_then(|(v, _)| {
                     first_event_failure_value(
@@ -3752,7 +3405,7 @@ impl<'a> Session<'a> {
                         || f.details.error_basis == Some(crate::events::ErrorBasis::ServiceError)
                 })
             {
-                let wait_same = self.prepare_turn_failure(&mut failure);
+                let wait_same = self.prepare_turn_failure(&failure);
                 self.record_failed_provider(failure.hard_rejection());
                 if let (Some(u), Some((v, is_projected))) =
                     (self.protocol.as_mut(), parsed.as_ref())
@@ -3818,19 +3471,17 @@ impl<'a> Session<'a> {
             ) {
                 self.confirmed_model = self.current_model.clone();
             }
-            if self.protocol.as_ref().map_or_else(
-                || {
-                    matches!(
-                        kind,
-                        "response.completed"
-                            | "response.done"
-                            | "response.failed"
-                            | "response.incomplete"
-                            | "response.cancelled"
-                            | "response.canceled"
-                            | "error"
-                    )
-                },
+            if self.protocol.as_ref().map_or(
+                matches!(
+                    kind,
+                    "response.completed"
+                        | "response.done"
+                        | "response.failed"
+                        | "response.incomplete"
+                        | "response.cancelled"
+                        | "response.canceled"
+                        | "error"
+                ),
                 |u| u.terminal().is_some(),
             ) {
                 self.traffic.finishing();
@@ -4147,7 +3798,7 @@ impl<'a> Session<'a> {
         }
         protocol
     }
-    fn prepare_turn_failure(&mut self, failure: &mut AttemptFailure) -> bool {
+    fn prepare_turn_failure(&mut self, failure: &AttemptFailure) -> bool {
         self.failover.failure(failure.classification());
         let wait_same = failure.capacity
             && self.established_capacity_owner.as_deref() == Some(&self.route.provider.id);
@@ -4159,10 +3810,6 @@ impl<'a> Session<'a> {
         } else {
             None
         };
-        if wait_same {
-            failure.details.wait_seconds =
-                Some(forward::capacity_delay(self.cfg, failure.retry).as_secs());
-        }
         wait_same
     }
     fn emit_turn_failure(
@@ -4188,6 +3835,73 @@ impl<'a> Session<'a> {
             )
         }));
         drop(self.protocol.take());
+    }
+    /// The turn's provider as it is now, while it may still have the turn.
+    fn serving(&self, requirement: &Requirement, needs: super::ability::Needs) -> Option<Route> {
+        self.g.route(&self.route.provider.id).filter(|r| {
+            self.g.is_mode_eligible(&r.provider.id)
+                && requirement.allows(r.provider.allowed_models.as_deref())
+                && self.g.admits(r, needs)
+        })
+    }
+    /// The provider the thread is at failed the turn's connection in
+    /// passing, and the turn has an attempt left to make there.
+    fn owner_failed_in_passing(&self, failure: &AttemptFailure) -> bool {
+        failure.in_passing()
+            && super::attempt::stays(
+                &self.route,
+                None,
+                self.ownership.as_deref(),
+                None,
+                self.ordinary_attempts,
+                self.cfg,
+            )
+    }
+    /// Settles that failure and has the turn sent again: to the same provider
+    /// after a short wait, up to twice and while its health lets it, and then
+    /// to another.
+    fn retry_owner(&mut self, mut admission: Admission, failure: &AttemptFailure) {
+        let id = self.route.provider.id.clone();
+        self.turn_failed.insert(id.clone());
+        if let Some(u) = self.protocol.as_mut() {
+            u.finish(failure.status, failure.category());
+        }
+        let mut event = prepare_failure(
+            &mut admission.permits,
+            self.g,
+            &self.route,
+            self.current_model.as_deref(),
+            failure,
+            self.fallback_action(failure),
+            self.attempts,
+        );
+        settle_failure(&mut admission.permits, self.cfg, failure);
+        let delay = super::attempt::same_provider_delay(
+            true,
+            &self
+                .route
+                .health_for(&Requirement::model(self.current_model.as_deref())),
+            &mut self.transient_retries,
+            failure.retry,
+        );
+        if let Some(delay) = delay {
+            event.action = crate::events::Action::RetryingSame;
+            event.details.wait_seconds = Some(delay.as_secs());
+            self.turn_failed.remove(&id);
+            self.owner_retry = Some((
+                CapacitySource {
+                    provider_id: id,
+                    reset_generation: admission.reset_generation,
+                },
+                delay,
+            ));
+        }
+        self.last_error = Some(self.failover.report_failure(self.protocol.as_ref(), || {
+            super::health_settlement::publish(self.g, event)
+        }));
+        self.protocol = None;
+        self.retry_fallback = true;
+        self.retry_pending = true;
     }
     fn note_capacity_failure(&mut self, capacity: bool) {
         if capacity {
@@ -4367,17 +4081,43 @@ async fn session_once(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn a_turn_too_long_and_one_this_machine_cannot_keep_are_told_apart() {
+    #[test]
+    fn a_provider_gone_as_the_thread_is_bound_ends_the_turn() {
+        use super::super::{model::Edit, test_support};
         let dir = tempfile::tempdir().unwrap();
-        let spool = super::super::spool::Spool::new(dir.path().join("missing"));
-        let long = || Frame::text("x".repeat(HELD_MEMORY + 1));
-        let turn = |whole| {
-            let spool = &spool;
-            async move { Held::default().push(long(), spool, whole).await }
+        let g = Gateway::new(dir.path().join("data")).unwrap();
+        let edit = |edit| g.edit(edit, &g.view().revision, dir.path()).unwrap();
+        for host in ["one", "two"] {
+            edit(test_support::form(serde_json::json!({
+                "baseUrl": format!("https://{host}.example.invalid/v1"),
+            })));
+        }
+        edit(Edit::Mode {
+            mode: "auto".into(),
+        });
+        let queued = super::super::compaction::queued(&g);
+        let route = g.route(&queued[0].id).unwrap();
+        let requirement = Requirement::model(Some("fixture-model"));
+        let lease = |session: &str| {
+            g.0.compaction.prepare_request(
+                test_support::digest(session),
+                None,
+                true,
+                &queued,
+                &requirement,
+                None,
+            )
         };
-        assert_eq!(turn(false).await, Err((1011, code::UPSTREAM_BODY)));
-        assert_eq!(turn(true).await, Err((1011, code::STORE)));
+        let bind = |lease: Option<std::sync::Arc<super::super::compaction::Lease>>| {
+            admit_ownership(&g, lease.as_deref(), &route, &requirement, false)
+        };
+        assert_eq!(bind(lease("fixture-bound")), Ok(true));
+        let gone = lease("fixture-gone");
+        edit(Edit::QueueProvider {
+            id: route.provider.id.clone(),
+            queued: false,
+        });
+        assert_eq!(bind(gone), Err((1013, code::NO_ELIGIBLE_PROVIDER)));
     }
 
     #[tokio::test]
@@ -4426,43 +4166,5 @@ mod tests {
         assert_eq!(agent().as_deref(), Some("fixture-client/1.0"));
         turn("fixture-partner/2.0", Some("fixture-key-id"));
         assert_eq!(agent().as_deref(), Some("fixture-client/1.0"));
-    }
-
-    #[tokio::test]
-    async fn keepalive_preserves_control_frames_and_does_not_leak_its_own_pong() {
-        let (a, b) = tokio::io::duplex(4096);
-        let peer = WebSocket::from_stream(a, yawc::Role::Server, Options::default()).unwrap();
-        let mut peer = Peer::new(
-            peer,
-            Some(Duration::from_millis(20)),
-            Default::default(),
-            600,
-        );
-        let mut client = WebSocket::from_stream(b, yawc::Role::Client, Options::default()).unwrap();
-        let ping = tokio::time::timeout(Duration::from_secs(1), client.next())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(ping.opcode(), OpCode::Ping);
-        client
-            .send(Frame::pong(ping.payload().clone()))
-            .await
-            .unwrap();
-        client.send(Frame::pong("unrelated-control")).await.unwrap();
-        let got = tokio::time::timeout(Duration::from_secs(1), peer.incoming.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(got.opcode(), OpCode::Pong);
-        assert_eq!(got.payload().as_ref(), b"unrelated-control");
-        // Data writes and heartbeat share one writer rather than racing sinks.
-        peer.send(Frame::text("unchanged")).await.unwrap();
-        loop {
-            let got = client.next().await.unwrap();
-            if got.opcode() == OpCode::Text {
-                assert_eq!(got.payload().as_ref(), b"unchanged");
-                break;
-            }
-        }
     }
 }
