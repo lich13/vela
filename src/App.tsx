@@ -688,7 +688,7 @@ function Shell({
                 }}
               />
             ) : (
-              <p className="settings-update-status" role="status">
+              <p className="modal-content settings-update-status" role="status">
                 正在读取本机设置…
               </p>
             )}
