@@ -802,6 +802,76 @@ fn a_lock_taken_over_while_the_switch_holds_it_is_not_written_under() {
 }
 
 #[test]
+fn pis_lock_is_marked_while_its_file_takes_its_time() {
+    let f = fixture();
+    let (a, _, state) = two_copilots(&f);
+    let lock = f.lock();
+    let marked = AtomicUsize::new(0);
+    let watch = || {
+        let mark = || fs::metadata(&lock).unwrap().modified().unwrap();
+        let first = mark();
+        // A beat or two; given up on after ten seconds.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            if mark() != first {
+                marked.fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+        }
+    };
+    let meddling = Meddling {
+        // The read under the lock, after the one before it is taken.
+        on_read: Some((1, Box::new(watch))),
+        on_write: Box::new(|bytes, expected| {
+            watch();
+            f.file.write(bytes, expected)
+        }),
+        ..Meddling::new(&f)
+    };
+    let switched = f
+        .switch_through(&meddling, &a, &state.revision, quick())
+        .unwrap();
+    assert_eq!(marked.load(Ordering::SeqCst), 2);
+    assert_eq!(current(&switched, "github-copilot").unwrap().id, a);
+    assert!(!lock.exists());
+}
+
+#[test]
+fn a_write_that_fails_puts_nothing_back_under_a_lock_someone_else_took() {
+    let f = fixture();
+    let (a, _, state) = two_copilots(&f);
+    let before = f.raw();
+    let lock = f.lock();
+    let meddling = Meddling {
+        on_write: Box::new(|bytes, expected| {
+            f.file.write(bytes, expected)?;
+            fs::remove_dir(&lock).unwrap();
+            fs::create_dir(&lock).unwrap();
+            crate::locks::touch(&lock, SystemTime::now() + Duration::from_secs(5)).unwrap();
+            Err(AppError::new(code::IO, "fixture write failed"))
+        }),
+        ..Meddling::new(&f)
+    };
+    let error = f
+        .switch_through(&meddling, &a, &state.revision, quick())
+        .unwrap_err();
+    assert!(
+        error.message.contains("回滚残留未恢复"),
+        "{}",
+        error.message
+    );
+    assert_ne!(f.raw(), before);
+    assert!(live::holds(
+        Some(f.raw().as_bytes()),
+        "github-copilot",
+        &f.vault().entries[f.vault().index_of(&a).unwrap()].credential
+    ));
+    // Theirs, and left to them.
+    assert!(lock.is_dir());
+}
+
+#[test]
 fn a_write_that_fails_is_taken_back_unless_someone_elses_login_is_there() {
     let f = fixture();
     let (a, _, state) = two_copilots(&f);

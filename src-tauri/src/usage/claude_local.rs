@@ -248,8 +248,8 @@ const ERROR_LINE: u64 = 64 * 1024;
 /// session file tells of it, with what tells which way the request went.
 struct Turned {
     refusal: Refusal,
-    /// The record a sync makes of the line (`sessions::claude_error`), and
-    /// its session.
+    /// The record a sync makes of the line (`sessions::claude`), and its
+    /// session.
     id: String,
     session: String,
 }

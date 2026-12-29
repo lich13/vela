@@ -8,7 +8,7 @@ use crate::storage::{self, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     io::{BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -41,7 +41,7 @@ struct Cursor {
 /// is no position: the file is read from its start, so the rows stored then
 /// take what this one adds.
 const HISTORY_READING: u32 = 1;
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct FileCursor {
     offset: u64,
@@ -57,6 +57,57 @@ struct FileCursor {
     /// kept `offset` before that line.
     #[serde(skip_serializing_if = "Option::is_none")]
     read: Option<u64>,
+}
+/// The cursors as the database has them, by their ids: a service keeps those
+/// it met, so that a round over files left as they were reads none. One is
+/// taken out to be worked on and comes back once it is written, or found to
+/// be as it was; after a failure in between the database is asked again.
+#[derive(Default)]
+pub struct Cursors {
+    conversations: HashMap<String, Cursor>,
+    files: HashMap<String, FileCursor>,
+}
+trait Kept: Default + Serialize + serde::de::DeserializeOwned {
+    fn among(known: &mut Cursors) -> &mut HashMap<String, Self>;
+}
+impl Kept for Cursor {
+    fn among(known: &mut Cursors) -> &mut HashMap<String, Self> {
+        &mut known.conversations
+    }
+}
+impl Kept for FileCursor {
+    fn among(known: &mut Cursors) -> &mut HashMap<String, Self> {
+        &mut known.files
+    }
+}
+fn take<T: Kept>(store: &impl Repository, key: &str) -> Result<T> {
+    let known = store
+        .antigravity_cursors()
+        .and_then(|known| T::among(&mut known.lock()).remove(key));
+    match known {
+        Some(cursor) => Ok(cursor),
+        None => Ok(store
+            .cursor(key)?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()),
+    }
+}
+fn put_back<T: Kept>(store: &impl Repository, key: &str, cursor: T) {
+    if let Some(known) = store.antigravity_cursors() {
+        T::among(&mut known.lock()).insert(key.to_owned(), cursor);
+    }
+}
+fn save<T: Kept>(
+    store: &mut impl Repository,
+    key: &str,
+    cursor: T,
+    rows: &[Record],
+    superseded: &[String],
+) -> Result<()> {
+    let body = serde_json::to_string(&cursor).map_err(|_| failure("Antigravity 同步位置无效"))?;
+    store.write_batch_with_superseded(rows, superseded, Some((key, &body)))?;
+    put_back(store, key, cursor);
+    Ok(())
 }
 use super::model::{file_modified, file_settled, raw_file_identity as file_identity, tail_digest};
 fn local_file_stamp(path: &Path) -> String {
@@ -1415,28 +1466,8 @@ impl Api {
     }
     /// Finds the instance that serves a conversation the app's list left out.
     /// 404 means another instance owns it, and an empty reply claims nothing;
-    /// neither is a failure. An unclaimed conversation is asked for again
-    /// only after its local database changes.
-    async fn claim(
-        &self,
-        id: &str,
-        stamp: &str,
-        store: &mut impl Repository,
-        repair: bool,
-    ) -> Result<Option<(usize, Value)>> {
-        let cursor_id = safe_id(&format!("antigravity:rpc:{id}"));
-        let mut cursor: Cursor = store
-            .cursor(&cursor_id)?
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        if !repair && cursor.local_stamp == stamp {
-            return Ok(None);
-        }
-        let offset = if repair {
-            0
-        } else {
-            cursor.count.saturating_sub(1)
-        };
+    /// neither is a failure.
+    async fn claim(&self, id: &str, offset: usize) -> Result<Option<(usize, Value)>> {
         let request =
             json!({"cascadeId":id,"generatorMetadataOffset":offset,"includeMessages":false});
         let mut last_error = None;
@@ -1467,14 +1498,7 @@ impl Api {
             }
         }
         // An instance that could not answer may still own the conversation.
-        if let Some(error) = last_error {
-            return Err(error);
-        }
-        cursor.local_stamp = stamp.into();
-        let saved =
-            serde_json::to_string(&cursor).map_err(|_| failure("Antigravity 同步位置无效"))?;
-        store.write_batch(&[], Some((&cursor_id, &saved)))?;
-        Ok(None)
+        last_error.map_or(Ok(None), Err)
     }
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn collect_with_files(
@@ -1581,27 +1605,38 @@ impl Api {
         timeline: &crate::antigravity::auth::ProviderTimeline,
     ) -> Result<()> {
         let conversation = summary["conversationStamp"].as_str();
+        if owner.is_none() && conversation.is_none() {
+            return Ok(());
+        }
+        let cursor_id = safe_id(&format!("antigravity:rpc:{id}"));
+        let mut cursor: Cursor = take(store, &cursor_id)?;
         let mut first_page = None;
         let active_endpoint = match (owner, conversation) {
             (Some(owner), _) => owner,
-            (None, Some(stamp)) => match self.claim(id, stamp, store, repair).await? {
-                Some((owner, page)) => {
-                    first_page = Some(page);
-                    owner
+            // An unclaimed conversation is asked for again only after its
+            // local database changes.
+            (None, stamp) => {
+                let stamp = stamp.unwrap_or_default();
+                if !repair && cursor.local_stamp == stamp {
+                    put_back(store, &cursor_id, cursor);
+                    return Ok(());
                 }
-                None => return Ok(()),
-            },
-            (None, None) => return Ok(()),
+                let offset = if repair {
+                    0
+                } else {
+                    cursor.count.saturating_sub(1)
+                };
+                let Some((owner, page)) = self.claim(id, offset).await? else {
+                    cursor.local_stamp = stamp.into();
+                    return save(store, &cursor_id, cursor, &[], &[]);
+                };
+                first_page = Some(page);
+                owner
+            }
         };
-        let cursor_id = safe_id(&format!("antigravity:rpc:{id}"));
-        let mut cursor: Cursor = if repair {
-            Cursor::default()
-        } else {
-            store
-                .cursor(&cursor_id)?
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default()
-        };
+        if repair {
+            cursor = Cursor::default();
+        }
         let session_id = safe_id(id);
         let title = summary
             .get("summary")
@@ -1622,10 +1657,9 @@ impl Api {
             .unwrap_or("");
         if !modified.is_empty() && cursor.modified == modified {
             if metadata_changed {
-                let saved = serde_json::to_string(&cursor)
-                    .map_err(|_| failure("Antigravity 同步位置无效"))?;
-                store.write_batch(&[], Some((&cursor_id, &saved)))?;
+                return save(store, &cursor_id, cursor, &[], &[]);
             }
+            put_back(store, &cursor_id, cursor);
             return Ok(());
         }
         let total = number(&summary["stepCount"]);
@@ -1850,10 +1884,7 @@ impl Api {
             .filter(|_| stable == offset)
             .unwrap_or_default()
             .into();
-        let cursor =
-            serde_json::to_string(&cursor).map_err(|_| failure("Antigravity 同步位置无效"))?;
-        store.write_batch_with_superseded(&[], &superseded, Some((&cursor_id, &cursor)))?;
-        Ok(())
+        save(store, &cursor_id, cursor, &[], &superseded)
     }
 }
 
@@ -1922,9 +1953,17 @@ fn scan_file_list(
     learned: &Learned,
 ) -> Result<()> {
     for path in files {
-        if let Err(error) = scan_file(
-            store, brain, path, pricing, settings, report, repair, timeline, learned,
-        ) {
+        let scanned = (|| {
+            let cascade = cascade_id(brain, path)?;
+            let rpc_key = safe_id(&format!("antigravity:rpc:{cascade}"));
+            let rpc: Cursor = take(store, &rpc_key)?;
+            let scanned = scan_file(
+                store, cascade, &rpc, path, pricing, settings, report, repair, timeline, learned,
+            );
+            put_back(store, &rpc_key, rpc);
+            scanned
+        })();
+        if let Err(error) = scanned {
             report.failed(&error);
         }
     }
@@ -1958,7 +1997,8 @@ fn extract_settings_model(content: &str) -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 fn scan_file(
     store: &mut impl Repository,
-    brain: &Path,
+    cascade: &str,
+    rpc: &Cursor,
     path: &Path,
     pricing: &Pricing,
     settings: &Settings,
@@ -1968,19 +2008,15 @@ fn scan_file(
     learned: &Learned,
 ) -> Result<()> {
     let key = safe_id(&format!("antigravity:file:{}", path.to_string_lossy()));
-    let saved = if repair { None } else { store.cursor(&key)? };
+    let mut c: FileCursor = if repair {
+        FileCursor::default()
+    } else {
+        take(store, &key)?
+    };
     // A position another reading saved is as good as none.
-    let (saved_raw, mut c) = saved
-        .and_then(|raw| {
-            let c: FileCursor = serde_json::from_str(&raw).ok()?;
-            (c.reading == HISTORY_READING).then_some((Some(raw), c))
-        })
-        .unwrap_or_default();
-    let cascade = cascade_id(brain, path)?;
-    let rpc: Cursor = store
-        .cursor(&safe_id(&format!("antigravity:rpc:{cascade}")))?
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    if c.reading != HISTORY_READING {
+        c = FileCursor::default();
+    }
     let meta = std::fs::metadata(path).map_err(storage::io_error)?;
     let identity = file_identity(&meta);
     let modified = file_modified(&meta).unwrap_or_default();
@@ -2001,12 +2037,12 @@ fn scan_file(
                 .map(|step_idx| safe_id(&format!("antigravity:request:{cascade}:step:{step_idx}")))
                 .collect();
             c.purged_covered = rpc.covered.len();
-            let cursor =
-                serde_json::to_string(&c).map_err(|_| failure("Antigravity 历史同步位置无效"))?;
-            store.write_batch_with_superseded(&[], &superseded, Some((&key, &cursor)))?;
+            return save(store, &key, c, &[], &superseded);
         }
+        put_back(store, &key, c);
         return Ok(());
     }
+    let saved = c.clone();
     let mut file = File::open(path).map_err(storage::io_error)?;
     let meta = file.metadata().map_err(storage::io_error)?;
     let identity = file_identity(&meta);
@@ -2233,8 +2269,7 @@ fn scan_file(
     c.complete = !gap && !partial_tail && c.offset == meta.len();
     c.modified = if c.complete { modified } else { String::new() };
     c.purged_covered = rpc.covered.len();
-    let cursor = serde_json::to_string(&c).map_err(|_| failure("Antigravity 历史同步位置无效"))?;
-    if !rows.is_empty() || need_purge || saved_raw.as_deref() != Some(cursor.as_str()) {
+    if !rows.is_empty() || need_purge || saved != c {
         let superseded: Vec<String> = if need_purge {
             rpc.covered
                 .iter()
@@ -2243,8 +2278,9 @@ fn scan_file(
         } else {
             Vec::new()
         };
-        store.write_batch_with_superseded(&rows, &superseded, Some((&key, &cursor)))?;
+        return save(store, &key, c, &rows, &superseded);
     }
+    put_back(store, &key, c);
     Ok(())
 }
 
@@ -2259,6 +2295,11 @@ pub fn sync(
         phase: "syncing".into(),
         ..Report::default()
     };
+    if repair {
+        if let Some(known) = store.antigravity_cursors() {
+            *known.lock() = Cursors::default();
+        }
+    }
     let pricing = pricing.frozen();
     let brain = home.join("antigravity/brain");
     let files = collect_transcript_files(&brain)?;
