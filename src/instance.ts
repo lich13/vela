@@ -18,6 +18,8 @@ let snapshot: {
   met: boolean;
   /** Whether the server shown has been away since it last answered. */
   lost: boolean;
+  /** Where the server shown is, as of when it last answered. */
+  at: string;
 } = {
   state: {
     revision: "",
@@ -29,6 +31,19 @@ let snapshot: {
   returns: 0,
   met: false,
   lost: false,
+  at: "",
+};
+/** Which server a machine of the list is: with these changed it is another. */
+const placeOf = ({ active, machines }: InstanceState) => {
+  const machine = machines.find(({ id }) => id === active);
+  return machine
+    ? JSON.stringify([
+        machine.kind,
+        machine.sshHost,
+        machine.fallbackHost,
+        machine.useSudo,
+      ])
+    : "";
 };
 const listeners = new Set<() => void>();
 /** Tells of each state that comes, until the returned function is called. */
@@ -41,6 +56,8 @@ export const watchInstance = (fn: () => void) => {
 export const currentInstance = () => snapshot.state.active;
 /** Which showing of an instance this is: a later one of the same instance is another. */
 export const currentShowing = () => snapshot.switches;
+/** How often the server shown came back after it was lost. */
+export const currentReturns = () => snapshot.returns;
 /** Changes whenever everything has to be read again: another instance, or one that was lost and is back. */
 export const instanceKey = () =>
   `${snapshot.state.active}#${snapshot.switches + snapshot.returns}`;
@@ -53,21 +70,25 @@ export function setInstanceState(state: InstanceState) {
   // it is back: the desktop app dials it again by itself, and tells of it
   // as offline only when that takes long. It had answered when this window
   // saw it connected, or when the state still holds the version it answered
-  // with, which a window opened in the meantime goes by.
+  // with, which a window opened in the meantime goes by. One that is back
+  // under another address is not the server it was.
   const switched = state.active !== snapshot.state.active;
   const met = snapshot.met && !switched;
   const lost = snapshot.lost && !switched;
   const back = lost && status === "connected";
   const answered = met || state.connection.version !== null;
+  const place = placeOf(state);
+  const moved = back && place !== snapshot.at;
   snapshot = {
     state,
-    switches: snapshot.switches + (switched ? 1 : 0),
-    returns: snapshot.returns + (back ? 1 : 0),
+    switches: snapshot.switches + (switched || moved ? 1 : 0),
+    returns: snapshot.returns + (back && !moved ? 1 : 0),
     met: met || status === "connected",
     lost:
       status === "offline" ||
       (answered && status === "connecting") ||
       (lost && !back),
+    at: switched || status === "connected" ? place : snapshot.at,
   };
   for (const fn of listeners) fn();
 }

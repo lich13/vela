@@ -366,3 +366,35 @@ it("takes what is being asked for dismissed as another instance comes to be show
   );
   expect(calls("update_gateway")).toHaveLength(0);
 });
+
+it("a server that comes back leaves what is typed on the gateway page as it is, over what it holds by then", async () => {
+  const pane = await openFixture("连接");
+  touch();
+  act(() => setInstanceState(away("connecting")));
+  act(() => setInstanceState(instances("m1")));
+  // Read again behind the page: what happened meanwhile was not told.
+  const again = calls("get_gateway").filter(([, { clientId }]) => clientId === "codex");
+  expect(again.length).toBeGreaterThan(1);
+  await act(async () => {});
+  expect(pane.getByLabelText("名称")).toHaveValue("fixture-name");
+  await userEvent.click(pane.getByRole("button", { name: "保存" }));
+  expect(calls("update_gateway")).toHaveLength(1);
+});
+
+it("shows what a server held while it is read again, and nothing of the one another address leads to", async () => {
+  const pane = await openFixture("连接");
+  touch();
+  const name = gatewayDemo.providers[0].name;
+  answer("get_gateway", () => new Promise(() => {}));
+  act(() => setInstanceState(away("offline")));
+  act(() => setInstanceState(instances("m1")));
+  expect(pane.getByLabelText("名称")).toHaveValue("fixture-name");
+  // Its settings are changed while it is on screen, and it answers under them.
+  const elsewhere = [{ ...tokyo, sshHost: "osaka" }];
+  act(() => setInstanceState({ ...away("offline"), machines: elsewhere }));
+  expect(pane.getByLabelText("名称")).toHaveValue("fixture-name");
+  act(() => setInstanceState({ ...instances("m1"), machines: elsewhere }));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name })).not.toBeInTheDocument(),
+  );
+});

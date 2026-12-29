@@ -2,6 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState, useInstance } from "./instance";
+import { tokyo } from "./test-fixtures";
 
 type Status = InstanceState["connection"]["status"];
 const shown = (active: string, status: Status): InstanceState => ({
@@ -110,4 +111,21 @@ it("counts another instance shown apart, and leaves the loss with the one that h
   expect(store.moved()).toEqual({ switches: 1, returns: 0, key: true });
   store.set("m1", "connected");
   expect(store.moved()).toEqual({ switches: 2, returns: 0, key: true });
+});
+
+it("counts a server back under another address for another one, and not for its return", () => {
+  const at = (sshHost: string, status: Status): InstanceState => ({
+    ...shown("m1", status),
+    machines: [{ ...tokyo, sshHost }],
+  });
+  setInstanceState(at("tokyo", "connected"));
+  const store = follow();
+  // Told of its new address before it is connected to.
+  act(() => setInstanceState(at("osaka", "offline")));
+  expect(store.moved()).toEqual({ switches: 0, returns: 0, key: false });
+  act(() => setInstanceState(at("osaka", "connected")));
+  expect(store.moved()).toEqual({ switches: 1, returns: 0, key: true });
+  act(() => setInstanceState(at("osaka", "offline")));
+  act(() => setInstanceState(at("osaka", "connected")));
+  expect(store.moved()).toEqual({ switches: 1, returns: 1, key: true });
 });
