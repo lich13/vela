@@ -4,13 +4,18 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { DshFileView } from "./bridge-contracts";
 import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
+vi.mock("./confirmation", () => ({
+  confirmAction: mock.confirm,
+  confirmSave: async (question: string) =>
+    (await mock.confirm(question)) ? "discard" : "cancel",
+}));
 vi.mock("./CodeMirrorSurface", () => ({
   default: ({
     value,
@@ -32,6 +37,7 @@ vi.mock("./CodeMirrorSurface", () => ({
   ),
 }));
 import * as codeMirrorLoader from "./codeMirrorLoader";
+import type { Platforms } from "./ConfigFrame";
 import DshConfigEditor from "./DshConfigEditor";
 let doc: DshFileView;
 beforeEach(() => {
@@ -70,11 +76,16 @@ beforeEach(() => {
   });
 });
 const lastRead = () => calls("read_dsh_file").at(-1)?.[1];
+const platforms: Platforms = {
+  client: "dsh",
+  visibleClients: ["codex", "dsh"],
+  select: () => {},
+};
 function mount() {
   render(
     <DshConfigEditor
       theme="dark"
-      select={() => {}}
+      platforms={platforms}
       onDirty={() => {}}
       onMessage={() => {}}
     />,
@@ -153,10 +164,13 @@ it("restores through the revision-checked command and makes credentials readonly
   mount();
   const user = userEvent.setup();
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "恢复上一版" })).toBeEnabled(),
+    expect(screen.getByRole("button", { name: "上一版" })).toBeEnabled(),
   );
+  await user.click(screen.getByRole("button", { name: "上一版" }));
+  const last = await screen.findByRole("dialog", { name: "DSH 上一版配置" });
+  expect(last).toHaveTextContent("# prior");
   mock.confirm.mockResolvedValue(true);
-  await user.click(screen.getByRole("button", { name: "恢复上一版" }));
+  await user.click(within(last).getByRole("button", { name: "恢复上一版" }));
   expect(mock.command).toHaveBeenCalledWith("restore_dsh_file", {
     profile: "desktop",
     key: "profilePatch",
@@ -171,7 +185,10 @@ it("restores through the revision-checked command and makes credentials readonly
       screen.getByRole("textbox", { name: "DSH 配置内容" }),
     ).toHaveAttribute("readonly"),
   );
-  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  // A file that is only shown is not one to save.
+  expect(screen.getByText("只读")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("keeps file and profile choices available after a read error", async () => {
@@ -232,7 +249,7 @@ it("remembers only an actively selected profile across editor mounts", async () 
   const user = userEvent.setup();
   const props = {
     theme: "dark" as const,
-    select: () => {},
+    platforms,
     onDirty: () => {},
     onMessage: () => {},
   };
@@ -377,7 +394,7 @@ it.each(["可视化", "原文"])("locks the %s view while a save is out, and Mod
   await user.keyboard("{Meta>}S{/Meta}");
   await user.keyboard("{Meta>}s{/Meta}");
   await waitFor(() => expect(calls("save_dsh_file")).toHaveLength(1));
-  const lock = document.querySelector(".dsh-source-editor")!;
+  const lock = document.querySelector(".config-body")!;
   expect(lock).toHaveAttribute("inert");
   await act(async () => answerSave());
   await waitFor(() => expect(lock).not.toHaveAttribute("inert"));
@@ -401,8 +418,7 @@ it("does not enable CodeMirror and reads config tree once when opening valid vis
   try {
     mount();
     expect(await screen.findByRole("switch", { name: "enabled" })).toBeInTheDocument();
-    expect(spy.mock.calls.length).toBeGreaterThan(0);
-    expect(spy.mock.calls.every(([enabled]) => enabled === false)).toBe(true);
+    expect(spy).not.toHaveBeenCalled();
     expect(calls("read_config_tree")).toHaveLength(1);
   } finally {
     spy.mockRestore();

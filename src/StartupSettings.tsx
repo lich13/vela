@@ -40,19 +40,21 @@ export default function StartupSettings() {
     }
   };
   return (
-    <fieldset className="startup-settings" disabled={busy || !state}>
-      <legend>启动</legend>
-      <Switch
-        checked={state?.launchOnBoot ?? false}
-        onChange={(enabled) => void update(enabled)}
-      >
-        开机静默启动
-      </Switch>
+    <>
+      <div className="group-row settings-switch">
+        <Switch
+          checked={state?.launchOnBoot ?? false}
+          disabled={busy || !state}
+          onChange={(enabled) => void update(enabled)}
+        >
+          开机静默启动
+        </Switch>
+      </div>
       {(error || (!state && readError)) && (
         <p className="form-error" role="alert">
           {error || readError}
         </p>
       )}
-    </fieldset>
+    </>
   );
 }

@@ -8,6 +8,7 @@ use crate::gateway::{
     test_support::{digest, loopback::serve, settled},
     ClientId,
 };
+use hyper::HeaderMap;
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc};
 

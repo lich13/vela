@@ -47,7 +47,7 @@ import type { QuickPreferences as Preferences } from "./bridge-contracts";
  */
 const toldResume = new Map<string, string>();
 export default function QuickPanel() {
-  const [clientId, select] = useClientSelection("quick");
+  const [clientId, select] = useClientSelection();
   const instance = useInstance().key;
   useEffect(() => {
     void command("quick_ready").catch(() => {});

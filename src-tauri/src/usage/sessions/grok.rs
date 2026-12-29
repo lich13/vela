@@ -1,7 +1,26 @@
 //! Native ACP prompt summaries. A prompt is not an individual inference request.
-use super::{base, Cursor, SessionTiming};
-use crate::usage::model::{model_id, safe_id, Attempt, Record, Tokens};
+use super::{base, codex, Cursor, SessionTiming, Source};
+use crate::{
+    storage::Result,
+    usage::model::{model_id, safe_id, Attempt, Record, Tokens},
+};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+pub(super) struct Sessions;
+impl Source for Sessions {
+    fn files(&self, home: &Path) -> Result<Vec<PathBuf>> {
+        let mut out = codex::kept(home)?;
+        out.retain(|p| p.file_name().is_some_and(|n| n == "updates.jsonl"));
+        Ok(out)
+    }
+    fn read(&mut self, v: &Value, c: &mut Cursor, at: i64) -> Vec<Record> {
+        parse(v, c, at).into_iter().collect()
+    }
+    fn priced(&self) -> bool {
+        false
+    }
+}
 
 fn tokens(value: &Value) -> Tokens {
     let inclusive = value["inputTokens"].as_u64();
@@ -25,7 +44,7 @@ fn tokens(value: &Value) -> Tokens {
     }
 }
 
-pub(super) fn parse(value: &Value, cursor: &mut Cursor, at: i64) -> Option<Record> {
+fn parse(value: &Value, cursor: &mut Cursor, at: i64) -> Option<Record> {
     let params = value.get("params")?;
     let update = params.get("update")?;
     let session = params["sessionId"].as_str().map(safe_id)?;

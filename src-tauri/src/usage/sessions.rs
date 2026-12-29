@@ -1,18 +1,32 @@
-//! Codex high-water/replay and Claude message-ID merging, adapted from CC Switch.
-//! Source files are read-only. Only counters, hashed IDs and cursors survive parsing.
+//! What the clients' own session files tell of their use. Each client's are
+//! read by a `Source` of its own; what they share is the round through them:
+//! the files and their cursors, the lines, the prices and the writing. The
+//! merging of what lines repeat is adapted from CC Switch. The files are
+//! read-only: only counters, hashed ids and cursors survive the reading.
 use super::{model::*, pricing::Pricing};
 use crate::storage::{self, Result};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs::File,
     io::{BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
-#[path = "grok_sessions.rs"]
+
+mod claude;
+mod codex;
 mod grok;
+mod pi;
+
+pub(super) use claude::EFFORTS;
+
 const MAX_LINE: u64 = 256 * 1024 * 1024;
+/// How much of a file one round reads; a rebuild reads all of it.
+const MOST_AT_ONCE: u64 = 64 * 1024 * 1024;
+/// How many records a rebuild stages at once.
+const BATCH: usize = 2000;
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Cursor {
@@ -194,55 +208,6 @@ fn line(reader: &mut BufReader<File>) -> Result<Option<(Option<Value>, bool)>> {
         None => Ok(Some((None, true))),
     }
 }
-fn meta(path: &Path) -> Result<Origin> {
-    let mut reader = BufReader::new(File::open(path).map_err(storage::io_error)?);
-    for _ in 0..16 {
-        let Some((value, _)) = line(&mut reader)? else {
-            break;
-        };
-        let Some(v) = value else {
-            continue;
-        };
-        if v["type"] == "session_meta" {
-            let p = &v["payload"];
-            return Ok((
-                p["id"].as_str().map(safe_id),
-                p["forked_from_id"]
-                    .as_str()
-                    .or_else(|| {
-                        p["source"]["subagent"]["thread_spawn"]["parent_thread_id"].as_str()
-                    })
-                    .map(safe_id),
-                timestamp(&v["timestamp"]).or_else(|| timestamp(&p["timestamp"])),
-            ));
-        }
-    }
-    Ok((None, None, None))
-}
-fn signature(info: &Value) -> String {
-    safe_id(&format!(
-        "{}:{}",
-        counter_value(&info["total_token_usage"]),
-        counter_value(&info["last_token_usage"])
-    ))
-}
-fn counter_value(v: &Value) -> Value {
-    serde_json::json!({"input":v["input_tokens"].as_u64(),"cache":v["cached_input_tokens"].as_u64().or(v["cache_read_input_tokens"].as_u64()),"output":v["output_tokens"].as_u64()})
-}
-fn raw(v: &Value) -> Tokens {
-    Tokens {
-        inclusive_input: v["input_tokens"].as_u64(),
-        input: v["input_tokens"].as_u64(),
-        output: v["output_tokens"].as_u64(),
-        reasoning: v["reasoning_output_tokens"]
-            .as_u64()
-            .or(v["reasoning_tokens"].as_u64()),
-        cache_read: v["cached_input_tokens"]
-            .as_u64()
-            .or(v["cache_read_input_tokens"].as_u64()),
-        ..Tokens::default()
-    }
-}
 fn has_counters(v: &Value) -> bool {
     v.is_object()
         && [
@@ -253,25 +218,6 @@ fn has_counters(v: &Value) -> bool {
         ]
         .iter()
         .any(|key| v[*key].as_u64().is_some())
-}
-fn parent_prefix(path: &Path, cutoff: i64) -> Result<Vec<String>> {
-    let mut reader = BufReader::new(File::open(path).map_err(storage::io_error)?);
-    let mut signatures = Vec::new();
-    while let Some((value, _)) = line(&mut reader)? {
-        let Some(v) = value else {
-            continue;
-        };
-        if v["type"] == "event_msg"
-            && v["payload"]["type"] == "token_count"
-            && timestamp(&v["timestamp"]).is_some_and(|t| t <= cutoff)
-        {
-            let next = signature(&v["payload"]["info"]);
-            if signatures.last() != Some(&next) {
-                signatures.push(next);
-            }
-        }
-    }
-    Ok(signatures)
 }
 pub trait Repository {
     fn save_antigravity_quota(
@@ -287,6 +233,10 @@ pub trait Repository {
     }
     fn save_antigravity_models(&mut self, _models: &str) -> Result<()> {
         Ok(())
+    }
+    /// The cursors of Antigravity's files, where they are remembered.
+    fn antigravity_cursors(&self) -> Option<&Mutex<super::antigravity::Cursors>> {
+        None
     }
     fn data_dir(&self) -> Option<&Path> {
         None
@@ -337,50 +287,31 @@ enum Scan {
     /// It is read on from its cursor, here as kept and as read.
     Read(Option<String>, Box<Option<Cursor>>),
 }
-/// Looks at a file without opening it. Most are as they were left; where the
-/// last round knew as much, the cursor is not read either.
-fn look(
-    store: &impl Repository,
-    memory: &mut Memory,
-    generation: u64,
-    path: &Path,
-    key: &str,
-) -> Result<Scan> {
-    // One that cannot be looked at is read, which tells why.
-    let st = std::fs::metadata(path).ok();
-    let settled = |seen: &Seen| {
-        seen.generation == generation && st.as_ref().is_some_and(|st| seen.untouched(st))
-    };
-    if let Some(seen) = memory.remove(key).filter(settled) {
-        return Ok(Scan::Settled(seen));
+/// How one client keeps its sessions, and what the lines of them tell.
+trait Source {
+    /// The files of the sessions kept in `home`.
+    fn files(&self, home: &Path) -> Result<Vec<PathBuf>>;
+    /// Whether a session may start from one in another file: every file is
+    /// then looked at, and `locate`d, before the first is read.
+    fn linked(&self) -> bool {
+        false
     }
-    let raw = store.cursor(key)?;
-    let seen = raw
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<Seen>(raw).ok());
-    if let Some(seen) = seen.filter(settled) {
-        return Ok(Scan::Settled(seen));
+    /// Learns where the session of a file starts from.
+    fn locate(&mut self, _path: &Path, _key: &str, _scan: &Scan) -> Result<()> {
+        Ok(())
     }
-    let cursor = raw
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<Cursor>(raw).ok())
-        .filter(|c| c.generation == generation);
-    Ok(Scan::Read(raw, Box::new(cursor)))
-}
-/// A Codex session's id, the session it was forked from, and when.
-type Origin = (Option<String>, Option<String>, Option<i64>);
-/// Where the session of a Codex file starts from: as its cursor has it where
-/// the file only grew, or else as the file begins.
-fn origin(path: &Path, saved: Option<&Cursor>) -> Result<Origin> {
-    let mut file = File::open(path).map_err(storage::io_error)?;
-    let id = identity(&file)?;
-    let size = file.metadata().map_err(storage::io_error)?.len();
-    if let Some(c) = saved.filter(|c| c.meta_loaded && c.identity == id && size >= c.offset) {
-        if tail(&mut file, c.offset)? == c.tail {
-            return Ok((c.session.clone(), c.parent.clone(), c.fork_at));
-        }
+    /// Takes up a file, to be read on from `c`.
+    fn open(&mut self, _key: &str, _c: &mut Cursor) -> Result<()> {
+        Ok(())
     }
-    meta(path)
+    /// The requests that a line written at `at` tells of.
+    fn read(&mut self, v: &Value, c: &mut Cursor, at: i64) -> Vec<Record>;
+    /// Whether what its requests consumed can be priced.
+    fn priced(&self) -> bool {
+        true
+    }
+    /// Does what is left once every file has been read.
+    fn finish(&mut self, _round: &mut Round) {}
 }
 pub fn sync(
     store: &mut impl Repository,
@@ -390,319 +321,317 @@ pub fn sync(
     home: &Path,
     rebuild: bool,
 ) -> Result<Report> {
+    let mut source: Box<dyn Source> = match client {
+        "codex" => Box::<codex::Sessions>::default(),
+        "grok" => Box::new(grok::Sessions),
+        "pi" => Box::new(pi::Sessions::new(home, store.data_dir())),
+        _ => Box::new(claude::Sessions),
+    };
     let generation = store.generation(client)?;
     let next_generation = generation
         .checked_add(u64::from(rebuild))
         .ok_or_else(|| failure("会话重建代号超过安全范围"))?;
-    let mut paths = Vec::new();
-    if client == "codex" || client == "grok" {
-        files(&home.join("sessions"), 0, &mut paths)?;
-        files(&home.join("archived_sessions"), 0, &mut paths)?;
-    } else if client == "pi" {
-        paths = super::pi_sessions::paths(home, std::env::var_os("PI_CODING_AGENT_SESSION_DIR"))?;
-    } else {
-        files(&home.join("projects"), 0, &mut paths)?;
-    }
-    if client == "grok" {
-        paths.retain(|p| p.file_name().is_some_and(|n| n == "updates.jsonl"));
-    }
+    let mut paths = source.files(home)?;
     paths.sort();
-    let mut parents = BTreeMap::new();
-    let mut origins = BTreeMap::new();
-    let mut scans = std::collections::VecDeque::new();
-    let mut report = Report {
-        total_files: paths.len() as u64,
-        phase: "scanning".into(),
-        ..Report::default()
-    };
-    store.progress(&report);
     let keys: Vec<String> = paths
         .iter()
         .map(|p| safe_id(&format!("{client}:{}", p.to_string_lossy())))
         .collect();
-    let mut memory = store.take_memory();
-    let mut kept = Memory::with_capacity(keys.len());
-    if client == "codex" {
+    let mut round = Round {
+        store,
+        pricing,
+        settings,
+        client,
+        rebuild,
+        generation,
+        next_generation,
+        memory: Memory::new(),
+        kept: Memory::with_capacity(keys.len()),
+        report: Report {
+            total_files: paths.len() as u64,
+            phase: "scanning".into(),
+            ..Report::default()
+        },
+    };
+    round.store.progress(&round.report);
+    round.memory = round.store.take_memory();
+    let mut looked = VecDeque::new();
+    if source.linked() {
         for (path, key) in paths.iter().zip(&keys) {
-            let scan = if rebuild {
-                Scan::Read(None, Box::default())
-            } else {
-                look(store, &mut memory, generation, path, key)?
-            };
-            let start = match &scan {
-                Scan::Settled(seen) if seen.meta_loaded => {
-                    Ok((seen.session.clone(), seen.parent.clone(), seen.fork_at))
-                }
-                Scan::Read(_, saved) => origin(path, saved.as_ref().as_ref()),
-                _ => origin(path, None),
-            };
-            match start {
-                Ok(start) => {
-                    if let Some(id) = &start.0 {
-                        parents.insert(id.clone(), path.clone());
-                    }
-                    origins.insert(key.clone(), start);
-                    scans.push_back(scan);
-                }
-                // A file that cannot be looked at now waits for a later round,
-                // its cursor and those of the forks that start from it as they
-                // are. A rebuild stops at it, and leaves what it would have
-                // replaced.
-                Err(error) if !rebuild => {
-                    report.failed(&error);
-                    scans.push_back(Scan::Failed);
-                }
-                Err(error) => return Err(error),
-            }
+            looked.push_back(round.locate(source.as_mut(), path, key)?);
         }
     }
-    let mut prefixes = BTreeMap::new();
-    let routes = if client == "pi" {
-        super::pi_sessions::Routes::load(home, store.data_dir())
-    } else {
-        Default::default()
-    };
     if rebuild {
-        store.begin_rebuild(client)?;
+        round.store.begin_rebuild(client)?;
     }
-    // What pi's providers said of their allowances, the latest of each.
-    let mut exhausted = Vec::new();
-    for (path, key) in paths.into_iter().zip(keys.iter().cloned()) {
-        let scan = match scans.pop_front() {
+    for (path, key) in paths.iter().zip(&keys) {
+        let scan = match looked.pop_front() {
             Some(scan) => scan,
-            None if rebuild => Scan::Read(None, Box::default()),
-            None => look(store, &mut memory, generation, &path, &key)?,
+            None => round.look(path, key)?,
         };
-        let (saved_raw, saved) = match scan {
+        round.file(source.as_mut(), path, key, scan)?;
+    }
+    round.finish(source.as_mut(), &keys)
+}
+/// One reading of all the files of a client's sessions.
+struct Round<'a> {
+    store: &'a mut dyn Repository,
+    pricing: &'a Pricing,
+    settings: &'a Settings,
+    client: &'a str,
+    rebuild: bool,
+    /// The generation of the cursors that hold, and of those it leaves.
+    generation: u64,
+    next_generation: u64,
+    /// What the last round kept of the files, and what this one does.
+    memory: Memory,
+    kept: Memory,
+    report: Report,
+}
+impl Round<'_> {
+    /// Looks at a file without opening it. Most are as they were left; where
+    /// the last round knew as much, the cursor is not read either.
+    fn look(&mut self, path: &Path, key: &str) -> Result<Scan> {
+        if self.rebuild {
+            return Ok(Scan::Read(None, Box::default()));
+        }
+        // One that cannot be looked at is read, which tells why.
+        let st = std::fs::metadata(path).ok();
+        let settled = |seen: &Seen| {
+            seen.generation == self.generation && st.as_ref().is_some_and(|st| seen.untouched(st))
+        };
+        if let Some(seen) = self.memory.remove(key).filter(settled) {
+            return Ok(Scan::Settled(seen));
+        }
+        let raw = self.store.cursor(key)?;
+        let seen = raw
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Seen>(raw).ok());
+        if let Some(seen) = seen.filter(settled) {
+            return Ok(Scan::Settled(seen));
+        }
+        let cursor = raw
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Cursor>(raw).ok())
+            .filter(|c| c.generation == self.generation);
+        Ok(Scan::Read(raw, Box::new(cursor)))
+    }
+    /// Looks at a file and learns where its session starts from.
+    fn locate(&mut self, source: &mut dyn Source, path: &Path, key: &str) -> Result<Scan> {
+        let scan = self.look(path, key)?;
+        match source.locate(path, key, &scan) {
+            Ok(()) => Ok(scan),
+            // A file that cannot be looked at now waits for a later round,
+            // its cursor and those of the forks that start from it as they
+            // are. A rebuild stops at it, and leaves what it would have
+            // replaced.
+            Err(error) if !self.rebuild => {
+                self.report.failed(&error);
+                Ok(Scan::Failed)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    fn file(&mut self, source: &mut dyn Source, path: &Path, key: &str, scan: Scan) -> Result<()> {
+        let (raw, saved) = match scan {
             Scan::Read(raw, saved) => (raw, *saved),
-            Scan::Failed => continue,
+            Scan::Failed => return Ok(()),
             // A file left as its cursor last read all of it is done with.
             Scan::Settled(seen) => {
-                kept.insert(key, seen);
-                report.files += 1;
-                if report.files.is_multiple_of(16) {
-                    store.progress(&report);
-                }
-                continue;
+                self.done(key, seen);
+                self.progress();
+                return Ok(());
             }
         };
-        let result = (|| -> Result<(Vec<Record>, String, Seen)> {
-            let mut file = File::open(&path).map_err(storage::io_error)?;
-            let file_meta = file.metadata().map_err(storage::io_error)?;
-            let file_len = file_meta.len();
-            let modified = file_modified(&file_meta).unwrap_or_default();
-            let id = identity_meta(&file_meta);
-            let mut c = saved.unwrap_or_default();
-            let mut verified_tail = None;
-            let valid_prefix = c.identity == id && file_len >= c.offset && {
-                let digest = tail(&mut file, c.offset)?;
-                let ok = digest == c.tail;
-                if ok {
-                    verified_tail = Some(digest);
-                }
-                ok
-            };
-            if !valid_prefix {
-                c = Cursor::default();
-                verified_tail = None;
-            }
-            c.identity = id;
-            c.source = client.into();
-            c.generation = next_generation;
-            let mut prefix = Vec::new();
-            if client == "codex" && c.offset == 0 {
-                let (session, parent, at) = origins.get(&key).cloned().unwrap_or_default();
-                c.meta_loaded = true;
-                c.session = session;
-                c.parent = parent;
-                c.fork_at = at;
-                c.replay = c.parent.is_some();
-            }
-            if c.replay {
-                if let (Some(parent), Some(at)) = (&c.parent, c.fork_at) {
-                    let parent_key = (parent.clone(), at);
-                    if !prefixes.contains_key(&parent_key) {
-                        let value = parent_prefix(
-                            parents
-                                .get(parent)
-                                .ok_or_else(|| failure("分叉父会话暂不可用"))?,
-                            at,
-                        )?;
-                        prefixes.insert(parent_key.clone(), value);
-                    }
-                    prefix = prefixes[&parent_key].clone();
-                } else {
-                    return Err(failure("分叉会话缺少可靠时间"));
-                }
-            }
-            file.seek(SeekFrom::Start(c.offset))
-                .map_err(storage::io_error)?;
-            let mut reader = BufReader::new(file);
-            let mut rows = BTreeMap::<String, Record>::new();
-            let batch_start = c.offset;
-            let mut partial_tail = false;
-            while rebuild || c.offset - batch_start < 64 * 1024 * 1024 {
-                let line_start = reader.stream_position().map_err(storage::io_error)?;
-                let Some((value, newline)) = line(&mut reader)? else {
-                    let current_pos = reader.stream_position().map_err(storage::io_error)?;
-                    if current_pos > line_start {
-                        partial_tail = true;
-                    }
-                    break;
-                };
-                let complete_tail = !newline;
-                if complete_tail {
-                    partial_tail = true;
-                } else {
-                    c.offset = reader.stream_position().map_err(storage::io_error)?;
-                }
-                let Some(v) = value else {
-                    if rebuild {
-                        return Err(failure("会话重建遇到无效完整行，已保留原数据"));
-                    }
-                    report.skipped += 1;
-                    continue;
-                };
-                let Some(at) = timestamp(&v["timestamp"]) else {
-                    continue;
-                };
-                let records: Vec<Record> = if client == "codex" {
-                    codex(&v, &mut c, at, &prefix).into_iter().collect()
-                } else if client == "grok" {
-                    grok::parse(&v, &mut c, at).into_iter().collect()
-                } else if client == "pi" {
-                    let records = super::pi_sessions::parse(&v, &mut c.pi, at, &routes);
-                    exhausted.append(&mut c.pi.exhausted);
-                    records
-                } else {
-                    claude(&v, &mut c, at).into_iter().collect()
-                };
-                for mut r in records {
-                    for a in &mut r.attempts {
-                        a.cost_multiplier = settings.multiplier.clone();
-                        a.pricing_model = a.response_model.clone().or(a.requested_model.clone());
-                        a.pricing_basis = Some("estimated_import_snapshot".into());
-                        a.price = (client != "grok")
-                            .then(|| {
-                                pricing
-                                    .quote_at(
-                                        a.pricing_model.as_deref(),
-                                        &settings.multiplier,
-                                        a.started_at,
-                                    )
-                                    .calculate(&a.tokens, a.price_tier())
-                            })
-                            .flatten();
-                    }
-                    if rebuild && rows.len() >= 2000 {
-                        let batch: Vec<_> = std::mem::take(&mut rows).into_values().collect();
-                        store.stage_rebuild(client, &batch, None)?;
-                        report.imported += batch.len() as u64;
-                    } else if rows.len() >= 100_000 {
-                        return Err(failure("单文件会话用量超过安全处理限制"));
-                    }
-                    rows.entry(r.id.clone())
-                        .and_modify(|old| {
-                            let a = old.final_attempt().unwrap();
-                            let b = r.final_attempt().unwrap();
-                            if r.completed && !old.completed
-                                || r.completed == old.completed
-                                    && b.tokens.output >= a.tokens.output
-                            {
-                                *old = r.clone();
-                            }
-                        })
-                        .or_insert(r);
-                }
-                // A complete final JSON can be imported before the writer adds
-                // its newline. Hold the byte cursor; stable IDs make replay safe.
-                if complete_tail {
-                    break;
-                }
-            }
-            c.tail = match verified_tail.filter(|_| c.offset == batch_start) {
-                Some(digest) => digest,
-                None => tail(reader.get_mut(), c.offset)?,
-            };
-            c.complete = !partial_tail && c.offset == file_len;
-            c.modified = if c.complete { modified } else { String::new() };
-            Ok((
-                rows.into_values().collect(),
-                serde_json::to_string(&c).map_err(|_| failure("同步游标保存失败"))?,
-                Seen::from(&c),
-            ))
-        })();
-        match result {
+        match self.read(source, path, key, saved) {
             Ok((rows, cursor, seen)) => {
-                if rebuild {
-                    for batch in rows.chunks(2000) {
-                        store.stage_rebuild(client, batch, None)?;
+                if self.rebuild {
+                    for batch in rows.chunks(BATCH) {
+                        self.store.stage_rebuild(self.client, batch, None)?;
                     }
-                    store.stage_rebuild(client, &[], Some((&key, &cursor)))?;
-                } else if !rows.is_empty() || saved_raw.as_deref() != Some(cursor.as_str()) {
+                    self.store
+                        .stage_rebuild(self.client, &[], Some((key, &cursor)))?;
+                } else if !rows.is_empty() || raw.as_deref() != Some(cursor.as_str()) {
                     // What is wrong with this file's records alone holds up
                     // none of the others: it is read again the next time.
-                    match store.write_batch(&rows, Some((&key, &cursor))) {
+                    match self.store.write_batch(&rows, Some((key, &cursor))) {
                         Err(error) if !database_failed(&error) => {
-                            report.failed(&error);
-                            continue;
+                            self.report.failed(&error);
+                            return Ok(());
                         }
                         written => written?,
                     }
                 }
-                kept.insert(key, seen);
-                report.files += 1;
-                report.imported += rows.len() as u64;
+                self.done(key, seen);
+                self.report.imported += rows.len() as u64;
             }
             Err(error) => {
-                report.failed(&error);
-                if rebuild {
+                self.report.failed(&error);
+                if self.rebuild {
                     return Err(failure("会话重建未完成，已保留原数据"));
                 }
             }
         }
-        if report.files.is_multiple_of(16) {
-            store.progress(&report);
+        self.progress();
+        Ok(())
+    }
+    fn done(&mut self, key: &str, seen: Seen) {
+        self.kept.insert(key.to_owned(), seen);
+        self.report.files += 1;
+    }
+    fn progress(&mut self) {
+        if self.report.files.is_multiple_of(16) {
+            self.store.progress(&self.report);
         }
     }
-    if rebuild {
-        report.phase = "rebuilding".into();
-        store.progress(&report);
-        store.finish_rebuild(client)?;
-    } else {
-        store.keep_memory(kept);
-        // Nothing reads the cursor of a file that is gone again. A source
-        // whose folder is not there just now lists no file, and loses none.
-        if !keys.is_empty() {
-            if let Err(error) = store.forget_cursors(client, &keys) {
-                report.failed(&error);
+    /// Reads a file on from where its cursor `saved` left it, or from its
+    /// start where it is not the file it was. What it told of, and the
+    /// cursor that leaves it there.
+    fn read(
+        &mut self,
+        source: &mut dyn Source,
+        path: &Path,
+        key: &str,
+        saved: Option<Cursor>,
+    ) -> Result<(Vec<Record>, String, Seen)> {
+        let mut file = File::open(path).map_err(storage::io_error)?;
+        let file_meta = file.metadata().map_err(storage::io_error)?;
+        let id = identity_meta(&file_meta);
+        let mut c = saved.unwrap_or_default();
+        let grown =
+            c.identity == id && file_meta.len() >= c.offset && tail(&mut file, c.offset)? == c.tail;
+        if !grown {
+            c = Cursor::default();
+        }
+        c.identity = id;
+        c.source = self.client.into();
+        c.generation = self.next_generation;
+        source.open(key, &mut c)?;
+        file.seek(SeekFrom::Start(c.offset))
+            .map_err(storage::io_error)?;
+        let mut reader = BufReader::new(file);
+        let mut rows = BTreeMap::new();
+        let start = c.offset;
+        let partial = self.lines(source, &mut reader, &mut c, &mut rows)?;
+        if !grown || c.offset != start {
+            c.tail = tail(reader.get_mut(), c.offset)?;
+        }
+        c.complete = !partial && c.offset == file_meta.len();
+        c.modified = file_modified(&file_meta)
+            .filter(|_| c.complete)
+            .unwrap_or_default();
+        Ok((
+            rows.into_values().collect(),
+            serde_json::to_string(&c).map_err(|_| failure("同步游标保存失败"))?,
+            Seen::from(&c),
+        ))
+    }
+    /// Reads the lines from `c` on, as many as one round takes. Whether it
+    /// came to one that is still being written.
+    fn lines(
+        &mut self,
+        source: &mut dyn Source,
+        reader: &mut BufReader<File>,
+        c: &mut Cursor,
+        rows: &mut BTreeMap<String, Record>,
+    ) -> Result<bool> {
+        let start = c.offset;
+        let mut partial = false;
+        while self.rebuild || c.offset - start < MOST_AT_ONCE {
+            let line_start = reader.stream_position().map_err(storage::io_error)?;
+            let Some((value, newline)) = line(reader)? else {
+                partial |= reader.stream_position().map_err(storage::io_error)? > line_start;
+                break;
+            };
+            if newline {
+                c.offset = reader.stream_position().map_err(storage::io_error)?;
+            } else {
+                partial = true;
+            }
+            let Some(v) = value else {
+                if self.rebuild {
+                    return Err(failure("会话重建遇到无效完整行，已保留原数据"));
+                }
+                self.report.skipped += 1;
+                continue;
+            };
+            let Some(at) = timestamp(&v["timestamp"]) else {
+                continue;
+            };
+            for r in source.read(&v, c, at) {
+                self.add(rows, r, source.priced())?;
+            }
+            // A complete final JSON can be imported before the writer adds
+            // its newline. Hold the byte cursor; stable IDs make replay safe.
+            if !newline {
+                break;
             }
         }
-        if client == "claude" {
-            // Every file that is left has been read by now, and tells of its
-            // errors itself; what is left of those whose files are gone is
-            // mended from the rest of their sessions.
-            if let Err(error) = store.repair_claude_errors(pricing) {
-                report.failed(&error);
+        Ok(partial)
+    }
+    /// Prices a request and puts it with the others of its file, where of two
+    /// tellings of the same one that goes further stays.
+    fn add(
+        &mut self,
+        rows: &mut BTreeMap<String, Record>,
+        mut r: Record,
+        priced: bool,
+    ) -> Result<()> {
+        for a in &mut r.attempts {
+            a.cost_multiplier = self.settings.multiplier.clone();
+            a.pricing_model = a.response_model.clone().or(a.requested_model.clone());
+            a.pricing_basis = Some("estimated_import_snapshot".into());
+            a.price = priced
+                .then(|| {
+                    self.pricing
+                        .quote_at(
+                            a.pricing_model.as_deref(),
+                            &self.settings.multiplier,
+                            a.started_at,
+                        )
+                        .calculate(&a.tokens, a.price_tier())
+                })
+                .flatten();
+        }
+        if self.rebuild && rows.len() >= BATCH {
+            let batch: Vec<_> = std::mem::take(rows).into_values().collect();
+            self.store.stage_rebuild(self.client, &batch, None)?;
+            self.report.imported += batch.len() as u64;
+        } else if rows.len() >= 100_000 {
+            return Err(failure("单文件会话用量超过安全处理限制"));
+        }
+        rows.entry(r.id.clone())
+            .and_modify(|old| {
+                let output = |r: &Record| r.final_attempt().unwrap().tokens.output;
+                if r.completed && !old.completed
+                    || r.completed == old.completed && output(&r) >= output(old)
+                {
+                    *old = r.clone();
+                }
+            })
+            .or_insert(r);
+        Ok(())
+    }
+    fn finish(mut self, source: &mut dyn Source, keys: &[String]) -> Result<Report> {
+        if self.rebuild {
+            self.report.phase = "rebuilding".into();
+            self.store.progress(&self.report);
+            self.store.finish_rebuild(self.client)?;
+        } else {
+            self.store.keep_memory(std::mem::take(&mut self.kept));
+            // Nothing reads the cursor of a file that is gone again. A source
+            // whose folder is not there just now lists no file, and loses none.
+            if !keys.is_empty() {
+                if let Err(error) = self.store.forget_cursors(self.client, keys) {
+                    self.report.failed(&error);
+                }
             }
         }
+        source.finish(&mut self);
+        self.report.phase = "complete".into();
+        self.report.completed_at = Some(now());
+        Ok(self.report)
     }
-    let mut latest = BTreeMap::<&str, &super::pi_sessions::Exhausted>::new();
-    for told in &exhausted {
-        let kept = latest.entry(&told.provider).or_insert(told);
-        if told.at > kept.at {
-            *kept = told;
-        }
-    }
-    for told in latest.into_values() {
-        // Told again by the next read of the file that tells it.
-        if let Err(error) = store.save_pi_allowance(told) {
-            report.failed(&error);
-        }
-    }
-    report.phase = "complete".into();
-    report.completed_at = Some(now());
-    Ok(report)
 }
 struct SessionTiming {
     at: i64,
@@ -747,403 +676,6 @@ fn base(
         }],
         ..Record::default()
     }
-}
-fn codex(v: &Value, c: &mut Cursor, at: i64, prefix: &[String]) -> Option<Record> {
-    let p = &v["payload"];
-    let typ = v["type"].as_str()?;
-    if typ == "turn_context" {
-        c.model = model_id(p["model"].as_str().or(p["info"]["model"].as_str())).or(c.model.take());
-        c.boundary = Some(at);
-        return None;
-    }
-    if typ == "response_item" {
-        if p["role"].as_str() == Some("user") {
-            c.boundary = Some(at);
-        }
-        return None;
-    }
-    if typ == "token_usage_record" {
-        c.usage_end = Some(at);
-        return None;
-    }
-    if typ != "event_msg" {
-        return None;
-    }
-    if matches!(p["type"].as_str(), Some("task_started" | "turn_aborted")) {
-        c.boundary = Some(at);
-        c.usage_end = None;
-        c.signature = None;
-        c.lanes.clear();
-        return None;
-    }
-    if p["type"] != "token_count" {
-        return None;
-    }
-    let info = p.get("info")?.as_object()?;
-    let total = info.get("total_token_usage").filter(|v| has_counters(v));
-    let last = info.get("last_token_usage").filter(|v| has_counters(v));
-    if total.is_none() && last.is_none() {
-        return None;
-    }
-    c.model = model_id(
-        info.get("model")
-            .or(info.get("model_name"))
-            .and_then(Value::as_str)
-            .or(p["model"].as_str()),
-    )
-    .or(c.model.take());
-    let sig = signature(&p["info"]);
-    let lane = safe_id(
-        p["rate_limits"]["limit_id"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(""),
-    );
-    let duplicate =
-        total.is_some() && (c.signature.as_ref() == Some(&sig) || c.lanes.get(&lane) == Some(&sig));
-    c.signature = Some(sig.clone());
-    if total.is_some() {
-        c.lanes.insert(lane, sig.clone());
-        if c.lanes.len() > 32 {
-            c.lanes.clear();
-        }
-    }
-    if duplicate {
-        return None;
-    }
-    let next_total = total.map(raw);
-    // Cumulative counters restart after compaction/session resets. A decrease
-    // starts a fresh epoch instead of keeping a high-water mark forever.
-    let reset = next_total.as_ref().is_some_and(|n| {
-        [(n.input, c.total.input), (n.output, c.total.output)]
-            .iter()
-            .any(|(a, b)| matches!((a,b),(Some(a),Some(b)) if a < b))
-    });
-    let new_boundary = c
-        .boundary
-        .zip(c.last_usage_at)
-        .is_some_and(|(boundary, used)| boundary > used);
-    if reset && last.is_none() && !new_boundary {
-        // A regressing snapshot without a new turn/compaction boundary is late
-        // telemetry, not evidence that another request consumed the full total.
-        return None;
-    }
-    c.last_usage_at = Some(at);
-    let mut tokens = last.map(raw).unwrap_or_else(|| {
-        let n = next_total.as_ref().unwrap();
-        if reset {
-            n.clone()
-        } else {
-            n.delta(&c.total)
-        }
-    });
-    if let Some(t) = next_total {
-        c.total = t;
-    }
-    if c.replay {
-        if let Some(relative) = prefix
-            .get(c.replay_index..)
-            .and_then(|tail| tail.iter().position(|s| s == &sig))
-        {
-            c.replay_index += relative + 1;
-            return None;
-        }
-        c.replay = false;
-    }
-    tokens.cache_read = tokens.cache_read.map(|n| n.min(tokens.input.unwrap_or(n)));
-    tokens.input = tokens
-        .input
-        .map(|n| n.saturating_sub(tokens.cache_read.unwrap_or(0)));
-    if tokens.total().unwrap_or(0) == 0 {
-        return None;
-    }
-    let session = c.session.clone()?;
-    let id = safe_id(&format!("codex:{session}:{at}:{sig}"));
-    let end = c.usage_end.take().filter(|t| *t <= at).unwrap_or(at);
-    let start = c.boundary.replace(at);
-    let mut record = base(
-        "codex",
-        id,
-        Some(session),
-        c.model.clone(),
-        tokens,
-        SessionTiming {
-            at: end,
-            start,
-            complete: true,
-        },
-    );
-    record.attempts[0].response_id = p["response_id"]
-        .as_str()
-        .or(p["info"]["response_id"].as_str())
-        .map(safe_id);
-    Some(record)
-}
-/// The efforts a Claude Code session line may name, weakest first.
-pub(super) const EFFORTS: [&str; 8] = [
-    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-];
-fn claude(v: &Value, c: &mut Cursor, at: i64) -> Option<Record> {
-    if c.session.is_none() {
-        c.session = v["sessionId"].as_str().map(safe_id);
-    }
-    if v["type"] == "api-request" {
-        // Claude Code says when it sent each request; the lines of the answer
-        // name the request. The line is no part of the conversation's chain.
-        if let Some(id) = v["id"].as_str() {
-            c.requests.insert(safe_id(id), at);
-            if c.requests.len() > 128 {
-                if let Some(key) = c
-                    .requests
-                    .iter()
-                    .min_by_key(|(_, time)| **time)
-                    .map(|(k, _)| k.clone())
-                {
-                    c.requests.remove(&key);
-                }
-            }
-        }
-        return None;
-    }
-    let parent = v["parentUuid"].as_str().map(safe_id);
-    if let Some(id) = v["uuid"].as_str() {
-        // An attachment is written when it is ready, which may be after the
-        // answer to the turn it belongs to, so it stands at the time of the
-        // line it is attached to.
-        let time = (v["type"] == "attachment")
-            .then(|| parent.as_ref().and_then(|id| c.chain.get(id)))
-            .flatten()
-            .map_or(at, |(_, time)| *time);
-        c.chain.insert(safe_id(id), (parent.clone(), time));
-        while c.chain.len() > 128 {
-            let key = c
-                .chain
-                .iter()
-                .min_by_key(|(_, (_, time))| time)
-                .map(|(k, _)| k.clone())?;
-            c.chain.remove(&key);
-            c.chain_models.remove(&key);
-        }
-    }
-    if v["type"] != "assistant" {
-        return None;
-    }
-    if v["isApiErrorMessage"] == true {
-        return claude_error(v, c, parent, at);
-    }
-    let m = &v["message"];
-    // A line Claude Code made up itself, with no request behind it, names
-    // `<synthetic>`; any other answer names the model it came from.
-    if let Some(model) = model_id(m["model"].as_str().filter(|name| *name != "<synthetic>")) {
-        let line = v["uuid"].as_str().map(safe_id);
-        if let Some(line) = line.filter(|line| c.chain.contains_key(line)) {
-            c.chain_models.insert(line, model.clone());
-        }
-        c.model = Some(model);
-    }
-    let mid = safe_id(m["id"].as_str()?);
-    let u = m.get("usage")?;
-    let mut tokens = parse_tokens(u, true);
-    let prior_entry = c.message_usage.get(&mid).cloned();
-    let (prior_thinking, prior_reasoning, prior_hash) = prior_entry
-        .as_deref()
-        .and_then(|entry| {
-            let (t_flag, rest) = entry.split_once(':')?;
-            let (pos_r, hash) = rest.split_once(':')?;
-            Some((
-                t_flag == "1",
-                pos_r.parse::<u64>().ok().filter(|n| *n > 0),
-                hash,
-            ))
-        })
-        .unwrap_or((false, None, prior_entry.as_deref().unwrap_or("")));
-    let thinking = prior_thinking || has_thinking_block(m);
-    if tokens.reasoning.is_none_or(|n| n == 0) {
-        if let Some(pos) = prior_reasoning {
-            tokens.reasoning = Some(pos);
-        } else if thinking {
-            tokens.reasoning = None;
-        }
-    }
-    if tokens.total().unwrap_or(0) == 0 {
-        if thinking != prior_thinking {
-            c.message_usage.insert(
-                mid,
-                format!(
-                    "{}:{}:{prior_hash}",
-                    u8::from(thinking),
-                    prior_reasoning.unwrap_or(0)
-                ),
-            );
-        }
-        return None;
-    }
-    let complete = m.get("stop_reason").is_some_and(|v| !v.is_null());
-    let prior = c.messages.get(&mid).cloned();
-    let span = c.spans.get(&mid).copied();
-    let usage_hash = storage::digest(serde_json::to_string(&tokens).ok()?.as_bytes());
-    // Claude Code writes a line for each block of a message, each with the
-    // usage of all of it and how it ended: a later one says only that the
-    // message went on until then.
-    let longer = span.is_none_or(|(end, _)| at > end);
-    if prior.as_ref().is_some_and(|(_, output, done)| {
-        *done && !complete
-            || *output > tokens.output
-            || *done == complete && prior_hash == usage_hash && !longer
-    }) {
-        return None;
-    }
-    let end = span.map_or(at, |(end, _)| end.max(at));
-    // A message began when its request was sent, or with no such line when
-    // the line it answers was written; a request sent again after that line
-    // counts from then, so the later of the two. Neither can be after the
-    // message ended, and once known the beginning stays.
-    let start = prior.map(|(start, _, _)| start).or_else(|| {
-        let sent = v["requestRef"]
-            .as_str()
-            .and_then(|id| c.requests.get(&safe_id(id)).copied());
-        let answered = parent.and_then(|id| c.chain.get(&id).map(|(_, at)| *at));
-        [sent, answered]
-            .into_iter()
-            .flatten()
-            .filter(|time| *time <= end)
-            .max()
-    });
-    let mut r = base(
-        "claude",
-        safe_id(&format!("claude:{mid}")),
-        c.session.clone(),
-        model_id(m["model"].as_str()),
-        tokens,
-        SessionTiming {
-            at: end,
-            start,
-            complete,
-        },
-    );
-    let a = &mut r.attempts[0];
-    // The line of an answer's first block says when the block was written
-    // and how long it took, so when it began: the first token had come by
-    // then. A block of text says no such thing, and nothing is made of a
-    // time that is not within the message.
-    let mut first = span.and_then(|(_, first)| first);
-    if v["apiBlockIndex"].as_u64() == Some(0) {
-        let took = v["thinkingDurationMs"]
-            .as_u64()
-            .or_else(|| v["toolInputStreamMs"].as_u64());
-        let estimate = start.zip(took).and_then(|(start, took)| {
-            u64::try_from(at.checked_sub(start)?)
-                .ok()?
-                .checked_sub(took)
-        });
-        if let Some(estimate) = estimate.filter(|n| *n > 0 && *n <= a.duration_ms) {
-            first = Some(estimate);
-        }
-    }
-    a.estimated_first_token_ms = first.filter(|n| *n <= a.duration_ms);
-    a.reasoning_effort = v["effort"]
-        .as_str()
-        .map(str::to_ascii_lowercase)
-        .filter(|effort| EFFORTS.contains(&effort.as_str()));
-    if complete {
-        // A message with a stop reason ended, which the file says of no other.
-        a.outcome = "success".into();
-    }
-    c.message_usage.insert(
-        mid.clone(),
-        format!(
-            "{}:{}:{usage_hash}",
-            u8::from(thinking),
-            a.tokens.reasoning.filter(|n| *n > 0).unwrap_or(0)
-        ),
-    );
-    c.messages.insert(
-        mid.clone(),
-        (start.unwrap_or(at), a.tokens.output, complete),
-    );
-    c.spans.insert(mid.clone(), (end, first));
-    if c.messages.len() > 128 {
-        if let Some(key) = c
-            .messages
-            .iter()
-            .min_by_key(|(_, v)| v.0)
-            .map(|(k, _)| k.clone())
-        {
-            c.messages.remove(&key);
-            c.message_usage.remove(&key);
-            c.spans.remove(&key);
-        }
-    }
-    a.response_id = Some(mid);
-    Some(r)
-}
-/// A code such as `rate_limit`: a word or a few in small letters, and
-/// nothing that could be text of its own, the name of a host or a key.
-fn code(v: &Value) -> Option<String> {
-    v.as_str()
-        .filter(|s| {
-            !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-        })
-        .map(str::to_owned)
-}
-/// An API error Claude Code wrote down in place of an answer: a request that
-/// failed. Its id is the digest of the session and the line together. The
-/// line names no model, so the request is taken to have asked for the one
-/// the answer before it came from; no model answered it. A file with no
-/// answer before the line leaves the model unknown.
-fn claude_error(v: &Value, c: &Cursor, parent: Option<String>, at: i64) -> Option<Record> {
-    let id = safe_id(&format!(
-        "claude:error:{}:{}",
-        v["sessionId"].as_str()?,
-        v["uuid"].as_str()?
-    ));
-    let start = parent
-        .as_ref()
-        .and_then(|id| c.chain.get(id).map(|(_, at)| *at));
-    let mut r = base(
-        "claude",
-        id,
-        c.session.clone(),
-        None,
-        Tokens::default(),
-        SessionTiming {
-            at,
-            start,
-            complete: false,
-        },
-    );
-    let a = &mut r.attempts[0];
-    a.requested_model = answered_before(c, parent).or_else(|| c.model.clone());
-    a.outcome = "failed".into();
-    a.status = v["apiErrorStatus"]
-        .as_u64()
-        .and_then(|status| u16::try_from(status).ok())
-        .filter(|status| (100..600).contains(status));
-    a.error_code = code(&v["error"]);
-    // A request turned away with a status that consumed nothing is what the
-    // gateway calls an unbilled rejection: the zeros Claude Code writes of
-    // its usage are what it consumed, priced as any usage is, at nothing.
-    // Of a failure with no status nothing is known.
-    if a.status.is_some_and(|status| status >= 400) {
-        let usage = &v["message"]["usage"];
-        let tokens = has_counters(usage).then(|| parse_tokens(usage, true));
-        if let Some(tokens) = tokens.filter(|tokens| !tokens.has_consumption()) {
-            a.tokens = tokens;
-        }
-    }
-    Some(r)
-}
-/// The model of the answer nearest before the line `parent` names in its
-/// conversation, as far back as the chain kept of the file goes.
-fn answered_before(c: &Cursor, mut parent: Option<String>) -> Option<String> {
-    for _ in 0..c.chain.len() {
-        let line = parent?;
-        if let Some(model) = c.chain_models.get(&line) {
-            return Some(model.clone());
-        }
-        parent = c.chain.get(&line)?.0.clone();
-    }
-    None
 }
 
 #[cfg(test)]

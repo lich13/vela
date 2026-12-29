@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewayFreeze } from "./bridge-contracts";
 import { bridge, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
+import SidebarFreeze, { FreezeProvider } from "./MainFreeze";
 import QuickFreeze from "./QuickFreeze";
 const idle: GatewayFreeze = {
   partial: false,
@@ -108,7 +109,7 @@ it("keeps newer events when initial or command responses arrive late", async () 
 });
 
 it("shows partial freeze without the safe-sleep state or ice layer", async () => {
-  render(<QuickFreeze surface="main" />);
+  render(<QuickFreeze />);
   await screen.findByText("未冻结");
   tell({ partial: true });
   expect(screen.getByText("部分冻结")).toBeInTheDocument();
@@ -166,12 +167,16 @@ it("uses the same status in the main window and never replays ice after reopenin
     ...window.matchMedia(""),
     matches: false,
   });
-  const { container } = render(<QuickFreeze surface="main" />);
+  render(
+    <FreezeProvider>
+      <SidebarFreeze />
+    </FreezeProvider>,
+  );
   act(() => mock.listeners.get("app-visibility")?.(true));
   await screen.findByText("未冻结");
-  expect(container.querySelector(".quick-freeze-green")).not.toBeNull();
+  expect(screen.getByRole("button", { name: "全局冻结" })).toBeEnabled();
   tell({ frozen: true });
-  expect(container.querySelector(".quick-freeze-ice")).not.toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent("可休眠");
   expect(ice()).toBe("freeze");
   act(() => mock.listeners.get("app-visibility")?.(false));
   expect(ice()).not.toBe("freeze");

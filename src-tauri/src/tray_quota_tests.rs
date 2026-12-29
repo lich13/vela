@@ -20,6 +20,7 @@ fn account(id: &str, title: Title, tracks: Vec<Track>, note: Option<&str>) -> Ac
         refreshed_at: None,
         tracks,
         note: note.map(str::to_owned),
+        expired: false,
     }
 }
 /// A title that says no more than whose the account is.
@@ -1481,6 +1482,7 @@ fn remote_error_on_one_client_is_not_cleared_by_another_clients_success() {
                 refreshed_at: Some(1_700_000_000_000),
                 tracks: vec![periods(None, &[("5H", Some(80.0))])],
                 note: None,
+                expired: false,
             });
         })
     );
@@ -1734,4 +1736,183 @@ fn a_servers_failure_to_tell_pis_logins_is_said_under_pis_name() {
         })
         .collect();
     assert_eq!(rows.last().map(String::as_str), Some("pi · 超时"));
+}
+
+/// This machine alone, or with `active` a server that is connected.
+fn showing(active: &str) -> instances::InstanceState {
+    let local = active == instances::LOCAL;
+    instances::InstanceState {
+        revision: format!("r-{active}"),
+        active: active.into(),
+        machines: vec![instances::Machine {
+            id: "srv-1".into(),
+            name: "Tokyo".into(),
+            kind: instances::Kind::Linux,
+            ssh_host: "tokyo".into(),
+            fallback_host: None,
+            use_sudo: false,
+        }],
+        connection: instances::Connection {
+            status: if local {
+                instances::Status::Local
+            } else {
+                instances::Status::Connected
+            },
+            version: (!local).then(|| "0.66.0".into()),
+            error: None,
+            unsupported: Vec::new(),
+        },
+    }
+}
+
+#[test]
+fn the_overview_is_told_what_the_menu_holds_and_whether_it_was_ever_asked() {
+    const HERE: &str = instances::LOCAL;
+    let mut state = TrayState::default();
+    state.apply_instances(&showing(HERE));
+    let told = |state: &TrayState, client: Client| {
+        let told = state.official(HERE);
+        assert_eq!(told.clients.len(), CLIENTS.len());
+        told.clients
+            .into_iter()
+            .find(|told| told.client == client)
+            .unwrap()
+    };
+    let nothing = |client| ClientQuota {
+        client,
+        reading: false,
+        asked: false,
+        accounts: Vec::new(),
+        error: None,
+    };
+    assert_eq!(told(&state, Client::Codex), nothing(Client::Codex));
+
+    // Listed as the app starts, an account is there before anybody asked for
+    // its quota: nothing says that it is being read.
+    let (instance, generation) = state.begin_reading(Client::Antigravity, false).unwrap();
+    state.set_accounts(&instance, generation, Client::Antigravity, |accounts| {
+        apply_antigravity(
+            accounts,
+            vec![TrayQuotaAccount {
+                id: "one".into(),
+                name: Some("alice@example.invalid".into()),
+                ..Default::default()
+            }],
+            false,
+        );
+    });
+    assert!(!state.end_reading(&instance, generation, Client::Antigravity));
+    let listed = told(&state, Client::Antigravity);
+    assert!(!listed.reading && !listed.asked);
+    assert_eq!(
+        listed.accounts,
+        [TrayQuotaAccount {
+            id: "one".into(),
+            name: Some("a***@example.invalid".into()),
+            ..Default::default()
+        }]
+    );
+
+    // Asked, it is being read until it is answered, and a second asking
+    // meanwhile starts none of its own.
+    let (instance, generation) = state.begin_reading(Client::Codex, true).unwrap();
+    assert!(told(&state, Client::Codex).reading);
+    assert!(state.begin_reading(Client::Codex, true).is_none());
+    state.set_accounts(&instance, generation, Client::Codex, |accounts| {
+        accounts.push(account(
+            "work",
+            title(ClientId::Codex, Some("work"), Some("Pro"), true),
+            vec![periods(None, &[("5H", Some(62.5))])],
+            None,
+        ));
+        accounts.push(account(
+            "old",
+            title(ClientId::Codex, Some("old"), None, false),
+            vec![periods(None, &[("5H", Some(10.0))])],
+            None,
+        ));
+        accounts[1].failed(codex_quota::OVER.into(), true);
+    });
+    state.end_reading(&instance, generation, Client::Codex);
+    let read = told(&state, Client::Codex);
+    assert!(read.asked && !read.reading);
+    assert_eq!(
+        serde_json::to_value(&read).unwrap(),
+        json!({
+            "client": "codex", "reading": false, "asked": true, "error": null,
+            "accounts": [
+                {
+                    "id": "work", "name": "work", "plan": "Pro", "current": true,
+                    "refreshedAt": null, "note": null, "expired": false,
+                    "tracks": [{"name": null, "periods": [
+                        {"label": "5H", "remaining": "62.5", "bounds": null},
+                    ]}],
+                },
+                {
+                    "id": "old", "name": "old", "plan": null, "current": false,
+                    "refreshedAt": null, "note": codex_quota::OVER, "expired": true,
+                    "tracks": [],
+                },
+            ],
+        })
+    );
+
+    // One client's failure is said of it alone.
+    let (instance, generation) = state.begin_reading(Client::Claude, true).unwrap();
+    state.set_error(&instance, generation, Client::Claude, "连接超时".into());
+    state.end_reading(&instance, generation, Client::Claude);
+    assert_eq!(
+        told(&state, Client::Claude),
+        ClientQuota {
+            asked: true,
+            error: Some("连接超时".into()),
+            ..nothing(Client::Claude)
+        }
+    );
+    assert_eq!(told(&state, Client::Codex), read);
+}
+
+#[test]
+fn the_overview_asks_only_the_instance_it_shows_and_what_failed_while_that_was_away_is_unasked() {
+    let mut state = TrayState::default();
+    assert_eq!(
+        state.shows(instances::LOCAL).unwrap_err().code,
+        code::STALE,
+        "no instance is known to be active yet"
+    );
+    state.apply_invalid("实例配置 instances.json 已损坏".into());
+    assert_eq!(
+        state.shows(instances::LOCAL).unwrap_err().message,
+        "实例配置 instances.json 已损坏"
+    );
+    state.apply_instances(&showing(instances::LOCAL));
+    assert!(state.shows(instances::LOCAL).is_ok());
+    let (here, before) = state.begin_reading(Client::Grok, true).unwrap();
+
+    state.apply_instances(&showing("srv-1"));
+    assert!(state.shows("srv-1").is_ok());
+    assert_eq!(state.shows(instances::LOCAL).unwrap_err().code, code::STALE);
+    // What was asked of this machine is not waited for any longer, and its
+    // late answer is not taken for the server's.
+    let grok = |state: &TrayState, instance: &str| {
+        let told = state.official(instance);
+        assert_eq!(told.instance, instance);
+        told.clients[Client::Grok as usize].clone()
+    };
+    assert!(!grok(&state, instances::LOCAL).reading);
+    assert!(!state.set_error(&here, before, Client::Grok, "晚到".into()));
+    assert!(!state.end_reading(&here, before, Client::Grok));
+    assert!(!grok(&state, "srv-1").asked && grok(&state, "srv-1").error.is_none());
+
+    // The connection was lost under the question; once it is back, nothing is
+    // left of it that would read as nobody being signed in.
+    let (server, generation) = state.begin_reading(Client::Grok, true).unwrap();
+    let mut away = showing("srv-1");
+    away.connection.status = instances::Status::Offline;
+    state.apply_instances(&away);
+    state.set_error(&server, generation, Client::Grok, "实例连接已断开".into());
+    state.end_reading(&server, generation, Client::Grok);
+    assert!(grok(&state, "srv-1").asked && grok(&state, "srv-1").error.is_some());
+    state.apply_instances(&showing("srv-1"));
+    assert!(!grok(&state, "srv-1").asked && grok(&state, "srv-1").error.is_none());
 }

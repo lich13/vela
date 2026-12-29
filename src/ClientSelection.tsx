@@ -16,36 +16,19 @@ export const quickClientName = (client: ConfigClientId) =>
     pi: "pi",
     antigravity: "Antigravity",
   } satisfies Record<ConfigClientId, string>)[client];
-export function useClientSelection(
-  surface: "config",
-): readonly [
-  ConfigClientId,
-  (next: ConfigClientId, dirty?: boolean) => Promise<boolean>,
-];
-export function useClientSelection(
-  surface: "quick",
-): readonly [
-  ClientId,
-  (next: ConfigClientId, dirty?: boolean) => Promise<boolean>,
-];
-export function useClientSelection(surface: "quick" | "config") {
-  const key = `vela.${surface}.client`;
-  const [client, setClient] = useState<ConfigClientId>(() => {
+const KEY = "vela.quick.client";
+/** The platform the quick panel is on, which keeps its own. */
+export function useClientSelection() {
+  const [client, setClient] = useState<ClientId>(() => {
     try {
-      const stored = localStorage.getItem(key);
-      return stored === "claude" ||
-        stored === "grok" ||
-        stored === "dsh" ||
-        stored === "pi" ||
-        stored === (surface === "config" ? "antigravity" : "agy")
-        ? stored
-        : "codex";
+      const stored = localStorage.getItem(KEY);
+      return clients.find((id) => id === stored) ?? "codex";
     } catch {
       return "codex";
     }
   });
   const select = useCallback(
-    async (next: ConfigClientId, dirty = false) => {
+    async (next: ClientId, dirty = false) => {
       if (next === client) return true;
       if (!(await flushTestPrompt())) return false;
       if (
@@ -54,14 +37,14 @@ export function useClientSelection(surface: "quick" | "config") {
       )
         return false;
       try {
-        localStorage.setItem(key, next);
+        localStorage.setItem(KEY, next);
       } catch {
         /* Selection remains usable without storage. */
       }
       setClient(next);
       return true;
     },
-    [client, key],
+    [client],
   );
   return [client, select] as const;
 }

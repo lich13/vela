@@ -173,6 +173,7 @@ enum Fault {
     Raced(Value),
 }
 const GARBLED: &str = r#"{"claudeAiOauth":{"accessToken":"fixture-garb"#;
+type Slow = Box<dyn FnOnce() + Send>;
 type Reread = Box<dyn FnOnce(&MemoryStore) + Send>;
 /// A login store kept in memory, with the faults and the outside writers a
 /// test asks for.
@@ -193,7 +194,9 @@ struct MemoryStore {
     reread: Mutex<Option<Reread>>,
     /// What the next write does first once it goes ahead, as long as it
     /// takes.
-    slow: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    slow: Mutex<Option<Slow>>,
+    /// The same of the read of that number.
+    slow_reads: Mutex<Vec<(usize, Slow)>>,
 }
 impl MemoryStore {
     /// Has `then` happen while the next write looks at the login again.
@@ -203,6 +206,11 @@ impl MemoryStore {
     /// Has the next write do `first` before anything else.
     fn during_write(&self, first: impl FnOnce() + Send + 'static) {
         *self.slow.lock() = Some(Box::new(first));
+    }
+    /// Has the `nth` read from now do `first` before anything else.
+    fn during_read(&self, nth: usize, first: impl FnOnce() + Send + 'static) {
+        let at = self.reads.load(SeqCst) + nth;
+        self.slow_reads.lock().push((at, Box::new(first)));
     }
     fn set(&self, document: Option<&Value>) {
         *self.document.lock() = document.map(Value::to_string);
@@ -232,6 +240,14 @@ impl MemoryStore {
 impl LoginStore for MemoryStore {
     fn read(&self, _interactive: bool) -> Result<Option<String>> {
         let nth = self.reads.fetch_add(1, SeqCst) + 1;
+        let slow = {
+            let mut slow = self.slow_reads.lock();
+            let at = slow.iter().position(|(read, _)| *read == nth);
+            at.map(|at| slow.remove(at).1)
+        };
+        if let Some(first) = slow {
+            first();
+        }
         if self.unread.load(SeqCst) > 0 {
             self.unread.fetch_sub(1, SeqCst);
             return Err(err(code::AUTH, "fixture read refused"));
@@ -887,10 +903,16 @@ fn the_locks_are_marked_while_the_login_store_takes_its_time() {
     let f = fixture();
     let (a, _) = f.two_accounts();
     let before = f.state();
-    let mut held = locks::refresh_locks(&f.paths.home).unwrap();
-    held.push(locks::storage_lock(&f.paths.home));
-    let marked = Arc::new(AtomicBool::new(false));
-    f.store.during_write({
+    let refresh = locks::refresh_locks(&f.paths.home).unwrap();
+    let all: Vec<_> = refresh
+        .iter()
+        .cloned()
+        .chain([locks::storage_lock(&f.paths.home)])
+        .collect();
+    // The login is read before the lock around its writing is taken and
+    // once more under it, and then written.
+    let marked: [_; 3] = std::array::from_fn(|_| Arc::new(AtomicBool::new(false)));
+    let watch = |held: Vec<PathBuf>, marked: &Arc<AtomicBool>| {
         let marked = marked.clone();
         move || {
             let mark = |lock: &PathBuf| fs::metadata(lock).unwrap().modified().unwrap();
@@ -903,9 +925,12 @@ fn the_locks_are_marked_while_the_login_store_takes_its_time() {
                 marked.store(held.iter().zip(&first).all(moved), SeqCst);
             }
         }
-    });
+    };
+    f.store.during_read(1, watch(refresh, &marked[0]));
+    f.store.during_read(2, watch(all.clone(), &marked[1]));
+    f.store.during_write(watch(all, &marked[2]));
     let switched = f.switch(&a, &before.revision).unwrap();
-    assert!(marked.load(SeqCst), "the write went unmarked");
+    assert_eq!(marked.map(|marked| marked.load(SeqCst)), [true; 3]);
     assert_eq!(current(&switched), [a.as_str()]);
     assert!(f.locks_held().is_empty());
 }

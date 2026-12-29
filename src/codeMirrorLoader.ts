@@ -18,32 +18,24 @@ function loadCodeMirrorSurface(): Promise<CodeMirrorSurfaceComponent> {
 }
 
 export function useCodeMirrorSurface(
-  enabled: boolean,
-  onError?: (error: unknown) => void,
+  onError: (error: unknown) => void,
 ): CodeMirrorSurfaceComponent | null {
   const [Surface, setSurface] = useState<CodeMirrorSurfaceComponent | null>(
-    () => (enabled ? cached : null),
+    () => cached,
   );
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
 
   useEffect(() => {
-    if (!enabled) return;
-    if (cached) {
-      if (Surface !== cached) setSurface(() => cached);
-      return;
-    }
+    if (Surface) return;
     let active = true;
-    void loadCodeMirrorSurface()
-      .then((Loaded) => {
-        if (active) setSurface(() => Loaded);
-      })
-      .catch((error) => {
-        if (active) onErrorRef.current?.(error);
-      });
+    loadCodeMirrorSurface().then(
+      (Loaded) => active && setSurface(() => Loaded),
+      (error) => active && onErrorRef.current(error),
+    );
     return () => {
       active = false;
     };
-  }, [enabled, Surface]);
-  return enabled ? Surface ?? cached : Surface;
+  }, [Surface]);
+  return Surface;
 }

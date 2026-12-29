@@ -1,0 +1,486 @@
+/* The configuration page: a file of a platform's, as a form or as its text. */
+@layer pages {
+/* --- The bar under the page's: which file it is, and what is done to it. */
+.config-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 0 var(--page) 8px;
+}
+
+.config-files,
+.config-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.config-tools {
+  flex: none;
+  gap: 2px;
+}
+
+.config-name {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-page > .banner {
+  flex: none;
+  margin: 0 var(--page) 8px;
+}
+
+.config-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--line);
+}
+
+.config-body > .banner {
+  flex: none;
+  margin: 12px var(--page) 0;
+}
+
+.config-waiting {
+  padding: 16px var(--page);
+}
+
+/* A narrow window keeps every platform by name, and the save by its icon. */
+@media (max-width: 1000px) {
+  .config-page .page-bar {
+    gap: 8px;
+  }
+
+  .config-page .client-selection button {
+    padding: 0 7px;
+  }
+
+  .config-page .client-selection button::before {
+    display: none;
+  }
+
+  .config-page .bar-end .primary {
+    width: var(--control);
+    padding: 0;
+  }
+
+  .config-page .bar-end .primary span {
+    display: none;
+  }
+}
+
+/* --- The form: the groups down the side, the one shown beside them. */
+.config-form {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.config-side {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 10px;
+  width: 192px;
+  padding: 12px 10px;
+  border-right: 1px solid var(--line);
+}
+
+.config-side > .search {
+  flex: none;
+}
+
+.config-side > p {
+  margin: 0;
+  padding: 0 8px;
+  font-size: var(--text-sm);
+}
+
+.config-groups {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.config-groups button {
+  flex: none;
+  min-height: var(--control);
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-groups button:hover:not([aria-pressed="true"]) {
+  background: var(--hover);
+}
+
+.config-groups button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+/* What is looked for, over the group it is in. */
+.config-found button span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.config-found .muted {
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+
+.config-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.config-content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 760px;
+  padding: 14px var(--page) 28px;
+}
+
+/* A file with no groups has the page to itself. */
+.config-scroll:first-child > .config-content {
+  margin: 0 auto;
+}
+
+.config-content > .inline-error {
+  margin: 0;
+}
+
+.config-content > .text-button {
+  align-self: flex-start;
+}
+
+.config-content section > h3 {
+  margin: 0 2px 6px;
+}
+
+/* Said of a group that has no rows: a paragraph's margins are not a row's. */
+.config-content p.group-row {
+  margin: 0;
+}
+
+.config-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--control);
+  margin: 0 12px -8px 2px;
+}
+
+.config-tabs {
+  flex-wrap: wrap;
+}
+
+.config-tabs button {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --- A row: what it sets, then its control in a column of its own. */
+.config-content .group-row {
+  gap: 8px;
+}
+
+.config-content .group > * + * {
+  border-top: 1px solid var(--line);
+}
+
+.config-content .group-row > :is(input, select) {
+  flex: 1;
+  min-width: 0;
+}
+
+.config-content form.group-row > select {
+  flex: 0 1 auto;
+}
+
+.config-content .setting-row > :is(label, span) {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.setting-value {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  width: min(320px, 56%);
+}
+
+.setting-value > :is(input:not([type="checkbox"]), select) {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+}
+
+/* A default needs no way back to it, and its place is kept. */
+.setting-value > .reset:disabled {
+  visibility: hidden;
+}
+
+.config-content input:disabled {
+  opacity: 0.55;
+}
+
+/* The switch stands at the end of its row, what it says before it. An absent
+   key shows the client's own default, drawn lighter until a value is chosen. */
+.config-switch {
+  flex: 1;
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.config-switch[data-state] input[type="checkbox"] {
+  opacity: 0.6;
+}
+
+.config-switch[data-state="unknown"] input[type="checkbox"]::before {
+  transform: translateX(7px);
+}
+
+/* A value that may be a switch or an amount, with the button that turns it. */
+.config-flag {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.config-flag > input:not([type="checkbox"]) {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+}
+
+.config-readonly {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.config-readonly code,
+.config-tree-text,
+.setting-value > code,
+.config-content .group-row > code {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- What is nested in the file is nested here, along a line. */
+.json-node-title {
+  font-weight: 500;
+}
+
+.json-node-title > .icon-button {
+  margin-left: auto;
+}
+
+.node-count {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.group-row > code + .node-count {
+  margin-left: auto;
+}
+
+.json-children {
+  margin-left: 18px;
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+}
+
+.json-children > * + * {
+  border-top: 1px solid var(--line);
+}
+
+.add-setting {
+  width: 100%;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 0;
+}
+
+/* What the search went to. */
+[data-found] {
+  background: var(--accent-soft);
+}
+
+.config-content .group > [data-found]:first-child {
+  border-start-start-radius: inherit;
+  border-start-end-radius: inherit;
+}
+
+.config-content .group > [data-found]:last-child {
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
+}
+
+/* --- pi's models: a row each, scrolled sideways in their box. */
+.pi-model-table {
+  overflow-x: auto;
+}
+
+.pi-model-table table {
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.pi-model-table th {
+  padding: 6px;
+  color: var(--muted);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.pi-model-table td {
+  padding: 4px 6px;
+  border-top: 1px solid var(--line);
+}
+
+.pi-model-table input:not([type="checkbox"]),
+.pi-model-table select {
+  width: 130px;
+}
+
+.pi-model-table input[type="number"] {
+  width: 84px;
+}
+
+.pi-managed-models {
+  flex-wrap: wrap;
+}
+
+/* --- The source, over the whole of the page. */
+.editor-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.editor-body > div {
+  flex: 1;
+  min-height: 0;
+}
+
+.editor-body .cm-editor {
+  height: 100%;
+}
+
+.editor-body .cm-scroller {
+  overflow: auto;
+}
+
+.masked-secret {
+  color: var(--muted);
+  letter-spacing: 1px;
+}
+
+/* --- What a draft changes, and the file before the last save. */
+.config-diff {
+  display: grid;
+  gap: 14px;
+}
+
+.config-diff strong {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.config-diff :is(del, ins) {
+  display: block;
+  padding: 4px 8px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  text-decoration: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.config-diff del {
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: var(--error-soft);
+  color: var(--error);
+}
+
+.config-diff ins {
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.dsh-previous {
+  max-height: 50vh;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* --- The models of DSH's mapping, a pair of fields each (DshModelMapping). */
+.dsh-mapping-row {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dsh-mapping-row label {
+  min-width: 0;
+}
+
+.dsh-mapping-row :is(select, input) {
+  width: 100%;
+}
+}

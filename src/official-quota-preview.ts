@@ -3,16 +3,17 @@ import type { TrayQuotaAccount } from "./usage-types";
 
 /** `?quota=partial` has one platform's quota fail to be read, `none` none read yet. */
 const shown = new URLSearchParams(location.search).get("quota");
-const HOUR = 3600;
-const now = () => Math.floor(Date.now() / 1000);
+const HOUR = 3_600_000;
+const now = Date.now;
 
 const account = (
+  id: string,
   name: string,
   plan: string,
   [session, week]: [string, string],
   more: Partial<TrayQuotaAccount> = {},
 ): TrayQuotaAccount => ({
-  id: name,
+  id,
   name,
   plan,
   current: true,
@@ -42,30 +43,60 @@ const read = (): OfficialQuota["clients"] => [
   {
     client: "codex",
     reading: false,
+    asked: true,
     accounts: [
-      account("工作账号", "Pro", ["62", "41"]),
-      account("备用账号", "Plus", ["8", "73"], { current: false }),
+      account("personal", "日常开发", "Plus", ["62", "41"]),
+      account("work", "工作空间", "Business", ["8", "73"], { current: false }),
     ],
     error: null,
   },
   {
     client: "claude",
     reading: false,
+    asked: true,
     accounts:
-      shown === "partial" ? [] : [account("dev@example.invalid", "Max", ["88", "54"])],
+      shown === "partial"
+        ? []
+        : // Claude's is known by the email of the login in use alone.
+          [account("", "d@example.invalid", "Max 20x", ["88", "54"])],
     error: shown === "partial" ? "额度查询失败：连接超时" : null,
   },
   {
     client: "antigravity",
     reading: false,
-    accounts: [account("dev@example.invalid", "Pro", ["100", "96"])],
+    asked: true,
+    accounts: [
+      account("ag-oauth-1", "Antigravity OAuth", "Pro", ["100", "96"], {
+        tracks: ["Gemini", "Claude / GPT"].map((name, index) => ({
+          name,
+          periods: [
+            { label: "5H", remaining: index ? "21" : "100", bounds: null },
+            { label: "7D", remaining: index ? "64" : "96", bounds: null },
+          ],
+        })),
+      }),
+    ],
     error: null,
   },
-  { client: "grok", reading: false, accounts: [], error: null },
-  { client: "pi", reading: false, accounts: [], error: null },
+  { client: "grok", reading: false, asked: true, accounts: [], error: null },
+  {
+    client: "pi",
+    reading: false,
+    asked: true,
+    accounts: [
+      account("pi-anthropic-work", "工作账号", "Max", ["71", "18"]),
+      account("pi-codex-team", "团队账号", "Plus", ["95", "80"]),
+    ],
+    error: null,
+  },
 ];
 const unread = (): OfficialQuota["clients"] =>
-  read().map((entry) => ({ ...entry, accounts: [], error: null }));
+  read().map((entry) => ({
+    ...entry,
+    asked: false,
+    accounts: [],
+    error: null,
+  }));
 
 let clients = shown === "none" ? unread() : read();
 export const officialQuotaCommands = [

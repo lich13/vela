@@ -70,7 +70,7 @@ it("the Codex account page of a server keeps import and export and has no sign-i
   renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
   const exchange = within(screen.getByRole("group", { name: "账号导入导出" }));
-  for (const name of ["导入", "导出"])
+  for (const name of ["导入 Codex 账号", "导出 Codex 账号"])
     expect(exchange.getByRole("button", { name })).toBeEnabled();
   for (const name of ["添加账号", "设备码刷新"])
     expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();

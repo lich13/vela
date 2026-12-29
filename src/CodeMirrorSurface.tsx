@@ -5,6 +5,7 @@ import {
   defaultHighlightStyle,
   foldGutter,
   foldKeymap,
+  HighlightStyle,
   StreamLanguage,
   syntaxHighlighting,
 } from "@codemirror/language";
@@ -539,6 +540,24 @@ async function loadLanguageExtension(
   return StreamLanguage.define(yaml);
 }
 
+/** CodeMirror's colours are for a light ground alone: these stand in for them. */
+const tones: Record<string, string> = {
+  "#404740": "var(--muted)", // punctuation of a list or a table
+  "#940": "var(--muted)", // comments
+  "#708": "var(--purple)", // keywords
+  "#219": "var(--blue)", // switches
+  "#164": "var(--teal)", // amounts
+  "#a11": "var(--orange)", // text
+  "#e40": "var(--pink)", // text in the other quotes
+  "#256": "var(--purple)", // anchors
+  "#f00": "var(--error)", // what cannot be read
+};
+const highlighting = HighlightStyle.define(
+  defaultHighlightStyle.specs.map((spec) =>
+    spec.color ? { ...spec, color: tones[spec.color] ?? "inherit" } : spec,
+  ),
+);
+
 function buildTheme(theme: "light" | "dark", mode: "json" | "toml" | "yaml") {
   const isYaml = mode === "yaml";
   return EditorView.theme(
@@ -549,8 +568,8 @@ function buildTheme(theme: "light" | "dark", mode: "json" | "toml" | "yaml") {
         color: "var(--ink)",
       },
       ".cm-scroller": {
-        fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace",
-        fontSize: "13px",
+        fontFamily: "var(--font-mono)",
+        fontSize: "var(--text-md)",
       },
       ".cm-gutters": {
         background: "var(--canvas)",
@@ -566,8 +585,7 @@ function buildTheme(theme: "light" | "dark", mode: "json" | "toml" | "yaml") {
       },
       ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection":
         {
-          // The theme's accent, a little stronger on the dark canvas.
-          background: `color-mix(in srgb, var(--accent) ${theme === "dark" ? 24 : 18}%, transparent)`,
+          background: "var(--selection)",
         },
       ".cm-cursor, .cm-dropCursor": {
         borderLeftColor: "var(--ink)",
@@ -652,7 +670,7 @@ export default function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
       bracketMatching(),
       highlightActiveLine(),
       highlightSelectionMatches(),
-      syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+      syntaxHighlighting(highlighting),
       keymap.of([
         ...(isConfig
           ? [

@@ -174,7 +174,7 @@ export function useGatewayFreeze(surface: "quick" | "main") {
   };
 }
 
-function IceLayer({
+export function IceLayer({
   ready,
   motion,
 }: {
@@ -230,11 +230,7 @@ function IceLayer({
   );
 }
 
-export default function QuickFreeze({
-  surface = "quick",
-}: {
-  surface?: "quick" | "main";
-}) {
+export default function QuickFreeze() {
   const {
     state,
     busy,
@@ -245,7 +241,7 @@ export default function QuickFreeze({
     label,
     toggle,
     motion,
-  } = useGatewayFreeze(surface);
+  } = useGatewayFreeze("quick");
   const stages =
     state &&
     [
@@ -260,7 +256,7 @@ export default function QuickFreeze({
     <>
       <IceLayer ready={!!state?.frozen && !draining} motion={motion} />
       <section
-        className={`quick-freeze quick-freeze-${tone}${surface === "main" ? " quick-freeze-compact" : ""}`}
+        className={`quick-freeze quick-freeze-${tone}`}
         aria-label="全局冻结"
       >
         <div className="quick-freeze-main">
@@ -277,7 +273,7 @@ export default function QuickFreeze({
             {readError ? "重试" : state?.frozen ? "解冻" : "全局冻结"}
           </button>
         </div>
-        {surface === "quick" && !!stages?.length && (
+        {!!stages?.length && (
           <div className="quick-freeze-stages">
             {stages.map(([name, count]) => (
               <span key={name}>

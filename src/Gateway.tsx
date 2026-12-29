@@ -30,6 +30,7 @@ import GatewaySettingsPane from "./GatewaySettings";
 import { otherInstances, useInstance } from "./instance";
 import { held } from "./live-cache";
 import LoadFailure from "./LoadFailure";
+import { usePageRefresh } from "./page-refresh";
 import PageBar from "./PageBar";
 import { usePreferredClient } from "./preferred-client";
 import {
@@ -160,6 +161,7 @@ function GatewayContent({
     run,
     edit,
   } = useGateway(clientId);
+  usePageRefresh(refresh);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const closeDialog = useCallback(() => setDialog(null), []);
   const quota = useProviderQuota(

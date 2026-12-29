@@ -1,35 +1,37 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Info } from "lucide-react";
 import {
+  AccountList,
   AccountRow,
   AccountsEmpty,
-  AccountsHeading,
+  AccountsView,
   useAccountActions,
   useAccountLibrary,
+  type AccountPageProps,
 } from "./AccountLibrary";
+import { useAccountQuota } from "./AccountQuota";
 import { command } from "./bridge";
+import type { AntigravityAuthState } from "./bridge-contracts";
 import { currentInstance, useInstance } from "./instance";
+import { live } from "./live";
 
-type Props = {
-  /** The page title and client switch, which open this page's heading row. */
-  heading?: ReactNode;
-  notify: (msg: string) => void;
-  setError: (msg: string) => void;
-  onDirtyChange?: (dirty: boolean) => void;
-};
-
-const read = () => command("get_antigravity_auth_state");
+const logins = live<void, AntigravityAuthState>({
+  read: () => command("get_antigravity_auth_state"),
+  watch: (held) => ({ "antigravity-auth-state": held.set }),
+});
 
 export default function AntigravityAccounts({
-  heading,
+  clients,
   notify,
   setError,
   onDirtyChange,
-}: Props) {
+}: AccountPageProps) {
   const { remote } = useInstance();
-  const { state, busy, loadError, load, attempt, run, take } =
-    useAccountLibrary("antigravity-auth-state", read, notify, setError);
+  const { state, busy, readError, refresh, attempt, run, take } =
+    useAccountLibrary(logins, notify, setError);
+  const quota = useAccountQuota("antigravity");
   const [search, setSearch] = useState("");
+  const accounts = state?.accounts ?? [];
 
   /** Any change may restart Antigravity, and its notice says when that failed. */
   const change: typeof run = (fn, notice, fail) =>
@@ -46,7 +48,7 @@ export default function AntigravityAccounts({
   const { exportAccounts, items, dialog } = useAccountActions({
     client: "antigravity",
     state,
-    accounts: state?.accounts ?? [],
+    accounts,
     busy,
     run: change,
     attempt,
@@ -58,41 +60,40 @@ export default function AntigravityAccounts({
     shared: false,
   });
 
-  const shown = (state?.accounts ?? []).filter((a) =>
+  const shown = accounts.filter((a) =>
     (a.name + " " + (a.email ?? ""))
       .toLowerCase()
       .includes(search.toLowerCase()),
   );
 
   return (
-    <>
-      <AccountsHeading
-        heading={heading}
-        client="Antigravity"
-        refreshLabel="刷新 Antigravity 认证状态"
-        busy={busy}
-        count={state ? state.accounts.length : null}
-        search={search}
-        onSearch={setSearch}
-        onImport={() =>
-          void take(
-            () =>
-              command("import_antigravity_accounts", {
-                instance: currentInstance(),
-                expectedRevision: state!.revision,
-              }),
-            ({ added, skipped }) => {
-              const kept = skipped ? `${skipped} 个账号已存在` : "";
-              return added
-                ? `已导入 ${added} 个账号` + (kept && `，${kept}，未改动`)
-                : `没有新账号可导入${kept && `，${kept}`}`;
-            },
-          )
-        }
-        onExport={exportAccounts}
-        onRefresh={() => void load()}
-      />
-
+    <AccountsView
+      clients={clients}
+      client="Antigravity"
+      refreshLabel="刷新 Antigravity 认证状态"
+      busy={busy}
+      count={state && accounts.length}
+      readError={readError}
+      onRefresh={() => void refresh()}
+      search={search}
+      onSearch={setSearch}
+      onImport={() =>
+        void take(
+          () =>
+            command("import_antigravity_accounts", {
+              instance: currentInstance(),
+              expectedRevision: state!.revision,
+            }),
+          ({ added, skipped }) => {
+            const kept = skipped ? `${skipped} 个账号已存在` : "";
+            return added
+              ? `已导入 ${added} 个账号` + (kept && `，${kept}，未改动`)
+              : `没有新账号可导入${kept && `，${kept}`}`;
+          },
+        )
+      }
+      onExport={exportAccounts}
+    >
       {!!state?.cliSessions && (
         <div className="banner" role="note">
           <Info size={14} />
@@ -104,60 +105,55 @@ export default function AntigravityAccounts({
           </span>
         </div>
       )}
-
-      <div className="account-list" aria-label="Antigravity 账号列表">
-        {!state || shown.length === 0 ? (
-          <AccountsEmpty
-            client="Antigravity"
-            loading={!state}
-            loadError={loadError}
-            retry={() => void load()}
-            search={search}
-            hint="在 Antigravity app 内登录后，Vela 会自动识别并加入切换列表。"
-          />
-        ) : (
-          shown.map((item) => (
-            <AccountRow
-              key={item.id}
-              name={item.name}
-              current={item.current && state.oauthPresent}
-              currentLabel="当前生效"
-              meta={
-                <div className="ag-account-meta">
-                  {item.email ? (
-                    <span title={item.email}>{item.email}</span>
-                  ) : (
-                    <span>{item.sourceType}</span>
-                  )}
-                </div>
-              }
-              switchDisabled={busy}
-              onSwitch={() =>
-                void change(
-                  () =>
-                    command("switch_antigravity_account", {
-                      id: item.id,
-                      expectedRevision: state.revision,
-                    }),
-                  (next) =>
-                    (next.appRestarted
-                      ? `已切换到 ${item.name} 并自动重启 Antigravity`
-                      : `已切换到 ${item.name}`) +
-                    (next.cliClosed
-                      ? `；已关闭 ${next.cliClosed} 个 agy 会话`
-                      : remote
-                        ? "；运行中的 agy 需重新启动后生效"
-                        : ""),
-                )
-              }
-            >
-              {items(item)}
-            </AccountRow>
-          ))
-        )}
-      </div>
-
+      <AccountList
+        label="Antigravity 账号列表"
+        count={state && accounts.length}
+        empty={
+          !shown.length && (
+            <AccountsEmpty
+              client="Antigravity"
+              loading={!state}
+              readError={readError}
+              retry={() => void refresh()}
+              search={search}
+              hint="在 Antigravity app 内登录后，Vela 会自动识别并加入切换列表。"
+            />
+          )
+        }
+      >
+        {shown.map((item) => (
+          <AccountRow
+            key={item.id}
+            name={item.name}
+            current={item.current && state!.oauthPresent}
+            currentLabel="当前生效"
+            details={[item.email ?? item.sourceType]}
+            quota={quota.find((q) => q.id === item.id)}
+            switchDisabled={busy}
+            onSwitch={() =>
+              void change(
+                () =>
+                  command("switch_antigravity_account", {
+                    id: item.id,
+                    expectedRevision: state!.revision,
+                  }),
+                (next) =>
+                  (next.appRestarted
+                    ? `已切换到 ${item.name} 并自动重启 Antigravity`
+                    : `已切换到 ${item.name}`) +
+                  (next.cliClosed
+                    ? `；已关闭 ${next.cliClosed} 个 agy 会话`
+                    : remote
+                      ? "；运行中的 agy 需重新启动后生效"
+                      : ""),
+              )
+            }
+          >
+            {items(item)}
+          </AccountRow>
+        ))}
+      </AccountList>
       {dialog}
-    </>
+    </AccountsView>
   );
 }

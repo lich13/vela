@@ -141,3 +141,12 @@ export const unfrozenBridge = {
         })
       : mock.command(name, args),
 };
+
+/** `bridge` for pages that also show the official quota: none has been read. */
+export const unaskedBridge = {
+  ...bridge,
+  command: (name: string, ...args: unknown[]) =>
+    name === "get_official_quota"
+      ? Promise.resolve({ instance: "local", clients: [] })
+      : mock.command(name, ...args),
+};

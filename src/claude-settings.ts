@@ -90,7 +90,6 @@ const envFlag =
     hint: `${hint}（${key}）`,
     section,
   });
-export const groups = ["模型", "权限", "偏好", "环境变量", "高级"] as const;
 const promptCacheOptions: [string, string][] = [
   ["5m", "5 分钟（5m）"],
   ["1h", "1 小时（1h）"],

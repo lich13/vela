@@ -1,0 +1,56 @@
+@layer layout {
+.sidebar-freeze {
+  --freeze-tone: var(--muted);
+  position: relative;
+  /* Over the ice, as what else stands at the foot of the sidebar. */
+  z-index: 8;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-height: 32px;
+  padding: 2px 2px 2px 8px;
+}
+
+.sidebar-freeze > svg {
+  color: var(--freeze-tone);
+}
+
+.sidebar-freeze > span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.sidebar-freeze[data-tone="ice"],
+.sidebar-freeze[data-tone="green"] {
+  --freeze-tone: var(--accent);
+}
+
+.sidebar-freeze[data-tone="yellow"] {
+  --freeze-tone: var(--warning);
+}
+
+.sidebar-freeze[data-tone="red"] {
+  --freeze-tone: var(--error);
+}
+
+.sidebar-freeze:is([data-tone="ice"], [data-tone="yellow"], [data-tone="red"])
+  > span {
+  color: var(--freeze-tone);
+  font-weight: 500;
+}
+
+.sidebar-freeze > p {
+  display: -webkit-box;
+  flex-basis: 100%;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  color: var(--error);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+}

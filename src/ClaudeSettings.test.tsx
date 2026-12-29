@@ -1,9 +1,15 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-import ClaudeSettings, { Rules, jsonEditing } from "./ClaudeSettings";
+import ClaudeSettings from "./ClaudeSettings";
 import { describeClaudePath } from "./config-descriptions";
 
 let draft = "";
@@ -195,16 +201,19 @@ it("环境变量展示中文释义、支持中文搜索但不索引值、只读�
   expect(screen.getByText("在原文中编辑")).toBeInTheDocument();
   expect(document.body.textContent).not.toContain("secret-header-token");
 
-  const search = screen.getByLabelText("搜索环境变量");
+  const search = screen.getByLabelText("搜索设置");
   await user.type(search, "看门狗");
-  expect(screen.getByText("CLAUDE_CODE_RETRY_WATCHDOG")).toBeInTheDocument();
-  expect(screen.queryByText("ANTHROPIC_CUSTOM_HEADERS")).toBeNull();
+  const found = screen.getByRole("navigation", { name: "搜索结果" });
+  expect(
+    within(found)
+      .getAllByRole("button")
+      .map((entry) => entry.firstChild!.textContent),
+  ).toEqual(["CLAUDE_CODE_RETRY_WATCHDOG"]);
 
   // Searching a substring of a secret value must never match.
   await user.clear(search);
   await user.type(search, "secret-header-token");
-  expect(screen.queryByText("ANTHROPIC_CUSTOM_HEADERS")).toBeNull();
-  expect(screen.queryByText("CLAUDE_CODE_RETRY_WATCHDOG")).toBeNull();
+  expect(screen.getByText("没有匹配的设置")).toBeInTheDocument();
 
   // Autocomplete datalist excludes already-present keys and includes Chinese descriptions.
   const datalist = document.getElementById("claude-env-suggestions")!;
@@ -338,30 +347,6 @@ it("环境变量页遇到对象值时显示在原文中编辑，catalog 根连�
   expect(describeClaudePath(["apiKey"])).toContain("API 密钥");
   expect(describeClaudePath(["apiBaseUrl"])).toContain("基地址");
   expect(describeClaudePath(["baseUrl"])).toContain("基地址");
-});
-
-it("Rules 在 tools 变化后自动回退到当前首项，不提交过时工具名", async () => {
-  const user = userEvent.setup();
-  let json = "{}";
-  function DynamicRules({ tools }: { tools: [string, string][] }) {
-    const [text, setText] = useState(json);
-    json = text;
-    return (
-      <Rules
-        editing={jsonEditing(text, setText, () => {})}
-        path={["permissions"]}
-        tools={tools}
-        bare
-      />
-    );
-  }
-  const { rerender } = render(
-    <DynamicRules tools={[["Bash", "Bash · 终端命令"]]} />,
-  );
-  rerender(<DynamicRules tools={[["Read", "Read · 读取文件"]]} />);
-  expect(screen.getByRole("combobox", { name: "规则工具" })).toHaveValue("Read");
-  await user.click(screen.getByRole("button", { name: "添加" }));
-  expect(JSON.parse(json).permissions.allow).toEqual(["Read"]);
 });
 
 it("多行 ANTHROPIC_CUSTOM_HEADERS 与多行凭据在环境变量页和高级树中均只读遮蔽且不破坏换行", async () => {
@@ -519,4 +504,31 @@ it("高级 JSON 树渲染含 __proto__ 和 constructor 键的 hooks 不崩溃", 
   expect(screen.getByText("__proto__")).toBeInTheDocument();
   expect(screen.getAllByText("constructor").length).toBeGreaterThanOrEqual(2);
   expect(screen.getByText("toString")).toBeInTheDocument();
+});
+
+it("搜索结果点开所在分组和分栏，常用设置只列一次", async () => {
+  const user = await open(
+    { model: "opus", hooks: { PreToolUse: [{ matcher: "Bash" }] } },
+    "权限",
+  );
+  const search = screen.getByLabelText("搜索设置");
+  await user.type(search, "PreToolUse");
+  const found = () =>
+    within(screen.getByRole("navigation", { name: "搜索结果" }));
+  await user.click(found().getAllByRole("button")[0]);
+  expect(
+    within(screen.getByRole("navigation", { name: "高级分栏" })).getByRole(
+      "button",
+      { name: "hooks" },
+    ),
+  ).toHaveAttribute("aria-pressed", "true");
+  expect(
+    screen.getByRole("group", { name: "hooks.PreToolUse" }),
+  ).toBeInTheDocument();
+
+  // `model` is in the form and in the tree: the form's row is the one offered.
+  await user.clear(search);
+  await user.type(search, "默认模型");
+  await user.click(found().getAllByRole("button")[0]);
+  expect(screen.getByLabelText("默认模型")).toHaveFocus();
 });

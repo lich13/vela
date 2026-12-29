@@ -1,15 +1,19 @@
 import { useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
 import { useTransientError } from "./transient-error";
 import type { Json, Path } from "./claude-settings";
 import {
-  JsonNode,
+  AddRow,
+  Box,
+  Remove,
+  Reset,
+  SecretInput,
   Setting,
-  SubTabs,
-  jsonEditing,
+  secretRow,
   sourceOnly,
   type Editing,
-} from "./ClaudeSettings";
+} from "./config-controls";
+import ConfigForm, { setting } from "./ConfigForm";
+import { JsonNode, jsonEditing } from "./ConfigJson";
 import { jsonc, piDocument, piSecret } from "./pi-config";
 import { piHiddenKey, piNodes } from "./pi-gateway";
 
@@ -69,7 +73,7 @@ const compatHints: Record<string, string> = {
 };
 const describeCompat = (path: Path) =>
   path.at(-1) === "compat"
-    ? "与标准 API 行为的差异，按协议取用；模型的设置优先"
+    ? settings.compat.hint
     : path.at(-2) === "compat"
       ? compatHints[String(path.at(-1))]
       : undefined;
@@ -106,12 +110,18 @@ function Text({
 }) {
   const value = editing.get(path);
   const [draft, setDraft] = useState<string | null>(null);
+  const secret = editing.secret(path);
   if (value !== undefined && typeof value !== "string")
-    return <code title={JSON.stringify(value)}>{JSON.stringify(value)}</code>;
+    return secret ? (
+      secretRow
+    ) : (
+      <code title={JSON.stringify(value)}>{JSON.stringify(value)}</code>
+    );
+  const Input = secret ? SecretInput : "input";
   return (
-    <input
+    <Input
       aria-label={label}
-      type={editing.secret(path) ? "password" : "text"}
+      type={secret ? "password" : "text"}
       autoComplete="off"
       spellCheck={false}
       placeholder={placeholder}
@@ -213,15 +223,26 @@ function Api({
 
 function Models({ path, editing }: { path: Path; editing: Editing }) {
   const value = editing.get(path);
-  const [id, setId] = useState("");
-  if (value !== undefined && !Array.isArray(value)) return sourceOnly;
-  const models = value ?? [];
-  const valid =
-    id.trim() !== "" &&
-    !models.some((m) => object(m)?.id === id.trim());
+  const models = Array.isArray(value) ? value : [];
   return (
-    <section className="settings-list-group">
-      <h3 title="该 provider 下的模型；只填 ID 时其余取默认">模型</h3>
+    <Box
+      path={path}
+      {...settings.models}
+      fixed={value !== undefined && !Array.isArray(value)}
+      add={
+        <AddRow
+          label="模型"
+          placeholder="模型 ID"
+          valid={(id) => !models.some((model) => object(model)?.id === id)}
+          add={(id) =>
+            editing.change(
+              value ? [...path, models.length] : path,
+              value ? { id } : [{ id }],
+            )
+          }
+        />
+      }
+    >
       {models.length > 0 && (
         <div className="pi-model-table">
           <table>
@@ -357,13 +378,10 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
                       </>
                     )}
                     <td>
-                      <button
-                        className="icon-button"
-                        aria-label={`删除模型 ${name}`}
+                      <Remove
+                        label={`删除模型 ${name}`}
                         onClick={() => editing.change(at, undefined)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
+                      />
                     </td>
                   </tr>
                 );
@@ -372,32 +390,33 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
           </table>
         </div>
       )}
-      <form
-        className="settings-list-row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!valid) return;
-          const model = { id: id.trim() };
-          if (value) editing.change([...path, models.length], model);
-          else editing.change(path, [model]);
-          setId("");
-        }}
-      >
-        <input
-          aria-label="新模型 ID"
-          placeholder="模型 ID"
-          autoComplete="off"
-          spellCheck={false}
-          value={id}
-          onChange={(e) => setId(e.target.value)}
-        />
-        <button className="icon-button" aria-label="确认添加模型" disabled={!valid}>
-          <Plus size={15} />
-        </button>
-      </form>
-    </section>
+    </Box>
   );
 }
+
+/** What every provider can be set to, as the rows and the search call it. */
+const settings = {
+  name: { label: "名称", hint: "显示名称" },
+  baseUrl: {
+    label: "地址",
+    hint: "API 地址，也用于该 provider 的内置模型",
+  },
+  api: { label: "协议", hint: "该 provider 模型使用的 API 协议" },
+  apiKey: { label: "Key", hint: "Key 原文、$环境变量名或 !命令输出" },
+  authHeader: {
+    label: "Bearer 认证",
+    hint: "以 Authorization: Bearer 发送 Key",
+  },
+  headers: { label: "自定义请求头", hint: "请求头的值写法同 Key" },
+  compat: {
+    label: "compat",
+    hint: "与标准 API 行为的差异，按协议取用；模型的设置优先",
+  },
+  models: {
+    label: "模型",
+    hint: "该 provider 下的模型；只填 ID 时其余取默认",
+  },
+};
 
 /** The gateway's node, as it stands: only the gateway page changes it. */
 function Managed({ provider }: { provider: { [key: string]: Json } }) {
@@ -405,46 +424,48 @@ function Managed({ provider }: { provider: { [key: string]: Json } }) {
   const text = (value: Json | undefined) =>
     typeof value === "string" ? value : "默认";
   return (
-    <div className="pi-managed-node" aria-label="Vela 网关节点">
-      <h3 className="settings-section">由 Vela 网关管理</h3>
-      <div className="setting-row">
-        <span>地址</span>
-        <div className="setting-value">
-          <code>{text(provider.baseUrl)}</code>
+    <section aria-label="Vela 网关节点">
+      <h3>由 Vela 网关管理</h3>
+      <div className="group">
+        <div className="group-row setting-row">
+          <span>地址</span>
+          <div className="setting-value">
+            <code>{text(provider.baseUrl)}</code>
+          </div>
+        </div>
+        <div className="group-row setting-row">
+          <span>协议</span>
+          <div className="setting-value">
+            <code>{text(provider.api)}</code>
+          </div>
+        </div>
+        <div className="group-row setting-row">
+          <span>Key</span>
+          <div className="setting-value">
+            <span className="config-readonly">
+              {provider.apiKey === undefined ? (
+                "未设置"
+              ) : provider.apiKey === piHiddenKey ? (
+                // Rust keeps the key: there is nothing here to show.
+                "已设置，不在页面显示"
+              ) : (
+                <>
+                  <code>••••••••</code>已设置
+                </>
+              )}
+            </span>
+          </div>
+        </div>
+        <div className="group-row setting-row">
+          <span>模型</span>
+          <div className="setting-value pi-managed-models">
+            {models.map((model, i) => (
+              <code key={i}>{String(object(model)?.id ?? "")}</code>
+            ))}
+          </div>
         </div>
       </div>
-      <div className="setting-row">
-        <span>协议</span>
-        <div className="setting-value">
-          <code>{text(provider.api)}</code>
-        </div>
-      </div>
-      <div className="setting-row">
-        <span>Key</span>
-        <div className="setting-value">
-          <span className="config-readonly">
-            {provider.apiKey === undefined ? (
-              "未设置"
-            ) : provider.apiKey === piHiddenKey ? (
-              // Rust keeps the key: there is nothing here to show.
-              "已设置，不在页面显示"
-            ) : (
-              <>
-                <code>••••••••</code>已设置
-              </>
-            )}
-          </span>
-        </div>
-      </div>
-      <div className="setting-row">
-        <span>模型</span>
-        <div className="setting-value pi-managed-models">
-          {models.map((model, i) => (
-            <code key={i}>{String(object(model)?.id ?? "")}</code>
-          ))}
-        </div>
-      </div>
-    </div>
+    </section>
   );
 }
 
@@ -458,76 +479,74 @@ function Provider({
   editing: Editing;
 }) {
   const at = ["providers", id];
-  const overrides = object(provider.modelOverrides);
+  const models = object(provider.modelOverrides);
   return (
     <>
-      <div className="setting-row">
-        <label title="显示名称">名称</label>
-        <div className="setting-value">
-          <Text path={[...at, "name"]} editing={editing} label={`${id} 名称`} />
-        </div>
-      </div>
-      <div className="setting-row">
-        <label title="API 地址，也用于该 provider 的内置模型">地址</label>
-        <div className="setting-value">
-          <Text
-            path={[...at, "baseUrl"]}
+      <section>
+        <div className="group">
+          {(["name", "baseUrl", "api", "apiKey"] as const).map((key) => {
+            const { label, hint } = settings[key];
+            const field = {
+              path: [...at, key],
+              editing,
+              label: `${id} ${label}`,
+            };
+            return (
+              <div
+                className="group-row setting-row"
+                key={key}
+                {...setting(field.path)}
+              >
+                <label title={hint}>{label}</label>
+                <div className="setting-value">
+                  {key === "api" ? (
+                    <Api {...field} inherit="默认" />
+                  ) : (
+                    <Text {...field} />
+                  )}
+                  <Reset
+                    name={field.label}
+                    path={field.path}
+                    editing={editing}
+                  />
+                </div>
+              </div>
+            );
+          })}
+          <Setting
+            field={{
+              ...settings.authHeader,
+              path: [...at, "authHeader"],
+              kind: "boolean",
+              initial: false,
+            }}
             editing={editing}
-            label={`${id} 地址`}
           />
         </div>
-      </div>
-      <div className="setting-row">
-        <label title="该 provider 模型使用的 API 协议">协议</label>
-        <div className="setting-value">
-          <Api
-            path={[...at, "api"]}
-            editing={editing}
-            label={`${id} 协议`}
-            inherit="默认"
-          />
-        </div>
-      </div>
-      <div className="setting-row">
-        <label title="Key 原文、$环境变量名或 !命令输出">Key</label>
-        <div className="setting-value">
-          <Text path={[...at, "apiKey"]} editing={editing} label={`${id} Key`} />
-        </div>
-      </div>
+      </section>
       <Setting
-        field={{
-          path: [...at, "authHeader"],
-          label: "Bearer 认证",
-          kind: "boolean",
-          initial: false,
-          hint: "以 Authorization: Bearer 发送 Key",
-        }}
+        field={{ ...settings.headers, path: [...at, "headers"], kind: "map" }}
         editing={editing}
       />
-      <Setting
-        field={{
-          path: [...at, "headers"],
-          label: "自定义请求头",
-          kind: "map",
-          hint: "请求头的值写法同 Key",
-        }}
-        editing={editing}
-      />
-      <JsonNode
-        path={[...at, "compat"]}
-        value={provider.compat ?? {}}
-        editing={editing}
-        describe={describeCompat}
-      />
+      <div className="group">
+        <JsonNode
+          path={[...at, "compat"]}
+          value={provider.compat ?? {}}
+          editing={editing}
+          describe={describeCompat}
+        />
+      </div>
       <Models path={[...at, "models"]} editing={editing} />
       {provider.modelOverrides !== undefined && (
-        <div className="setting-row">
-          <span title="覆盖内置模型的设置，键为模型 ID">模型覆盖</span>
-          <div className="setting-value">
-            {overrides && (
-              <span className="node-count">{Object.keys(overrides).length}</span>
-            )}
-            {sourceOnly}
+        <div className="group">
+          <div className="group-row setting-row">
+            <span title="覆盖内置模型的设置，键为模型 ID">模型覆盖</span>
+            <div className="setting-value">
+              {models && (
+                <span className="node-count">{Object.keys(models).length}</span>
+              )}
+              {sourceOnly}
+            </div>
           </div>
         </div>
       )}
@@ -546,9 +565,7 @@ export default function PiModels({
   /** The file holds the gateway's node. */
   managedNode: boolean;
 }) {
-  const [picked, setPicked] = useState<string | null>(null),
-    [adding, setAdding] = useState(""),
-    [error, setError] = useTransientError();
+  const [error, setError] = useTransientError();
   const value = piDocument(text, "models");
   if (!value)
     return (
@@ -562,86 +579,78 @@ export default function PiModels({
   });
   const providers = object(value.providers);
   const ids = providers ? Object.keys(providers) : [];
-  const shown = picked !== null && ids.includes(picked) ? picked : ids[0];
   const managed = (id: string) => managedNode && piNodes.includes(id);
-  const fresh = adding.trim();
-  const valid =
-    /^[A-Za-z0-9][\w.-]*$/.test(fresh) &&
-    !piNodes.includes(fresh) &&
-    !ids.includes(fresh);
-  const provider = shown === undefined ? undefined : object(providers?.[shown]);
   return (
-    <div className="claude-settings pi-models">
-      {ids.length > 0 && (
-        <SubTabs
-          label="provider"
-          tabs={ids}
-          titles={ids.map((id) => (managed(id) ? "由 Vela 网关管理" : undefined))}
-          shown={ids.indexOf(shown!)}
-          onPick={(i) => setPicked(ids[i])}
-        />
-      )}
-      <div className="settings-content">
-        {error && (
-          <div className="inline-error" role="alert">
-            {error}
-          </div>
-        )}
-        {value.providers !== undefined && !providers ? (
-          sourceOnly
-        ) : shown === undefined ? (
-          <div className="empty">暂无 provider</div>
-        ) : managed(shown) ? (
-          provider && <Managed provider={provider} />
-        ) : (
+    <ConfigForm
+      label="provider"
+      groups={ids}
+      entries={() =>
+        ids.filter((id) => !managed(id)).flatMap((id) =>
+          Object.entries(settings).map(([key, said]) => ({
+            group: id,
+            path: ["providers", id, key],
+            ...said,
+          })),
+        )
+      }
+    >
+      {({ group: shown, pick }) => {
+        const provider =
+          shown === undefined ? undefined : object(providers?.[shown]);
+        return (
           <>
-            <div className="json-node-title">
-              <span>{shown}</span>
-              <button
-                className="icon-button"
-                aria-label={`删除 provider ${shown}`}
-                onClick={() => editing.change(["providers", shown], undefined)}
-              >
-                <Trash2 size={14} />
-              </button>
-            </div>
-            {provider ? (
-              <Provider id={shown} provider={provider} editing={editing} />
-            ) : (
+            {error && (
+              <p className="inline-error" role="alert">
+                {error}
+              </p>
+            )}
+            {value.providers !== undefined && !providers ? (
               sourceOnly
+            ) : shown === undefined ? (
+              <div className="empty">暂无 provider</div>
+            ) : managed(shown) ? (
+              provider && <Managed provider={provider} />
+            ) : (
+              <>
+                <div className="config-title">
+                  <h2>{shown}</h2>
+                  <Remove
+                    label={`删除 provider ${shown}`}
+                    onClick={() =>
+                      editing.change(["providers", shown], undefined)
+                    }
+                  />
+                </div>
+                {provider ? (
+                  <Provider id={shown} provider={provider} editing={editing} />
+                ) : (
+                  sourceOnly
+                )}
+              </>
+            )}
+            {(providers || value.providers === undefined) && (
+              <section>
+                <h3>添加 provider</h3>
+                <div className="group">
+                  <AddRow
+                    label=" provider"
+                    placeholder="provider ID"
+                    valid={(id) =>
+                      /^[A-Za-z0-9][\w.-]*$/.test(id) &&
+                      !piNodes.includes(id) &&
+                      !ids.includes(id)
+                    }
+                    add={(id) => {
+                      editing.change(["providers", id], {});
+                      pick(id);
+                    }}
+                  />
+                </div>
+              </section>
             )}
           </>
-        )}
-        {(providers || value.providers === undefined) && (
-          <form
-            className="settings-list-row"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!valid) return;
-              editing.change(["providers", fresh], {});
-              setPicked(fresh);
-              setAdding("");
-            }}
-          >
-            <input
-              aria-label="新 provider ID"
-              placeholder="provider ID"
-              autoComplete="off"
-              spellCheck={false}
-              value={adding}
-              onChange={(e) => setAdding(e.target.value)}
-            />
-            <button
-              className="secondary"
-              aria-label="添加 provider"
-              disabled={!valid}
-            >
-              <Plus size={14} />
-              添加 provider
-            </button>
-          </form>
-        )}
-      </div>
-    </div>
+        );
+      }}
+    </ConfigForm>
   );
 }
