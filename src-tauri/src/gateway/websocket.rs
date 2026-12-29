@@ -1370,13 +1370,7 @@ async fn connect(
                             )
                         }));
                     admission.permits.neutral(cfg);
-                    if let Some(owner) = ownership
-                        .as_ref()
-                        .filter(|lease| lease.handoff)
-                        .and_then(|lease| lease.owner.as_ref())
-                        .filter(|id| trail.ids.contains(id))
-                    {
-                        trail.retry_owner = Some(owner.clone());
+                    if trail.return_to_owner(ownership.as_deref()) {
                         continue;
                     }
                     if let Some(payload) = failure.model_payload {
@@ -1409,9 +1403,7 @@ async fn connect(
                     trail.turned_away(&admission.route.provider);
                 }
                 if failure.capacity {
-                    trail.ordinary_attempts = trail.ordinary_attempts.saturating_sub(1);
-                    trail.capacity.protected = true;
-                    trail.budget.protect_capacity();
+                    trail.uncount();
                 }
                 let retryable =
                     failure.model_unavailable || failure.capacity || failure.retryable();
@@ -1453,15 +1445,11 @@ async fn connect(
                             &admission.route,
                             current_model.as_deref(),
                             &failure,
-                            if retry_delay.is_some() || wait_same {
-                                crate::events::Action::RetryingSame
-                            } else if fallback {
-                                crate::events::Action::TryingNext
-                            } else if failure.capacity {
-                                crate::events::Action::Waiting
-                            } else {
-                                crate::events::Action::Returned
-                            },
+                            super::attempt::follows(
+                                retry_delay.is_some() || wait_same,
+                                fallback,
+                                failure.capacity,
+                            ),
                             trail.attempted,
                         )
                     }));
@@ -1472,11 +1460,6 @@ async fn connect(
                 }
                 last_model_payload = None;
                 settle_failure(&mut admission.permits, cfg, &failure);
-                if failure.capacity {
-                    failure.retry = failure.retry.max(Some(Duration::from_secs(
-                        admission.route.health_for(requirement).retry_in,
-                    )));
-                }
                 if !retryable {
                     trail
                         .failover
@@ -1563,16 +1546,13 @@ async fn connect(
                     continue;
                 }
                 if failure.capacity {
-                    if wait_same {
-                        trail.capacity.owner = Some(admission.route.provider.id.clone());
-                        trail.ids.clear();
-                    }
-                    trail.capacity.pending = true;
-                    trail.capacity.sources.push(CapacitySource {
-                        provider_id: admission.route.provider.id.clone(),
-                        reset_generation: admission.reset_generation,
-                    });
-                    trail.capacity.retry_after = trail.capacity.retry_after.max(failure.retry);
+                    trail.wait_for(
+                        &admission.route,
+                        admission.reset_generation,
+                        requirement,
+                        failure.retry,
+                        wait_same,
+                    );
                 }
             }
         }
