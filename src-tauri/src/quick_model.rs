@@ -1248,7 +1248,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    #[cfg(feature = "desktop")]
+    #[cfg(all(target_os = "macos", feature = "desktop"))]
     pub(crate) fn platform(&self, id: ClientId) -> Option<String> {
         let key = client_key(id);
         let platform = self.platforms.iter().find(|p| p.id == key)?;

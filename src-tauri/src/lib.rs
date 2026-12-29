@@ -87,7 +87,7 @@ use core::ViewState;
 pub(crate) use main_window::{
     emit_antigravity_auth_state, emit_if_main_visible, emit_main_app_event, emit_main_config_state,
     emit_main_notification_state, main_visible_window, open_main, show, sync_window_on_show,
-    MainSignal, ProviderAction,
+    MainSignal,
 };
 #[cfg(feature = "desktop")]
 use main_window::{

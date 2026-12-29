@@ -38,7 +38,7 @@ enum Action {
         provider_id: Option<String>,
         client_id: Option<ClientId>,
         event_id: Option<String>,
-        provider_action: Option<crate::ProviderAction>,
+        provider_action: Option<crate::main_window::ProviderAction>,
     },
     ClearLimitError,
     DismissError,
