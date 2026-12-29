@@ -1193,9 +1193,10 @@ impl Exchange<'_> {
             return End::Stop;
         }
         let wait = self.trail.await_capacity(self.settings);
-        self.request_budget
-            .describe(None, self.plan.model.as_deref(), "capacity");
-        match wait.run(self.gateway, self.max_waiting()).await {
+        match wait
+            .run(self.gateway, self.max_waiting(), self.request_budget)
+            .await
+        {
             Ok(true) => self.trail.spent(&wait),
             Ok(false) => {}
             Err(Rejected::Stopped) => {
@@ -1280,7 +1281,10 @@ impl Exchange<'_> {
             &self.plan.requirement,
             self.plan.model.as_deref(),
         ) {
-            match wait.run(self.gateway, self.max_waiting()).await {
+            match wait
+                .run(self.gateway, self.max_waiting(), self.request_budget)
+                .await
+            {
                 Ok(true) => {
                     self.trail.spent(&wait);
                     self.last = Some(quota_spent());

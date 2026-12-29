@@ -1102,8 +1102,7 @@ async fn connect(
                 return Ok(None);
             }
             let wait = trail.await_capacity(cfg);
-            request_budget.describe(None, current_model.as_deref(), "capacity");
-            if while_connecting(client, wait.run(g, cfg.max_waiting))
+            if while_connecting(client, wait.run(g, cfg.max_waiting, request_budget))
                 .await?
                 .map_err(rejected)?
             {
@@ -1155,7 +1154,7 @@ async fn connect(
             requirement,
             current_model.as_deref(),
         ) {
-            if while_connecting(client, wait.run(g, cfg.max_waiting))
+            if while_connecting(client, wait.run(g, cfg.max_waiting, request_budget))
                 .await?
                 .map_err(rejected)?
             {
@@ -2832,7 +2831,11 @@ impl<'a> Session<'a> {
                 break;
             };
             wait.delay = wait.delay.max(Duration::from_secs(1));
-            let waited = while_connecting(client, wait.run(self.g, self.cfg.max_waiting)).await;
+            let waited = while_connecting(
+                client,
+                wait.run(self.g, self.cfg.max_waiting, self.request_budget),
+            )
+            .await;
             match waited {
                 Err(TURN_CANCELLED) => {
                     turn_cancelled(client, &self.traffic, self.request_budget).await?;

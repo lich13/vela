@@ -1254,3 +1254,35 @@ async fn a_part_of_a_second_to_wait_is_told_as_a_whole_one() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_limit_its_owner_is_already_under_is_told_as_the_wait_it_is() {
+    for (wire, later) in [
+        (Wire::Http, false),
+        (Wire::Socket, false),
+        (Wire::Socket, true),
+    ] {
+        let owner = upstream([Step::Serve]).await;
+        let rig = Rig::new(&[&owner], |s| s.queue_seconds = 10).await;
+        let socket = if later {
+            rig.served_once(wire).await
+        } else {
+            rig.owned().await;
+            None
+        };
+        let slot = rig.occupy(0).await;
+        rig.limit(0, Duration::from_secs(1));
+        let pending = if later {
+            rig.going_on(socket)
+        } else {
+            rig.asking(wire, followup())
+        };
+        until(|| rig.waits() == 1).await;
+        assert_eq!(rig.phase(), "capacity", "{wire:?}, later: {later}");
+        // The limit is over, and its one slot another's.
+        until(|| rig.waits() == 0 && rig.gateway.view().waiting_requests == 1).await;
+        assert_eq!(rig.phase(), "admission", "{wire:?}, later: {later}");
+        drop(slot);
+        assert!(pending.await.unwrap().served(), "{wire:?}, later: {later}");
+    }
+}

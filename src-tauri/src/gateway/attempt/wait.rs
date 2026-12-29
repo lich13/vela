@@ -9,6 +9,7 @@ use crate::{
         failover::{Failure, WaitKind},
         model::Settings,
         routing::{self, Requirement},
+        wait_budget::WaitBudget,
         Gateway, Route,
     },
 };
@@ -55,9 +56,17 @@ impl Wait {
         })
     }
     /// Says whether the provider turned out to have no quota left, which
-    /// waiting longer does not cure (`Trail::spent`).
-    pub async fn run(&self, gateway: &Gateway, max_waiting: usize) -> Result<bool, Rejected> {
-        gateway
+    /// waiting longer does not cure (`Trail::spent`). `budget` shows it as a
+    /// wait for capacity, and once it is over as one to be admitted again.
+    pub async fn run(
+        &self,
+        gateway: &Gateway,
+        max_waiting: usize,
+        budget: &WaitBudget,
+    ) -> Result<bool, Rejected> {
+        let provider = self.route.as_ref().map(|route| route.provider.id.as_str());
+        budget.describe(provider, None, "capacity");
+        let spent = gateway
             .wait_capacity_checked(
                 &self.sources,
                 self.delay,
@@ -66,7 +75,9 @@ impl Wait {
                 self.route.as_ref(),
                 self.cause.as_ref(),
             )
-            .await
+            .await;
+        budget.describe(provider, None, "admission");
+        spent
     }
 }
 impl Trail {
