@@ -228,21 +228,32 @@ pub fn active_notice_at(notice: Option<(&str, Instant)>, now: Instant) -> Option
         .map(|(text, _)| text.to_owned())
 }
 
-/// Delay until the next wait/retry render tick: 1s while active non-frozen
-/// requests are advancing, otherwise a single sleep until the earliest
-/// `retry_at` unlock deadline, or `None` when nothing needs time-based redraws.
-pub fn next_wait_tick_delay(
-    has_active_wait: bool,
-    retry_ats: impl IntoIterator<Item = u64>,
-    now_secs: u64,
-) -> Option<Duration> {
-    if has_active_wait {
+/// When a view next reads otherwise with no event to announce it: in a second
+/// while a long wait or a countdown is shown, otherwise once the first request
+/// has waited long enough to be shown or the first quota may be asked for
+/// again. A circuit's countdown is not among them, the runtime tells the view
+/// anew for it. None while nothing moves by itself.
+fn next_tick(view: &gateway::View, now_secs: u64) -> Option<Duration> {
+    let waited = || {
+        let moving = view.pending_requests.iter().filter(|r| r.phase != "frozen");
+        moving.map(|r| r.elapsed_seconds)
+    };
+    let counting = !view.capacity_retries.is_empty()
+        || !view.websocket_retries.is_empty()
+        || !view.transient_retries.is_empty()
+        || view.providers.iter().any(|p| p.rpm_limited)
+        || waited().any(|elapsed| elapsed >= LONG_WAIT_SECS);
+    if counting {
         return Some(Duration::from_secs(1));
     }
-    retry_ats
-        .into_iter()
-        .filter(|&at| at > now_secs)
-        .map(|at| at - now_secs)
+    let retries = view
+        .providers
+        .iter()
+        .filter_map(|p| p.quota.as_ref()?.retry_at)
+        .filter_map(|at| at.checked_sub(now_secs));
+    waited()
+        .map(|elapsed| LONG_WAIT_SECS - elapsed)
+        .chain(retries.filter(|left| *left > 0))
         .min()
         .map(Duration::from_secs)
 }
@@ -314,98 +325,61 @@ fn resume_notice_at<K: std::hash::Hash + Eq>(
     }
 }
 
-pub fn synthesize_quota_error_view(
-    provider: &ProviderView,
-    cached: Option<&QuotaView>,
-    error_message: String,
-    refresh_seconds: u64,
-    now_secs: u64,
-) -> QuotaView {
-    let mut base = cached
-        .filter(|q| q.version == provider.quota_version)
-        .or(provider.quota.as_ref())
-        .cloned()
+/// Why a quota could not be asked for at all, which the gateway's own record
+/// of it says nothing of.
+struct QuotaRefusal {
+    version: String,
+    message: String,
+    at: u64,
+}
+
+/// What a row says of a quota that could not be asked for: what was last read
+/// of it, and why there is nothing newer. None once it was asked for since.
+fn refused_quota(provider: &ProviderView, refusal: &QuotaRefusal) -> Option<QuotaView> {
+    let asked = provider.quota.as_ref().and_then(|q| q.checked_at);
+    if refusal.version != provider.quota_version || asked.is_some_and(|at| at > refusal.at) {
+        return None;
+    }
+    let mut view = provider
+        .quota
+        .clone()
         .unwrap_or_else(|| QuotaView::empty(&provider.id, &provider.quota_version));
-    base.state = "error".into();
-    base.stale = base.success_at.is_some();
-    base.checked_at = Some(now_secs);
-    base.error = Some(error_message);
-    base.next_refresh_at = (refresh_seconds > 0).then(|| now_secs.saturating_add(refresh_seconds));
-    base
+    view.state = "error".into();
+    view.stale = view.success_at.is_some();
+    view.checked_at = Some(refusal.at);
+    view.error = Some(refusal.message.clone());
+    Some(view)
 }
 
-pub fn should_accept_quota_push(
-    providers: Option<&[ProviderView]>,
-    existing_cached: Option<&QuotaView>,
-    incoming: &QuotaView,
-) -> bool {
-    if let Some(list) = providers {
-        return list
-            .iter()
-            .any(|p| p.id == incoming.provider_id && p.quota_version == incoming.version);
-    }
-    existing_cached.is_none_or(|c| c.version == incoming.version)
-}
+/// A provider's quota as it is asked for: its client, its id and the version
+/// of what it is asked with.
+type QuotaKey = (ClientId, String, String);
 
-pub fn next_quota_schedule_step(
-    providers: &[ProviderView],
-    cached: &HashMap<String, QuotaView>,
-    in_flight: &HashSet<(String, String)>,
-    backoff_until: &HashMap<(String, String), u64>,
-    refresh_seconds: u64,
+/// The quotas of `view` that are due, and when the next one is. When each is
+/// to be asked for again the gateway's own quota service says in the view,
+/// and `held` puts off what is being asked for or was just refused. An
+/// account has no quota to ask for, nor has a provider whose quota is off.
+fn due_quotas(
+    view: &gateway::View,
+    held: &HashMap<QuotaKey, u64>,
     now_secs: u64,
-) -> (Vec<(String, String)>, u64) {
-    if providers.is_empty() || refresh_seconds == 0 {
-        return (Vec::new(), now_secs.saturating_add(refresh_seconds.max(1)));
-    }
-    let delay_for = |q: Option<&QuotaView>| -> u64 {
-        if q.is_some_and(|v| v.state == "unsupported") {
-            refresh_seconds.max(86_400)
-        } else {
-            refresh_seconds
-        }
-    };
+) -> (Vec<QuotaKey>, Option<u64>) {
     let mut due = Vec::new();
-    let mut next_at = u64::MAX;
-    for p in providers {
-        // One whose quota is turned off has none to refresh.
-        if p.quota_off {
-            continue;
-        }
-        let pv = (p.id.clone(), p.quota_version.clone());
-        let wildcard = (p.id.clone(), String::new());
-        if in_flight.contains(&pv) || in_flight.contains(&wildcard) {
-            continue;
-        }
-        let q = cached
-            .get(&p.id)
-            .filter(|q| q.version == p.quota_version)
-            .or(p.quota.as_ref());
-        let scheduled = q
-            .and_then(|v| v.next_refresh_at)
-            .or_else(|| {
-                q.and_then(|v| v.checked_at)
-                    .map(|c| c.saturating_add(delay_for(q)))
-            })
-            .unwrap_or(0);
-        let backoff = backoff_until
-            .get(&pv)
-            .copied()
-            .unwrap_or(0)
-            .max(backoff_until.get(&wildcard).copied().unwrap_or(0));
+    let mut next = None::<u64>;
+    let asked = |p: &&ProviderView| p.kind.is_none() && !p.quota_off;
+    for p in view.providers.iter().filter(asked) {
+        let key = (view.client_id, p.id.clone(), p.quota_version.clone());
+        let scheduled = p.quota.as_ref().and_then(|q| q.next_refresh_at);
         let at = scheduled
-            .max(q.and_then(|v| v.retry_at).unwrap_or(0))
-            .max(backoff);
+            .unwrap_or(0)
+            .max(held.get(&key).copied().unwrap_or(0));
         if at <= now_secs {
-            due.push(pv);
+            due.push(key);
         } else {
-            next_at = next_at.min(at);
+            next = Some(next.map_or(at, |next| next.min(at)));
         }
     }
-    if next_at == u64::MAX {
-        next_at = now_secs.saturating_add(refresh_seconds);
-    }
-    (due, next_at)
+    (due, next)
 }
 
 /// The row that switches instances: empty until there is a server, then this
@@ -434,6 +408,8 @@ pub fn instance_row(
     (tabs, status, offline)
 }
 
+/// How often the server shown is asked again while the panel is up.
+const SERVER_INTERVAL: Duration = Duration::from_secs(3);
 /// How often the speed is read while the panel is up.
 pub const SPEED_INTERVAL: Duration = Duration::from_secs(2);
 /// How long a reading of the speed is shown. One that is older was read
@@ -783,8 +759,6 @@ struct LensProvider {
     take_new_threads: bool,
 }
 
-type QuotaSchedulePlan = (ClientId, Vec<(String, String)>, Duration);
-
 #[derive(Default)]
 struct EphemeralState {
     busy: bool,
@@ -805,9 +779,10 @@ struct EphemeralState {
     /// Why this machine's accounts could not be read, as the last state told.
     accounts_error: Option<String>,
     cancelling_waits: HashSet<String>,
-    quotas: HashMap<(ClientId, String), QuotaView>,
-    in_flight_quotas: HashSet<(ClientId, String, String)>,
-    quota_backoff_until: HashMap<(ClientId, String, String), u64>,
+    /// Quotas not to be asked for before a time: `u64::MAX` while the answer
+    /// is on its way.
+    quota_holds: HashMap<QuotaKey, u64>,
+    quota_refusals: HashMap<(ClientId, String), QuotaRefusal>,
     power_state: Option<power::State>,
     power_busy: bool,
     power_read_error: Option<String>,
@@ -1243,15 +1218,17 @@ impl Host {
             (Some(cid), Some(Ok(gw))) => {
                 gateway_err = gw.error.clone();
                 resume_now = Some(gw.resume_error.clone());
-                let client_quotas: HashMap<String, QuotaView> = st
-                    .quotas
+                let refused: HashMap<String, QuotaView> = gw
+                    .providers
                     .iter()
-                    .filter(|((c, _), _)| *c == cid)
-                    .map(|((_, pid), q)| (pid.clone(), q.clone()))
+                    .filter_map(|p| {
+                        let refusal = st.quota_refusals.get(&(cid, p.id.clone()))?;
+                        Some((p.id.clone(), refused_quota(p, refusal)?))
+                    })
                     .collect();
                 Some(derive_gateway_card(
                     &gw,
-                    &client_quotas,
+                    &refused,
                     now_secs,
                     &st.cancelling_waits,
                 ))
@@ -1784,7 +1761,9 @@ impl Host {
                 let Some(instance) =
                     (origin_instance != instances::LOCAL).then(|| origin_instance.clone())
                 else {
-                    self.spawn_quota_query(cid, id, None, true);
+                    if let Some(key) = self.quota_key(cid, &id) {
+                        self.query_quota(key, true);
+                    }
                     return;
                 };
                 let Some(channel) = self.snapshot_channel(&instance, cid) else {
@@ -2257,225 +2236,122 @@ impl Host {
         }
     }
 
-    fn spawn_quota_query(
-        self: &Arc<Self>,
-        client_id: ClientId,
-        provider_id: String,
-        expected_version: Option<String>,
-        force: bool,
-    ) {
-        if self.server().is_some() {
+    fn quota_key(&self, client_id: ClientId, provider_id: &str) -> Option<QuotaKey> {
+        let r = self.app.try_state::<Arc<Runtime>>()?;
+        let view = r.gateway(client_id).try_view().ok()?;
+        let provider = view.providers.into_iter().find(|p| p.id == provider_id)?;
+        Some((client_id, provider.id, provider.quota_version))
+    }
+
+    /// Asks for a quota, unless it is being asked for already. The answer is
+    /// the gateway's to keep and to tell; only why it could not be asked for
+    /// is kept here.
+    fn query_quota(self: &Arc<Self>, key: QuotaKey, force: bool) {
+        let Some(r) = self
+            .app
+            .try_state::<Arc<Runtime>>()
+            .map(|r| r.inner().clone())
+            .filter(|_| self.server().is_none())
+        else {
+            return;
+        };
+        let holds = &mut self.state.lock().quota_holds;
+        if holds.insert(key.clone(), u64::MAX) == Some(u64::MAX) {
             return;
         }
-        let resolved_version = expected_version.unwrap_or_else(|| {
-            self.app
-                .try_state::<Arc<Runtime>>()
-                .and_then(|r| r.gateway(client_id).try_view().ok())
-                .and_then(|v| v.providers.into_iter().find(|p| p.id == provider_id))
-                .map(|p| p.quota_version)
-                .unwrap_or_default()
-        });
-        let flight_key = (client_id, provider_id.clone(), resolved_version.clone());
-        {
-            let mut st = self.state.lock();
-            if !st.in_flight_quotas.insert(flight_key.clone()) {
-                return;
-            }
-        }
-        let cache_key = (client_id, provider_id.clone());
         let host = self.clone();
         tauri::async_runtime::spawn(async move {
-            let mut force_banner_err: Option<String> = None;
-            if let Some(r) = host
-                .app
-                .try_state::<Arc<Runtime>>()
-                .map(|s| s.inner().clone())
-            {
-                let refresh_seconds = r.core.lock().preferences().quota_refresh_seconds;
-                match r.gateway(client_id).query_quota(&provider_id, force).await {
-                    Ok(view) => {
-                        let cur_providers =
-                            r.gateway(client_id).try_view().ok().map(|v| v.providers);
-                        let now_secs = gateway::quota::now();
-                        let unscheduled = view.checked_at.is_none()
-                            && view.next_refresh_at.is_none()
-                            && view.retry_at.is_none();
-                        let mut st = host.state.lock();
-                        if should_accept_quota_push(
-                            cur_providers.as_deref(),
-                            st.quotas.get(&cache_key),
-                            &view,
-                        ) {
-                            let ver_key = (client_id, provider_id.clone(), view.version.clone());
-                            let wild_key = (client_id, provider_id.clone(), String::new());
-                            if unscheduled {
-                                st.quota_backoff_until
-                                    .insert(ver_key, now_secs.saturating_add(1));
-                            } else {
-                                st.quota_backoff_until.remove(&ver_key);
-                                st.quota_backoff_until.remove(&wild_key);
-                            }
-                            st.quotas.insert(cache_key.clone(), view);
-                        }
-                    }
-                    Err(e) => {
-                        let now_secs = gateway::quota::now();
-                        if e.code == crate::errors::code::STALE {
-                            host.state
-                                .lock()
-                                .quota_backoff_until
-                                .insert(flight_key.clone(), now_secs.saturating_add(1));
-                        } else {
-                            if force {
-                                force_banner_err = Some(e.message.clone());
-                            }
-                            let cur_provider = r.gateway(client_id).try_view().ok().and_then(|v| {
-                                v.providers.into_iter().find(|p| p.id == provider_id)
-                            });
-                            let mut st = host.state.lock();
-                            match cur_provider {
-                                Some(p)
-                                    if resolved_version.is_empty()
-                                        || p.quota_version == resolved_version =>
-                                {
-                                    let err_view = synthesize_quota_error_view(
-                                        &p,
-                                        st.quotas.get(&cache_key),
-                                        e.message,
-                                        refresh_seconds,
-                                        now_secs,
-                                    );
-                                    let ver_key =
-                                        (client_id, provider_id.clone(), p.quota_version.clone());
-                                    st.quotas.insert(cache_key.clone(), err_view);
-                                    if refresh_seconds == 0 {
-                                        st.quota_backoff_until
-                                            .insert(ver_key, now_secs.saturating_add(5));
-                                    } else {
-                                        st.quota_backoff_until.remove(&ver_key);
-                                    }
-                                }
-                                Some(_) => {}
-                                None => {
-                                    st.quota_backoff_until.insert(
-                                        flight_key.clone(),
-                                        now_secs.saturating_add(refresh_seconds.max(5)),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            let refresh_seconds = r.core.lock().preferences().quota_refresh_seconds;
+            let answer = r.gateway(key.0).query_quota(&key.1, force).await;
+            let now = gateway::quota::now();
+            let mut failed = None;
             {
                 let mut st = host.state.lock();
-                st.in_flight_quotas.remove(&flight_key);
-                if let Some(msg) = force_banner_err {
-                    st.local_error = Some(msg);
-                    st.local_error_from_startup = false;
-                    drop(st);
-                    expire(ErrorSlot::Banner);
-                }
+                let hold = match answer {
+                    Ok(view) => {
+                        st.quota_refusals.remove(&(key.0, key.1.clone()));
+                        // Frozen since it was found due, it was not asked for.
+                        let asked = view.checked_at.is_some()
+                            || view.next_refresh_at.is_some()
+                            || view.retry_at.is_some();
+                        (!asked).then_some(1)
+                    }
+                    Err(e) if e.code == crate::errors::code::STALE => Some(1),
+                    Err(e) => {
+                        failed = force.then(|| e.message.clone());
+                        let refusal = QuotaRefusal {
+                            version: key.2.clone(),
+                            message: e.message,
+                            at: now,
+                        };
+                        st.quota_refusals.insert((key.0, key.1.clone()), refusal);
+                        Some(refresh_seconds.max(5))
+                    }
+                };
+                match hold {
+                    Some(seconds) => st.quota_holds.insert(key, now.saturating_add(seconds)),
+                    None => st.quota_holds.remove(&key),
+                };
+            }
+            if let Some(message) = failed {
+                host.set_error(message);
             }
             host.bump_wake();
             host.render_if_visible();
         });
     }
 
-    fn spawn_quota_scheduler(self: &Arc<Self>) {
+    /// Keeps the panel in step while it is up, woken by every change: draws
+    /// again what moves by itself and asks for the quotas that are due, or
+    /// asks the server shown every few seconds.
+    fn spawn_pacer(self: &Arc<Self>) {
         let host = self.clone();
         let mut wake_rx = self.wake_tx.subscribe();
         tauri::async_runtime::spawn(async move {
             loop {
-                if !is_visible() {
-                    if wake_rx.changed().await.is_err() {
-                        break;
-                    }
-                    continue;
-                }
-                let plan = (|| -> Option<QuotaSchedulePlan> {
-                    if host.server().is_some() {
-                        return None;
-                    }
-                    let r = host.app.try_state::<Arc<Runtime>>()?;
-                    if r.quitting.load(Ordering::Relaxed) {
-                        return None;
-                    }
-                    let cid = host.current_selected_client()?;
-                    let freeze = r.gateway.freeze_gate().view();
-                    if freeze
-                        .clients
-                        .iter()
-                        .any(|c| c.client_id == cid && c.status.frozen)
-                    {
-                        return None;
-                    }
-                    let refresh_seconds = r.core.lock().preferences().quota_refresh_seconds;
-                    if refresh_seconds == 0 {
-                        return None;
-                    }
-                    let view = r.gateway(cid).try_view().ok()?;
-                    if view.providers.is_empty() {
-                        return None;
-                    }
-                    let now_secs = gateway::quota::now();
-                    let (client_quotas, client_in_flight, client_backoff) = {
-                        let st = host.state.lock();
-                        let quotas: HashMap<String, QuotaView> = st
-                            .quotas
-                            .iter()
-                            .filter(|((c, _), _)| *c == cid)
-                            .map(|((_, pid), q)| (pid.clone(), q.clone()))
-                            .collect();
-                        let in_flight: HashSet<(String, String)> = st
-                            .in_flight_quotas
-                            .iter()
-                            .filter(|(c, _, _)| *c == cid)
-                            .map(|(_, pid, ver)| (pid.clone(), ver.clone()))
-                            .collect();
-                        let backoff: HashMap<(String, String), u64> = st
-                            .quota_backoff_until
-                            .iter()
-                            .filter(|((c, _, _), _)| *c == cid)
-                            .map(|((_, pid, ver), &until)| ((pid.clone(), ver.clone()), until))
-                            .collect();
-                        (quotas, in_flight, backoff)
-                    };
-                    let (due, next_at) = next_quota_schedule_step(
-                        &view.providers,
-                        &client_quotas,
-                        &client_in_flight,
-                        &client_backoff,
-                        refresh_seconds,
-                        now_secs,
-                    );
-                    let wait_secs = next_at.saturating_sub(now_secs).clamp(1, 86_400);
-                    Some((cid, due, Duration::from_secs(wait_secs)))
-                })();
-
-                match plan {
-                    None => {
-                        if wake_rx.changed().await.is_err() {
-                            break;
-                        }
-                    }
-                    Some((cid, due, sleep_for)) => {
-                        for (pid, ver) in &due {
-                            host.spawn_quota_query(cid, pid.clone(), Some(ver.clone()), false);
-                        }
-                        let delay = if due.is_empty() {
-                            sleep_for
+                let shown = is_visible();
+                let server = shown && host.server().is_some();
+                let delay = if server {
+                    Some(SERVER_INTERVAL)
+                } else {
+                    shown.then(|| host.keep_pace()).flatten()
+                };
+                tokio::select! {
+                    res = wake_rx.changed() => if res.is_err() { break; },
+                    _ = tokio::time::sleep(delay.unwrap_or_default()), if delay.is_some() => {
+                        if server {
+                            host.read_server();
                         } else {
-                            Duration::from_secs(1)
-                        };
-                        tokio::select! {
-                            res = wake_rx.changed() => if res.is_err() { break; },
-                            _ = tokio::time::sleep(delay) => {}
+                            host.render_if_visible();
                         }
                     }
                 }
             }
         });
+    }
+
+    /// Asks for the quotas of the client shown that are due, and answers how
+    /// long until something is due or reads otherwise.
+    fn keep_pace(self: &Arc<Self>) -> Option<Duration> {
+        let r = self.app.try_state::<Arc<Runtime>>()?.inner().clone();
+        let view = r.gateway(self.current_selected_client()?).try_view().ok()?;
+        let now = gateway::quota::now();
+        let frozen = r.gateway.freeze_gate().is_frozen(view.client_id);
+        let refreshed = r.core.lock().preferences().quota_refresh_seconds > 0;
+        let next = if refreshed && !frozen && !r.quitting.load(Ordering::Relaxed) {
+            let (due, next) = {
+                let holds = &mut self.state.lock().quota_holds;
+                holds.retain(|_, until| *until > now);
+                due_quotas(&view, holds, now)
+            };
+            for key in due {
+                self.query_quota(key, false);
+            }
+            next.map(|at| Duration::from_secs(at.saturating_sub(now).clamp(1, 86_400)))
+        } else {
+            None
+        };
+        next.into_iter().chain(next_tick(&view, now)).min()
     }
 
     fn spawn_power_poller(self: &Arc<Self>) {
@@ -2525,55 +2401,6 @@ impl Host {
                 tokio::select! {
                     res = wake_rx.changed() => if res.is_err() { break; },
                     _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                }
-            }
-        });
-    }
-
-    fn spawn_wait_ticker(self: &Arc<Self>) {
-        let host = self.clone();
-        let mut wake_rx = self.wake_tx.subscribe();
-        tauri::async_runtime::spawn(async move {
-            loop {
-                if is_visible() && host.server().is_some() {
-                    tokio::select! {
-                        res = wake_rx.changed() => if res.is_err() { break; },
-                        _ = tokio::time::sleep(Duration::from_secs(3)) => host.read_server(),
-                    }
-                    continue;
-                }
-                let tick_delay = if is_visible() {
-                    let selected = host.current_selected_client();
-                    let has_active_wait = selected
-                        .and_then(|cid| {
-                            let r = host.app.try_state::<Arc<Runtime>>()?;
-                            r.gateway(cid).try_view().ok()
-                        })
-                        .is_some_and(|v| v.pending_requests.iter().any(|p| p.phase != "frozen"));
-                    let now = gateway::quota::now();
-                    let retry_ats: Vec<u64> = host
-                        .state
-                        .lock()
-                        .quotas
-                        .iter()
-                        .filter(|((cid, _), _)| Some(*cid) == selected)
-                        .filter_map(|(_, q)| q.retry_at)
-                        .collect();
-                    next_wait_tick_delay(has_active_wait, retry_ats, now)
-                } else {
-                    None
-                };
-                let Some(delay) = tick_delay else {
-                    if wake_rx.changed().await.is_err() {
-                        break;
-                    }
-                    continue;
-                };
-                tokio::select! {
-                    res = wake_rx.changed() => if res.is_err() { break; },
-                    _ = tokio::time::sleep(delay) => {
-                        host.render_if_visible();
-                    }
                 }
             }
         });
@@ -2689,9 +2516,8 @@ pub fn connect(app: &tauri::AppHandle) {
         let _ = app.run_on_main_thread(|| unsafe {
             vela_quick_init(on_swift_action);
         });
-        host.spawn_quota_scheduler();
+        host.spawn_pacer();
         host.spawn_power_poller();
-        host.spawn_wait_ticker();
         host.spawn_speed_ticker();
     }
 }
@@ -2819,45 +2645,14 @@ pub fn on_freeze_changed(_app: &tauri::AppHandle) {
     }
 }
 
-pub fn push_quota(app: &tauri::AppHandle, client_id: ClientId, quota: QuotaView) {
-    if let Some(host) = PANEL_HOST.get() {
-        // Hidden, the panel builds no view to check the version against:
-        // whatever reads the answer kept checks it again.
-        let cur_providers = app
-            .try_state::<Arc<Runtime>>()
-            .filter(|_| is_visible())
-            .and_then(|r| r.gateway(client_id).try_view().ok())
-            .map(|v| v.providers);
-        let key = (client_id, quota.provider_id.clone());
-        let clear_backoff = quota.state != "loading"
-            && (quota.checked_at.is_some()
-                || quota.next_refresh_at.is_some()
-                || quota.retry_at.is_some());
-        let accepted = {
-            let mut st = host.state.lock();
-            if should_accept_quota_push(cur_providers.as_deref(), st.quotas.get(&key), &quota) {
-                if clear_backoff {
-                    st.quota_backoff_until.remove(&(
-                        client_id,
-                        quota.provider_id.clone(),
-                        quota.version.clone(),
-                    ));
-                    st.quota_backoff_until.remove(&(
-                        client_id,
-                        quota.provider_id.clone(),
-                        String::new(),
-                    ));
-                }
-                st.quotas.insert(key, quota);
-                true
-            } else {
-                false
-            }
-        };
-        if accepted {
-            host.bump_wake();
-            host.render_if_visible();
-        }
+/// A quota of this machine's `client` was told anew. The gateway keeps it.
+pub fn quota_changed(client: ClientId) {
+    let Some(host) = PANEL_HOST.get().filter(|_| is_visible()) else {
+        return;
+    };
+    if host.server().is_none() && host.current_selected_client() == Some(client) {
+        host.bump_wake();
+        host.render_if_visible();
     }
 }
 
@@ -3858,16 +3653,6 @@ mod tests {
         assert!(validate_limit_input("-1").is_err());
         assert!(validate_limit_input("12.5").is_err());
 
-        assert_eq!(next_wait_tick_delay(false, [900, 1000], 1000), None);
-        assert_eq!(
-            next_wait_tick_delay(false, [900, 1042, 1015], 1000),
-            Some(Duration::from_secs(15))
-        );
-        assert_eq!(
-            next_wait_tick_delay(true, [1042], 1000),
-            Some(Duration::from_secs(1))
-        );
-
         let t0 = Instant::now();
         let notice = Some(("已重置熔断", t0 + NOTICE_TTL));
         assert_eq!(
@@ -3878,174 +3663,132 @@ mod tests {
         assert!(active_notice_at(None, t0).is_none());
     }
 
-    #[test]
-    fn quota_scheduler_respects_unsupported_86400_floor_next_refresh_and_retry_at() {
-        let mut p_due = sample_provider("due", "Due");
-        p_due.quota_version = "v1".into();
-        let mut p_unsup = sample_provider("unsup", "Unsupported");
-        p_unsup.quota_version = "v1".into();
-        let mut p_retry = sample_provider("retry", "Retry");
-        p_retry.quota_version = "v1".into();
-
-        let mut cached = HashMap::new();
-        cached.insert(
-            "unsup".into(),
-            QuotaView {
-                state: "unsupported".into(),
-                checked_at: Some(1_000),
-                ..empty_quota("unsup", "v1")
-            },
-        );
-        cached.insert(
-            "retry".into(),
-            QuotaView {
-                state: "error".into(),
-                checked_at: Some(1_000),
-                next_refresh_at: Some(1_060),
-                retry_at: Some(1_200),
-                ..empty_quota("retry", "v1")
-            },
-        );
-
-        let providers = vec![p_due.clone(), p_unsup, p_retry];
-        let (due, next_at) = next_quota_schedule_step(
-            &providers,
-            &cached,
-            &HashSet::new(),
-            &HashMap::new(),
-            60,
-            1_100,
-        );
-        assert_eq!(due, vec![("due".to_owned(), "v1".to_owned())]);
-        // retry_at=1200 is earlier than unsupported's 1000 + 86400 = 87400
-        assert_eq!(next_at, 1_200);
-
-        // In-flight provider is not re-dispatched while its same-version query is running,
-        // whereas editing the provider to v2 dispatches v2 immediately without waiting for v1.
-        let in_flight = HashSet::from([("due".to_owned(), "v1".to_owned())]);
-        let (due_inflight, next_inflight) =
-            next_quota_schedule_step(&providers, &cached, &in_flight, &HashMap::new(), 60, 1_100);
-        assert!(due_inflight.is_empty());
-        assert_eq!(next_inflight, 1_200);
-
-        let mut p_due_v2 = p_due.clone();
-        p_due_v2.quota_version = "v2".into();
-        let (due_v2, _) = next_quota_schedule_step(
-            &[p_due_v2.clone()],
-            &cached,
-            &in_flight,
-            &HashMap::from([(("due".to_owned(), "v1".to_owned()), 1_500_u64)]),
-            60,
-            1_100,
-        );
-        assert_eq!(
-            due_v2,
-            vec![("due".to_owned(), "v2".to_owned())],
-            "new quota_version must not be blocked by stale v1 flight or v1 backoff"
-        );
-        assert!(!should_accept_quota_push(
-            Some(&[p_due_v2.clone()]),
-            None,
-            &empty_quota("due", "v1"),
-        ));
-        assert!(should_accept_quota_push(
-            Some(&[p_due_v2]),
-            Some(&empty_quota("due", "v1")),
-            &empty_quota("due", "v2"),
-        ));
-        assert!(!should_accept_quota_push(
-            None,
-            Some(&empty_quota("due", "v2")),
-            &empty_quota("due", "v1"),
-        ));
-
-        // Failed query synthesizes error view with next_refresh_at so scheduler never spins at 0ms.
-        let mut prior_ok = empty_quota("due", "v1");
-        prior_ok.state = "ok".into();
-        prior_ok.success_at = Some(950);
-        let err_view =
-            synthesize_quota_error_view(&p_due, Some(&prior_ok), "上游连接超时".into(), 60, 1_100);
-        assert_eq!(err_view.state, "error");
-        assert!(err_view.stale);
-        assert_eq!(err_view.error.as_deref(), Some("上游连接超时"));
-        assert_eq!(err_view.next_refresh_at, Some(1_160));
-        cached.insert("due".into(), err_view);
-        let (due_after_err, next_after_err) = next_quota_schedule_step(
-            &providers,
-            &cached,
-            &HashSet::new(),
-            &HashMap::new(),
-            60,
-            1_100,
-        );
-        assert!(
-            due_after_err.is_empty(),
-            "error view must back off until next_refresh_at"
-        );
-        assert_eq!(next_after_err, 1_160);
-
-        // Transient STALE / BUSY backoff floor also suppresses immediate re-query when cached is empty.
-        cached.remove("due");
-        let backoff = HashMap::from([(("due".to_owned(), "v1".to_owned()), 1_105_u64)]);
-        let (due_backoff, next_backoff) =
-            next_quota_schedule_step(&providers, &cached, &HashSet::new(), &backoff, 60, 1_100);
-        assert!(due_backoff.is_empty());
-        assert_eq!(next_backoff, 1_105);
-
-        cached.insert(
-            "due".into(),
-            QuotaView {
-                state: "ok".into(),
-                checked_at: Some(1_200),
-                next_refresh_at: Some(90_000),
-                ..empty_quota("due", "v1")
-            },
-        );
-        let (due2, next_at2) = next_quota_schedule_step(
-            &providers,
-            &cached,
-            &HashSet::new(),
-            &HashMap::new(),
-            60,
-            1_200,
-        );
-        assert_eq!(due2, vec![("retry".to_owned(), "v1".to_owned())]);
-        // unsupported checked_at=1000 + max(60, 86400) = 87_400
-        assert_eq!(next_at2, 87_400);
+    fn view_of(providers: Vec<ProviderView>) -> gateway::View {
+        let dir = tempfile::tempdir().unwrap();
+        let gw = gateway::Gateway::new(dir.path().to_path_buf()).unwrap();
+        let mut view = gw.try_view().unwrap();
+        view.providers = providers;
+        view
     }
 
     #[test]
-    fn the_quota_scheduler_passes_over_a_provider_whose_quota_is_off() {
-        let mut asked = sample_provider("asked", "Asked");
-        asked.quota_version = "v1".into();
-        let mut off = sample_provider("off", "Off");
-        off.quota_version = "v1".into();
-        off.quota_off = true;
-        // What was read of it before does not say when it is next looked at.
-        let cached = HashMap::from([(
-            "off".to_owned(),
-            QuotaView {
-                checked_at: Some(1_000),
-                next_refresh_at: Some(1_110),
-                ..empty_quota("off", "v1")
-            },
-        )]);
-        let step = |providers: &[ProviderView]| {
-            next_quota_schedule_step(
-                providers,
-                &cached,
-                &HashSet::new(),
-                &HashMap::new(),
-                60,
-                1_100,
-            )
+    fn a_quota_is_asked_for_when_the_gateways_service_says_and_nothing_holds_it_back() {
+        let provider = |id: &str, next_refresh_at: Option<u64>| {
+            let mut p = sample_provider(id, id);
+            p.quota_version = "v1".into();
+            p.quota = next_refresh_at.map(|at| QuotaView {
+                next_refresh_at: Some(at),
+                ..empty_quota(id, "v1")
+            });
+            p
         };
-        // Neither was ever read on its own count; only the one asked is due.
+        let key = |id: &str, version: &str| (ClientId::Codex, id.to_owned(), version.to_owned());
+        // One whose quota is off, and an account, have none to ask for,
+        // whatever was read of them before.
+        let mut off = provider("off", Some(1_050));
+        off.quota_off = true;
+        let mut account = provider("account", None);
+        account.kind = serde_json::from_value(json!("chatgpt_account")).unwrap();
+        let mut view = view_of(vec![
+            provider("new", None),
+            provider("due", Some(1_100)),
+            provider("later", Some(1_200)),
+            off,
+            account,
+        ]);
+        let mut held = HashMap::new();
         assert_eq!(
-            step(&[off.clone(), asked]),
-            (vec![("asked".to_owned(), "v1".to_owned())], 1_160)
+            due_quotas(&view, &held, 1_100),
+            (vec![key("new", "v1"), key("due", "v1")], Some(1_200))
         );
-        assert_eq!(step(&[off]), (Vec::new(), 1_160));
+        // One being asked for is not asked for again, one just refused waits,
+        // and what the provider is asked with now is held back by neither.
+        held.insert(key("new", "v1"), u64::MAX);
+        held.insert(key("due", "v1"), 1_105);
+        assert_eq!(due_quotas(&view, &held, 1_100), (Vec::new(), Some(1_105)));
+        view.providers[0].quota_version = "v2".into();
+        assert_eq!(due_quotas(&view, &held, 1_100).0, [key("new", "v2")]);
+        assert_eq!(due_quotas(&view_of(Vec::new()), &held, 1_100).1, None);
+    }
+
+    #[test]
+    fn a_quota_that_cannot_be_asked_for_says_why_beside_what_was_last_read() {
+        let mut p = sample_provider("p1", "Primary");
+        p.quota_version = "v1".into();
+        p.quota = Some(QuotaView {
+            state: "ok".into(),
+            checked_at: Some(950),
+            success_at: Some(950),
+            ..empty_quota("p1", "v1")
+        });
+        let refusal = |version: &str| QuotaRefusal {
+            version: version.into(),
+            message: "尚未设置 Key".into(),
+            at: 1_000,
+        };
+        let shown = refused_quota(&p, &refusal("v1")).unwrap();
+        assert_eq!((shown.state.as_str(), shown.stale), ("error", true));
+        assert_eq!(shown.error.as_deref(), Some("尚未设置 Key"));
+        assert_eq!(shown.success_at, Some(950));
+        // Asked for since, or asked with something else now, it is no longer so.
+        assert!(refused_quota(&p, &refusal("v0")).is_none());
+        p.quota.as_mut().unwrap().checked_at = Some(1_001);
+        assert!(refused_quota(&p, &refusal("v1")).is_none());
+        p.quota = None;
+        let shown = refused_quota(&p, &refusal("v1")).unwrap();
+        assert!(!shown.stale);
+
+        let refused = HashMap::from([("p1".to_owned(), shown)]);
+        let mut account = sample_provider("p2", "Account");
+        account.kind = serde_json::from_value(json!("chatgpt_account")).unwrap();
+        let view = view_of(vec![p, account]);
+        let card = derive_gateway_card(&view, &refused, 1_000, &HashSet::new());
+        assert!(card.providers[0].quota.has_error);
+        assert_eq!(card.providers[1].quota.headline, "不可查询");
+    }
+
+    #[test]
+    fn the_panel_is_drawn_again_only_when_something_on_it_moves() {
+        let waiting = |elapsed: u64, phase: &str| PendingRequest {
+            request_id: "r".into(),
+            provider_id: None,
+            model: None,
+            started_at: 0,
+            elapsed_seconds: elapsed,
+            attempt_seconds: elapsed,
+            remaining_seconds: None,
+            phase: phase.into(),
+            received_bytes: None,
+            bytes_per_second: None,
+            silent_seconds: None,
+        };
+        let seconds = |view: &gateway::View| next_tick(view, 1_000).map(|d| d.as_secs());
+        let mut view = view_of(vec![sample_provider("p1", "Primary")]);
+        assert_eq!(seconds(&view), None);
+        // A wait is shown from its sixtieth second and counts from then on;
+        // one put away does not.
+        view.pending_requests = vec![waiting(12, "headers"), waiting(300, "frozen")];
+        assert_eq!(seconds(&view), Some(48));
+        view.pending_requests[0].elapsed_seconds = 60;
+        assert_eq!(seconds(&view), Some(1));
+        view.pending_requests.clear();
+        // A refused quota may be asked for again from its time on.
+        view.providers[0].quota = Some(QuotaView {
+            retry_at: Some(1_015),
+            ..empty_quota("p1", "v1")
+        });
+        assert_eq!(seconds(&view), Some(15));
+        view.providers[0].rpm_limited = true;
+        assert_eq!(seconds(&view), Some(1));
+        view.providers[0].rpm_limited = false;
+        view.providers[0].quota.as_mut().unwrap().retry_at = Some(900);
+        assert_eq!(seconds(&view), None);
+        view.transient_retries = vec![CapacityRetry {
+            provider_id: "p1".into(),
+            retry_in: 5,
+            existing_owner: false,
+        }];
+        assert_eq!(seconds(&view), Some(1));
     }
 
     #[test]

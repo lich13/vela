@@ -526,11 +526,14 @@ fn wait_phase_label(phase: &str) -> &str {
     }
 }
 
+/// How long a request waits before the panel shows it.
+pub(crate) const LONG_WAIT_SECS: u64 = 60;
+
 fn derive_long_waits(view: &gateway::View, cancelling: &HashSet<String>) -> Vec<LongWaitModel> {
     view.pending_requests
         .iter()
         .filter_map(|r| {
-            if r.elapsed_seconds < 60 {
+            if r.elapsed_seconds < LONG_WAIT_SECS {
                 return None;
             }
             let provider_name = r
@@ -1058,9 +1061,10 @@ pub(crate) fn derive_quota_card(quota: Option<&QuotaView>, now_secs: u64) -> Quo
     }
 }
 
+/// `refused_quotas` are shown in place of what the gateway last read of them.
 pub(crate) fn derive_gateway_card(
     view: &gateway::View,
-    cached_quotas: &HashMap<String, QuotaView>,
+    refused_quotas: &HashMap<String, QuotaView>,
     now_secs: u64,
     cancelling_waits: &HashSet<String>,
 ) -> GatewayCardModel {
@@ -1081,9 +1085,14 @@ pub(crate) fn derive_gateway_card(
             let selected = view.mode == "manual" && view.selected.as_deref() == Some(p.id.as_str());
             let runtime_status = provider_runtime_status(p, view);
             let fault = provider_fault(p);
-            let quota_ref = cached_quotas
+            // An account's own limits are its account list's to show.
+            let account = p.kind.is_some().then(|| QuotaView {
+                state: "unsupported".into(),
+                ..QuotaView::empty(&p.id, &p.quota_version)
+            });
+            let quota_ref = refused_quotas
                 .get(&p.id)
-                .filter(|q| q.version == p.quota_version)
+                .or(account.as_ref())
                 .or(p.quota.as_ref());
             let conc_cap = if p.max_concurrency == 0 {
                 "∞".into()

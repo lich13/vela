@@ -239,12 +239,12 @@ impl runtime::Sink for Host {
                 }
             }
             #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-            Event::Quota { client_id, quota } => {
+            Event::Quota { client_id, .. } => {
                 for window in visible_windows(app) {
                     let _ = window.emit(name, &event);
                 }
                 #[cfg(target_os = "macos")]
-                quick_macos::push_quota(app, *client_id, (*quota).clone());
+                quick_macos::quota_changed(*client_id);
             }
             Event::Config(state) => {
                 emit_main_config_state(app, &state["clientId"].to_string(), (*state).clone())
