@@ -1,24 +1,23 @@
 import { useRef, useState } from "react";
-import { Save, RotateCcw, History } from "lucide-react";
+import { History } from "lucide-react";
 import { command } from "./bridge";
 import type { DshFileKey, DshFileView } from "./bridge-contracts";
-import { configClients } from "./config-fields";
 import { readTree, useConfigFile } from "./config-file";
 import ConfigSource from "./ConfigSource";
-import { ConfigHeading, ConfigProblems } from "./ConfigToolbar";
+import ConfigFrame, { Tool, type Platforms } from "./ConfigFrame";
 import ConfigTreeSettings from "./ConfigTreeSettings";
 import { confirmAction } from "./confirmation";
 import { settleDrafts } from "./drafts";
 import { preferredDshProfile, rememberDshProfile } from "./dsh-profile";
 import Modal from "./Modal";
-import { errorOf, type ConfigClientId } from "./types";
+import { errorOf } from "./types";
 
 const names: Record<DshFileKey, string> = {
   profilePatch: "profile · cordis.patch.yml",
   homePatch: "home · cordis.patch.yml",
   settings: "旧版 settings.yaml",
-  environment: ".env · 只读",
-  credentials: ".credentials.yaml · 只读",
+  environment: ".env",
+  credentials: ".credentials.yaml",
 };
 
 /**
@@ -35,15 +34,12 @@ const at = (doc: DshFileView) => ({
 });
 
 export default function DshConfigEditor({
-  select,
-  visibleClients = configClients,
+  platforms,
   theme,
   onDirty,
   onMessage,
 }: {
-  select: (id: ConfigClientId) => void;
-  /** The switcher's platforms; every one where it is not said. */
-  visibleClients?: readonly ConfigClientId[];
+  platforms: Platforms;
   theme: "light" | "dark";
   onDirty: (dirty: boolean) => void;
   onMessage: (message: string) => void;
@@ -69,7 +65,7 @@ export default function DshConfigEditor({
     onDirty,
     onMessage,
   });
-  const { doc, text, dirty, busy, loading, visual } = file;
+  const { doc, text, busy, loading } = file;
   // A profile that is gone, or none yet, is answered with the file there is.
   const { profile, key } = doc
     ? { profile: doc.profile ?? "", key: doc.key }
@@ -81,7 +77,9 @@ export default function DshConfigEditor({
   });
   if (doc) choices.current = doc;
   const { profiles, files } = choices.current;
-  const yaml = !!doc && formed(doc);
+  const yaml = doc
+    ? formed(doc)
+    : key !== "environment" && key !== "credentials";
   /** The file before the last save, and the one it is of. */
   const [previous, setPrevious] = useState<{
     doc: DshFileView;
@@ -111,74 +109,54 @@ export default function DshConfigEditor({
       });
   }
   return (
-    <section className="config-page dsh-config-page">
-      <ConfigHeading
-        client="dsh"
-        visibleClients={visibleClients}
-        select={select}
-        busy={busy || loading}
-        modes={
-          yaml
-            ? { visual, source: "原文", pick: (next) => void file.show(next) }
-            : null
-        }
-      />
-      <div className="editor-toolbar">
-        <div className="dsh-file-selectors">
-          <label>
-            profile
+    <ConfigFrame
+      platforms={platforms}
+      file={file}
+      source={yaml ? "原文" : undefined}
+      kept
+      locked
+      files={
+        <>
+          <select
+            aria-label="DSH 配置 profile"
+            value={profile}
+            disabled={busy || loading}
+            onChange={(e) => void switchFile(e.target.value, "profilePatch")}
+          >
+            <option value="">请选择 profile</option>
+            {profiles.map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </select>
+          {files.some((file) => file !== "profilePatch") ? (
             <select
-              aria-label="DSH 配置 profile"
-              value={profile}
+              aria-label="DSH 配置文件"
+              value={key}
               disabled={busy || loading}
-              onChange={(e) => void switchFile(e.target.value, "profilePatch")}
+              onChange={(e) =>
+                void switchFile(profile, e.target.value as DshFileKey)
+              }
             >
-              <option value="">请选择 profile</option>
-              {profiles.map((p) => (
-                <option key={p}>{p}</option>
+              {files.map((file) => (
+                <option
+                  key={file}
+                  value={file}
+                  disabled={file === "profilePatch" && !profile}
+                >
+                  {names[file]}
+                </option>
               ))}
             </select>
-          </label>
-          {files.some((file) => file !== "profilePatch") && (
-            <label>
-              高级文件
-              <select
-                aria-label="DSH 配置文件"
-                value={key}
-                disabled={busy || loading}
-                onChange={(e) =>
-                  void switchFile(profile, e.target.value as DshFileKey)
-                }
-              >
-                {files.map((file) => (
-                  <option
-                    key={file}
-                    value={file}
-                    disabled={file === "profilePatch" && !profile}
-                  >
-                    {names[file]}
-                  </option>
-                ))}
-              </select>
-            </label>
+          ) : (
+            <span className="config-name">{names[key]}</span>
           )}
-        </div>
-        <span>
-          {names[key]}
-          {dirty && <span className="status amber"> · 未保存</span>}
-        </span>
-        <div className="inline dsh-editor-actions">
-          <button
-            disabled={busy || loading}
-            onClick={async () => {
-              if (!dirty || (await confirmAction("重新读取会丢弃未保存草稿。")))
-                void file.load();
-            }}
-          >
-            <RotateCcw size={14} />
-            重新读取
-          </button>
-          <button
+        </>
+      }
+      tools={
+        !doc?.readOnly && (
+          <Tool
+            label="上一版"
+            icon={History}
             disabled={busy || !doc?.canRestore}
             onClick={() =>
               void command("read_previous_dsh_file", { profile, key }).then(
@@ -186,62 +164,47 @@ export default function DshConfigEditor({
                 (e) => file.setFailure(errorOf(e)),
               )
             }
-          >
-            <History size={14} />
-            上一版
-          </button>
-          <button
-            disabled={busy || !doc?.canRestore}
-            onClick={() => void restore()}
-          >
-            恢复上一版
-          </button>
-          <button
-            className="primary"
-            disabled={!dirty || busy}
-            onClick={() => void file.save()}
-          >
-            <Save size={15} />
-            {busy ? "保存中…" : "保存"}
-          </button>
-        </div>
-      </div>
-      <ConfigProblems error={file.error} kept={dirty} />
-      <div className="dsh-source-editor" inert={busy}>
-        {!doc ? (
-          loading && <div className="empty">正在读取配置…</div>
-        ) : yaml && visual ? (
-          <ConfigTreeSettings
-            format="yaml"
-            text={text}
-            initialTree={file.seed}
-            onChange={file.update}
-            controlRef={file.treeControl}
-            onPendingChange={file.setTreePending}
           />
-        ) : (
-          <ConfigSource
-            mode="yaml"
-            ariaLabel="DSH 配置内容"
-            value={text}
-            theme={theme}
-            editable={!busy && !doc.readOnly}
-            onChange={file.update}
-            onLoadError={(e) => file.setProblem(errorOf(e))}
-          />
-        )}
-      </div>
+        )
+      }
+    >
+      {yaml && file.visual ? (
+        <ConfigTreeSettings
+          format="yaml"
+          text={text}
+          initialTree={file.seed}
+          onChange={file.update}
+          controlRef={file.treeControl}
+          onPendingChange={file.setTreePending}
+        />
+      ) : (
+        <ConfigSource
+          mode="yaml"
+          ariaLabel="DSH 配置内容"
+          value={text}
+          theme={theme}
+          editable={!busy && !doc?.readOnly}
+          onChange={file.update}
+          onLoadError={(e) => file.setProblem(errorOf(e))}
+        />
+      )}
       {doc && previous?.doc === doc && (
         <Modal title="DSH 上一版配置" close={() => setPrevious(null)}>
           <pre className="dsh-previous">{previous.text}</pre>
-          <div className="form-actions">
-            <button onClick={() => setPrevious(null)}>关闭</button>
-            <button disabled={busy} onClick={() => void restore()}>
+          <div className="modal-actions">
+            <button className="secondary" onClick={() => setPrevious(null)}>
+              关闭
+            </button>
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={() => void restore()}
+            >
               恢复上一版
             </button>
           </div>
         </Modal>
       )}
-    </section>
+    </ConfigFrame>
   );
 }

@@ -1,19 +1,6 @@
 import type { Field, Json, Path } from "./claude-settings";
 import { describeFromFields } from "./config-descriptions";
 
-export const piGroups = [
-  "模型",
-  "交互",
-  "工具",
-  "会话与压缩",
-  "显示",
-  "网络与重试",
-  "Shell",
-  "资源",
-  "高级",
-] as const;
-type PiGroup = (typeof piGroups)[number];
-
 /**
  * A row of the form. `choices` are values of more than one JSON type, such
  * as `true` or `"header"`; `keyword` is a word a number may be given as
@@ -66,7 +53,7 @@ const resource = (key: string, label: string, hint: string): PiField => ({
 });
 
 /** From pi 1.9.0's settings reference, grouped as the configuration page shows them. */
-export const piFields: Record<PiGroup, PiField[]> = {
+export const piFields: Record<string, PiField[]> = {
   模型: [
     {
       path: ["defaultProvider"],

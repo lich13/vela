@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus } from "lucide-react";
 import type { Field, Path } from "./claude-settings";
 import {
-  GroupTabs,
+  Remove,
   Scalar,
   Setting,
+  Sections,
   Settings,
   SubTabs,
   secretRow,
@@ -17,8 +18,11 @@ import {
   type NamedTables,
 } from "./config-fields";
 import type { PathDescriber } from "./config-descriptions";
+import ConfigForm, { setting, type Entry } from "./ConfigForm";
+import { fieldEntries } from "./ConfigJson";
 import { leaf, nodeAt, type ConfigTreeNode, type Leaf } from "./config-tree";
 import { useTreePatches } from "./config-tree-patches";
+import Skeleton from "./Skeleton";
 
 const everything = "全部设置";
 /** A table where a form expects a value is edited in the structure tree. */
@@ -36,7 +40,7 @@ function Row({
 }) {
   const last = path.at(-1);
   return (
-    <div className="setting-row tree-scalar">
+    <div className="group-row setting-row" {...setting(path)}>
       <span
         title={
           description ? `${path.join(".")}\n${description}` : path.join(".")
@@ -46,19 +50,6 @@ function Row({
       </span>
       <div className="setting-value">{children}</div>
     </div>
-  );
-}
-
-function Remove({ path, editing }: { path: Path; editing: Editing }) {
-  return (
-    <button
-      className="icon-button"
-      aria-label={`删除 ${path.join(".")}`}
-      title="删除（恢复默认）"
-      onClick={() => editing.change(path, undefined)}
-    >
-      <Trash2 size={14} />
-    </button>
   );
 }
 
@@ -78,7 +69,7 @@ function AddItem({
   const valid = draft.trim() !== "" && (!numeric || Number.isFinite(+draft));
   return (
     <form
-      className="settings-list-row"
+      className="group-row"
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid) return;
@@ -145,7 +136,7 @@ function AddField({
     (type !== "number" || (draft.trim() !== "" && Number.isFinite(+draft)));
   return (
     <form
-      className="settings-list-row"
+      className="group-row"
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid) return;
@@ -300,7 +291,11 @@ function TreeNode({
           editing={editing}
           label={path.join(".")}
         />
-        <Remove path={path} editing={editing} />
+        <Remove
+          label={`删除 ${path.join(".")}`}
+          title="删除（恢复默认）"
+          onClick={() => editing.change(path, undefined)}
+        />
       </Row>
     );
   if (item)
@@ -310,8 +305,13 @@ function TreeNode({
       </Row>
     );
   return (
-    <div className="json-node" role="group" aria-label={path.join(".")}>
-      <div className="json-node-title">
+    <div
+      className="json-node"
+      role="group"
+      aria-label={path.join(".")}
+      {...setting(path)}
+    >
+      <div className="group-row json-node-title">
         <span title={desc}>{path.at(-1)}</span>
         <span className="node-count">
           {node.kind === "table" ? node.entries.length : node.items.length}
@@ -353,7 +353,7 @@ function AddTable({
     !taken.includes(name.trim());
   return (
     <form
-      className="settings-list-row"
+      className="group group-row"
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid) return;
@@ -416,39 +416,53 @@ function Table({
   const path = [...spec.path, name];
   return (
     <>
-      {spec.fields.map((field) => (
-        <Setting
-          key={field.path.join(".")}
-          field={{ ...field, path: [...path, ...field.path], section: name }}
-          editing={editing}
-          fixedText={inTree}
-        />
-      ))}
-      {spec.source.map(([label, key, hint]) => (
-        <div className="setting-row" key={key}>
-          <label title={hint ? `${hint}（${key}）` : key}>{label}</label>
-          <div className="setting-value">
-            {node.entries.some(([k]) => k === key) ? (
-              secretRow
-            ) : (
-              <>
-                <span className="config-readonly">未设置</span>
-                {sourceOnly}
-              </>
-            )}
+      <Sections
+        fields={spec.fields.map((field) => ({
+          ...field,
+          path: [...path, ...field.path],
+          section: name,
+        }))}
+      >
+        {(field) => (
+          <Setting
+            key={field.path.join(".")}
+            field={field}
+            editing={editing}
+            fixedText={inTree}
+          />
+        )}
+      </Sections>
+      <div className="group">
+        {spec.source.map(([label, key, hint]) => (
+          <div
+            className="group-row setting-row"
+            key={key}
+            {...setting([...path, key])}
+          >
+            <label title={hint ? `${hint}（${key}）` : key}>{label}</label>
+            <div className="setting-value">
+              {node.entries.some(([k]) => k === key) ? (
+                secretRow
+              ) : (
+                <>
+                  <span className="config-readonly">未设置</span>
+                  {sourceOnly}
+                </>
+              )}
+            </div>
           </div>
-        </div>
-      ))}
-      <Children
-        node={node}
-        path={path}
-        editing={editing}
-        describe={describe}
-        hidden={[
-          ...spec.fields.map((f) => String(f.path[0])),
-          ...spec.source.map(([, key]) => key),
-        ]}
-      />
+        ))}
+        <Children
+          node={node}
+          path={path}
+          editing={editing}
+          describe={describe}
+          hidden={[
+            ...spec.fields.map((f) => String(f.path[0])),
+            ...spec.source.map(([, key]) => key),
+          ]}
+        />
+      </div>
     </>
   );
 }
@@ -459,19 +473,23 @@ function Tables({
   tree,
   editing,
   describe,
+  tab,
 }: {
   spec: NamedTables;
   tree: ConfigTreeNode;
   editing: Editing;
   describe?: PathDescriber;
+  tab?: string;
 }) {
-  const [picked, setPicked] = useState("");
+  const [picked, setPicked] = useState(tab);
   const holder = nodeAt(tree, spec.path);
   if (holder && holder.kind !== "table")
     return (
-      <Row path={spec.path} description={describe?.(spec.path)}>
-        {sourceOnly}
-      </Row>
+      <div className="group">
+        <Row path={spec.path} description={describe?.(spec.path)}>
+          {sourceOnly}
+        </Row>
+      </div>
     );
   const entries = holder?.entries ?? [];
   const named = entries.flatMap(([name, node]) =>
@@ -479,9 +497,11 @@ function Tables({
   );
   // A table that was removed is not among them.
   const current = named.find(([name]) => name === picked) ?? named[0];
+  const others = entries.filter(([, node]) => node.kind !== "table");
+  const called = /^\w/.test(spec.label) ? ` ${spec.label}` : spec.label;
   return (
     <>
-      {entries.length === 0 && <p className="muted">还没有{spec.label}</p>}
+      {entries.length === 0 && <p className="muted">还没有{called}</p>}
       {current && (
         <SubTabs
           label={spec.label}
@@ -490,9 +510,9 @@ function Tables({
           onPick={(i) => setPicked(named[i][0])}
         />
       )}
-      {entries.map(
-        ([name, node]) =>
-          node.kind !== "table" && (
+      {others.length > 0 && (
+        <div className="group">
+          {others.map(([name, node]) => (
             <Row
               key={name}
               path={[...spec.path, name]}
@@ -500,7 +520,8 @@ function Tables({
             >
               {node.kind === "secret" ? secretRow : sourceOnly}
             </Row>
-          ),
+          ))}
+        </div>
       )}
       {current && (
         <Table
@@ -512,64 +533,97 @@ function Tables({
           describe={describe}
         />
       )}
-      <AddTable
-        spec={spec}
-        taken={entries.map(([name]) => name)}
-        editing={editing}
-        onAdded={setPicked}
-      />
+      <section>
+        <h3>添加{called}</h3>
+        <AddTable
+          spec={spec}
+          taken={entries.map(([name]) => name)}
+          editing={editing}
+          onAdded={setPicked}
+        />
+      </section>
     </>
+  );
+}
+
+/** The keys of the file that have a tab, or a group, of their own. */
+const nested = (tree: ConfigTreeNode) =>
+  tree.kind === "table"
+    ? tree.entries
+        .filter(([, node]) => node.kind === "table" || node.kind === "array")
+        .map(([key]) => key)
+    : [];
+const plainKeys = "顶层字段";
+
+/** One of the file's tables or lists, or with none named its plain keys. */
+function Top({
+  tree,
+  name,
+  editing,
+  describe,
+}: {
+  tree: Extract<ConfigTreeNode, { kind: "table" }>;
+  name?: string;
+  editing: Editing;
+  describe?: PathDescriber;
+}) {
+  const node = name === undefined ? tree : nodeAt(tree, [name]);
+  return (
+    <div className="group">
+      {(node?.kind === "table" || node?.kind === "array") && (
+        <Children
+          key={name}
+          node={node}
+          path={name === undefined ? [] : [name]}
+          editing={editing}
+          describe={describe}
+          hidden={name === undefined ? nested(tree) : undefined}
+        />
+      )}
+    </div>
   );
 }
 
 /** The whole file: its plain keys in one tab, each table or list in its own. */
 function Everything({
-  tree,
-  editing,
-  describe,
-}: {
-  tree: Extract<ConfigTreeNode, { kind: "table" }>;
-  editing: Editing;
-  describe?: PathDescriber;
-}) {
-  const [picked, setPicked] = useState<string | null>(null);
-  const nested = tree.entries.flatMap(([key, node]) =>
-    node.kind === "table" || node.kind === "array"
-      ? [[key, node] as const]
-      : [],
-  );
-  const shown = nested.find(([key]) => key === picked);
+  tab,
+  ...rest
+}: Omit<Parameters<typeof Top>[0], "name"> & { tab?: string }) {
+  const [picked, setPicked] = useState(tab);
+  const keys = nested(rest.tree);
+  const shown = keys.find((key) => key === picked);
   return (
     <>
-      {nested.length > 0 && (
+      {keys.length > 0 && (
         <SubTabs
           label={`${everything}分栏`}
-          tabs={["顶层字段", ...nested.map(([key]) => key)]}
-          titles={[undefined, ...nested.map(([key]) => describe?.([key]))]}
-          shown={shown ? nested.indexOf(shown) + 1 : 0}
-          onPick={(i) => setPicked(i ? nested[i - 1][0] : null)}
+          tabs={[plainKeys, ...keys]}
+          titles={[undefined, ...keys.map((key) => rest.describe?.([key]))]}
+          shown={shown === undefined ? 0 : keys.indexOf(shown) + 1}
+          onPick={(i) => setPicked(keys[i - 1])}
         />
       )}
-      {shown ? (
-        <Children
-          key={shown[0]}
-          node={shown[1]}
-          path={[shown[0]]}
-          editing={editing}
-          describe={describe}
-        />
-      ) : (
-        <Children
-          node={tree}
-          path={[]}
-          editing={editing}
-          describe={describe}
-          hidden={nested.map(([key]) => key)}
-        />
-      )}
+      <Top {...rest} name={shown} />
     </>
   );
 }
+
+/** What the tree can be searched for: its keys, but for those inside lists. */
+const treeEntries = (
+  node: ConfigTreeNode,
+  at: (path: Path) => Pick<Entry, "group" | "tab">,
+  describe?: PathDescriber,
+  path: Path = [],
+): Entry[] =>
+  node.kind !== "table"
+    ? []
+    : node.entries.flatMap(([key, child]) => {
+        const own = [...path, key];
+        return [
+          { ...at(own), path: own, label: key, hint: describe?.(own) },
+          ...treeEntries(child, at, describe, own),
+        ];
+      });
 
 /** The visual form over a TOML or YAML draft. */
 export default function ConfigTreeSettings({
@@ -578,73 +632,120 @@ export default function ConfigTreeSettings({
   describe,
   ...draft
 }: Parameters<typeof useTreePatches>[0] & {
-  /** Curated settings: group name → fields. Without any, the form is the tree. */
+  /** Curated settings: group name → fields. */
   fields?: Record<string, Field[]>;
-  /** Tabs that list the named sub-tables of one table. */
+  /** Groups that list the named sub-tables of one table. */
   tables?: NamedTables[];
   /** Optional Chinese description resolver for tree nodes and extra table keys. */
   describe?: PathDescriber;
 }) {
-  const groups = [
-    ...Object.keys(fields),
-    ...tables.map((spec) => spec.label),
-    everything,
-  ];
-  const [group, setGroup] = useState(groups[0]);
   const { tree: live, editing, unreadable, error } = useTreePatches(draft);
-  const shown = groups.includes(group) ? group : groups[0];
+  const curated = [...Object.keys(fields), ...tables.map(({ label }) => label)];
+  const keys = live ? nested(live) : [];
+  // A file nothing is curated of has its own tables for groups.
+  const groups = curated.length
+    ? [...curated, everything]
+    : live?.kind === "table"
+      ? [plainKeys, ...keys]
+      : [];
+  const top = (path: Path) => {
+    const key = String(path[0]);
+    return keys.includes(key) ? key : undefined;
+  };
   return (
-    <div className="claude-settings config-tree-settings">
-      {groups.length > 1 && (
-        <GroupTabs
-          label="配置分组"
-          groups={groups}
-          shown={shown}
-          onPick={setGroup}
-        />
-      )}
-      <div className="settings-content">
-        {unreadable && (
-          <div className="inline-error" role="alert">
-            {unreadable}；请切换到原文模式修正
-          </div>
-        )}
-        {error && (
-          <div className="inline-error" role="alert">
-            {error}
-          </div>
-        )}
-        {!live ? (
-          !unreadable && <div className="empty">正在读取配置结构…</div>
-        ) : fields[shown] ? (
-          <Settings
-            fields={fields[shown]}
-            editing={editing}
-            fixedText={inTree}
-          />
-        ) : shown !== everything ? (
-          <Tables
-            key={shown}
-            spec={tables.find((spec) => spec.label === shown)!}
-            tree={live}
-            editing={editing}
-            describe={describe}
-          />
-        ) : live.kind !== "table" && live.kind !== "array" ? (
-          <Row path={["配置"]}>{sourceOnly}</Row>
-        ) : live.kind === "table" ? (
-          <Everything tree={live} editing={editing} describe={describe} />
-        ) : live.items.length ? (
-          <Children
-            node={live}
-            path={[]}
-            editing={editing}
-            describe={describe}
-          />
-        ) : (
-          <p className="muted">文件中还没有设置</p>
-        )}
-      </div>
-    </div>
+    <ConfigForm
+      label="配置分组"
+      groups={groups}
+      entries={() =>
+        !live
+          ? []
+          : [
+              ...fieldEntries(fields),
+              ...tables.flatMap((spec) => {
+                const holder = nodeAt(live, spec.path);
+                return holder?.kind !== "table"
+                  ? []
+                  : holder.entries.flatMap(([name, node]) =>
+                      node.kind !== "table"
+                        ? []
+                        : [
+                            ...spec.fields,
+                            ...spec.source.map(([label, key, hint]) => ({
+                              label,
+                              path: [key],
+                              hint,
+                            })),
+                          ].map(({ label, path, hint }) => ({
+                            group: spec.label,
+                            tab: name,
+                            path: [...spec.path, name, ...path],
+                            label,
+                            section: name,
+                            hint,
+                          })),
+                    );
+              }),
+              ...treeEntries(
+                live,
+                curated.length
+                  ? (path) => ({ group: everything, tab: top(path) })
+                  : (path) => ({ group: top(path) ?? plainKeys }),
+                describe,
+              ),
+            ]
+      }
+    >
+      {({ group, tab }) => {
+        const spec = tables.find(({ label }) => label === group);
+        const rest = { editing, describe };
+        return (
+          <>
+            {unreadable && (
+              <p className="inline-error" role="alert">
+                {unreadable}；请切换到原文模式修正
+              </p>
+            )}
+            {error && (
+              <p className="inline-error" role="alert">
+                {error}
+              </p>
+            )}
+            {!live ? (
+              !unreadable && <Skeleton rows={6} label="正在读取配置结构…" />
+            ) : group !== undefined && fields[group] ? (
+              <Settings
+                fields={fields[group]}
+                editing={editing}
+                fixedText={inTree}
+              />
+            ) : spec ? (
+              <Tables key={group} spec={spec} tree={live} tab={tab} {...rest} />
+            ) : live.kind === "table" ? (
+              curated.length ? (
+                <Everything tree={live} tab={tab} {...rest} />
+              ) : (
+                <Top
+                  tree={live}
+                  name={group === plainKeys ? undefined : group}
+                  {...rest}
+                />
+              )
+            ) : live.kind === "array" ? (
+              live.items.length ? (
+                <div className="group">
+                  <Children node={live} path={[]} {...rest} />
+                </div>
+              ) : (
+                <div className="empty">文件中还没有设置</div>
+              )
+            ) : (
+              <div className="group">
+                <Row path={["配置"]}>{sourceOnly}</Row>
+              </div>
+            )}
+          </>
+        );
+      }}
+    </ConfigForm>
   );
 }

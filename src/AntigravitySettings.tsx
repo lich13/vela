@@ -1,14 +1,7 @@
 import { get, type Field, type Path } from "./claude-settings";
 import { Settings } from "./config-controls";
 import { describeFromFields } from "./config-descriptions";
-import { JsonRoot, JsonSettings } from "./ConfigJson";
-
-const antigravityGroups = [
-  "外观与交互",
-  "执行与安全",
-  "远程与插件",
-  "高级",
-] as const;
+import { JsonSettings } from "./ConfigJson";
 
 const antigravityFields: Record<string, Field[]> = {
   外观与交互: [
@@ -143,13 +136,13 @@ function PluginsOverview({ text }: { text: string }) {
       ? Object.entries(raw)
       : [];
   return (
-    <section className="settings-list-group" aria-label="已配置插件">
+    <section aria-label="已配置插件">
       <h3>已配置插件</h3>
-      {entries.length === 0 ? (
-        <p className="muted">暂无插件</p>
-      ) : (
-        <div className="ag-plugin-list">
-          {entries.map(([id, item]) => {
+      <div className="group">
+        {entries.length === 0 ? (
+          <p className="group-row muted">暂无插件</p>
+        ) : (
+          entries.map(([id, item]) => {
             const count =
               item === null
                 ? "空值"
@@ -159,14 +152,14 @@ function PluginsOverview({ text }: { text: string }) {
                     : `${Object.keys(item).length} 个字段`
                   : (pluginValueTypes.get(typeof item) ?? typeof item);
             return (
-              <div className="ag-plugin-item" key={id}>
+              <div className="group-row" key={id}>
                 <code title={id}>{id}</code>
                 <span className="node-count">{count}</span>
               </div>
             );
-          })}
-        </div>
-      )}
+          })
+        )}
+      </div>
     </section>
   );
 }
@@ -181,26 +174,19 @@ export default function AntigravitySettings({
   return (
     <JsonSettings
       label="Antigravity 配置分组"
-      className="antigravity-settings"
-      groups={antigravityGroups}
+      fields={antigravityFields}
       text={text}
       onChange={onChange}
+      describe={describeAntigravityAppPath}
     >
-      {({ group, value, editing }) => (
+      {({ group, editing }) => (
         <>
           <Settings
-            fields={antigravityFields[group] ?? []}
+            fields={antigravityFields[group]}
             editing={editing}
             flagUnknown
           />
           {group === "远程与插件" && <PluginsOverview text={text} />}
-          {group === "高级" && (
-            <JsonRoot
-              value={value}
-              editing={editing}
-              describe={describeAntigravityAppPath}
-            />
-          )}
         </>
       )}
     </JsonSettings>

@@ -157,10 +157,42 @@ it("精选字段在键不存在时可以设置，恢复默认会删除该键", a
   await waitFor(() => expect(patches()[1]).toEqual([["name"], null]));
 });
 
-it("没有精选字段时只显示通用结构树", async () => {
+it("没有精选字段时以文件自己的表和列表分组", async () => {
+  const user = userEvent.setup();
   render(<Host shown={{}} />);
   expect(await screen.findByRole("switch", { name: "enabled" })).toBeVisible();
-  expect(screen.queryByRole("navigation", { name: "配置分组" })).toBeNull();
+  const groups = screen.getByRole("navigation", { name: "配置分组" });
+  expect(
+    within(groups)
+      .getAllByRole("button")
+      .map((group) => group.textContent),
+  ).toEqual(["顶层字段", "hosts", "servers"]);
+  await user.click(within(groups).getByRole("button", { name: "hosts" }));
+  expect(screen.getByLabelText("hosts.0")).toHaveValue("127.0.0.1");
+  expect(screen.queryByRole("switch", { name: "enabled" })).toBeNull();
+});
+
+it("搜索按名称和说明找到各分组的设置并定位过去，不搜也不显示取值", async () => {
+  const user = await named("模型供应商");
+  const search = screen.getByRole("textbox", { name: "搜索设置" });
+  await user.type(search, "spare 接口地址");
+  const found = () => screen.getByRole("navigation", { name: "搜索结果" });
+  await user.click(within(found()).getByRole("button"));
+  const address = screen.getByLabelText("spare 接口地址");
+  expect(address).toHaveFocus();
+  expect(address.closest("[data-setting]")).toHaveAttribute(
+    "data-setting",
+    "model_providers.spare.base_url",
+  );
+
+  // The credentials are found by name, and are nowhere to be read.
+  await user.clear(search);
+  await user.type(search, "example.invalid");
+  expect(screen.getByText("没有匹配的设置")).toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  expect(search).toHaveValue("");
+  await user.click(screen.getByRole("button", { name: "功能" }));
+  expect(screen.getByRole("switch", { name: "网页搜索" })).toBeInTheDocument();
 });
 
 it("凭据只显示已设置，特殊值和列表里的表留给原文", async () => {
@@ -350,7 +382,7 @@ it("新增子表写入名称下的首个字段", async () => {
   await user.type(screen.getByLabelText("新模型供应商名称"), "-2");
   await user.click(add);
   await user.click(screen.getByRole("button", { name: "MCP 服务器" }));
-  expect(screen.getByText("还没有MCP 服务器")).toBeInTheDocument();
+  expect(screen.getByText("还没有 MCP 服务器")).toBeInTheDocument();
   await user.type(screen.getByLabelText("新MCP 服务器名称"), "docs");
   await user.selectOptions(
     screen.getByLabelText("新MCP 服务器首个字段"),

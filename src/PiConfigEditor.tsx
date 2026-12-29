@@ -2,21 +2,14 @@ import { useState } from "react";
 import { UserRound } from "lucide-react";
 import { command } from "./bridge";
 import type { PiFileKey, PiFileView } from "./bridge-contracts";
-import { formatJson } from "./claude-settings";
-import { useChangesPreview } from "./config-draft";
-import { configClients } from "./config-fields";
-import {
-  ConfigHeading,
-  ConfigProblems,
-  DraftTools,
-} from "./ConfigToolbar";
+import ConfigFrame, { type Platforms } from "./ConfigFrame";
 import { useConfigFile } from "./config-file";
 import ConfigSource from "./ConfigSource";
 import { settleDrafts } from "./drafts";
 import PiModels from "./PiModels";
 import PiSettings from "./PiSettings";
 import { jsonc, piSecret, piSecretKey, piSyntax } from "./pi-config";
-import { errorOf, type ConfigClientId } from "./types";
+import { errorOf } from "./types";
 
 const files: PiFileKey[] = ["settings", "models", "auth"];
 const names: Record<PiFileKey, string> = {
@@ -54,31 +47,28 @@ function AuthSummary({
   } catch {
     /* The summary says why the file could not be read. */
   }
+  if (!logins) return <div className="empty">{text}</div>;
   return (
-    <div className="claude-settings pi-auth-summary">
-      <div className="settings-content">
-        {!logins ? (
-          <div className="empty">{text}</div>
-        ) : logins.length === 0 ? (
+    <div className="config-scroll">
+      <div className="config-content">
+        {logins.length === 0 ? (
           <div className="empty">auth.json 暂无登录</div>
         ) : (
-          logins.map(([provider, login]) => (
-            <div className="setting-row" key={provider}>
-              <span>{provider}</span>
-              <div className="setting-value">
-                <span className="config-readonly">
+          <div className="group">
+            {logins.map(([provider, login]) => (
+              <div className="group-row" key={provider}>
+                <span className="row-copy">{provider}</span>
+                <span className="muted">
                   {kinds[login.type ?? ""] ?? "未知"}
                 </span>
                 {login.type === "oauth" && login.expired != null && (
-                  <span
-                    className={login.expired ? "status amber" : "status"}
-                  >
+                  <span className={login.expired ? "tag warning" : "tag"}>
                     {login.expired ? "已过期" : "有效"}
                   </span>
                 )}
               </div>
-            </div>
-          ))
+            ))}
+          </div>
         )}
         {openAccounts && (
           <div className="form-actions">
@@ -99,16 +89,13 @@ function AuthSummary({
  * a draft is open keeps the draft and says so.
  */
 export default function PiConfigEditor({
-  select,
-  visibleClients = configClients,
+  platforms,
   theme,
   onDirty,
   onMessage,
   onOpenAccounts,
 }: {
-  select: (id: ConfigClientId) => void;
-  /** The switcher's platforms; every one where it is not said. */
-  visibleClients?: readonly ConfigClientId[];
+  platforms: Platforms;
   theme: "light" | "dark";
   onDirty: (dirty: boolean) => void;
   onMessage: (message: string) => void;
@@ -138,125 +125,63 @@ export default function PiConfigEditor({
     onDirty,
     onMessage,
   });
-  const { doc, text, dirty, busy, update } = file;
-  const editable = !!doc && !doc.readOnly;
-  async function switchFile(next: PiFileKey) {
-    if (next !== key && (await settleDrafts("切换文件会丢弃未保存的修改。")))
-      setKey(next);
-  }
-  const preview = useChangesPreview(
-    doc?.text,
-    text,
-    file.setProblem,
-    piSecret,
-    jsonc(key),
-  );
+  const { doc, text, update } = file;
   return (
-    <section className="config-page dsh-config-page pi-config-page">
-      <ConfigHeading
-        client="pi"
-        visibleClients={visibleClients}
-        select={select}
-        busy={busy}
-        save={!editable ? undefined : dirty ? () => void file.save() : null}
-        modes={
-          editable
-            ? {
-                visual: file.visual,
-                source: "JSON",
-                pick: (next) => void file.show(next),
-              }
-            : null
-        }
-      />
-      <div className="editor-toolbar">
-        <div className="dsh-file-selectors">
-          <label>
-            文件
-            <select
-              aria-label="pi 配置文件"
-              value={key}
-              disabled={busy}
-              onChange={(e) => void switchFile(e.target.value as PiFileKey)}
-            >
-              {files.map((file) => (
-                <option key={file} value={file}>
-                  {names[file]}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <span>
-          {names[key]}
-          {doc?.readOnly && " · 只读"}
-          {dirty && <span className="status amber"> · 未保存</span>}
-        </span>
-        <div className="inline">
-          {editable && dirty && preview.button}
-          <DraftTools
-            dirty={dirty}
-            busy={busy}
-            json={
-              editable &&
-              !file.visual && {
-                format: () => {
-                  const wrong = piSyntax(text, key);
-                  if (wrong) file.setProblem(wrong);
-                  else update(formatJson(text));
-                },
-                revealed: file.revealed,
-                reveal: file.reveal,
-              }
-            }
-            restore={
-              !editable ? undefined : doc.canRestore ? file.restore : null
-            }
-            reread={() => void file.load()}
-          />
-        </div>
-      </div>
+    <ConfigFrame
+      platforms={platforms}
+      file={file}
+      source={key === "auth" ? undefined : "JSON"}
+      json={{ secret: piSecret, jsonc: jsonc(key) }}
+      restore={!!doc?.canRestore}
+      files={
+        <select
+          aria-label="pi 配置文件"
+          value={key}
+          disabled={file.busy}
+          onChange={async (e) => {
+            const next = e.target.value as PiFileKey;
+            if (await settleDrafts("切换文件会丢弃未保存的修改。"))
+              setKey(next);
+          }}
+        >
+          {files.map((file) => (
+            <option key={file} value={file}>
+              {names[file]}
+            </option>
+          ))}
+        </select>
+      }
+    >
       {doc?.warning && (
         <div className="banner warning" role="status">
           {doc.warning}
         </div>
       )}
-      <ConfigProblems
-        changed={file.changed && "配置文件已被其他程序修改"}
-        error={file.error}
-      />
-      <div className="dsh-source-editor">
-        {!doc ? (
-          file.loading && <div className="empty">正在读取配置…</div>
-        ) : doc.readOnly ? (
-          <AuthSummary text={doc.text} openAccounts={onOpenAccounts} />
-        ) : file.visual ? (
-          key === "models" ? (
-            <PiModels
-              text={text}
-              onChange={update}
-              managedNode={doc.managedNode}
-            />
-          ) : (
-            <PiSettings text={text} onChange={update} />
-          )
-        ) : (
-          <ConfigSource
-            mode="json"
-            ariaLabel="pi 配置内容"
-            value={text}
-            theme={theme}
-            editable={!busy}
-            maskSecrets={!file.revealed}
-            secretKey={piSecretKey}
-            onSave={() => void file.save()}
-            validateText={async (text) => void parse(text)}
-            onChange={update}
-            onLoadError={(e) => file.setProblem(errorOf(e))}
-          />
-        )}
-      </div>
-      {preview.modal}
-    </section>
+      {doc?.readOnly ? (
+        <AuthSummary text={doc.text} openAccounts={onOpenAccounts} />
+      ) : !file.visual ? (
+        <ConfigSource
+          mode="json"
+          ariaLabel="pi 配置内容"
+          value={text}
+          theme={theme}
+          editable={!file.busy}
+          maskSecrets={!file.revealed}
+          secretKey={piSecretKey}
+          onSave={() => void file.save()}
+          validateText={async (text) => void parse(text)}
+          onChange={update}
+          onLoadError={(e) => file.setProblem(errorOf(e))}
+        />
+      ) : key === "models" ? (
+        <PiModels
+          text={text}
+          onChange={update}
+          managedNode={!!doc?.managedNode}
+        />
+      ) : (
+        <PiSettings text={text} onChange={update} />
+      )}
+    </ConfigFrame>
   );
 }

@@ -175,7 +175,8 @@ it("switches among pi's three files, auth.json only as a summary with the way to
   expect(summary).toBeInTheDocument();
   expect(screen.getByText("已过期")).toBeInTheDocument();
   expect(screen.getByText("API Key")).toBeInTheDocument();
-  expect(screen.getByText("auth.json · 只读")).toBeInTheDocument();
+  expect(fileSelect()).toHaveValue("auth");
+  expect(screen.getByText("只读")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "可视化" })).toBeNull();
   expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
   expect(screen.queryByLabelText("pi 配置内容")).toBeNull();
@@ -252,9 +253,12 @@ it("leaves the gateway's node alone and edits the other providers of models.json
   expect(node.textContent).not.toContain("••••••••");
   expect(screen.queryByRole("button", { name: "删除 provider vela" })).toBeNull();
   // Nor can another node take its name.
-  await user.type(screen.getByLabelText("新 provider ID"), "vela");
-  expect(screen.getByRole("button", { name: "添加 provider" })).toBeDisabled();
-  await user.clear(screen.getByLabelText("新 provider ID"));
+  const fresh = screen.getByRole("textbox", { name: "添加 provider" });
+  await user.type(fresh, "vela");
+  expect(
+    screen.getByRole("button", { name: "确认添加 provider" }),
+  ).toBeDisabled();
+  await user.clear(fresh);
 
   await user.click(screen.getByRole("button", { name: "relay" }));
   expect(screen.getByLabelText("relay Key")).toHaveAttribute(
@@ -267,7 +271,7 @@ it("leaves the gateway's node alone and edits the other providers of models.json
   const address = screen.getByLabelText("relay 地址");
   await user.clear(address);
   await user.type(address, "https://other.example.invalid/v1");
-  await user.type(screen.getByLabelText("新模型 ID"), "fixture-new{Enter}");
+  await user.type(screen.getByRole("textbox", { name: "添加模型" }), "fixture-new{Enter}");
   expect(screen.getByLabelText("模型 fixture-new ID")).toHaveValue(
     "fixture-new",
   );
@@ -396,7 +400,7 @@ it("reads the file again when pi's files change outside, and keeps a draft with 
   changed("pi");
   expect(
     await screen.findByText(
-      "配置文件已被其他程序修改，草稿已保留。请重新读取后合并。",
+      "配置文件已被其他操作修改（如网关接管），草稿已保留。请重新读取后合并。",
     ),
   ).toBeInTheDocument();
   expect(source()).toHaveValue(draft);

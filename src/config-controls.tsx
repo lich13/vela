@@ -1,4 +1,10 @@
-import { Fragment, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import {
   Plus,
   RotateCcw,
@@ -14,7 +20,7 @@ import {
   type Json,
   type Path,
 } from "./claude-settings";
-import "./styles/config-visual.css";
+import { setting } from "./ConfigForm";
 
 // The controls the forms of every configuration file are made of.
 
@@ -241,6 +247,30 @@ export function Scalar({
     </span>
   );
 }
+/** Takes the value away, for the client's own default; not seen where there is none. */
+export const Reset = ({
+  name,
+  path,
+  editing,
+  fixed = false,
+}: {
+  name: string;
+  path: Path;
+  editing: Editing;
+  /** What is there is not changed here. */
+  fixed?: boolean;
+}) => (
+  <button
+    type="button"
+    className="icon-button reset"
+    aria-label={`${name}恢复默认`}
+    title="恢复默认"
+    disabled={fixed || editing.get(path) === undefined}
+    onClick={() => editing.change(path, undefined)}
+  >
+    <RotateCcw size={14} />
+  </button>
+);
 export function Setting({
   field,
   editing,
@@ -285,7 +315,7 @@ export function Setting({
           : String(value);
   const initial = field.options?.find(([v]) => v === field.initial)?.[1];
   return (
-    <div className="setting-row">
+    <div className="group-row setting-row" {...setting(field.path)}>
       {/* Descriptions are hover text: the page keeps only what needs acting on. */}
       <label htmlFor={path.join(".")} title={field.hint}>
         {field.label}
@@ -329,50 +359,157 @@ export function Setting({
             field={field}
           />
         )}
-        <button
-          className="icon-button"
-          aria-label={`${name}恢复默认`}
-          title="恢复默认"
-          disabled={value === undefined || fixed}
-          onClick={() => editing.change(path, undefined)}
-        >
-          <RotateCcw size={14} />
-        </button>
+        <Reset name={name} path={path} editing={editing} fixed={fixed} />
       </div>
     </div>
   );
 }
-/** Curated rows of one tab, with a heading wherever the section changes. */
-export function Settings({
+/** The rows of `fields`, those of one section in one box under its name. */
+export function Sections<F extends Field>({
   fields,
-  editing,
-  flagUnknown,
-  fixedText,
+  children,
 }: {
-  fields: Field[];
-  editing: Editing;
-  flagUnknown?: boolean;
-  fixedText?: string;
+  fields: readonly F[];
+  children: (field: F) => ReactNode;
 }) {
-  return fields.map((field, i) => (
-    <Fragment key={field.path.join(".")}>
-      {field.section && field.section !== fields[i - 1]?.section && (
-        <h3 className="settings-section">{field.section}</h3>
-      )}
-      <Setting
-        field={field}
-        editing={editing}
-        flagUnknown={flagUnknown}
-        fixedText={fixedText}
-      />
-    </Fragment>
-  ));
+  // A list or a table of its own is a box already.
+  const alone = (field: F) => field.kind === "list" || field.kind === "map";
+  const boxes: F[][] = [];
+  for (const field of fields) {
+    const box = boxes.at(-1);
+    if (
+      box &&
+      !alone(field) &&
+      !alone(box[0]) &&
+      box[0].section === field.section
+    )
+      box.push(field);
+    else boxes.push([field]);
+  }
+  return boxes.map((box) =>
+    alone(box[0]) ? (
+      children(box[0])
+    ) : (
+      <section key={box[0].path.join(".")}>
+        {box[0].section && <h3>{box[0].section}</h3>}
+        <div className="group">{box.map(children)}</div>
+      </section>
+    ),
+  );
 }
+/** Curated rows of one group. */
+export const Settings = ({
+  fields,
+  ...rest
+}: Omit<Parameters<typeof Setting>[0], "field"> & { fields: Field[] }) => (
+  <Sections fields={fields}>
+    {(field) => <Setting key={field.path.join(".")} field={field} {...rest} />}
+  </Sections>
+);
 /** Add one item to a list, creating the list when the key is absent. */
 export function append(editing: Editing, path: Path, item: string) {
   const list = editing.get(path);
   if (Array.isArray(list)) editing.change([...path, list.length], item);
   else editing.change(path, [item]);
+}
+/** A box of a setting that is a list or a table: what it holds, and `add` below. */
+export function Box({
+  path,
+  label,
+  hint,
+  fixed,
+  add,
+  children,
+}: {
+  path: Path;
+  label: string;
+  hint?: string;
+  /** It holds what the form cannot, and is edited in the source. */
+  fixed: boolean;
+  add: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section {...setting(path)}>
+      <h3 title={hint}>{label}</h3>
+      <div className="group">
+        {fixed ? (
+          <div className="group-row">{sourceOnly}</div>
+        ) : (
+          <>
+            {children}
+            {add}
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+/** Adds one item by its name to the box it closes. */
+export function AddRow({
+  label,
+  placeholder = "添加一项",
+  valid = () => true,
+  add,
+}: {
+  label: string;
+  placeholder?: string;
+  valid?: (item: string) => boolean;
+  add: (item: string) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const item = draft.trim();
+  const ready = item !== "" && valid(item);
+  return (
+    <form
+      className="group-row"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!ready) return;
+        add(item);
+        setDraft("");
+      }}
+    >
+      <input
+        aria-label={`添加${label}`}
+        placeholder={placeholder}
+        autoComplete="off"
+        spellCheck={false}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+      />
+      <button
+        className="icon-button"
+        aria-label={`确认添加${label}`}
+        title="添加"
+        disabled={!ready}
+      >
+        <Plus size={15} />
+      </button>
+    </form>
+  );
+}
+export function Remove({
+  label,
+  title = "删除",
+  ...rest
+}: {
+  label: string;
+  title?: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="icon-button"
+      aria-label={label}
+      title={title}
+      {...rest}
+    >
+      <Trash2 size={14} />
+    </button>
+  );
 }
 export function StringList({
   path,
@@ -387,59 +524,36 @@ export function StringList({
 }) {
   const value = editing.get(path),
     entries = Array.isArray(value) ? value : [];
-  const [draft, setDraft] = useState("");
-  // Anything but a list of single-line strings stays in the source.
-  const fixed =
-    (value !== undefined && !Array.isArray(value)) ||
-    entries.some((entry) => typeof entry !== "string");
   return (
-    <section className="settings-list-group">
-      <h3 title={hint}>{label}</h3>
-      {fixed && sourceOnly}
-      {!fixed &&
-        entries.map((entry, i) => (
-          <div className="settings-list-row" key={i}>
-            <Scalar
-              value={entry}
-              path={[...path, i]}
-              editing={editing}
-              label={`${label} ${i + 1}`}
-              field={{ label, path, kind: "text" }}
-            />
-            <button
-              className="icon-button"
-              aria-label={`删除${label} ${i + 1}`}
-              onClick={() => editing.change([...path, i], undefined)}
-            >
-              <Trash2 size={14} />
-            </button>
-          </div>
-        ))}
-      {!fixed && (
-        <form
-          className="settings-list-row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!draft.trim()) return;
-            append(editing, path, draft.trim());
-            setDraft("");
-          }}
-        >
-          <input
-            aria-label={`添加${label}`}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+    <Box
+      path={path}
+      label={label}
+      hint={hint}
+      // Anything but a list of single-line strings stays in the source.
+      fixed={
+        (value !== undefined && !Array.isArray(value)) ||
+        entries.some((entry) => typeof entry !== "string")
+      }
+      add={
+        <AddRow label={label} add={(item) => append(editing, path, item)} />
+      }
+    >
+      {entries.map((entry, i) => (
+        <div className="group-row" key={i}>
+          <Scalar
+            value={entry}
+            path={[...path, i]}
+            editing={editing}
+            label={`${label} ${i + 1}`}
+            field={{ label, path, kind: "text" }}
           />
-          <button
-            className="icon-button"
-            aria-label={`确认添加${label}`}
-            disabled={!draft.trim()}
-          >
-            <Plus size={15} />
-          </button>
-        </form>
-      )}
-    </section>
+          <Remove
+            label={`删除${label} ${i + 1}`}
+            onClick={() => editing.change([...path, i], undefined)}
+          />
+        </div>
+      ))}
+    </Box>
   );
 }
 /** A table of text values, one row per key; every change patches a single key. */
@@ -464,35 +578,14 @@ function StringMap({
   const valid = key.trim() !== "" && !rows.some(([k]) => k === key.trim());
   const Value = editing.secret([...path, key.trim()]) ? SecretInput : "input";
   return (
-    <section className="settings-list-group">
-      <h3 title={hint}>{label}</h3>
-      {fixed && sourceOnly}
-      {rows.map(([k, v]) => (
-        <div className="environment-row" key={k}>
-          <label title={k}>{k}</label>
-          {v !== null && typeof v === "object" ? (
-            sourceOnly
-          ) : (
-            <Scalar
-              value={v}
-              path={[...path, k]}
-              editing={editing}
-              label={`${label} ${k}`}
-              field={{ label, path, kind: "text" }}
-            />
-          )}
-          <button
-            className="icon-button"
-            aria-label={`删除${label} ${k}`}
-            onClick={() => editing.change([...path, k], undefined)}
-          >
-            <Trash2 size={14} />
-          </button>
-        </div>
-      ))}
-      {!fixed && (
+    <Box
+      path={path}
+      label={label}
+      hint={hint}
+      fixed={fixed}
+      add={
         <form
-          className="settings-list-row"
+          className="group-row"
           onSubmit={(e) => {
             e.preventDefault();
             if (!valid) return;
@@ -521,16 +614,40 @@ function StringMap({
           <button
             className="icon-button"
             aria-label={`确认添加${label}`}
+            title="添加"
             disabled={!valid}
           >
             <Plus size={15} />
           </button>
         </form>
-      )}
-    </section>
+      }
+    >
+      {rows.map(([k, v]) => (
+        <div className="group-row setting-row" key={k}>
+          <label title={k}>{k}</label>
+          <div className="setting-value">
+            {v !== null && typeof v === "object" ? (
+              sourceOnly
+            ) : (
+              <Scalar
+                value={v}
+                path={[...path, k]}
+                editing={editing}
+                label={`${label} ${k}`}
+                field={{ label, path, kind: "text" }}
+              />
+            )}
+            <Remove
+              label={`删除${label} ${k}`}
+              onClick={() => editing.change([...path, k], undefined)}
+            />
+          </div>
+        </div>
+      ))}
+    </Box>
   );
 }
-/** The second row of tabs, inside one settings group. */
+/** The tabs inside one group of settings. */
 export function SubTabs({
   label,
   tabs,
@@ -545,7 +662,7 @@ export function SubTabs({
   onPick: (index: number) => void;
 }) {
   return (
-    <nav className="tabs settings-subtabs" aria-label={label}>
+    <nav className="tabs config-tabs" aria-label={label}>
       {tabs.map((tab, i) => (
         <button
           key={i}
@@ -555,28 +672,6 @@ export function SubTabs({
           onClick={() => onPick(i)}
         >
           {tab}
-        </button>
-      ))}
-    </nav>
-  );
-}
-/** The first row of tabs: the groups a file's settings are shown in. */
-export function GroupTabs<Group extends string>({
-  label,
-  groups,
-  shown,
-  onPick,
-}: {
-  label: string;
-  groups: readonly Group[];
-  shown: Group;
-  onPick: (group: Group) => void;
-}) {
-  return (
-    <nav className="tabs settings-tabs" aria-label={label}>
-      {groups.map((g) => (
-        <button key={g} aria-pressed={shown === g} onClick={() => onPick(g)}>
-          {g}
         </button>
       ))}
     </nav>

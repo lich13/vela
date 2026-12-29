@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus } from "lucide-react";
 import {
   get,
   managed,
@@ -10,7 +10,7 @@ import {
   type Path,
 } from "./claude-settings";
 import {
-  GroupTabs,
+  Remove,
   Scalar,
   SubTabs,
   secretRow,
@@ -18,6 +18,7 @@ import {
   type Editing,
 } from "./config-controls";
 import type { PathDescriber } from "./config-descriptions";
+import ConfigForm, { setting, type Entry } from "./ConfigForm";
 import { useTransientError } from "./transient-error";
 import { errorOf } from "./types";
 
@@ -46,7 +47,7 @@ function AddField({
     );
   return (
     <form
-      className="settings-list-row"
+      className="group-row"
       onSubmit={(e) => {
         e.preventDefault();
         if (!array && (!name.trim() || Object.hasOwn(value, name))) return;
@@ -106,48 +107,44 @@ function AddField({
     </form>
   );
 }
+/** How the values of a whole document are shown, and what is said of them. */
+type Reading = {
+  describe?: PathDescriber;
+  fieldFor?: (path: Path) => Field | undefined;
+};
 /** One value of a JSON document and everything under it, as a tree of rows. */
 export function JsonNode({
   path,
   value,
   editing,
-  describe,
-  fieldFor,
-}: {
-  path: Path;
-  value: Json;
-  editing: Editing;
-  describe?: PathDescriber;
-  fieldFor?: (path: Path) => Field | undefined;
-}) {
-  const label = String(path.at(-1) ?? "配置");
-  const desc = describe?.(path);
-  const containsManaged =
-    editing.guarded &&
-    (managed(path) ||
-      path.length === 0 ||
-      (path.length === 1 && path[0] === "env"));
+  ...reading
+}: Reading & { path: Path; value: Json; editing: Editing }) {
+  const name = path.join(".");
+  const label = String(path.at(-1));
+  const desc = reading.describe?.(path);
+  const remove = (
+    <Remove
+      label={`删除 ${name}`}
+      disabled={
+        editing.guarded &&
+        (managed(path) || (path.length === 1 && path[0] === "env"))
+      }
+      onClick={() => editing.change(path, undefined)}
+    />
+  );
   if (value && typeof value === "object") {
     const shown = Object.entries(value);
     return (
       <div
         className="json-node"
         role="group"
-        aria-label={path.join(".") || label}
+        aria-label={name}
+        {...setting(path)}
       >
-        <div className="json-node-title">
+        <div className="group-row json-node-title">
           <span title={desc}>{label}</span>
           <span className="node-count">{shown.length}</span>
-          {path.length > 0 && (
-            <button
-              className="icon-button"
-              aria-label={`删除 ${path.join(".")}`}
-              disabled={containsManaged}
-              onClick={() => editing.change(path, undefined)}
-            >
-              <Trash2 size={14} />
-            </button>
-          )}
+          {remove}
         </div>
         <div className="json-children">
           {shown.map(([key, v]) => (
@@ -156,8 +153,7 @@ export function JsonNode({
               path={[...path, Array.isArray(value) ? Number(key) : key]}
               value={v}
               editing={editing}
-              describe={describe}
-              fieldFor={fieldFor}
+              {...reading}
             />
           ))}
           <AddField path={path} value={value} editing={editing} />
@@ -166,10 +162,8 @@ export function JsonNode({
     );
   }
   return (
-    <div className="setting-row tree-scalar">
-      <span title={desc ? `${path.join(".")}\n${desc}` : path.join(".")}>
-        {label}
-      </span>
+    <div className="group-row setting-row" {...setting(path)}>
+      <span title={desc ? `${name}\n${desc}` : name}>{label}</span>
       <div className="setting-value">
         {value === null ? (
           <code>null</code>
@@ -180,107 +174,116 @@ export function JsonNode({
             value={value}
             path={path}
             editing={editing}
-            label={path.join(".")}
-            field={fieldFor?.(path)}
+            label={name}
+            field={reading.fieldFor?.(path)}
           />
         )}
-        <button
-          className="icon-button"
-          disabled={containsManaged}
-          aria-label={`删除 ${path.join(".")}`}
-          onClick={() => editing.change(path, undefined)}
-        >
-          <Trash2 size={14} />
-        </button>
+        {remove}
       </div>
     </div>
   );
 }
+type Document = { [key: string]: Json };
+/** Whether a value has a tab, or a node, of its own. */
+const nests = (value: Json) => !!value && typeof value === "object";
 /** A whole JSON document: its plain keys in one tab, each object or list in its own. */
-export function JsonRoot({
+function JsonRoot({
   value,
+  keys,
   editing,
-  hidden,
-  describe,
-  fieldFor,
-}: {
-  value: Json;
+  tab,
+  ...reading
+}: Reading & {
+  value: Document;
+  /** Those of its keys that are shown. */
+  keys: string[];
   editing: Editing;
-  /** Top-level keys that are left to the source editor. */
-  hidden?: string[];
-  describe?: PathDescriber;
-  fieldFor?: (path: Path) => Field | undefined;
+  tab?: string;
 }) {
-  const [picked, setPicked] = useState<string | null>(null);
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    return (
-      <JsonNode
-        path={[]}
-        value={value}
-        editing={editing}
-        describe={describe}
-        fieldFor={fieldFor}
-      />
-    );
-  const entries = Object.entries(value).filter(
-    ([key]) => !hidden?.includes(key),
-  );
-  const nested = entries
-    .filter(([, v]) => v && typeof v === "object")
-    .map(([key]) => key);
-  const shown = picked !== null && nested.includes(picked) ? picked : null;
+  const [picked, setPicked] = useState(tab);
+  const nested = keys.filter((key) => nests(value[key]));
+  const shown = nested.find((key) => key === picked);
   return (
     <>
       {nested.length > 0 && (
         <SubTabs
           label="高级分栏"
           tabs={["顶层字段", ...nested]}
-          titles={[undefined, ...nested.map((key) => describe?.([key]))]}
-          shown={shown === null ? 0 : nested.indexOf(shown) + 1}
-          onPick={(i) => setPicked(i ? nested[i - 1] : null)}
+          titles={[
+            undefined,
+            ...nested.map((key) => reading.describe?.([key])),
+          ]}
+          shown={shown === undefined ? 0 : nested.indexOf(shown) + 1}
+          onPick={(i) => setPicked(nested[i - 1])}
         />
       )}
-      {shown !== null ? (
-        <JsonNode
-          key={shown}
-          path={[shown]}
-          value={value[shown]}
-          editing={editing}
-          describe={describe}
-          fieldFor={fieldFor}
-        />
-      ) : (
-        <>
-          {entries.map(
-            ([key, v]) =>
-              !nested.includes(key) && (
-                <JsonNode
-                  key={key}
-                  path={[key]}
-                  value={v}
-                  editing={editing}
-                  describe={describe}
-                  fieldFor={fieldFor}
-                />
-              ),
-          )}
-          <AddField
-            path={[]}
-            value={value}
-            editing={{
-              ...editing,
-              // A new object or list is a tab of its own; follow it there.
-              change: (path, next) => {
-                editing.change(path, next);
-                if (next && typeof next === "object")
-                  setPicked(String(path[0]));
-              },
-            }}
+      <div className="group">
+        {shown !== undefined ? (
+          <JsonNode
+            key={shown}
+            path={[shown]}
+            value={value[shown]}
+            editing={editing}
+            {...reading}
           />
-        </>
-      )}
+        ) : (
+          <>
+            {keys.map(
+              (key) =>
+                !nests(value[key]) && (
+                  <JsonNode
+                    key={key}
+                    path={[key]}
+                    value={value[key]}
+                    editing={editing}
+                    {...reading}
+                  />
+                ),
+            )}
+            <AddField
+              path={[]}
+              value={value}
+              editing={{
+                ...editing,
+                // A new object or list is a tab of its own; follow it there.
+                change: (path, next) => {
+                  editing.change(path, next);
+                  if (next && typeof next === "object")
+                    setPicked(String(path[0]));
+                },
+              }}
+            />
+          </>
+        )}
+      </div>
     </>
   );
+}
+/** What the tree of a document can be searched for: its keys, down to those in lists. */
+function treeEntries(
+  value: Json,
+  describe: PathDescriber | undefined,
+  path: Path = [],
+): Entry[] {
+  if (!value || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, child]) => {
+    const at = [...path, Array.isArray(value) ? Number(key) : key];
+    const top = at[0] as string;
+    return [
+      ...(Array.isArray(value)
+        ? []
+        : [
+            {
+              group: advanced,
+              tab: path.length || nests(child) ? top : undefined,
+              path: at,
+              label: key,
+              hint: describe?.(at),
+            },
+          ]),
+      ...treeEntries(child, describe, at),
+    ];
+  });
 }
 type JsonRules = {
   /** The gateway is running: the fields it manages are not changed here. */
@@ -312,41 +315,58 @@ export function jsonEditing(
     },
   };
 }
+/** The last group of every JSON file has the document as it is. */
+const advanced = "高级";
+/** What the search finds of curated fields, group by group. */
+export const fieldEntries = (fields: Record<string, readonly Field[]>) =>
+  Object.entries(fields).flatMap(([group, list]): Entry[] =>
+    list.map(({ path, label, section, hint }) => ({
+      group,
+      path,
+      label,
+      section,
+      hint,
+    })),
+  );
 /**
- * The frame of a JSON file's form: its groups, the change that was last
- * refused, and whatever `children` draws for the group shown. A draft that
- * does not parse is left to the source editor.
+ * The form of a JSON file: whatever `children` draws for each of its groups,
+ * and after them the whole document, as a tree. A draft that does not parse
+ * is left to the source editor.
  */
-export function JsonSettings<Group extends string>({
+export function JsonSettings({
   text,
   onChange,
   label,
-  className = "",
-  groups,
+  fields,
+  others,
+  hidden = () => false,
   guarded,
   secret,
   children,
-}: Omit<JsonRules, "jsonc"> & {
-  text: string;
-  onChange: (text: string) => void;
-  /** Names the group tabs. */
-  label: string;
-  /** The form's own class, beside the one every form has. */
-  className?: string;
-  groups: readonly Group[];
-  children: (shown: {
-    group: Group;
-    value: { [key: string]: Json };
-    editing: Editing;
-    setError: (message: string) => void;
-  }) => ReactNode;
-}) {
-  const [group, setGroup] = useState(groups[0]),
-    [error, setError] = useTransientError();
-  let value;
+  ...reading
+}: Omit<JsonRules, "jsonc"> &
+  Reading & {
+    text: string;
+    onChange: (text: string) => void;
+    /** Names the list of groups. */
+    label: string;
+    /** The groups, each with its curated settings. */
+    fields: Record<string, readonly Field[]>;
+    /** What else the groups can be searched for. */
+    others?: (value: Document) => Entry[];
+    /** Top-level keys the tree leaves out. */
+    hidden?: (key: string, value: Json) => boolean;
+    children: (shown: {
+      group: string;
+      editing: Editing;
+      setError: (message: string) => void;
+    }) => ReactNode;
+  }) {
+  const [error, setError] = useTransientError();
+  let value: Document;
   try {
     // A document that parses is an object: nothing else is read as one.
-    value = get(text, []) as { [key: string]: Json };
+    value = get(text, []) as Document;
   } catch {
     return (
       <div className="banner error" role="alert">
@@ -355,22 +375,39 @@ export function JsonSettings<Group extends string>({
     );
   }
   const editing = jsonEditing(text, onChange, setError, { guarded, secret });
+  const keys = Object.keys(value).filter((key) => !hidden(key, value[key]));
   return (
-    <div className={`claude-settings ${className}`.trimEnd()}>
-      <GroupTabs
-        label={label}
-        groups={groups}
-        shown={group}
-        onPick={setGroup}
-      />
-      <div className="settings-content">
-        {error && (
-          <div className="inline-error" role="alert">
-            {error}
-          </div>
-        )}
-        {children({ group, value, editing, setError })}
-      </div>
-    </div>
+    <ConfigForm
+      label={label}
+      groups={[...new Set([...Object.keys(fields), advanced])]}
+      entries={() => [
+        ...fieldEntries(fields),
+        ...(others?.(value) ?? []),
+        ...treeEntries(
+          Object.fromEntries(keys.map((key) => [key, value[key]])),
+          reading.describe,
+        ),
+      ]}
+    >
+      {({ group, tab }) => (
+        <>
+          {error && (
+            <p className="inline-error" role="alert">
+              {error}
+            </p>
+          )}
+          {fields[group!] && children({ group: group!, editing, setError })}
+          {group === advanced && (
+            <JsonRoot
+              value={value}
+              keys={keys}
+              editing={editing}
+              tab={tab}
+              {...reading}
+            />
+          )}
+        </>
+      )}
+    </ConfigForm>
   );
 }

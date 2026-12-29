@@ -6,16 +6,11 @@ import {
   type ClientId,
   type ConfigClientId,
 } from "./types";
-import { useChangesPreview } from "./config-draft";
 import { readTree, useConfigFile } from "./config-file";
 import ConfigSource from "./ConfigSource";
 import { clientName } from "./ClientSelection";
-import {
-  ConfigHeading,
-  ConfigProblems,
-  DraftTools,
-} from "./ConfigToolbar";
-import { formatJson, get, type Json } from "./claude-settings";
+import ConfigFrame, { ConfigWaiting, type Platforms } from "./ConfigFrame";
+import { get, type Json } from "./claude-settings";
 import {
   codexFields,
   codexTables,
@@ -24,8 +19,10 @@ import {
 } from "./config-fields";
 import { describeCodexPath, describeGrokPath } from "./config-descriptions";
 import { settleDrafts } from "./drafts";
+import PageBar from "./PageBar";
 import { usePreferredClient } from "./preferred-client";
-import "./styles/modals-config.css";
+import Skeleton from "./Skeleton";
+import "./styles/config.css";
 
 const DshConfigEditor = lazy(() => import("./DshConfigEditor"));
 const PiConfigEditor = lazy(() => import("./PiConfigEditor"));
@@ -87,7 +84,6 @@ export default function ConfigEditor({
     : configClients;
   const [clientId, prefer] = usePreferredClient(visibleClients);
   const [file, setFile] = useState<AntigravityFile>("app");
-  // The one shown may not be the one preferred: choosing it changes nothing.
   const choose = async (id: ConfigClientId) => {
     if (
       id !== clientId &&
@@ -103,67 +99,57 @@ export default function ConfigEditor({
         : props.home;
   if (!clientId)
     return (
-      <div className="empty">
-        当前实例未启用任何平台，请在设置的“启用平台”中勾选
-      </div>
+      <section className="page">
+        <PageBar title="配置" />
+        <div className="empty">
+          当前实例未启用任何平台，请在设置的“启用平台”中勾选
+        </div>
+      </section>
     );
-  if (clientId === "dsh")
-    return (
-      <Suspense fallback={null}>
-        <DshConfigEditor
-          theme={props.theme}
-          visibleClients={visibleClients}
-          select={choose}
-          onDirty={props.onDirty}
-          onMessage={props.onMessage}
-        />
-      </Suspense>
-    );
-  // pi's files are its own, read by their own commands: none of them is the
-  // one document the editor below is made for.
-  if (clientId === "pi")
-    return (
-      <Suspense fallback={null}>
-        <PiConfigEditor
-          theme={props.theme}
-          visibleClients={visibleClients}
-          select={choose}
-          onDirty={props.onDirty}
-          onMessage={props.onMessage}
-          onOpenAccounts={onOpenPiAccounts}
-        />
-      </Suspense>
-    );
+  const shared = {
+    platforms: { client: clientId, visibleClients, select: choose },
+    theme: props.theme,
+    onDirty: props.onDirty,
+    onMessage: props.onMessage,
+  };
+  // DSH's and pi's files are their own, read by their own commands: none of
+  // them is the one document the editor below is made for.
   return (
-    <EditorContent
-      key={clientId}
-      {...props}
-      home={home}
-      clientId={clientId}
-      visibleClients={visibleClients}
-      file={file}
-      setFile={setFile}
-      select={choose}
-    />
+    <Suspense fallback={<ConfigWaiting platforms={shared.platforms} />}>
+      {clientId === "dsh" ? (
+        <DshConfigEditor {...shared} />
+      ) : clientId === "pi" ? (
+        <PiConfigEditor {...shared} onOpenAccounts={onOpenPiAccounts} />
+      ) : (
+        <Editor
+          key={clientId}
+          {...shared}
+          revision={props.revision}
+          home={home}
+          clientId={clientId}
+          antigravityFile={file}
+          setFile={setFile}
+        />
+      )}
+    </Suspense>
   );
 }
-function EditorContent({
+
+function Editor({
   revision,
   home,
   clientId,
-  visibleClients,
-  select,
-  file: antigravityFile,
+  antigravityFile,
   setFile,
+  platforms,
   theme,
   onDirty,
   onMessage,
-}: Props & {
+}: Pick<Props, "revision" | "home" | "theme" | "onDirty" | "onMessage"> & {
+  platforms: Platforms;
   /** DSH and pi have editors of their own. */
   clientId: Exclude<ConfigClientId, "dsh" | "pi">;
-  visibleClients: readonly ConfigClientId[];
-  select: (id: ConfigClientId) => void;
-  file: AntigravityFile;
+  antigravityFile: AntigravityFile;
   setFile: (file: AntigravityFile) => void;
 }) {
   // Claude and Antigravity keep JSON; Codex and Grok keep TOML, read by Rust.
@@ -214,37 +200,30 @@ function EditorContent({
     onDirty,
     onMessage,
   });
-  const { doc, text, dirty, busy, update, observe } = file;
+  const { doc, text, update, observe } = file;
   useEffect(() => {
     if (clientId === "codex") void observe(revision);
   }, [revision, clientId, observe]);
-  const preview = useChangesPreview(doc?.text, text, file.setProblem);
+  const name =
+    clientId === "claude" || cli
+      ? "settings.json"
+      : clientId === "antigravity"
+        ? "config.json"
+        : "config.toml";
   return (
-    <section className="config-page">
-      <ConfigHeading
-        client={clientId}
-        visibleClients={visibleClients}
-        select={select}
-        busy={busy}
-        save={dirty ? () => void file.save() : null}
-        modes={
-          doc?.missing
-            ? null
-            : {
-                visual: file.visual,
-                source: json ? "JSON" : "原文",
-                pick: (next) => void file.show(next),
-              }
-        }
-      />
-      <div className="editor-toolbar">
-        {clientId === "antigravity" ? (
-          <label className="config-file" title={doc?.path}>
-            文件
+    <ConfigFrame
+      platforms={platforms}
+      file={file}
+      source={doc?.missing ? undefined : json ? "JSON" : "原文"}
+      json={json ? {} : undefined}
+      restore={!!doc?.canRestore && !doc.missing}
+      files={
+        <>
+          {clientId === "antigravity" && (
             <select
               aria-label="Antigravity 配置文件"
               value={antigravityFile}
-              disabled={busy}
+              disabled={file.busy}
               onChange={async (e) => {
                 const next = e.target.value as AntigravityFile;
                 if (await settleDrafts("切换文件会丢弃未保存的修改。"))
@@ -254,47 +233,14 @@ function EditorContent({
               <option value="app">App 配置</option>
               <option value="cli">CLI 配置</option>
             </select>
-            <span>{cli ? "settings.json" : "config.json"}</span>
-          </label>
-        ) : (
-          <span title={doc?.path}>
-            {clientId === "claude" ? "settings.json" : "config.toml"}
+          )}
+          <span className="config-name" title={doc?.path}>
+            {name}
           </span>
-        )}
-        <div className="inline">
-          {dirty && <span className="status amber">未保存</span>}
-          {json && dirty && preview.button}
-          <DraftTools
-            dirty={dirty}
-            busy={busy}
-            json={
-              json &&
-              !file.visual && {
-                format: () => {
-                  try {
-                    // A draft that does not parse is left as it is.
-                    get(text, []);
-                    update(formatJson(text));
-                  } catch (e) {
-                    file.setProblem(errorOf(e));
-                  }
-                },
-                revealed: file.revealed,
-                reveal: file.reveal,
-              }
-            }
-            restore={doc?.canRestore && !doc.missing ? file.restore : null}
-            reread={() => void file.load()}
-          />
-        </div>
-      </div>
-      <ConfigProblems
-        changed={file.changed && "配置文件已被其他操作修改（如网关接管）"}
-        error={file.error}
-      />
-      {!doc ? (
-        file.loading && <div className="empty">正在读取配置…</div>
-      ) : doc.missing ? (
+        </>
+      }
+    >
+      {doc?.missing ? (
         <div className="empty">
           尚未找到 Antigravity CLI 配置文件，首次运行 agy 后生成
         </div>
@@ -311,12 +257,12 @@ function EditorContent({
           onLoadError={(e) => file.setProblem(errorOf(e))}
         />
       ) : (
-        <Suspense fallback={<div className="empty">正在读取配置…</div>}>
+        <Suspense fallback={<Skeleton rows={6} label="正在读取配置…" />}>
           {clientId === "claude" ? (
             <ClaudeSettings
               text={text}
               onChange={update}
-              guarded={doc.guarded}
+              guarded={!!doc?.guarded}
             />
           ) : cli ? (
             <AntigravityCliSettings text={text} onChange={update} />
@@ -333,14 +279,13 @@ function EditorContent({
               describe={
                 clientId === "codex" ? describeCodexPath : describeGrokPath
               }
-              guarded={doc.guarded}
+              guarded={doc?.guarded}
               controlRef={file.treeControl}
               onPendingChange={file.setTreePending}
             />
           )}
         </Suspense>
       )}
-      {preview.modal}
-    </section>
+    </ConfigFrame>
   );
 }

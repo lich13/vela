@@ -343,6 +343,16 @@ export function useConfigFile<D extends FileView>(options: {
     observe,
     save,
     update,
+    /** Changes a draft that parses; one that does not stays, with the reason. */
+    rewrite: async (change: (text: string) => string) => {
+      if (!doc) return;
+      try {
+        await latest.current.parse(text, doc);
+        update(change(text));
+      } catch (e) {
+        setProblem(errorOf(e));
+      }
+    },
     /** Takes the file as it was before the last save into the draft. */
     restore: () => {
       const seq = loadSeq.current;
@@ -373,3 +383,9 @@ export function useConfigFile<D extends FileView>(options: {
     },
   };
 }
+
+/** What the page around a file needs of it, whichever kind it is. */
+export type ConfigFile = Omit<
+  ReturnType<typeof useConfigFile<FileView>>,
+  "save"
+> & { save: () => Promise<boolean> };

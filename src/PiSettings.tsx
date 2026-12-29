@@ -1,48 +1,23 @@
-import { Fragment, useState } from "react";
-import { Plus, RotateCcw, Trash2 } from "lucide-react";
-import type { Json, Path } from "./claude-settings";
+import type { Json } from "./claude-settings";
 import {
+  AddRow,
+  Box,
+  Remove,
+  Reset,
   Scalar,
+  Sections,
   Setting,
+  append,
   sourceOnly,
   type Editing,
 } from "./config-controls";
-import { JsonRoot, JsonSettings } from "./ConfigJson";
+import { setting } from "./ConfigForm";
+import { JsonSettings } from "./ConfigJson";
 import { piSecret } from "./pi-config";
-import {
-  covered,
-  describePiPath,
-  piFields,
-  piGroups,
-  type PiField,
-} from "./pi-fields";
+import { covered, describePiPath, piFields, type PiField } from "./pi-fields";
 
 const same = (a: Json | undefined, b: Json | undefined) =>
   JSON.stringify(a) === JSON.stringify(b);
-
-function Reset({
-  name,
-  path,
-  value,
-  editing,
-}: {
-  name: string;
-  path: Path;
-  value: Json | undefined;
-  editing: Editing;
-}) {
-  return (
-    <button
-      className="icon-button"
-      aria-label={`${name}恢复默认`}
-      title="恢复默认"
-      disabled={value === undefined}
-      onClick={() => editing.change(path, undefined)}
-    >
-      <RotateCcw size={14} />
-    </button>
-  );
-}
 
 /** A setting that takes values of more than one JSON type. */
 function Choice({ field, editing }: { field: PiField; editing: Editing }) {
@@ -52,7 +27,7 @@ function Choice({ field, editing }: { field: PiField; editing: Editing }) {
   const index = choices.findIndex(([v]) => same(v, value));
   const initial = choices.find(([v]) => same(v, field.initial))?.[1];
   return (
-    <div className="setting-row">
+    <div className="group-row setting-row" {...setting(field.path)}>
       <label htmlFor={field.path.join(".")} title={field.hint}>
         {field.label}
       </label>
@@ -82,12 +57,7 @@ function Choice({ field, editing }: { field: PiField; editing: Editing }) {
             </option>
           ))}
         </select>
-        <Reset
-          name={name}
-          path={field.path}
-          value={value}
-          editing={editing}
-        />
+        <Reset name={name} path={field.path} editing={editing} />
       </div>
     </div>
   );
@@ -109,7 +79,7 @@ function Amount({ field, editing }: { field: PiField; editing: Editing }) {
   const initial =
     field.initial === word ? label : (field.initial as number | undefined);
   return (
-    <div className="setting-row">
+    <div className="group-row setting-row" {...setting(field.path)}>
       <label htmlFor={field.path.join(".")} title={field.hint}>
         {field.label}
       </label>
@@ -151,109 +121,69 @@ function Amount({ field, editing }: { field: PiField; editing: Editing }) {
             field={field}
           />
         )}
-        <Reset
-          name={name}
-          path={field.path}
-          value={value}
-          editing={editing}
-        />
+        <Reset name={name} path={field.path} editing={editing} />
       </div>
     </div>
   );
 }
 
-function Rows({ fields, editing }: { fields: PiField[]; editing: Editing }) {
-  return fields.map((field, i) => (
-    <Fragment key={field.path.join(".")}>
-      {field.section && field.section !== fields[i - 1]?.section && (
-        <h3 className="settings-section">{field.section}</h3>
-      )}
-      {field.choices ? (
-        <Choice field={field} editing={editing} />
-      ) : field.keyword ? (
-        <Amount field={field} editing={editing} />
-      ) : (
-        <Setting field={field} editing={editing} />
-      )}
-    </Fragment>
-  ));
-}
-
 /** Per-model compaction tokens, keyed by the exact `provider/modelId`. */
 function CompactionOverrides({ editing }: { editing: Editing }) {
-  const path = ["compaction", "modelOverrides"];
+  const path = overrides.path;
   const value = editing.get(path);
-  const [model, setModel] = useState("");
   const fixed =
     value !== undefined &&
     (!value || typeof value !== "object" || Array.isArray(value));
   const rows = value && !fixed ? Object.entries(value) : [];
-  const valid =
-    /^[^/\s]+\/\S+$/.test(model.trim()) &&
-    !rows.some(([key]) => key === model.trim());
   return (
-    <section className="settings-list-group">
-      <h3 title={describePiPath(path)}>按模型压缩</h3>
-      {fixed && sourceOnly}
+    <Box
+      {...overrides}
+      fixed={fixed}
+      add={
+        <AddRow
+          label={overrides.label}
+          placeholder="provider/modelId"
+          valid={(model) =>
+            /^[^/\s]+\/\S+$/.test(model) && !rows.some(([key]) => key === model)
+          }
+          add={(model) => editing.change([...path, model], {})}
+        />
+      }
+    >
       {rows.map(([key, entry]) => (
-        <div className="pi-override-row" key={key}>
-          <code title={key}>{key}</code>
-          {entry && typeof entry === "object" && !Array.isArray(entry) ? (
-            (["reserveTokens", "keepRecentTokens"] as const).map((token) => (
-              <Scalar
-                key={token}
-                value={entry[token]}
-                path={[...path, key, token]}
-                editing={editing}
-                label={`${key} ${token === "reserveTokens" ? "预留 token" : "保留最近 token"}`}
-                field={{
-                  path: [...path, key, token],
-                  label: token,
-                  kind: "number",
-                  min: 0,
-                }}
-              />
-            ))
-          ) : (
-            <>{sourceOnly}</>
-          )}
-          <button
-            className="icon-button"
-            aria-label={`删除 ${key} 的压缩设置`}
-            onClick={() => editing.change([...path, key], undefined)}
-          >
-            <Trash2 size={14} />
-          </button>
+        <div className="group-row setting-row" key={key}>
+          <span title={key}>{key}</span>
+          <div className="setting-value">
+            {entry && typeof entry === "object" && !Array.isArray(entry)
+              ? (
+                  [
+                    ["reserveTokens", "预留 token"],
+                    ["keepRecentTokens", "保留最近 token"],
+                  ] as const
+                ).map(([token, label]) => (
+                  <Scalar
+                    key={token}
+                    value={entry[token]}
+                    path={[...path, key, token]}
+                    editing={editing}
+                    label={`${key} ${label}`}
+                    field={{
+                      path: [...path, key, token],
+                      label: token,
+                      kind: "number",
+                      min: 0,
+                    }}
+                  />
+                ))
+              : sourceOnly}
+            <Remove
+              label={`删除 ${key} 的压缩设置`}
+              onClick={() => editing.change([...path, key], undefined)}
+            />
+          </div>
         </div>
       ))}
-      {!fixed && (
-        <form
-          className="settings-list-row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!valid) return;
-            editing.change([...path, model.trim()], {});
-            setModel("");
-          }}
-        >
-          <input
-            aria-label="按模型压缩 新模型"
-            placeholder="provider/modelId"
-            autoComplete="off"
-            spellCheck={false}
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-          />
-          <button
-            className="icon-button"
-            aria-label="确认添加按模型压缩"
-            disabled={!valid}
-          >
-            <Plus size={15} />
-          </button>
-        </form>
-      )}
-    </section>
+    </Box>
   );
 }
 
@@ -262,17 +192,22 @@ function CompactionOverrides({ editing }: { editing: Editing }) {
  * the package's resources, which stays as it is written.
  */
 function Packages({ editing }: { editing: Editing }) {
-  const path = ["packages"];
+  const path = packages.path;
   const value = editing.get(path);
-  const [draft, setDraft] = useState("");
-  const fixed = value !== undefined && !Array.isArray(value);
-  const entries = Array.isArray(value) ? value : [];
   return (
-    <section className="settings-list-group">
-      <h3 title={describePiPath(path)}>包</h3>
-      {fixed && sourceOnly}
-      {entries.map((entry, i) => (
-        <div className="settings-list-row" key={i}>
+    <Box
+      {...packages}
+      fixed={value !== undefined && !Array.isArray(value)}
+      add={
+        <AddRow
+          label={packages.label}
+          placeholder="npm:名称、git:地址或本地路径"
+          add={(source) => append(editing, path, source)}
+        />
+      }
+    >
+      {(Array.isArray(value) ? value : []).map((entry, i) => (
+        <div className="group-row" key={i}>
           {typeof entry === "string" ? (
             <Scalar
               value={entry}
@@ -294,48 +229,26 @@ function Packages({ editing }: { editing: Editing }) {
               含资源筛选，在原文中编辑
             </span>
           )}
-          <button
-            className="icon-button"
-            aria-label={`删除包 ${i + 1}`}
+          <Remove
+            label={`删除包 ${i + 1}`}
             onClick={() => editing.change([...path, i], undefined)}
-          >
-            <Trash2 size={14} />
-          </button>
+          />
         </div>
       ))}
-      {!fixed && (
-        <form
-          className="settings-list-row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const source = draft.trim();
-            if (!source) return;
-            if (Array.isArray(value))
-              editing.change([...path, value.length], source);
-            else editing.change(path, [source]);
-            setDraft("");
-          }}
-        >
-          <input
-            aria-label="添加包"
-            placeholder="npm:名称、git:地址或本地路径"
-            autoComplete="off"
-            spellCheck={false}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-          />
-          <button
-            className="icon-button"
-            aria-label="确认添加包"
-            disabled={!draft.trim()}
-          >
-            <Plus size={15} />
-          </button>
-        </form>
-      )}
-    </section>
+    </Box>
   );
 }
+/** The boxes that are no curated field: what they set, and what they are called. */
+const overrides = {
+  path: ["compaction", "modelOverrides"],
+  label: "按模型压缩",
+  hint: describePiPath(["compaction", "modelOverrides"]),
+};
+const packages = {
+  path: ["packages"],
+  label: "包",
+  hint: describePiPath(["packages"]),
+};
 
 /** pi's settings.json as a form, grouped by what the settings are for. */
 export default function PiSettings({
@@ -348,27 +261,33 @@ export default function PiSettings({
   return (
     <JsonSettings
       label="pi 设置分组"
-      className="pi-settings"
-      groups={piGroups}
+      fields={piFields}
+      others={() => [
+        { group: "会话与压缩", ...overrides },
+        { group: "资源", ...packages },
+      ]}
+      hidden={(key, value) => covered([key], value)}
       text={text}
       onChange={onChange}
       secret={piSecret}
+      describe={describePiPath}
     >
-      {({ group, value, editing }) => (
+      {({ group, editing }) => (
         <>
-          <Rows fields={piFields[group]} editing={editing} />
+          <Sections fields={piFields[group]}>
+            {(field) => {
+              const key = field.path.join(".");
+              return field.choices ? (
+                <Choice key={key} field={field} editing={editing} />
+              ) : field.keyword ? (
+                <Amount key={key} field={field} editing={editing} />
+              ) : (
+                <Setting key={key} field={field} editing={editing} />
+              );
+            }}
+          </Sections>
           {group === "会话与压缩" && <CompactionOverrides editing={editing} />}
           {group === "资源" && <Packages editing={editing} />}
-          {group === "高级" && (
-            <JsonRoot
-              value={value}
-              editing={editing}
-              hidden={Object.entries(value)
-                .filter(([key, v]) => covered([key], v))
-                .map(([key]) => key)}
-              describe={describePiPath}
-            />
-          )}
         </>
       )}
     </JsonSettings>

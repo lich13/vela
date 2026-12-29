@@ -1,14 +1,14 @@
 import { useState } from "react";
-import { RefreshCw, Search, Trash2 } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { command } from "./bridge";
 import {
   fields,
-  groups,
   managed,
   type Field,
   type Path,
 } from "./claude-settings";
 import {
+  Remove,
   Scalar,
   Settings,
   secretRow,
@@ -21,93 +21,85 @@ import {
   describeClaudeEnv,
   describeClaudePath,
 } from "./config-descriptions";
-import { JsonRoot, JsonSettings } from "./ConfigJson";
-import Rules from "./ConfigRules";
+import { setting } from "./ConfigForm";
+import { JsonSettings } from "./ConfigJson";
+import Rules, { ruleEntries } from "./ConfigRules";
 import { errorOf } from "./types";
 
+const rules: Omit<Parameters<typeof Rules>[0], "editing" | "tools"> = {
+  path: ["permissions"],
+  bare: true,
+  lists: [
+    [
+      "additionalDirectories",
+      "额外访问目录",
+      "允许在当前工作区之外访问的目录路径",
+    ],
+  ],
+};
+const environment = "环境变量";
+const forms: Record<string, Field[]> = { ...fields, [environment]: [] };
 function Environment({ editing }: { editing: Editing }) {
-  const [search, setSearch] = useState(""),
-    [name, setName] = useState("");
+  const [name, setName] = useState("");
   const env = editing.get(["env"]);
   const rows = env && typeof env === "object" && !Array.isArray(env) ? env : {};
-  const query = search.trim().toLowerCase();
+  const valid =
+    /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !Object.hasOwn(rows, name);
   return (
-    <>
-      <label className="config-search">
-        <Search size={15} />
-        <input
-          aria-label="搜索环境变量"
-          placeholder="搜索变量名或中文说明"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-      </label>
-      <div className="env-list">
-        {Object.entries(rows)
-          .filter(([key]) => {
-            if (!query) return true;
-            const desc = describeClaudeEnv(key) ?? "";
-            return (
-              key.toLowerCase().includes(query) ||
-              desc.toLowerCase().includes(query)
-            );
-          })
-          .map(([key, v]) => {
-            const field =
-              Object.values(fields)
-                .flat()
-                .find((f) => f.path[0] === "env" && f.path[1] === key) ??
-              claudePresenceFields.get(key);
-            const desc = describeClaudeEnv(key);
-            return (
-              <div className="environment-row" key={key}>
-                <label title={desc ? `${key}\n${desc}` : key}>{key}</label>
-                {v !== null && typeof v === "object" ? (
-                  sourceOnly
-                ) : sourceOnlySecret(["env", key], v, editing) ? (
-                  <div className="setting-value">{secretRow}</div>
-                ) : field?.kind === "select" ? (
-                  <select
-                    aria-label={key}
-                    value={String(v)}
-                    onChange={(e) =>
-                      editing.change(["env", key], e.target.value)
-                    }
-                  >
-                    {!field.options?.some(([value]) => value === v) && (
-                      <option value={String(v)}>
-                        {field.warnUnknown
-                          ? `未列出的值（${String(v)}），保存时原样保留`
-                          : String(v)}
-                      </option>
-                    )}
-                    {field.options?.map(([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <Scalar
-                    path={["env", key]}
-                    value={v}
-                    label={key}
-                    editing={editing}
-                    field={field}
-                  />
-                )}
-                <button
-                  className="icon-button"
-                  aria-label={`删除 ${key}`}
-                  disabled={editing.guarded && managed(["env", key])}
-                  onClick={() => editing.change(["env", key], undefined)}
+    <div className="group">
+      {Object.entries(rows).map(([key, v]) => {
+        const path = ["env", key];
+        const field =
+          Object.values(fields)
+            .flat()
+            .find((f) => f.path[0] === "env" && f.path[1] === key) ??
+          claudePresenceFields.get(key);
+        const desc = describeClaudeEnv(key);
+        return (
+          <div className="group-row setting-row" key={key} {...setting(path)}>
+            <label title={desc ? `${key}\n${desc}` : key}>{key}</label>
+            <div className="setting-value">
+              {v !== null && typeof v === "object" ? (
+                sourceOnly
+              ) : sourceOnlySecret(path, v, editing) ? (
+                secretRow
+              ) : field?.kind === "select" ? (
+                <select
+                  aria-label={key}
+                  value={String(v)}
+                  onChange={(e) => editing.change(path, e.target.value)}
                 >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            );
-          })}
-      </div>
+                  {!field.options?.some(([value]) => value === v) && (
+                    <option value={String(v)}>
+                      {field.warnUnknown
+                        ? `未列出的值（${String(v)}），保存时原样保留`
+                        : String(v)}
+                    </option>
+                  )}
+                  {field.options?.map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <Scalar
+                  path={path}
+                  value={v}
+                  label={key}
+                  editing={editing}
+                  field={field}
+                />
+              )}
+              <Remove
+                label={`删除 ${key}`}
+                disabled={editing.guarded && managed(path)}
+                onClick={() => editing.change(path, undefined)}
+              />
+            </div>
+          </div>
+        );
+      })}
       <datalist id="claude-env-suggestions">
         {claudeEnvEntries
           .filter(([key]) => !Object.hasOwn(rows, key))
@@ -118,16 +110,12 @@ function Environment({ editing }: { editing: Editing }) {
           ))}
       </datalist>
       <form
-        className="settings-list-row"
+        className="group-row"
         onSubmit={(e) => {
           e.preventDefault();
-          if (
-            /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) &&
-            !Object.hasOwn(rows, name)
-          ) {
-            editing.change(["env", name], "");
-            setName("");
-          }
+          if (!valid) return;
+          editing.change(["env", name], "");
+          setName("");
         }}
       >
         <input
@@ -139,16 +127,11 @@ function Environment({ editing }: { editing: Editing }) {
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <button
-          className="secondary"
-          disabled={
-            !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || Object.hasOwn(rows, name)
-          }
-        >
+        <button className="secondary" disabled={!valid}>
           添加
         </button>
       </form>
-    </>
+    </div>
   );
 }
 const claudePresenceFields = new Map<string, Field>([
@@ -211,25 +194,26 @@ export default function ClaudeSettings({
   return (
     <JsonSettings
       label="Claude 配置分组"
-      groups={groups}
+      fields={forms}
+      others={({ env }) => [
+        ...ruleEntries("权限", rules),
+        ...(env && typeof env === "object" && !Array.isArray(env)
+          ? Object.keys(env).map((key) => ({
+              group: environment,
+              path: ["env", key],
+              label: key,
+              hint: describeClaudeEnv(key),
+            }))
+          : []),
+      ]}
       text={text}
       onChange={onChange}
       guarded={guarded}
+      describe={describeClaudePath}
+      fieldFor={claudeTreeField}
     >
-      {({ group, value, editing, setError }) => (
+      {({ group, editing, setError }) => (
         <>
-          {group === "模型" && (
-            <div className="config-group-action">
-              <button
-                className="text-button"
-                disabled={loading}
-                onClick={() => void loadModels(setError)}
-              >
-                <RefreshCw size={14} className={loading ? "spin" : ""} />
-                读取模型
-              </button>
-            </div>
-          )}
           <datalist id="claude-models">
             {[
               ...new Set(["opus", "sonnet", "haiku", "opusplan", ...models]),
@@ -237,11 +221,21 @@ export default function ClaudeSettings({
               <option key={m} value={m} />
             ))}
           </datalist>
-          <Settings fields={fields[group] ?? []} editing={editing} />
+          <Settings fields={forms[group]} editing={editing} />
+          {group === "模型" && (
+            <button
+              type="button"
+              className="text-button"
+              disabled={loading}
+              onClick={() => void loadModels(setError)}
+            >
+              <RefreshCw size={14} className={loading ? "spin" : ""} />
+              读取模型
+            </button>
+          )}
           {group === "权限" && (
             <Rules
               editing={editing}
-              path={["permissions"]}
               tools={[
                 ["Bash", "Bash · 终端命令"],
                 ["Read", "Read · 读取文件"],
@@ -250,25 +244,10 @@ export default function ClaudeSettings({
                 ["WebFetch", "WebFetch · 读取网页"],
                 ["Agent", "Agent · 启动子代理"],
               ]}
-              bare
-              lists={[
-                [
-                  "additionalDirectories",
-                  "额外访问目录",
-                  "允许在当前工作区之外访问的目录路径",
-                ],
-              ]}
+              {...rules}
             />
           )}
-          {group === "环境变量" && <Environment editing={editing} />}
-          {group === "高级" && (
-            <JsonRoot
-              value={value}
-              editing={editing}
-              describe={describeClaudePath}
-              fieldFor={claudeTreeField}
-            />
-          )}
+          {group === environment && <Environment editing={editing} />}
         </>
       )}
     </JsonSettings>
