@@ -519,6 +519,11 @@ fn a_platform_says_how_it_stands_and_what_it_needs_before_it_can_run() {
     let mut view = view_of(vec![sample_provider("p1", "甲")]);
     let card =
         |view: &gateway::View| derive_gateway_card(view, &HashMap::new(), 1000, &HashSet::new());
+    let attach_first = |view: &gateway::View| {
+        let none = HashSet::new();
+        let freeze = freeze::Gate::default().view();
+        Snapshot::of(Ok(view), &freeze, &HashMap::new(), &none).attach_first
+    };
     view.recovery_pending = false;
     for (client, name) in [
         (ClientId::Codex, None),
@@ -529,14 +534,23 @@ fn a_platform_says_how_it_stands_and_what_it_needs_before_it_can_run() {
         view.running = false;
         assert_eq!(platform_state(&view), "stopped");
         assert_eq!(card(&view).unattached.as_deref(), name);
+        assert_eq!(attach_first(&view).as_deref(), name);
+        // Run for pi alone it lists its providers, and is still to be taken
+        // in before it can be turned on.
+        view.pi_only = true;
+        assert_eq!(card(&view).unattached, None);
+        assert_eq!(attach_first(&view).as_deref(), name);
+        view.pi_only = false;
         // One that already runs, or is halfway there, needs something else.
         view.running = true;
         assert_eq!(platform_state(&view), "running");
         assert_eq!(card(&view).unattached, None);
+        assert_eq!(attach_first(&view), None);
         view.running = false;
         view.recovery_pending = true;
         assert_eq!(platform_state(&view), "attention");
         assert_eq!(card(&view).unattached, None);
+        assert_eq!(attach_first(&view), None);
         view.recovery_pending = false;
     }
     view.pi_only = true;

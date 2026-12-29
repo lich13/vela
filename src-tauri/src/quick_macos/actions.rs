@@ -445,7 +445,8 @@ impl Host {
         let Some(seen) = &spot.seen.gateway else {
             return;
         };
-        if let Some(name) = &seen.unattached {
+        let first = spot.seen.attach_first.as_ref();
+        if let Some(name) = first.or(seen.unattached.as_ref()) {
             return self.ask_to_attach(spot.client, name).await;
         }
         let on = !seen.running && !spot.seen.recovery_pending;

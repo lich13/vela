@@ -1188,20 +1188,22 @@ pub(crate) fn derive_gateway_card(
             .then(|| format!("等待 {}", view.waiting_requests)),
         long_waits: derive_long_waits(view, cancelling_waits),
         providers,
-        unattached: unattached(view).map(str::to_owned),
+        unattached: attach_first(view)
+            .filter(|_| !view.pi_only)
+            .map(str::to_owned),
         power_blocked: None,
     }
 }
 
 /// Grok Build and DSH are turned on only once their configuration was taken
-/// in, which is done in the main window.
-fn unattached(view: &gateway::View) -> Option<&'static str> {
+/// in, which is done in the main window. A run for pi alone needs none of it.
+fn attach_first(view: &gateway::View) -> Option<&'static str> {
     let name = match view.client_id {
         ClientId::Grok if !view.grok_managed => "Grok",
         ClientId::Dsh if view.dsh_profile.is_none() => "DSH",
         _ => return None,
     };
-    (!view.running && !view.pi_only && !view.recovery_pending).then_some(name)
+    (!view.running && !view.recovery_pending).then_some(name)
 }
 
 pub(crate) fn platform_state(view: &gateway::View) -> &'static str {
@@ -1231,6 +1233,11 @@ pub struct Snapshot {
     /// What turning the gateway on or off is checked against.
     pub config_revision: Option<String>,
     pub recovery_pending: bool,
+    /// The client whose configuration is to be taken in before its gateway
+    /// can be turned on, also while it runs for pi alone. Absent from an
+    /// earlier version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attach_first: Option<String>,
     /// Every platform of the instance. Empty from an earlier version.
     #[serde(default)]
     pub platforms: Vec<PlatformModel>,
@@ -1267,6 +1274,7 @@ impl Snapshot {
                 resume_error: view.resume_error.clone(),
                 config_revision: view.config_revision.clone(),
                 recovery_pending: view.recovery_pending,
+                attach_first: attach_first(view).map(str::to_owned),
                 platforms: Vec::new(),
             },
             Err(error) => Self {
@@ -1276,6 +1284,7 @@ impl Snapshot {
                 resume_error: None,
                 config_revision: None,
                 recovery_pending: false,
+                attach_first: None,
                 platforms: Vec::new(),
             },
         }
