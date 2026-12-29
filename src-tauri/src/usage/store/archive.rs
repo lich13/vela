@@ -26,6 +26,70 @@ pub(super) struct Daily {
     pub(super) totals: Totals,
     pub(super) example: Record,
 }
+impl Daily {
+    /// The rollup of one request, none of one that made no attempt.
+    fn of(scope: Option<&str>, r: Record) -> Option<Self> {
+        let a = r.final_attempt()?;
+        let mut totals = Totals::default();
+        totals.add_record(&r);
+        Some(Self {
+            scope: Some(scope.unwrap_or("all").to_owned()),
+            client: r.client.clone(),
+            provider: a.provider.clone(),
+            model: a.grouping_model().map(str::to_owned),
+            source: r.source.clone(),
+            status: a.status,
+            entry_key: r.entry_key.clone(),
+            totals,
+            example: r,
+        })
+    }
+    /// Adds the rollup of one request to the one of its exact usage.
+    fn save_exact(mut self, tx: &Connection, scope: Option<&str>, day: i64) -> Result<()> {
+        let r = &mut self.example;
+        r.id.clear();
+        r.session_id = None;
+        r.started_at = day;
+        // A per-request finish must not split otherwise identical daily buckets.
+        r.finished_at = None;
+        r.duplicate_of = None;
+        r.gateway_reported = None;
+        for a in &mut r.attempts {
+            a.id.clear();
+            a.response_id = None;
+            a.end = None;
+            a.transfer = None;
+            a.thread_hash = None;
+            a.upstream_request_hash = None;
+            a.routing_decision = None;
+            a.started_at = day;
+            a.duration_ms = 0;
+            a.first_token_ms = None;
+            // Per-request availability is not a billing dimension. Its
+            // first-token marker must not split otherwise identical days.
+            a.availability.clear();
+        }
+        // Exact token/tier/price dimensions are retained for safe future backfill.
+        let key = safe_id(&serde_json::to_string(&(scope, &*r)).map_err(|_| failure("汇总失败"))?);
+        let old: Option<String> = db(tx
+            .query_row("SELECT body FROM daily WHERE id=?1", [&key], |row| {
+                row.get(0)
+            })
+            .optional())?;
+        let one = std::mem::take(&mut self.totals);
+        let mut d = match &old {
+            Some(body) => bodies::decode(tx, body)?,
+            None => self,
+        };
+        d.totals.add(&one);
+        let encoded = bodies::encode(tx, &d)?;
+        if let Some(body) = &old {
+            bodies::retire(tx, body)?;
+        }
+        db(tx.execute("INSERT INTO daily(id,day,body) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET body=excluded.body",params![key,day,encoded]))?;
+        query::project(tx, &key, &d.example, d.totals.requests, &d.totals)
+    }
+}
 /// What one request alone holds: who it was, when it ran and what was observed
 /// on its way. A bucket's example keeps none of it.
 const REQUEST_ONLY: [&str; 8] = [
@@ -129,6 +193,32 @@ impl Buckets {
         }
         Ok(())
     }
+    /// Moves a stored rollup in, unless it projects anything but what a
+    /// bucket holds.
+    fn take_over(&mut self, c: &Connection, stored: &Stored) -> Result<()> {
+        let Stored { day, id, body, .. } = stored;
+        let sums = query::projected(c, id)?;
+        let payload = bodies::unpack(c, body)?;
+        let attempts = payload
+            .pointer("/example/attempts")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        // Its rows are summed as they are, so there must be one for each
+        // attempt, none lacking a price.
+        if sums.is_empty()
+            || sums.len() != attempts
+            || sums.iter().any(|sum| sum.totals.unpriced > 0)
+        {
+            return Ok(());
+        }
+        self.add(c, *day, payload, sums)?;
+        db(
+            db(c.prepare_cached("DELETE FROM usage_daily_metrics WHERE kind=1 AND owner=?1"))?
+                .execute([id]),
+        )?;
+        db(db(c.prepare_cached("DELETE FROM daily WHERE id=?1"))?.execute([id]))?;
+        bodies::retire(c, body)
+    }
     /// Writes each bucket once, on top of what it already held.
     pub(super) fn save(self, c: &Connection) -> Result<()> {
         for (key, bucket) in self.0 {
@@ -156,6 +246,67 @@ impl Buckets {
         }
         Ok(())
     }
+}
+/// A rollup as `daily` has it, and the place its payload is packed at.
+struct Stored {
+    payload: Option<i64>,
+    day: i64,
+    id: String,
+    body: String,
+}
+/// Goes on through the rollups, a day after the other, from the one `after`
+/// of `day` until `limit` are read or none is left. Tells how many it read,
+/// and which of them are of requests priced in full and share no bucket yet.
+fn exact_rollups(
+    c: &Connection,
+    day: &mut i64,
+    after: &mut String,
+    limit: usize,
+) -> Result<(usize, Vec<Stored>)> {
+    let mut exact = Vec::new();
+    let mut read = 0;
+    while read < limit {
+        let rows = {
+            let mut statement = db(c.prepare_cached(
+                "SELECT id,body FROM daily WHERE day=?1 AND id>?2 ORDER BY id LIMIT ?3",
+            ))?;
+            let rows = db(statement
+                .query_map(params![*day, *after, (limit - read) as i64], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                }))?;
+            db(rows.collect::<rusqlite::Result<Vec<_>>>())?
+        };
+        if rows.is_empty() {
+            let next: Option<i64> = db(c.query_row(
+                "SELECT min(day) FROM daily WHERE day>?1",
+                [*day],
+                |row| row.get(0),
+            ))?;
+            let Some(next) = next else {
+                break;
+            };
+            *day = next;
+            after.clear();
+            continue;
+        }
+        for (id, body) in rows {
+            read += 1;
+            after.clone_from(&id);
+            let stored: Value =
+                serde_json::from_str(&body).map_err(|_| failure("用量元数据无效"))?;
+            if stored.get("merged").is_none()
+                && stored.pointer("/totals/unpriced").and_then(Value::as_u64) == Some(0)
+            {
+                exact.push(Stored {
+                    payload: stored["_usageArchive"].as_i64(),
+                    day: *day,
+                    id,
+                    body,
+                });
+            }
+        }
+    }
+    Ok((read, exact))
 }
 /// A bucket keeps each cost as a number. Its payload then changes in numbers
 /// alone, and shares one stored shape with every bucket of its dimensions.
@@ -379,88 +530,20 @@ impl Store {
                 if scope == Some("proxy") {
                     r.gateway_only();
                 }
-                let scope = scope.map(str::to_owned);
                 let day = query::bucket(r.event_time(), DAY);
-                let Some(a) = r.final_attempt() else {
+                let Some(one) = Daily::of(scope, r) else {
                     continue;
                 };
-                let provider = a.provider.clone();
-                let model = a.grouping_model().map(str::to_owned);
-                let status = a.status;
-                let mut t = Totals::default();
-                t.add_record(&r);
-                if let Some(buckets) = buckets.as_deref_mut().filter(|_| t.unpriced == 0) {
+                match buckets.as_deref_mut() {
                     // Priced in full, so nothing is left to work out from its
                     // exact usage: it shares a bucket and adds to the sums.
-                    let sums = query::rows(&r, 1, &t);
-                    let rollup = Daily {
-                        scope: Some(scope.unwrap_or_else(|| "all".into())),
-                        client: r.client.clone(),
-                        provider,
-                        model,
-                        source: r.source.clone(),
-                        status,
-                        entry_key: r.entry_key.clone(),
-                        totals: t,
-                        example: r,
-                    };
-                    let body = serde_json::to_value(rollup).map_err(|_| failure("汇总失败"))?;
-                    buckets.add(tx, day, body, sums)?;
-                    continue;
-                }
-                r.id.clear();
-                r.session_id = None;
-                r.started_at = day;
-                // A per-request finish must not split otherwise identical daily buckets.
-                r.finished_at = None;
-                r.duplicate_of = None;
-                r.gateway_reported = None;
-                for a in &mut r.attempts {
-                    a.id.clear();
-                    a.response_id = None;
-                    a.end = None;
-                    a.transfer = None;
-                    a.thread_hash = None;
-                    a.upstream_request_hash = None;
-                    a.routing_decision = None;
-                    a.started_at = day;
-                    a.duration_ms = 0;
-                    a.first_token_ms = None;
-                    // Per-request availability is not a billing dimension. Its
-                    // first-token marker must not split otherwise identical days.
-                    a.availability.clear();
-                }
-                // Exact token/tier/price dimensions are retained for safe future backfill.
-                let key = safe_id(
-                    &serde_json::to_string(&(&scope, &r)).map_err(|_| failure("汇总失败"))?,
-                );
-                let old: Option<String> = db(tx
-                    .query_row("SELECT body FROM daily WHERE id=?1", [&key], |row| {
-                        row.get(0)
-                    })
-                    .optional())?;
-                let mut d = if let Some(body) = &old {
-                    bodies::decode::<Daily>(tx, body)?
-                } else {
-                    Daily {
-                        scope: Some(scope.unwrap_or_else(|| "all".into())),
-                        client: r.client.clone(),
-                        provider,
-                        model,
-                        source: r.source.clone(),
-                        status,
-                        entry_key: r.entry_key.clone(),
-                        totals: Totals::default(),
-                        example: r,
+                    Some(buckets) if one.totals.unpriced == 0 => {
+                        let sums = query::rows(&one.example, 1, &one.totals);
+                        let body = serde_json::to_value(one).map_err(|_| failure("汇总失败"))?;
+                        buckets.add(tx, day, body, sums)?;
                     }
-                };
-                d.totals.add(&t);
-                let encoded = bodies::encode(tx, &d)?;
-                if let Some(body) = &old {
-                    bodies::retire(tx, body)?;
+                    _ => one.save_exact(tx, scope, day)?,
                 }
-                db(tx.execute("INSERT INTO daily(id,day,body) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET body=excluded.body",params![key,day,encoded]))?;
-                query::project(tx, &key, &d.example, d.totals.requests, &d.totals)?;
             }
         }
         drop(rows);
@@ -469,11 +552,7 @@ impl Store {
         query::changed(tx)
     }
     pub(super) fn merging_pending(&self) -> Result<bool> {
-        db(self.connection.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM metadata WHERE key='storage_daily')",
-            [],
-            |row| row.get(0),
-        ))
+        Ok(!self.marked("storage_daily")?)
     }
     /// Rollups written when each stood for priced requests identical in usage
     /// join the shared ones, day after day. Each call reads at most `limit`
@@ -498,75 +577,14 @@ impl Store {
             .and_then(|position| position.split_once(':'))
             .and_then(|(day, id)| Some((day.parse().ok()?, id.to_owned())))
             .unwrap_or((i64::MIN, String::new()));
-        let mut exact = Vec::new();
-        let mut read = 0;
-        let finished = loop {
-            if read == limit {
-                break false;
-            }
-            let rows = {
-                let mut statement = db(tx.prepare_cached(
-                    "SELECT id,body FROM daily WHERE day=?1 AND id>?2 ORDER BY id LIMIT ?3",
-                ))?;
-                let rows = db(statement
-                    .query_map(params![day, after, (limit - read) as i64], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    }))?;
-                db(rows.collect::<rusqlite::Result<Vec<_>>>())?
-            };
-            if rows.is_empty() {
-                let next: Option<i64> = db(tx.query_row(
-                    "SELECT min(day) FROM daily WHERE day>?1",
-                    [day],
-                    |row| row.get(0),
-                ))?;
-                let Some(next) = next else {
-                    break true;
-                };
-                day = next;
-                after.clear();
-                continue;
-            }
-            for (id, body) in rows {
-                read += 1;
-                after.clone_from(&id);
-                let stored: Value =
-                    serde_json::from_str(&body).map_err(|_| failure("用量元数据无效"))?;
-                if stored.get("merged").is_none()
-                    && stored.pointer("/totals/unpriced").and_then(Value::as_u64) == Some(0)
-                {
-                    exact.push((stored["_usageArchive"].as_i64(), day, id, body));
-                }
-            }
-        };
+        let (read, mut exact) = exact_rollups(&tx, &mut day, &mut after, limit)?;
         // Payloads are packed in blocks in the order they were written, which
         // is not that of their rollups. Read in that order, a block is
         // unpacked once.
-        exact.sort_by_key(|(payload, ..)| *payload);
+        exact.sort_by_key(|rollup| rollup.payload);
         let mut buckets = Buckets::default();
-        for (_, day, id, body) in exact {
-            let sums = query::projected(&tx, &id)?;
-            let payload = bodies::unpack(&tx, &body)?;
-            let attempts = payload
-                .pointer("/example/attempts")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            // Its rows are summed as they are, so they must be what a bucket
-            // holds: one for each attempt, none lacking a price. A rollup
-            // that projects anything else stays as it is.
-            if sums.is_empty()
-                || sums.len() != attempts
-                || sums.iter().any(|sum| sum.totals.unpriced > 0)
-            {
-                continue;
-            }
-            buckets.add(&tx, day, payload, sums)?;
-            db(
-                db(tx.prepare_cached("DELETE FROM usage_daily_metrics WHERE kind=1 AND owner=?1"))?
-                    .execute([&id]),
-            )?;
-            db(db(tx.prepare_cached("DELETE FROM daily WHERE id=?1"))?.execute([&id]))?;
-            bodies::retire(&tx, &body)?;
+        for rollup in &exact {
+            buckets.take_over(&tx, rollup)?;
         }
         if !buckets.0.is_empty() {
             // What the merged rollups leave unused is freed with the next
@@ -577,7 +595,7 @@ impl Store {
             ))?;
         }
         buckets.save(&tx)?;
-        if finished {
+        if read < limit {
             db(tx.execute_batch(
                 "DELETE FROM metadata WHERE key='storage_daily_after';
                  INSERT OR REPLACE INTO metadata VALUES('storage_daily','ready');",

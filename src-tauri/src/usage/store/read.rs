@@ -303,14 +303,7 @@ impl Store {
         speed::read(&self.connection, self.data_dir(), now_ms, sessions)
     }
     pub fn detail_since(&self) -> Result<i64> {
-        let value: Option<String> = db(self
-            .connection
-            .query_row(
-                "SELECT value FROM metadata WHERE key='detail_since'",
-                [],
-                |r| r.get(0),
-            )
-            .optional())?;
+        let value = self.metadata_value("detail_since")?;
         Ok(value.and_then(|s| s.parse().ok()).unwrap_or(0))
     }
 }

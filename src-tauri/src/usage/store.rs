@@ -55,6 +55,43 @@ fn protect_sidecars(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn in_transaction(
+    connection: &mut Connection,
+    f: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<()> {
+    let tx = db(connection.transaction())?;
+    f(&tx)?;
+    db(tx.commit())
+}
+/// Brings a database of an earlier `version` to this one, a step at a time.
+fn upgrade(connection: &mut Connection, version: i64) -> Result<()> {
+    if version < 13 || !storage_v12::ready(connection)? {
+        return Err(failure("用量数据库版本过旧或未就绪，已保留原文件"));
+    }
+    if version == 13 {
+        in_transaction(connection, storage_v12::upgrade_v13)?;
+    }
+    if !storage_v12::has_entry_columns(connection)? {
+        in_transaction(connection, storage_v12::add_entry_columns)?;
+    }
+    // Version 13 goes on from where version 14 stood.
+    if version < 15 {
+        in_transaction(connection, storage_v12::upgrade_v14)?;
+    }
+    if version < 16 {
+        in_transaction(connection, storage_v12::upgrade_v15)?;
+    }
+    if version < 17 {
+        in_transaction(connection, storage_v12::upgrade_v16)?;
+    }
+    if !storage_v12::claude_timing_current(connection)? {
+        in_transaction(connection, storage_v12::reread_claude_timing)?;
+    }
+    if !storage_v12::pi_sessions_current(connection)? {
+        in_transaction(connection, storage_v12::reread_pi_sessions)?;
+    }
+    storage_v12::ensure_indexes(connection)
+}
 
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
@@ -72,67 +109,25 @@ impl Store {
         if version > 17 {
             return Err(failure("用量数据库来自更高版本，已保留原文件"));
         }
-        if version != 0 {
-            if version < 13 || !storage_v12::ready(&connection)? {
-                return Err(failure("用量数据库版本过旧或未就绪，已保留原文件"));
-            }
-            if version == 13 {
-                let tx = db(connection.transaction())?;
-                storage_v12::upgrade_v13(&tx)?;
-                db(tx.commit())?;
-            }
-            if !storage_v12::has_entry_columns(&connection)? {
-                let tx = db(connection.transaction())?;
-                storage_v12::add_entry_columns(&tx)?;
-                db(tx.commit())?;
-            }
-            // Version 13 goes on from where version 14 stood.
-            if version < 15 {
-                let tx = db(connection.transaction())?;
-                storage_v12::upgrade_v14(&tx)?;
-                db(tx.commit())?;
-            }
-            if version < 16 {
-                let tx = db(connection.transaction())?;
-                storage_v12::upgrade_v15(&tx)?;
-                db(tx.commit())?;
-            }
-            if version < 17 {
-                let tx = db(connection.transaction())?;
-                storage_v12::upgrade_v16(&tx)?;
-                db(tx.commit())?;
-            }
-            if !storage_v12::claude_timing_current(&connection)? {
-                let tx = db(connection.transaction())?;
-                storage_v12::reread_claude_timing(&tx)?;
-                db(tx.commit())?;
-            }
-            if !storage_v12::pi_sessions_current(&connection)? {
-                let tx = db(connection.transaction())?;
-                storage_v12::reread_pi_sessions(&tx)?;
-                db(tx.commit())?;
-            }
-            storage_v12::ensure_indexes(&connection)?;
-            protect_sidecars(dir)?;
-            return Ok(Self {
-                connection,
-                overview_cache: Default::default(),
-                source_counts_cache: Default::default(),
-                maintenance_deferred: Cell::default(),
-            });
+        if version == 0 {
+            db(connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"))?;
+            in_transaction(&mut connection, |tx| {
+                common_schema(tx)?;
+                storage_v12::initialize(tx)
+            })?;
+        } else {
+            upgrade(&mut connection, version)?;
         }
-        db(connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"))?;
-        let tx = db(connection.transaction())?;
-        common_schema(&tx)?;
-        storage_v12::initialize(&tx)?;
-        db(tx.commit())?;
         protect_sidecars(dir)?;
-        Ok(Self {
+        Ok(Self::over(connection))
+    }
+    fn over(connection: Connection) -> Self {
+        Self {
             connection,
             overview_cache: Default::default(),
             source_counts_cache: Default::default(),
             maintenance_deferred: Cell::default(),
-        })
+        }
     }
     pub fn reader(dir: &Path) -> Result<Self> {
         let connection = db(Connection::open_with_flags(
@@ -148,12 +143,7 @@ impl Store {
         db(connection.execute_batch(READER_PRAGMAS))?;
         query::register(&connection)?;
         db(connection.busy_timeout(std::time::Duration::from_secs(3)))?;
-        Ok(Self {
-            connection,
-            overview_cache: Default::default(),
-            source_counts_cache: Default::default(),
-            maintenance_deferred: Cell::default(),
-        })
+        Ok(Self::over(connection))
     }
     pub(super) fn needs_reclaim(&self) -> Result<bool> {
         if self.maintenance_deferred.get().is_some() {

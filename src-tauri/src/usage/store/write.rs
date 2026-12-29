@@ -321,8 +321,7 @@ pub(super) fn insert(
         return Ok(false);
     }
     let previous = storage_v12::record(tx, &incoming.id)?;
-    let r = preserve_record(incoming, previous.clone())?;
-    let mut r = r;
+    let mut r = preserve_record(incoming, previous.clone())?;
     if r.source != "antigravity" {
         r.finished_at = Some(r.event_time());
     }
@@ -359,87 +358,96 @@ fn told_by_conversation(a: &Attempt) -> bool {
         || a.tokens.reasoning.is_some()
         || a.tokens.cache_write.is_some()
 }
+/// Whether what is kept tells more of the request than what is read of it.
+fn stands(old: &Record, r: &Record) -> bool {
+    if r.source == "antigravity"
+        && old.attempts.iter().any(|a| a.transport == "local_api")
+        && r.attempts.iter().all(|a| a.transport == "history_file")
+    {
+        // Transcript summaries do not replace the API's individual retries.
+        return true;
+    }
+    if r.source == "proxy" {
+        return false;
+    }
+    // Every line taken from a CLI session file is final, so a smaller
+    // count there is a correction: a row that held the second run of a
+    // rewound step returns to its first.
+    let finished = r.attempts.iter().all(|a| a.transport == "cli_file");
+    (r.source != "antigravity" && old.completed && !r.completed)
+        || (!finished
+            && old.final_attempt().and_then(|a| a.tokens.output)
+                > r.final_attempt().and_then(|a| a.tokens.output))
+}
+/// Takes over from what is kept what reading its source again does not tell.
+fn carry_over(r: &mut Record, old: &Record) {
+    r.started_at = r.started_at.min(old.started_at);
+    if r.source == "pi" && old.session_id.is_some() {
+        // A fork of a pi session copies the entries before it: what
+        // they tell of stays with the session that made the request.
+        r.session_id = old.session_id.clone();
+    }
+    let antigravity = r.source == "antigravity";
+    for (index, a) in r.attempts.iter_mut().enumerate() {
+        let previous = if antigravity {
+            old.attempts.iter().find(|b| b.id == a.id)
+        } else {
+            old.attempts.get(index)
+        };
+        let Some(b) = previous else {
+            continue;
+        };
+        // A line of a CLI session file read again once its
+        // conversation database is gone is still the line it was:
+        // what the database told of its step stays, and the line
+        // says only how the step ended. Of a line that names no
+        // model the database may have told the model and no more.
+        if a.transport == "cli_file"
+            && b.transport == "cli_file"
+            && !told_by_conversation(a)
+            && (told_by_conversation(b)
+                || (a.response_model.is_none() && b.response_model.is_some()))
+            && (a.tokens.input, a.tokens.output, a.tokens.cache_read)
+                == (b.tokens.input, b.tokens.output, b.tokens.cache_read)
+        {
+            let ended = (std::mem::take(&mut a.outcome), a.error_code.take());
+            *a = b.clone();
+            (a.outcome, a.error_code) = ended;
+            continue;
+        }
+        if antigravity && a.provider.is_none() && b.provider.is_some() {
+            a.provider = b.provider.clone();
+        }
+        a.cost_multiplier = b.cost_multiplier.clone();
+        if let Some(price) = &b.price {
+            a.price = if a.tokens == b.tokens || price.basis.is_none() {
+                Some(price.clone())
+            } else {
+                // Late session fragments keep the original unit prices,
+                // version and multiplier, even after automatic updates.
+                Quote {
+                    model: price.model.clone(),
+                    data: price.basis.clone(),
+                    version: price.version.clone(),
+                    source: price.source.clone(),
+                    multiplier: price.multiplier.clone(),
+                }
+                .calculate(&a.tokens, a.price_tier())
+            };
+            a.pricing_model = b.pricing_model.clone();
+            a.pricing_basis = b.pricing_basis.clone();
+            a.mapping_revision = b.mapping_revision.clone();
+        }
+    }
+}
 pub(super) fn preserve_record(incoming: &Record, existing: Option<Record>) -> Result<Record> {
     let mut r = incoming.clone();
     if let Some(old) = existing {
-        if r.source == "antigravity"
-            && old.attempts.iter().any(|a| a.transport == "local_api")
-            && r.attempts.iter().all(|a| a.transport == "history_file")
-        {
-            // Transcript summaries do not replace the API's individual retries.
+        if stands(&old, &r) {
             return Ok(old);
         }
         if r.source != "proxy" {
-            // Every line taken from a CLI session file is final, so a smaller
-            // count there is a correction: a row that held the second run of a
-            // rewound step returns to its first.
-            let finished = r.attempts.iter().all(|a| a.transport == "cli_file");
-            if (r.source != "antigravity" && old.completed && !r.completed)
-                || (!finished
-                    && old.final_attempt().and_then(|a| a.tokens.output)
-                        > r.final_attempt().and_then(|a| a.tokens.output))
-            {
-                return Ok(old);
-            }
-            r.started_at = r.started_at.min(old.started_at);
-            if r.source == "pi" && old.session_id.is_some() {
-                // A fork of a pi session copies the entries before it: what
-                // they tell of stays with the session that made the request.
-                r.session_id = old.session_id.clone();
-            }
-            for (index, a) in r.attempts.iter_mut().enumerate() {
-                let previous = if r.source == "antigravity" {
-                    old.attempts.iter().find(|b| b.id == a.id)
-                } else {
-                    old.attempts.get(index)
-                };
-                let Some(b) = previous else {
-                    continue;
-                };
-                // A line of a CLI session file read again once its
-                // conversation database is gone is still the line it was:
-                // what the database told of its step stays, and the line
-                // says only how the step ended. Of a line that names no
-                // model the database may have told the model and no more.
-                if a.transport == "cli_file"
-                    && b.transport == "cli_file"
-                    && !told_by_conversation(a)
-                    && (told_by_conversation(b)
-                        || (a.response_model.is_none() && b.response_model.is_some()))
-                    && (a.tokens.input, a.tokens.output, a.tokens.cache_read)
-                        == (b.tokens.input, b.tokens.output, b.tokens.cache_read)
-                {
-                    let ended = (std::mem::take(&mut a.outcome), a.error_code.take());
-                    *a = b.clone();
-                    (a.outcome, a.error_code) = ended;
-                    continue;
-                }
-                if r.source == "antigravity" && a.provider.is_none() && b.provider.is_some() {
-                    a.provider = b.provider.clone();
-                }
-                a.cost_multiplier = b.cost_multiplier.clone();
-                if let Some(price) = &b.price {
-                    a.price = if a.tokens == b.tokens {
-                        Some(price.clone())
-                    } else if price.basis.is_some() {
-                        // Late session fragments keep the original unit prices,
-                        // version and multiplier, even after automatic updates.
-                        Quote {
-                            model: price.model.clone(),
-                            data: price.basis.clone(),
-                            version: price.version.clone(),
-                            source: price.source.clone(),
-                            multiplier: price.multiplier.clone(),
-                        }
-                        .calculate(&a.tokens, a.price_tier())
-                    } else {
-                        Some(price.clone())
-                    };
-                    a.pricing_model = b.pricing_model.clone();
-                    a.pricing_basis = b.pricing_basis.clone();
-                    a.mapping_revision = b.mapping_revision.clone();
-                }
-            }
+            carry_over(&mut r, &old);
         }
     }
     for attempt in &mut r.attempts {

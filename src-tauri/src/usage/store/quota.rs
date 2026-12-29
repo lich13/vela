@@ -51,29 +51,17 @@ impl Store {
     }
     /// The quota periods saved for the account, none where it was never read.
     pub(super) fn antigravity_quota(&self, id: &str) -> Result<antigravity::quota::Periods> {
-        let raw: Option<String> = db(self
-            .connection
-            .query_row(
-                "SELECT value FROM metadata WHERE key=?1",
-                [format!("antigravity_quota:{id}")],
-                |r| r.get(0),
-            )
-            .optional())?;
-        Ok(raw
+        Ok(self
+            .metadata_value(&format!("antigravity_quota:{id}"))?
             .map(|s| serde_json::from_str(&s).map_err(|_| failure("已保存的账号周期无法读取")))
             .transpose()?
             .unwrap_or_default())
     }
     fn antigravity_quota_refreshed(&self, id: &str) -> Result<Option<i64>> {
-        let raw: Option<String> = db(self
-            .connection
-            .query_row(
-                "SELECT value FROM metadata WHERE key=?1",
-                [format!("antigravity_quota_refreshed:{id}")],
-                |r| r.get(0),
-            )
-            .optional())?;
-        Ok(raw.and_then(|s| s.parse::<i64>().ok()).filter(|&at| at > 0))
+        Ok(self
+            .metadata_value(&format!("antigravity_quota_refreshed:{id}"))?
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|&at| at > 0))
     }
     /// The saved accounts in their order, each with the saved periods that
     /// are running at `now_ms` and when its quota was last refreshed.
@@ -102,14 +90,7 @@ impl Store {
             .collect()
     }
     pub(in crate::usage) fn antigravity_models(&self) -> Result<Option<String>> {
-        db(self
-            .connection
-            .query_row(
-                "SELECT value FROM metadata WHERE key='antigravity_models'",
-                [],
-                |r| r.get(0),
-            )
-            .optional())
+        self.metadata_value("antigravity_models")
     }
     pub(in crate::usage) fn save_antigravity_models(&mut self, models: &str) -> Result<()> {
         db(self.connection.execute("INSERT INTO metadata(key,value) VALUES('antigravity_models',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [models]))?;
@@ -122,10 +103,8 @@ impl Store {
         told: &pi_sessions::Exhausted,
     ) -> Result<()> {
         let key = format!("pi_allowance:{}", told.provider);
-        let kept = self
-            .metadata_value(&key)?
-            .and_then(|kept| serde_json::from_str::<Value>(&kept).ok());
-        if kept.is_some_and(|kept| kept["at"].as_i64().is_some_and(|at| at >= told.at)) {
+        let kept = self.pi_allowance(&told.provider)?;
+        if kept.is_some_and(|(at, _)| at >= told.at) {
             return Ok(());
         }
         let body = serde_json::json!({"at": told.at, "resetsAt": told.resets_at});

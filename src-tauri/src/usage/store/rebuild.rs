@@ -1,5 +1,5 @@
 //! A source read again from its files, in a table of its own until it is whole.
-use super::super::{dedup, model::*, query, storage_v12};
+use super::super::{dedup, model::*, pi_links::Links, query, storage_v12};
 use super::write::{claude_failure, insert, insert_claude_failures, preserve_record};
 use super::{db, Store};
 use crate::storage::Result;
@@ -67,33 +67,9 @@ impl Store {
         // What stood for a request of the source's does so again, and what
         // is read again is old from the start.
         storage_v12::cold_restart(&tx)?;
-        let mut after = String::new();
-        let mut failures = Vec::new();
-        loop {
-            let rows = {
-                let mut s=db(tx.prepare("SELECT id,body FROM source_stage WHERE source=?1 AND id>?2 ORDER BY id LIMIT 256"))?;
-                let it = db(s.query_map(params![source, after], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
-                }))?;
-                db(it.collect::<rusqlite::Result<Vec<_>>>())?
-            };
-            if rows.is_empty() {
-                break;
-            }
-            for (_, body) in &rows {
-                let r = storage_v12::decode_stage(body)?;
-                // Claude's and pi's details stay until a bill is cleaned up.
-                if matches!(source, "claude" | "pi") || !archived || r.started_at >= cutoff {
-                    if claude_failure(&r) {
-                        failures.push(r);
-                    } else {
-                        insert(&tx, &links, &r)?;
-                    }
-                }
-            }
-            after = rows.last().unwrap().0.clone();
-        }
-        insert_claude_failures(&tx, &links, failures.iter().collect())?;
+        // Claude's and pi's details stay until a bill is cleaned up.
+        let since = (archived && !matches!(source, "claude" | "pi")).then_some(cutoff);
+        insert_staged(&tx, &links, source, since)?;
         // Older cursors have no source tag. The generation invalidates those
         // safely if a missing file returns, without touching another source.
         for id in cursors_of(&tx, source, "[]")? {
@@ -113,6 +89,44 @@ impl Store {
         query::changed(&tx)?;
         db(tx.commit())
     }
+}
+/// Writes what was read of `source`, from `since` on where there is one.
+fn insert_staged(
+    tx: &rusqlite::Transaction<'_>,
+    links: &Links,
+    source: &str,
+    since: Option<i64>,
+) -> Result<()> {
+    let mut after = String::new();
+    let mut failures = Vec::new();
+    loop {
+        let rows = {
+            let mut s = db(tx.prepare(
+                "SELECT id,body FROM source_stage WHERE source=?1 AND id>?2 ORDER BY id LIMIT 256",
+            ))?;
+            let it = db(s.query_map(params![source, after], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+            }))?;
+            db(it.collect::<rusqlite::Result<Vec<_>>>())?
+        };
+        for (_, body) in &rows {
+            let r = storage_v12::decode_stage(body)?;
+            if since.is_some_and(|since| r.started_at < since) {
+                continue;
+            }
+            if claude_failure(&r) {
+                failures.push(r);
+            } else {
+                insert(tx, links, &r)?;
+            }
+        }
+        let Some((last, _)) = rows.into_iter().last() else {
+            break;
+        };
+        after = last;
+    }
+    insert_claude_failures(tx, links, failures.iter().collect())?;
+    Ok(())
 }
 fn preserve_existing(tx: &rusqlite::Transaction<'_>, incoming: &Record) -> Result<Record> {
     let existing = storage_v12::record(tx, &incoming.id)?;
