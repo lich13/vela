@@ -8,7 +8,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { calls, mock } from "./test-bridge";
+import { answer, calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import { hasDrafts } from "./drafts";
 import type { EventRecord } from "./EventLog";
@@ -103,6 +103,27 @@ it("asks for the usage of agy by the name it is counted under", async () => {
   expect(calls("get_usage_dashboard")[0][1].filter.client).toBe("antigravity");
   // Its events are kept under the gateway's own.
   expect(calls("get_app_events")[0][1].filter.clientId).toBe("agy");
+});
+
+it("shows what it was sent though more is counted before each reading answers, and never an older reading over a newer", async () => {
+  const reads: ReturnType<typeof deferred<unknown>>[] = [];
+  answer("get_usage_dashboard", () => {
+    reads.push(deferred());
+    return reads.at(-1)!.promise;
+  });
+  render(shown());
+  await waitFor(() => expect(reads).toHaveLength(1));
+  const more = () => act(() => mock.listeners.get("usage-state")!());
+  const tells = (read: number, requests: number) =>
+    act(async () => reads[read].resolve(usageDashboard(requests)));
+  more();
+  await tells(0, 21);
+  const today = part("今日用量");
+  expect(today.getByText("21")).toBeInTheDocument();
+  more();
+  await tells(2, 23);
+  await tells(1, 22);
+  expect(today.getByText("23")).toBeInTheDocument();
 });
 
 it.each([

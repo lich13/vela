@@ -204,7 +204,7 @@ export default function EventLog({
       });
     },
   });
-  const { load } = log;
+  const { load, under } = log;
   // What was read for other filters stays up, dimmed, until what was asked
   // for is; nothing of it is no answer to those.
   const read = log.lost ? undefined : log.value;
@@ -221,18 +221,22 @@ export default function EventLog({
     if (!visible) return;
     const events = subscriptions((e) => setError(errorOf(e).message));
     let timer: number | undefined;
-    // They come in bursts, one for every request that failed.
-    events.watch("app-event", () => {
+    // They come in bursts, one for every request that failed, and may well
+    // come faster than a page is read: one that is out is left to answer, and
+    // what came meanwhile is read after it.
+    const tell = () => {
       timer ??= window.setTimeout(() => {
         timer = undefined;
-        void load();
+        if (under.current) tell();
+        else void load();
       }, 250);
-    });
+    };
+    events.watch("app-event", tell);
     return () => {
       window.clearTimeout(timer);
       events.dispose();
     };
-  }, [visible, load, setError]);
+  }, [visible, load, under, setError]);
 
   const directory = gatewayDirectory.use(undefined, visible);
   const names = useMemo(

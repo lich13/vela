@@ -27,7 +27,10 @@ type Watches = {
 type Held<T> = {
   get: () => T | undefined;
   set: (value: T) => void;
-  /** Reads it again; a call while a read is out is answered by a later one. */
+  /**
+   * Reads it again. A read that is out all the same still answers until this
+   * one does: events that come faster than it answers leave it to be shown.
+   */
   refresh: () => Promise<void>;
 };
 type Shown<T> = {
@@ -42,8 +45,10 @@ class Entry<Arg, T> implements Held<T> {
   shown: Shown<T> = { value: undefined, error: "", fresh: false };
   private listeners = new Set<() => void>();
   private events: ReturnType<typeof subscriptions> | undefined;
-  /** Counts what was asked and what came: only the latest of them counts. */
-  private turn = 0;
+  /** How many reads were asked for. */
+  private asked = 0;
+  /** Which of them what is shown is as new as: no answer up to it counts. */
+  private told = 0;
 
   constructor(
     private source: Source<Arg, T>,
@@ -58,21 +63,28 @@ class Entry<Arg, T> implements Held<T> {
     for (const fn of [...this.listeners]) fn();
   }
 
-  set = (value: T) => {
-    this.turn++;
+  private take(value: T) {
     const same = share(this.shown.value, value) as T;
     if (same === this.shown.value && this.shown.fresh && !this.shown.error)
       return;
     this.show({ value: same, error: "", fresh: true });
+  }
+
+  set = (value: T) => {
+    this.told = this.asked;
+    this.take(value);
   };
 
   refresh = async () => {
-    const turn = ++this.turn;
+    const turn = ++this.asked;
     try {
       const value = await this.source.read(this.arg);
-      if (turn === this.turn) this.set(value);
+      if (turn <= this.told) return;
+      this.told = turn;
+      this.take(value);
     } catch (e) {
-      if (turn === this.turn) this.show({ error: errorOf(e).message });
+      if (turn > this.told && turn === this.asked)
+        this.show({ error: errorOf(e).message });
     }
   };
 
@@ -107,7 +119,7 @@ class Entry<Arg, T> implements Held<T> {
         if (this.listeners.size || !this.events) return;
         this.events.dispose();
         this.events = undefined;
-        this.turn++;
+        this.told = this.asked;
       });
     };
   };

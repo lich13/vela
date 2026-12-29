@@ -15,26 +15,36 @@ export async function readGatewayDirectory(): Promise<GatewayNames[]> {
   }));
 }
 
+/** What the gateways told of themselves since the read under way was asked for. */
+let since: Map<ClientId, GatewayNames> | undefined;
+
 /** The same, kept as the gateways change them. */
 export const gatewayDirectory = live<void, GatewayNames[]>({
-  read: readGatewayDirectory,
+  read: async () => {
+    const told = (since = new Map<ClientId, GatewayNames>());
+    try {
+      const read = await readGatewayDirectory();
+      return read.map((one) => told.get(one.clientId) ?? one);
+    } finally {
+      if (since === told) since = undefined;
+    }
+  },
   watch: (held) => ({
-    // A gateway tells of itself far more often than its names change.
+    // A gateway tells of itself far more often than its names change, and
+    // more often than a read is answered: it does not begin one anew.
     "gateway-state": ({ clientId, providers, entryKeys = [] }) => {
+      const now = {
+        clientId,
+        providers: providers.map(({ id, name }) => ({ id, name })),
+        entryKeys: entryKeys.map(({ id, name }) => ({ id, name })),
+      };
+      since?.set(clientId, now);
       const was = held.get();
       if (was) {
-        const next = was.map((one) =>
-          one.clientId === clientId
-            ? {
-                clientId,
-                providers: providers.map(({ id, name }) => ({ id, name })),
-                entryKeys: entryKeys.map(({ id, name }) => ({ id, name })),
-              }
-            : one,
-        );
+        const next = was.map((one) => (one.clientId === clientId ? now : one));
         if (share(was, next) === was) return;
         held.set(next);
-      }
+      } else if (since) return;
       // What a read under way was to tell of the others is still wanted.
       void held.refresh();
     },
