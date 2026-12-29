@@ -58,29 +58,17 @@
 }
 
 .pi-import-badge {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: var(--radius-pill);
-  font-size: var(--text-sm);
-  line-height: 1;
+  flex: none;
   color: var(--muted);
-  background: var(--surface-subtle);
-  border: 1px solid var(--line);
+  font-size: var(--text-sm);
 }
 
 .pi-import-badge[data-status="needsKey"] {
   color: var(--warning);
-  background: var(--warning-soft);
-  border-color: color-mix(in srgb, var(--warning) 32%, var(--line));
 }
 
 .pi-import-badge[data-status="unsupported"] {
   color: var(--error);
-  background: var(--error-soft);
-  border-color: color-mix(in srgb, var(--error) 32%, var(--line));
 }
 
 .pi-import-key {
