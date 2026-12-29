@@ -58,14 +58,47 @@ struct FileCursor {
     #[serde(skip_serializing_if = "Option::is_none")]
     read: Option<u64>,
 }
+impl FileCursor {
+    /// Whether the app named a model of the conversation since a reading that
+    /// knew none.
+    fn lacks_model(&self, rpc: &Cursor) -> bool {
+        self.model.is_none() && !self.model_invalid && rpc.last_model.is_some()
+    }
+    /// Whether the file is as the last reading left it, long enough ago to be
+    /// done with.
+    fn settled(&self, meta: &std::fs::Metadata, rpc: &Cursor) -> bool {
+        let modified = file_modified(meta).unwrap_or_default();
+        !self.lacks_model(rpc)
+            && self.complete
+            && !modified.is_empty()
+            && self.identity == file_identity(meta)
+            && meta.len() == self.offset
+            && self.modified == modified
+            && file_settled(meta)
+    }
+    /// Whether the rows of the steps the app told of itself were taken back.
+    fn purged(&self, rpc: &Cursor) -> bool {
+        rpc.covered.is_empty() || self.purged_covered == rpc.covered.len()
+    }
+}
 /// The cursors as the database has them, by their ids: a service keeps those
-/// it met, so that a round over files left as they were reads none. One is
-/// taken out to be worked on and comes back once it is written, or found to
-/// be as it was; after a failure in between the database is asked again.
+/// the last round met, so that a round over files left as they were reads
+/// none. They only tell that there is nothing to read. Whatever is read on is
+/// read on from the database's own, which the rows read before are kept with.
 #[derive(Default)]
 pub struct Cursors {
     conversations: HashMap<String, Cursor>,
     files: HashMap<String, FileCursor>,
+    /// The ids this round met so far.
+    met: BTreeSet<String>,
+}
+impl Cursors {
+    /// Forgets what the round that ends now did not meet.
+    fn end_round(&mut self) {
+        let met = std::mem::take(&mut self.met);
+        self.conversations.retain(|key, _| met.contains(key));
+        self.files.retain(|key, _| met.contains(key));
+    }
 }
 trait Kept: Default + Serialize + serde::de::DeserializeOwned {
     fn among(known: &mut Cursors) -> &mut HashMap<String, Self>;
@@ -80,21 +113,30 @@ impl Kept for FileCursor {
         &mut known.files
     }
 }
-fn take<T: Kept>(store: &impl Repository, key: &str) -> Result<T> {
-    let known = store
-        .antigravity_cursors()
-        .and_then(|known| T::among(&mut known.lock()).remove(key));
-    match known {
-        Some(cursor) => Ok(cursor),
-        None => Ok(store
-            .cursor(key)?
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()),
-    }
+/// Whether the cursors in memory have those of `keys` `done`: nothing is to be
+/// read on from them.
+fn idle(store: &impl Repository, keys: &[&str], done: impl Fn(&Cursors) -> bool) -> bool {
+    store.antigravity_cursors().is_some_and(|known| {
+        let mut known = known.lock();
+        let done = done(&known);
+        if done {
+            known.met.extend(keys.iter().map(|key| (*key).to_owned()));
+        }
+        done
+    })
 }
-fn put_back<T: Kept>(store: &impl Repository, key: &str, cursor: T) {
+/// The cursor as the database has it, to be read on from.
+fn stored<T: Kept>(store: &impl Repository, key: &str) -> Result<T> {
+    Ok(store
+        .cursor(key)?
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default())
+}
+fn keep<T: Kept>(store: &impl Repository, key: &str, cursor: T) {
     if let Some(known) = store.antigravity_cursors() {
-        T::among(&mut known.lock()).insert(key.to_owned(), cursor);
+        let mut known = known.lock();
+        known.met.insert(key.to_owned());
+        T::among(&mut known).insert(key.to_owned(), cursor);
     }
 }
 fn save<T: Kept>(
@@ -106,7 +148,7 @@ fn save<T: Kept>(
 ) -> Result<()> {
     let body = serde_json::to_string(&cursor).map_err(|_| failure("Antigravity 同步位置无效"))?;
     store.write_batch_with_superseded(rows, superseded, Some((key, &body)))?;
-    put_back(store, key, cursor);
+    keep(store, key, cursor);
     Ok(())
 }
 use super::model::{file_modified, file_settled, raw_file_identity as file_identity, tail_digest};
@@ -1609,16 +1651,42 @@ impl Api {
             return Ok(());
         }
         let cursor_id = safe_id(&format!("antigravity:rpc:{id}"));
-        let mut cursor: Cursor = take(store, &cursor_id)?;
-        let mut first_page = None;
-        let active_endpoint = match (owner, conversation) {
-            (Some(owner), _) => owner,
+        let session_id = safe_id(id);
+        let title = summary
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let modified = summary["lastModifiedTime"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| summary["localModifiedStamp"].as_str())
+            .unwrap_or("");
+        let renamed = |c: &Cursor| {
+            (c.title.is_some() && c.session_id != session_id)
+                || (summary.get("summary").is_some() && c.title != title)
+        };
+        let unchanged = |c: &Cursor| match owner {
+            Some(_) => !modified.is_empty() && c.modified == modified,
             // An unclaimed conversation is asked for again only after its
             // local database changes.
-            (None, stamp) => {
-                let stamp = stamp.unwrap_or_default();
-                if !repair && cursor.local_stamp == stamp {
-                    put_back(store, &cursor_id, cursor);
+            None => Some(c.local_stamp.as_str()) == conversation,
+        };
+        let done = |known: &Cursors| {
+            let cursor = known.conversations.get(&cursor_id);
+            cursor.is_some_and(|c| unchanged(c) && (owner.is_none() || !renamed(c)))
+        };
+        if !repair && idle(store, &[&cursor_id], done) {
+            return Ok(());
+        }
+        let mut cursor: Cursor = stored(store, &cursor_id)?;
+        let mut first_page = None;
+        let active_endpoint = match owner {
+            Some(owner) => owner,
+            None => {
+                if !repair && unchanged(&cursor) {
+                    keep(store, &cursor_id, cursor);
                     return Ok(());
                 }
                 let offset = if repair {
@@ -1627,7 +1695,7 @@ impl Api {
                     cursor.count.saturating_sub(1)
                 };
                 let Some((owner, page)) = self.claim(id, offset).await? else {
-                    cursor.local_stamp = stamp.into();
+                    cursor.local_stamp = conversation.unwrap_or_default().into();
                     return save(store, &cursor_id, cursor, &[], &[]);
                 };
                 first_page = Some(page);
@@ -1637,29 +1705,16 @@ impl Api {
         if repair {
             cursor = Cursor::default();
         }
-        let session_id = safe_id(id);
-        let title = summary
-            .get("summary")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let metadata_changed = (cursor.title.is_some() && cursor.session_id != session_id)
-            || (summary.get("summary").is_some() && cursor.title != title);
+        let (renamed, unchanged) = (renamed(&cursor), owner.is_some() && unchanged(&cursor));
         cursor.session_id = session_id;
         if summary.get("summary").is_some() {
             cursor.title = title;
         }
-        let modified = summary["lastModifiedTime"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| summary["localModifiedStamp"].as_str())
-            .unwrap_or("");
-        if !modified.is_empty() && cursor.modified == modified {
-            if metadata_changed {
+        if unchanged {
+            if renamed {
                 return save(store, &cursor_id, cursor, &[], &[]);
             }
-            put_back(store, &cursor_id, cursor);
+            keep(store, &cursor_id, cursor);
             return Ok(());
         }
         let total = number(&summary["stepCount"]);
@@ -1956,11 +2011,20 @@ fn scan_file_list(
         let scanned = (|| {
             let cascade = cascade_id(brain, path)?;
             let rpc_key = safe_id(&format!("antigravity:rpc:{cascade}"));
-            let rpc: Cursor = take(store, &rpc_key)?;
+            let key = file_key(path);
+            let meta = std::fs::metadata(path).map_err(storage::io_error)?;
+            let done = |known: &Cursors| {
+                let cursors = known.conversations.get(&rpc_key).zip(known.files.get(&key));
+                cursors.is_some_and(|(rpc, c)| c.settled(&meta, rpc) && c.purged(rpc))
+            };
+            if !repair && idle(store, &[&rpc_key, &key], done) {
+                return Ok(());
+            }
+            let rpc: Cursor = stored(store, &rpc_key)?;
             let scanned = scan_file(
                 store, cascade, &rpc, path, pricing, settings, report, repair, timeline, learned,
             );
-            put_back(store, &rpc_key, rpc);
+            keep(store, &rpc_key, rpc);
             scanned
         })();
         if let Err(error) = scanned {
@@ -1968,6 +2032,9 @@ fn scan_file_list(
         }
     }
     Ok(())
+}
+fn file_key(path: &Path) -> String {
+    safe_id(&format!("antigravity:file:{}", path.to_string_lossy()))
 }
 fn extract_settings_model(content: &str) -> Option<String> {
     let scope = content
@@ -2007,39 +2074,29 @@ fn scan_file(
     timeline: &crate::antigravity::auth::ProviderTimeline,
     learned: &Learned,
 ) -> Result<()> {
-    let key = safe_id(&format!("antigravity:file:{}", path.to_string_lossy()));
+    let key = file_key(path);
     let mut c: FileCursor = if repair {
         FileCursor::default()
     } else {
-        take(store, &key)?
+        stored(store, &key)?
     };
     // A position another reading saved is as good as none.
     if c.reading != HISTORY_READING {
         c = FileCursor::default();
     }
+    let superseded = || -> Vec<String> {
+        rpc.covered
+            .iter()
+            .map(|step_idx| safe_id(&format!("antigravity:request:{cascade}:step:{step_idx}")))
+            .collect()
+    };
     let meta = std::fs::metadata(path).map_err(storage::io_error)?;
-    let identity = file_identity(&meta);
-    let modified = file_modified(&meta).unwrap_or_default();
-    let needs_rpc_model = c.model.is_none() && !c.model_invalid && rpc.last_model.is_some();
-    if !repair
-        && !needs_rpc_model
-        && c.complete
-        && !modified.is_empty()
-        && c.identity == identity
-        && meta.len() == c.offset
-        && c.modified == modified
-        && file_settled(&meta)
-    {
-        if !rpc.covered.is_empty() && c.purged_covered != rpc.covered.len() {
-            let superseded: Vec<String> = rpc
-                .covered
-                .iter()
-                .map(|step_idx| safe_id(&format!("antigravity:request:{cascade}:step:{step_idx}")))
-                .collect();
+    if !repair && c.settled(&meta, rpc) {
+        if !c.purged(rpc) {
             c.purged_covered = rpc.covered.len();
-            return save(store, &key, c, &[], &superseded);
+            return save(store, &key, c, &[], &superseded());
         }
-        put_back(store, &key, c);
+        keep(store, &key, c);
         return Ok(());
     }
     let saved = c.clone();
@@ -2048,7 +2105,7 @@ fn scan_file(
     let identity = file_identity(&meta);
     let modified = file_modified(&meta).unwrap_or_default();
     let mut verified_tail = None;
-    let valid_prefix = !needs_rpc_model && c.identity == identity && meta.len() >= c.offset && {
+    let valid_prefix = !c.lacks_model(rpc) && c.identity == identity && meta.len() >= c.offset && {
         let digest = tail_digest(&mut file, c.offset)?;
         let ok = digest == c.tail;
         if ok {
@@ -2262,7 +2319,7 @@ fn scan_file(
         Some(digest) => digest,
         None => tail_digest(reader.get_mut(), c.offset)?,
     };
-    let need_purge = !rpc.covered.is_empty() && c.purged_covered != rpc.covered.len();
+    let need_purge = !c.purged(rpc);
     if c.model.is_none() && !c.model_invalid {
         c.model = rpc.last_model.clone();
     }
@@ -2270,17 +2327,10 @@ fn scan_file(
     c.modified = if c.complete { modified } else { String::new() };
     c.purged_covered = rpc.covered.len();
     if !rows.is_empty() || need_purge || saved != c {
-        let superseded: Vec<String> = if need_purge {
-            rpc.covered
-                .iter()
-                .map(|step_idx| safe_id(&format!("antigravity:request:{cascade}:step:{step_idx}")))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let superseded = if need_purge { superseded() } else { Vec::new() };
         return save(store, &key, c, &rows, &superseded);
     }
-    put_back(store, &key, c);
+    keep(store, &key, c);
     Ok(())
 }
 
@@ -2362,6 +2412,9 @@ pub fn sync(
         &timeline,
         &learned,
     );
+    if let Some(known) = store.antigravity_cursors() {
+        known.lock().end_round();
+    }
     connected?;
     report.phase = if report.errors == 0 {
         "done"

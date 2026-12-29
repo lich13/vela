@@ -2222,7 +2222,7 @@ async fn credential_switch_reuses_incremental_cursors_before_and_after() {
 }
 
 #[tokio::test]
-async fn a_cursor_is_read_once_and_again_only_for_a_repair() {
+async fn a_cursor_is_read_once_and_again_only_to_be_read_on_from() {
     let fixture = fixture(false).await;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
@@ -2289,21 +2289,48 @@ async fn a_cursor_is_read_once_and_again_only_for_a_repair() {
             .unwrap();
         assert_eq!(sync(None), (0, 0));
         assert_eq!(damaged(), [true; 3]);
-        // Once the file goes on, so does its reading.
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap();
-        std::io::Write::write_all(&mut file, line(5).as_bytes()).unwrap();
-        drop(file);
-        assert_eq!(sync(None), (1, 0));
+        // Once the file goes on, its reading does from where the database has
+        // it: here from the start, with the step the app told of, of which
+        // nothing is known there any more.
+        let append = |step| {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            std::io::Write::write_all(&mut file, line(step).as_bytes()).unwrap();
+            drop(file);
+            settle(&path);
+        };
+        append(5);
+        assert_eq!(sync(None), (3, 0));
         assert_eq!(damaged(), [true, true, false]);
-        settle(&path);
-        // A repair takes the cursors as the database has them: of the step
-        // the app told of, nothing is known there any more.
-        let (imported, errors) = sync(Some("antigravity"));
-        assert_eq!((imported, errors), (5, 0));
+        // A database put back to an earlier copy lacks the rows its cursor
+        // does not tell of: they are read again.
+        let earlier = service
+            .query(|store| Ok(store.cursor(&file)?.unwrap()))
+            .unwrap();
+        append(6);
+        assert_eq!(sync(None), (1, 0));
+        service
+            .query(|store| store.write_batch(&[], Some((&file, &earlier))))
+            .unwrap();
+        assert_eq!(sync(None), (0, 0));
+        append(7);
+        assert_eq!(sync(None), (2, 0));
+        // A repair reads all there is.
+        assert_eq!(sync(Some("antigravity")), (7, 0));
         assert_eq!(damaged(), [false, true, false]);
+        // What is gone is forgotten.
+        let known = || {
+            let known = service.0.antigravity_cursors.lock();
+            let conversations =
+                [&listed, &unlisted].map(|key| known.conversations.contains_key(key));
+            (conversations, known.files.contains_key(&file))
+        };
+        assert_eq!(known(), ([true; 2], true));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(sync(None), (0, 0));
+        assert_eq!(known(), ([true, false], false));
         TEST_ENDPOINT.with(|endpoint| *endpoint.borrow_mut() = None);
     })
     .await
