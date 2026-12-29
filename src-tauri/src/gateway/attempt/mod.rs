@@ -1,9 +1,124 @@
 //! Attempt policy and delivery settlement shared by the transports. HTTP body
 //! error frames and native WebSocket close frames keep their own wire encoding.
 //! Protocol::finish remains the single usage/terminal finalizer.
-use super::protocol::{Delivery, DownstreamError, Protocol};
+use super::{
+    admission::{Budget, CapacitySource},
+    failover::Tracker,
+    health_settlement::Reported,
+    protocol::{Delivery, DownstreamError, Protocol},
+    Route,
+};
 use crate::errors::code;
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
+
+/// What the attempts at a request, or at a turn over a socket, have left
+/// behind, and the queue it still has.
+pub(super) struct Trail {
+    // Of the queue it is in. A request that a provider took over, and that
+    // comes back, is new to the next queue (`arrive`).
+    /// The providers not tried yet, in their order.
+    pub ids: Vec<String>,
+    /// The providers as they were when the queue was last read.
+    pub routes: HashMap<String, Route>,
+    pub budget: Budget,
+    pub attempted: usize,
+    /// The attempts that count against the retry limit: one refused for
+    /// want of capacity does not.
+    pub ordinary_attempts: usize,
+    /// How often the provider its conversation is at was waited for after it
+    /// failed in passing.
+    pub transient_retries: u8,
+    /// The provider the next attempt goes back to, and to no other.
+    pub retry_owner: Option<String>,
+    /// The provider versions that refused the account itself. An edited
+    /// provider is another version, which may be asked.
+    pub hard_denied: HashSet<(String, String)>,
+    pub capacity: Capacity,
+    // Of the whole request, whichever queue it is in.
+    pub failover: Tracker,
+    /// The provider of the attempt before.
+    pub previous_provider: Option<String>,
+    pub last_error: Option<Reported>,
+}
+/// The providers that had no capacity for the request, for it to wait for
+/// once no other is left.
+#[derive(Default)]
+pub(super) struct Capacity {
+    pub pending: bool,
+    /// The provider the conversation is at, when it is the one waited for.
+    pub owner: Option<String>,
+    pub retry_after: Option<Duration>,
+    pub sources: Vec<CapacitySource>,
+    /// One of them refused the request, which is then not held to the time a
+    /// queue is waited in. It outlasts the wait.
+    pub protected: bool,
+}
+impl Capacity {
+    /// No capacity cooldown is left to wait out.
+    pub fn clear(&mut self) {
+        *self = Self {
+            protected: self.protected,
+            ..Self::default()
+        };
+    }
+}
+impl Trail {
+    pub fn new(
+        ids: Vec<String>,
+        routes: HashMap<String, Route>,
+        budget: Budget,
+        failover: Tracker,
+    ) -> Self {
+        Self {
+            ids,
+            routes,
+            budget,
+            attempted: 0,
+            ordinary_attempts: 0,
+            transient_retries: 0,
+            retry_owner: None,
+            hard_denied: HashSet::new(),
+            capacity: Capacity::default(),
+            failover,
+            previous_provider: None,
+            last_error: None,
+        }
+    }
+    /// The request comes to a queue as though it had just arrived. Its
+    /// providers and its wait there are the caller's to set.
+    pub fn arrive(&mut self) {
+        self.attempted = 0;
+        self.ordinary_attempts = 0;
+        self.transient_retries = 0;
+        self.retry_owner = None;
+        // What a provider refused in one queue says nothing of the next.
+        self.hard_denied.clear();
+        self.capacity = Capacity::default();
+    }
+    /// Reads the queue again: `ids` as the gateway now stands, without the
+    /// provider versions that refused the account.
+    pub fn requeue(&mut self, gateway: &super::Gateway, ids: Vec<String>, path: &str) {
+        (self.ids, self.routes) = queue(gateway, ids, &self.hard_denied, path);
+    }
+    /// Counts an attempt at `provider`. Says whether the one before it went
+    /// to another provider.
+    pub fn attempt(&mut self, provider: &str) -> bool {
+        self.attempted = self.attempted.saturating_add(1);
+        self.ordinary_attempts = self.ordinary_attempts.saturating_add(1);
+        self.previous_provider
+            .replace(provider.to_owned())
+            .is_some_and(|previous| previous != provider)
+    }
+    /// The provider refused the account itself, which no retry gets past.
+    pub fn turned_away(&mut self, provider: &super::model::Provider) {
+        self.hard_denied
+            .insert((provider.id.clone(), provider.version.clone()));
+    }
+}
 
 /// Transport failures are replayable only before any response data arrives.
 /// Explicit, fully parsed first-event rejections have a separate eligibility path.
