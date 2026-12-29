@@ -60,6 +60,8 @@ enum Step {
     /// Answers one turn in full and closes the socket.
     ServeOne,
     Refuse(u16, &'static str),
+    /// Refuses it and says after how many seconds to come back.
+    RefuseFor(u16, &'static str, &'static str),
     /// Takes the handshake and answers the turn with this event.
     Event(&'static str),
     /// Does as the step within once it is let go on.
@@ -128,6 +130,13 @@ async fn answer(
     use http_body_util::BodyExt;
     if let Step::Refuse(status, body) = step {
         return refuse(status, body);
+    }
+    if let Step::RefuseFor(status, body, seconds) = step {
+        let mut response = refuse(status, body);
+        response
+            .headers_mut()
+            .insert("retry-after", seconds.parse().unwrap());
+        return response;
     }
     if !request.headers().contains_key("upgrade") {
         let _ = request.into_body().collect().await;
@@ -309,6 +318,27 @@ impl Rig {
         assert!(answer.served(), "{answer:?}");
         settled(&self.gateway).await;
         assert_eq!(self.owner(), Some(self.id(0)));
+    }
+    /// Has the first provider, a `Step::ServeOne`, serve the thread once:
+    /// over a socket, on the connection that comes back, whose upstream side
+    /// is closed since.
+    async fn served_once(&self, wire: Wire) -> Option<yawc::TcpWebSocket> {
+        if wire == Wire::Http {
+            self.owned().await;
+            return None;
+        }
+        let mut socket = ws_client(&self.gateway, THREAD).await;
+        assert!(turn(&mut socket, first()).await.served());
+        settled(&self.gateway).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Some(socket)
+    }
+    /// The thread's next request after `served_once`.
+    fn going_on(&self, socket: Option<yawc::TcpWebSocket>) -> JoinHandle<Answer> {
+        match socket {
+            None => self.asking(Wire::Http, followup()),
+            Some(mut socket) => tokio::spawn(async move { turn(&mut socket, followup()).await }),
+        }
     }
     fn owner(&self) -> Option<String> {
         self.gateway.0.compaction.owner(&digest(THREAD))
@@ -716,48 +746,118 @@ async fn a_dead_network_is_waited_out_without_a_slot_over_http_and_with_it_over_
 }
 
 #[tokio::test]
-async fn an_owner_that_fails_in_passing_is_asked_again_but_by_a_turn_that_follows_another() {
-    // With another provider in the queue, and with none.
-    for (alone, wire) in [false, true]
-        .into_iter()
-        .flat_map(|alone| WIRES.map(|wire| (alone, wire)))
-    {
-        let owner = upstream([Step::ServeOne, BROKEN, Step::Serve]).await;
+async fn a_thread_that_goes_on_asks_an_owner_that_fails_in_passing_twice_more() {
+    struct Case {
+        name: &'static str,
+        then: Vec<Step>,
+        adjust: fn(&mut Settings),
+        /// Done to the queue before the turn, and while its owner is waited for.
+        before: fn(&Rig),
+        waiting: Option<fn(&Rig)>,
+        served: bool,
+        hits: (usize, usize),
+        /// The seconds told by each event of a retry at the owner.
+        waits: Vec<u64>,
+    }
+    let case = |name, then: &[Step], hits, waits: &[u64]| Case {
+        name,
+        then: then.to_vec(),
+        adjust: |_| {},
+        before: |_| {},
+        waiting: None,
+        served: true,
+        hits,
+        waits: waits.to_vec(),
+    };
+    let later = Step::RefuseFor(503, r#"{"error":{"message":"fixture 503"}}"#, "3");
+    let cases = || {
+        [
+            case(
+                "back after two",
+                &[BROKEN, BROKEN, Step::Serve],
+                (4, 0),
+                &[1, 2],
+            ),
+            case("not back after two", &[BROKEN], (4, 1), &[1, 2]),
+            case(
+                "told to come back later",
+                &[later.clone(), Step::Serve],
+                (3, 0),
+                &[3],
+            ),
+            case("turned away for good", &[SPENT], (2, 1), &[]),
+            Case {
+                adjust: |s| s.transient_failure_threshold = 1,
+                ..case("shut by its failure", &[BROKEN], (2, 1), &[])
+            },
+            Case {
+                adjust: |s| s.max_retries = 1,
+                served: false,
+                ..case("no attempt left", &[BROKEN], (3, 0), &[1])
+            },
+            Case {
+                before: |rig| rig.queue(1, false),
+                ..case("alone", &[BROKEN, BROKEN, Step::Serve], (4, 0), &[1, 2])
+            },
+            Case {
+                waiting: Some(|rig| rig.queue(0, false)),
+                ..case(
+                    "taken out of the queue meanwhile",
+                    &[BROKEN, Step::Serve],
+                    (2, 1),
+                    &[1],
+                )
+            },
+        ]
+    };
+    let run = async |wire: Wire, case: Case| {
+        let owner = upstream([Step::ServeOne].into_iter().chain(case.then)).await;
         let backup = upstream([Step::Serve]).await;
-        let rig = Rig::new(&[&owner, &backup], |_| {}).await;
-        if alone {
-            rig.queue(1, false);
+        let rig = Rig::new(&[&owner, &backup], case.adjust).await;
+        let socket = rig.served_once(wire).await;
+        (case.before)(&rig);
+        let (_usage, diagnostics) = attach_observers(&rig.dir, &rig.gateway);
+        let pending = rig.going_on(socket);
+        if let Some(waiting) = case.waiting {
+            until(|| rig.waits() == 1).await;
+            assert_eq!(rig.gateway.view().providers[0].active_requests, 0);
+            waiting(&rig);
         }
-        let answer = match wire {
-            Wire::Http => {
-                rig.owned().await;
-                rig.ask(wire, followup()).await
-            }
-            Wire::Socket => {
-                let mut socket = ws_client(&rig.gateway, THREAD).await;
-                assert!(turn(&mut socket, first()).await.served());
-                // The provider closed its side with the turn.
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                turn(&mut socket, followup()).await
-            }
-        };
-        match wire {
-            Wire::Http => {
-                assert!(answer.served(), "{answer:?}");
-                assert_eq!((owner.hits(), backup.hits()), (3, 0));
-            }
-            Wire::Socket if alone => {
-                assert_eq!(
-                    (answer.code, answer.text.as_str()),
-                    (1013, "all eligible providers failed")
-                );
-                assert_eq!((owner.hits(), backup.hits()), (2, 0));
-            }
-            Wire::Socket => {
-                assert!(answer.served(), "{answer:?}");
-                assert_eq!((owner.hits(), backup.hits()), (2, 1));
-            }
-        }
+        let answer = pending.await.unwrap();
+        let name = format!("{wire:?}, {}", case.name);
+        assert_eq!(answer.served(), case.served, "{name}: {answer:?}");
+        assert_eq!((owner.hits(), backup.hits()), case.hits, "{name}");
+        let waits: Vec<_> = rig
+            .events(&diagnostics)
+            .await
+            .into_iter()
+            .filter(|record| record.action == Action::RetryingSame)
+            .filter_map(|record| record.details.wait_seconds)
+            .collect();
+        assert_eq!(waits, case.waits, "{name}");
+    };
+    futures_util::future::join_all(
+        WIRES
+            .into_iter()
+            .flat_map(|wire| cases().map(|case| (wire, case)))
+            .map(|(wire, case)| run(wire, case)),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_provider_chosen_by_hand_keeps_a_turn_it_fails_in_passing() {
+    for wire in WIRES {
+        let chosen = upstream([Step::ServeOne, BROKEN, BROKEN, Step::Serve]).await;
+        let other = upstream([Step::Serve]).await;
+        let rig = Rig::new(&[&chosen, &other], |_| {}).await;
+        let socket = rig.served_once(wire).await;
+        rig.edit(Edit::Mode {
+            mode: "manual".into(),
+        });
+        let answer = rig.going_on(socket).await.unwrap();
+        assert!(answer.served(), "{answer:?}");
+        assert_eq!((chosen.hits(), other.hits()), (4, 0), "{wire:?}");
     }
 }
 

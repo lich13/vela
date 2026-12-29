@@ -1701,6 +1701,11 @@ struct Session<'a> {
     retry_immediately: bool,
     retry_fallback: bool,
     owner_capacity_wait: Option<CapacitySource>,
+    /// The wait before the provider the thread is at, which failed the turn's
+    /// connection in passing, is asked for another.
+    owner_retry: Option<(CapacitySource, Duration)>,
+    /// How often it was, for this turn.
+    transient_retries: u8,
     fallback_capacity: bool,
     turn_failed: std::collections::HashSet<String>,
     rejected_frame: Option<Frame>,
@@ -2020,6 +2025,8 @@ impl<'a> Session<'a> {
             retry_immediately,
             retry_fallback,
             owner_capacity_wait,
+            owner_retry: None,
+            transient_retries: 0,
             fallback_capacity,
             turn_failed,
             rejected_frame,
@@ -2060,15 +2067,19 @@ impl<'a> Session<'a> {
         }
         let reselectable = !cursor_bound;
         let left = reselectable && !live_ids.contains(&self.route.provider.id);
+        let owner_retry = self.owner_retry.take();
         if left {
             self.owner_capacity_wait = None;
             self.turn_failed.clear();
             self.pinned = self.manual.then(|| live_ids.first().cloned()).flatten();
         }
+        let owner_retry =
+            owner_retry.filter(|_| !left && self.serving(&requirement, needs).is_some());
         let movable = left
             || (!self.manual
                 && reselectable
                 && self.owner_capacity_wait.is_none()
+                && owner_retry.is_none()
                 && self.retry_fallback);
         let candidates_for = |failed: &std::collections::HashSet<String>, manual: bool| {
             let ids = self.g.routing_ids(None);
@@ -2098,6 +2109,8 @@ impl<'a> Session<'a> {
         };
         let mut retry_routes = if movable {
             candidates_for(&self.turn_failed, self.manual)
+        } else if owner_retry.is_some() {
+            self.serving(&requirement, needs).into_iter().collect()
         } else if self.owner_capacity_wait.is_some() {
             self.g
                 .route(&self.route.provider.id)
@@ -2147,7 +2160,13 @@ impl<'a> Session<'a> {
         let health = self
             .route
             .health_for(&Requirement::model(self.current_model.as_deref()));
-        let delay = least.max(health.retry_in);
+        let (delay, told) = match &owner_retry {
+            Some((_, delay)) => (*delay, Some(delay.as_secs())),
+            None => (
+                Duration::from_secs(least.max(health.retry_in)),
+                health.retry_seconds().map(|seconds| least.max(seconds)),
+            ),
+        };
         self.retry_immediately = false;
         if !alternative {
             self.failover.wait(
@@ -2156,7 +2175,7 @@ impl<'a> Session<'a> {
                 } else {
                     super::failover::WaitKind::TransientRetry
                 },
-                health.retry_seconds().map(|seconds| least.max(seconds)),
+                told,
             );
         }
         self.request_budget.describe(
@@ -2168,11 +2187,18 @@ impl<'a> Session<'a> {
             Ok(Ok(false))
         } else {
             while_connecting(client, async {
-                if let Some(source) = &self.owner_capacity_wait {
+                if let Some((source, _)) = &owner_retry {
+                    self.g
+                        .0
+                        .admission
+                        .wait_transient(source.clone(), delay, self.cfg.max_waiting)
+                        .await
+                        .map(|()| false)
+                } else if let Some(source) = &self.owner_capacity_wait {
                     self.g
                         .wait_capacity_checked(
                             std::slice::from_ref(source),
-                            Duration::from_secs(delay),
+                            delay,
                             self.cfg.max_waiting,
                             true,
                             Some(&self.route),
@@ -2184,7 +2210,7 @@ impl<'a> Session<'a> {
                     self.g
                         .wait_capacity_checked(
                             &[source],
-                            Duration::from_secs(delay),
+                            delay,
                             self.cfg.max_waiting,
                             false,
                             Some(&self.route),
@@ -2195,11 +2221,7 @@ impl<'a> Session<'a> {
                     self.g
                         .0
                         .admission
-                        .wait_websocket(
-                            &self.route.provider.id,
-                            Duration::from_secs(delay),
-                            self.cfg.max_waiting,
-                        )
+                        .wait_websocket(&self.route.provider.id, delay, self.cfg.max_waiting)
                         .await
                         .map(|()| false)
                 }
@@ -2238,6 +2260,18 @@ impl<'a> Session<'a> {
                 return Err((1008, code::CONFLICT));
             }
             if !movable {
+                self.retry_immediately = true;
+                return Ok(Flow::Again);
+            }
+        }
+        if owner_retry.is_some() {
+            retry_routes = self
+                .serving(&requirement, needs)
+                .filter(|r| r.health_for(&requirement).available)
+                .into_iter()
+                .collect();
+            if retry_routes.is_empty() {
+                self.turn_failed.insert(self.route.provider.id.clone());
                 self.retry_immediately = true;
                 return Ok(Flow::Again);
             }
@@ -2294,7 +2328,7 @@ impl<'a> Session<'a> {
             .collect();
         self.failover.candidates(
             self.g,
-            if movable {
+            if movable || owner_retry.is_some() {
                 super::failover::Stage::FailureFallback
             } else if self.unknown_affinity {
                 super::failover::Stage::UnknownOwner
@@ -2441,6 +2475,11 @@ impl<'a> Session<'a> {
                     && hints
                         .as_ref()
                         .is_some_and(|h| h.previous_response_id.is_none());
+                if can_fail_over && owner_retry.is_some() && self.owner_failed_in_passing(&failure)
+                {
+                    self.retry_owner(admission, &failure);
+                    return Ok(Flow::Again);
+                }
                 let action = self.handshake_action(&failure, wait_same);
                 self.emit_turn_failure(
                     &mut admission,
@@ -2482,6 +2521,9 @@ impl<'a> Session<'a> {
                 return Ok(Flow::Again);
             }
             Ok(Ok(opened)) => {
+                if owner_retry.is_some() {
+                    self.retry_fallback = false;
+                }
                 if let Some(u) = &mut self.protocol {
                     u.websocket_status(101);
                     if let Upstream::Native(peer) = &opened {
@@ -2911,6 +2953,7 @@ impl<'a> Session<'a> {
             self.retry_fallback = true;
             self.retry_immediately = true;
             self.owner_capacity_wait = None;
+            self.transient_retries = 0;
             self.fallback_capacity = false;
             self.turn_failed.clear();
             self.hard_denied.clear();
@@ -2999,6 +3042,7 @@ impl<'a> Session<'a> {
         self.retry_capacity = false;
         self.retry_fallback = false;
         self.owner_capacity_wait = None;
+        self.transient_retries = 0;
         self.fallback_capacity = false;
         self.turn_failed.clear();
         self.hard_denied.clear();
@@ -3050,6 +3094,12 @@ impl<'a> Session<'a> {
                                 || failure.hard_rejection()
                                 || failure.model_unavailable
                                 || failure.retryable());
+                        if can_fail_over && self.owner_failed_in_passing(&failure) {
+                            if let Some(admission) = self.turn.take() {
+                                self.retry_owner(admission, &failure);
+                                return Ok(Flow::Again);
+                            }
+                        }
                         if can_fail_over {
                             self.record_failed_provider(failure.hard_rejection());
                         }
@@ -3804,6 +3854,65 @@ impl<'a> Session<'a> {
                 && requirement.allows(r.provider.allowed_models.as_deref())
                 && self.g.admits(r, needs)
         })
+    }
+    /// The provider the thread is at failed the turn's connection in
+    /// passing, and the turn has an attempt left to make there.
+    fn owner_failed_in_passing(&self, failure: &AttemptFailure) -> bool {
+        failure.in_passing()
+            && super::attempt::stays(
+                &self.route,
+                None,
+                self.ownership.as_deref(),
+                None,
+                self.ordinary_attempts,
+                self.cfg,
+            )
+    }
+    /// Settles that failure and has the turn sent again: to the same provider
+    /// after a short wait, up to twice and while its health lets it, and then
+    /// to another.
+    fn retry_owner(&mut self, mut admission: Admission, failure: &AttemptFailure) {
+        let id = self.route.provider.id.clone();
+        self.turn_failed.insert(id.clone());
+        if let Some(u) = self.protocol.as_mut() {
+            u.finish(failure.status, failure.category());
+        }
+        let mut event = prepare_failure(
+            &mut admission.permits,
+            self.g,
+            &self.route,
+            self.current_model.as_deref(),
+            failure,
+            self.fallback_action(failure),
+            self.attempts,
+        );
+        settle_failure(&mut admission.permits, self.cfg, failure);
+        let delay = super::attempt::same_provider_delay(
+            true,
+            &self
+                .route
+                .health_for(&Requirement::model(self.current_model.as_deref())),
+            &mut self.transient_retries,
+            failure.retry,
+        );
+        if let Some(delay) = delay {
+            event.action = crate::events::Action::RetryingSame;
+            event.details.wait_seconds = Some(delay.as_secs());
+            self.turn_failed.remove(&id);
+            self.owner_retry = Some((
+                CapacitySource {
+                    provider_id: id,
+                    reset_generation: admission.reset_generation,
+                },
+                delay,
+            ));
+        }
+        self.last_error = Some(self.failover.report_failure(self.protocol.as_ref(), || {
+            super::health_settlement::publish(self.g, event)
+        }));
+        self.protocol = None;
+        self.retry_fallback = true;
+        self.retry_pending = true;
     }
     fn note_capacity_failure(&mut self, capacity: bool) {
         if capacity {
