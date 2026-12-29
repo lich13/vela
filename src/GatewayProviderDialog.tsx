@@ -8,7 +8,8 @@ import { confirmAction, confirmSave } from "./confirmation";
 import ProviderSettings from "./ProviderSettings";
 import ClaudeModelMapping from "./ClaudeModelMapping";
 import ProviderEndpoints from "./ProviderEndpoints";
-import ProviderForm, { type FormTab } from "./ProviderForm";
+import type { FormTab } from "./provider-draft";
+import ProviderForm from "./ProviderForm";
 import { useWindowDialog } from "./window-dialogs";
 
 export type ProviderTab = FormTab | "whitelist" | "modelMap" | "endpoints";
