@@ -27,18 +27,28 @@ export type UsageView = {
 };
 
 const local = (n: number) => localSecond(n).slice(0, 16);
-/** The span of the local day `seconds` falls on. */
+/** The last minute of a day, as its time is chosen. */
+const LAST = "T23:59";
+/** The span of the local day `seconds` falls on: today goes on. */
 export function dayOf(
   seconds: number,
 ): Pick<UsageView, "range" | "from" | "to" | "live"> {
   const day = localSecond(seconds * 1000).slice(0, 10);
+  const today = day === localSecond(Date.now()).slice(0, 10);
   return {
-    range: day === localSecond(Date.now()).slice(0, 10) ? "today" : "custom",
+    range: today ? "today" : "custom",
     from: `${day}T00:00`,
-    to: `${day}T23:59`,
-    live: false,
+    to: `${day}${LAST}`,
+    live: today,
   };
 }
+/**
+ * When a range that ends at `to` does. Times are chosen by the minute, and
+ * the last one of a day stands for all that is left of it: a day no longer
+ * kept request by request counts only where the range takes in the whole of it.
+ */
+export const endOf = (to: string) =>
+  new Date(to).getTime() + (to.endsWith(LAST) ? 59_999 : 0);
 export const initialView = (): UsageView => ({
   tab: "requests",
   client: "",

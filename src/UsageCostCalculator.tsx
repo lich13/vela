@@ -148,7 +148,8 @@ export default function UsageCostCalculator({
       const totals = await command("get_usage_calculator_totals", {
         filter: {
           start,
-          end,
+          // The second it ends with is counted to its end, as in a bill.
+          end: end + 999,
           client,
           provider,
           model: model.trim() || undefined,

@@ -21,7 +21,7 @@ import {
   useReading,
 } from "./usage-readings";
 import { useUsageSpeed } from "./usage-speed";
-import { dayOf, firstPages, initialView, type UsageView } from "./usage-view";
+import { dayOf, endOf, firstPages, initialView, type UsageView } from "./usage-view";
 import {
   Suspense,
   lazy,
@@ -177,7 +177,7 @@ export default function Usage({
         end: picked.live ? Math.min(now, last) : last,
       };
     }
-    const end = live ? now : new Date(to).getTime();
+    const end = live ? now : endOf(to);
     let start: number | undefined;
     if (activeRange === "today") {
       const d = new Date(end);

@@ -135,7 +135,7 @@ it("costs the usage of the chosen period at the prices entered", async () => {
       {
         filter: {
           start: new Date(2026, 0, 2, 3, 4, 0).getTime(),
-          end: new Date(2026, 0, 3, 6, 7, 59).getTime(),
+          end: new Date(2026, 0, 3, 6, 7, 59, 999).getTime(),
           client: "claude",
           provider: "fixture-provider",
           model: "claude-fable-5-2",
@@ -204,7 +204,7 @@ it("defaults to today for every supplier and prices untimed cache writes at 5 mi
   expect(filter.model).toBeUndefined();
   expect(filter.start).toBe(new Date(before).setHours(0, 0, 0, 0));
   expect(filter.end).toBeGreaterThanOrEqual(before);
-  expect(filter.end).toBeLessThanOrEqual(Date.now());
+  expect(filter.end).toBeLessThanOrEqual(Date.now() + 999);
   expect(command).toHaveBeenCalledWith("calculate_usage_cost", {
     input: {
       rates: ["2", "2", "2", "2", "2"],
