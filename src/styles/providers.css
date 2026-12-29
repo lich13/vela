@@ -233,40 +233,10 @@
   margin-top: 8px;
 }
 
-/* A block, not a flex container: only a block draws the ellipsis of its own text. */
-.provider-title {
-  display: block;
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-md);
-  font-weight: 600;
-}
-
-.quick-provider-reset {
-  width: 26px;
-  height: 26px;
-}
-
-.provider-alert,
-.quick-provider-alert {
+.provider-alert {
   font-size: var(--text-sm);
   color: var(--warning);
   white-space: nowrap;
-}
-
-.provider-binding {
-  font-size: var(--text-sm);
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.provider-handoff {
-  display: inline-flex;
-  margin-top: 5px;
-  color: var(--accent);
 }
 
 .sortable-providers {

@@ -1,7 +1,10 @@
 import AppKit
 import SwiftUI
 
-// MARK: - ViewModel Contract (Derived 100% in Rust quick_macos.rs)
+// MARK: - View model
+
+// What Rust derives in `quick_macos.rs` and `quick_model.rs`; `quick_macos/tests.rs`
+// holds the two sides to the same fields.
 
 struct FreezeStageModel: Codable, Equatable, Identifiable {
     var id: String { name }
@@ -16,13 +19,20 @@ struct FreezeCardModel: Codable, Equatable {
     let frozen: Bool
     let disabled: Bool
     let stages: [FreezeStageModel]
-    let error: String?
 }
 
 struct ClientTabModel: Codable, Equatable, Identifiable {
     let id: String
     let label: String
     let selected: Bool
+    let state: String?
+}
+
+struct AbsentModel: Codable, Equatable {
+    let title: String
+    let detail: String?
+    let busy: Bool
+    let retry: Bool
 }
 
 struct InstanceTabModel: Codable, Equatable, Identifiable {
@@ -110,6 +120,7 @@ struct ProviderCardModel: Codable, Equatable, Identifiable {
     let runtimeAlert: String?
     let faultEventId: String?
     let faultProviderId: String?
+    let canReset: Bool?
     let showCodexPolicies: Bool
     let showNewThreads: Bool
     let handoffAfterCompaction: Bool
@@ -137,6 +148,8 @@ struct GatewayCardModel: Codable, Equatable {
     let waitingBadge: String?
     let longWaits: [LongWaitModel]
     let providers: [ProviderCardModel]
+    let unattached: String?
+    let powerBlocked: String?
 }
 
 struct ControlsCardModel: Codable, Equatable {
@@ -166,6 +179,7 @@ struct SpeedCardModel: Codable, Equatable {
     let total: SpeedDialModel
     let marks: [SpeedMarkModel]
     let clients: [SpeedDialModel]
+    let idle: Bool
 }
 
 struct QuickPanelViewModel: Codable, Equatable {
@@ -175,19 +189,19 @@ struct QuickPanelViewModel: Codable, Equatable {
     let freeze: FreezeCardModel
     let clients: [ClientTabModel]
     let selectedClient: String?
-    let clientVisible: Bool
     let errorBanner: String?
     let noticeBanner: String?
+    let standingError: String?
     let gateway: GatewayCardModel?
+    let absent: AbsentModel?
     let controls: ControlsCardModel
     let limitError: String?
     let limitCloseSeq: UInt64
     let instances: [InstanceTabModel]
-    let instanceStatus: String?
-    let instanceRetry: Bool
     let remote: Bool
     let speed: SpeedCardModel?
 
+    /// Until Rust has told the first one.
     static let placeholder = QuickPanelViewModel(
         appearanceMode: "system",
         pinned: false,
@@ -198,15 +212,15 @@ struct QuickPanelViewModel: Codable, Equatable {
             buttonLabel: "全局冻结",
             frozen: false,
             disabled: true,
-            stages: [],
-            error: nil
+            stages: []
         ),
         clients: [],
         selectedClient: nil,
-        clientVisible: true,
         errorBanner: nil,
         noticeBanner: nil,
+        standingError: nil,
         gateway: nil,
+        absent: AbsentModel(title: "正在读取供应商…", detail: nil, busy: true, retry: false),
         controls: ControlsCardModel(
             powerError: nil,
             showClamshell: false,
@@ -218,503 +232,624 @@ struct QuickPanelViewModel: Codable, Equatable {
         limitError: nil,
         limitCloseSeq: 0,
         instances: [],
-        instanceStatus: nil,
-        instanceRetry: false,
         remote: false,
         speed: nil
     )
 }
 
-// Resilient decoding for remote/server-sourced cards so schema skew degrades safely.
-extension FreezeStageModel {
-    private enum CodingKeys: String, CodingKey { case name, count }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 0
-    }
-}
+// MARK: - Look
 
-extension FreezeCardModel {
-    private enum CodingKeys: String, CodingKey {
-        case tone, label, buttonLabel, frozen, disabled, stages, error
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        tone = try c.decodeIfPresent(String.self, forKey: .tone) ?? "neutral"
-        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
-        buttonLabel = try c.decodeIfPresent(String.self, forKey: .buttonLabel) ?? "全局冻结"
-        frozen = try c.decodeIfPresent(Bool.self, forKey: .frozen) ?? false
-        disabled = try c.decodeIfPresent(Bool.self, forKey: .disabled) ?? true
-        stages = try c.decodeIfPresent([FreezeStageModel].self, forKey: .stages) ?? []
-        error = try c.decodeIfPresent(String.self, forKey: .error)
-    }
-}
-
-extension LongWaitModel {
-    private enum CodingKeys: String, CodingKey {
-        case requestId, startedAt, providerName, model, startedAtText
-        case phaseText, timingText, cancelling, receivedText, rateText
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        requestId = try c.decodeIfPresent(String.self, forKey: .requestId) ?? ""
-        startedAt = try c.decodeIfPresent(UInt64.self, forKey: .startedAt) ?? 0
-        providerName = try c.decodeIfPresent(String.self, forKey: .providerName) ?? ""
-        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
-        startedAtText = try c.decodeIfPresent(String.self, forKey: .startedAtText) ?? ""
-        phaseText = try c.decodeIfPresent(String.self, forKey: .phaseText) ?? ""
-        timingText = try c.decodeIfPresent(String.self, forKey: .timingText) ?? ""
-        cancelling = try c.decodeIfPresent(Bool.self, forKey: .cancelling) ?? false
-        receivedText = try c.decodeIfPresent(String.self, forKey: .receivedText)
-        rateText = try c.decodeIfPresent(String.self, forKey: .rateText)
-    }
-}
-
-extension QuotaPlanRowModel {
-    private enum CodingKeys: String, CodingKey {
-        case id, name, resetText, resetTitle, remainingText, usedText, totalText
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(Int.self, forKey: .id) ?? 0
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        resetText = try c.decodeIfPresent(String.self, forKey: .resetText)
-        resetTitle = try c.decodeIfPresent(String.self, forKey: .resetTitle)
-        remainingText = try c.decodeIfPresent(String.self, forKey: .remainingText) ?? "—"
-        usedText = try c.decodeIfPresent(String.self, forKey: .usedText) ?? "—"
-        totalText = try c.decodeIfPresent(String.self, forKey: .totalText) ?? "—"
-    }
-}
-
-extension QuotaSubscriptionDetailModel {
-    private enum CodingKeys: String, CodingKey {
-        case id, title, statusBadge, expiresText, unitBadge, plans
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(Int.self, forKey: .id) ?? 0
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        statusBadge = try c.decodeIfPresent(String.self, forKey: .statusBadge)
-        expiresText = try c.decodeIfPresent(String.self, forKey: .expiresText)
-        unitBadge = try c.decodeIfPresent(String.self, forKey: .unitBadge)
-        plans = try c.decodeIfPresent([QuotaPlanRowModel].self, forKey: .plans) ?? []
-    }
-}
-
-extension QuotaUsageRowModel {
-    private enum CodingKeys: String, CodingKey { case label, requests, tokens, cost }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
-        requests = try c.decodeIfPresent(String.self, forKey: .requests) ?? "—"
-        tokens = try c.decodeIfPresent(String.self, forKey: .tokens) ?? "—"
-        cost = try c.decodeIfPresent(String.self, forKey: .cost) ?? "—"
-    }
-}
-
-extension QuotaDetailModel {
-    static let empty = QuotaDetailModel(
-        keyOnlyBanner: nil,
-        headline: "—",
-        sourceLabel: nil,
-        updatedTime: nil,
-        updatedTitle: nil,
-        keyWarning: nil,
-        errorText: nil,
-        subscriptions: [],
-        standaloneUnit: nil,
-        standalonePlans: [],
-        expiryText: nil,
-        usageRows: []
-    )
-
-    private enum CodingKeys: String, CodingKey {
-        case keyOnlyBanner, headline, sourceLabel, updatedTime, updatedTitle
-        case keyWarning, errorText, subscriptions, standaloneUnit, standalonePlans
-        case expiryText, usageRows
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        keyOnlyBanner = try c.decodeIfPresent(String.self, forKey: .keyOnlyBanner)
-        headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? "—"
-        sourceLabel = try c.decodeIfPresent(String.self, forKey: .sourceLabel)
-        updatedTime = try c.decodeIfPresent(String.self, forKey: .updatedTime)
-        updatedTitle = try c.decodeIfPresent(String.self, forKey: .updatedTitle)
-        keyWarning = try c.decodeIfPresent(String.self, forKey: .keyWarning)
-        errorText = try c.decodeIfPresent(String.self, forKey: .errorText)
-        subscriptions = try c.decodeIfPresent([QuotaSubscriptionDetailModel].self, forKey: .subscriptions) ?? []
-        standaloneUnit = try c.decodeIfPresent(String.self, forKey: .standaloneUnit)
-        standalonePlans = try c.decodeIfPresent([QuotaPlanRowModel].self, forKey: .standalonePlans) ?? []
-        expiryText = try c.decodeIfPresent(String.self, forKey: .expiryText)
-        usageRows = try c.decodeIfPresent([QuotaUsageRowModel].self, forKey: .usageRows) ?? []
-    }
-}
-
-extension QuotaCardModel {
-    static let empty = QuotaCardModel(
-        tone: "neutral",
-        subscriptionLabel: nil,
-        compactValue: "—",
-        headline: "—",
-        refreshDisabled: false,
-        loading: false,
-        hasError: false,
-        refreshTitle: "",
-        detail: .empty
-    )
-
-    private enum CodingKeys: String, CodingKey {
-        case tone, subscriptionLabel, compactValue, headline
-        case refreshDisabled, loading, hasError, refreshTitle, detail
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        tone = try c.decodeIfPresent(String.self, forKey: .tone) ?? "neutral"
-        subscriptionLabel = try c.decodeIfPresent(String.self, forKey: .subscriptionLabel)
-        compactValue = try c.decodeIfPresent(String.self, forKey: .compactValue) ?? "—"
-        headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? "—"
-        refreshDisabled = try c.decodeIfPresent(Bool.self, forKey: .refreshDisabled) ?? false
-        loading = try c.decodeIfPresent(Bool.self, forKey: .loading) ?? false
-        hasError = try c.decodeIfPresent(Bool.self, forKey: .hasError) ?? false
-        refreshTitle = try c.decodeIfPresent(String.self, forKey: .refreshTitle) ?? ""
-        detail = try c.decodeIfPresent(QuotaDetailModel.self, forKey: .detail) ?? .empty
-    }
-}
-
-extension ProviderCardModel {
-    private enum CodingKeys: String, CodingKey {
-        case id, name, priority, specialOnly, selected, selectLabel, handoffStatus
-        case runtimeAlert, faultEventId, faultProviderId, showCodexPolicies, showNewThreads
-        case handoffAfterCompaction, takeNewThreads, concurrencyLabel, maxConcurrency
-        case rpmLabel, maxRpm, queued, queueLabel, canMoveUp, canMoveDown, quotaOff, quota
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        priority = try c.decodeIfPresent(String.self, forKey: .priority)
-        specialOnly = try c.decodeIfPresent(Bool.self, forKey: .specialOnly) ?? false
-        selected = try c.decodeIfPresent(Bool.self, forKey: .selected) ?? false
-        selectLabel = try c.decodeIfPresent(String.self, forKey: .selectLabel) ?? "选择"
-        handoffStatus = try c.decodeIfPresent(String.self, forKey: .handoffStatus)
-        runtimeAlert = try c.decodeIfPresent(String.self, forKey: .runtimeAlert)
-        faultEventId = try c.decodeIfPresent(String.self, forKey: .faultEventId)
-        faultProviderId = try c.decodeIfPresent(String.self, forKey: .faultProviderId)
-        showCodexPolicies = try c.decodeIfPresent(Bool.self, forKey: .showCodexPolicies) ?? false
-        showNewThreads = try c.decodeIfPresent(Bool.self, forKey: .showNewThreads) ?? showCodexPolicies
-        handoffAfterCompaction = try c.decodeIfPresent(Bool.self, forKey: .handoffAfterCompaction) ?? false
-        takeNewThreads = try c.decodeIfPresent(Bool.self, forKey: .takeNewThreads) ?? false
-        concurrencyLabel = try c.decodeIfPresent(String.self, forKey: .concurrencyLabel) ?? "0/∞"
-        maxConcurrency = try c.decodeIfPresent(UInt32.self, forKey: .maxConcurrency) ?? 0
-        rpmLabel = try c.decodeIfPresent(String.self, forKey: .rpmLabel) ?? "0/∞"
-        maxRpm = try c.decodeIfPresent(UInt32.self, forKey: .maxRpm) ?? 0
-        queued = try c.decodeIfPresent(Bool.self, forKey: .queued) ?? false
-        queueLabel = try c.decodeIfPresent(String.self, forKey: .queueLabel) ?? "未入队"
-        canMoveUp = try c.decodeIfPresent(Bool.self, forKey: .canMoveUp) ?? false
-        canMoveDown = try c.decodeIfPresent(Bool.self, forKey: .canMoveDown) ?? false
-        quotaOff = try c.decodeIfPresent(Bool.self, forKey: .quotaOff) ?? false
-        quota = try c.decodeIfPresent(QuotaCardModel.self, forKey: .quota) ?? .empty
-    }
-}
-
-extension GatewayCardModel {
-    private enum CodingKeys: String, CodingKey {
-        case clientId, revision, running, statusLabel, mode, modeLabel
-        case powerLabel, waitingBadge, longWaits, providers
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        clientId = try c.decodeIfPresent(String.self, forKey: .clientId) ?? ""
-        revision = try c.decodeIfPresent(String.self, forKey: .revision) ?? ""
-        running = try c.decodeIfPresent(Bool.self, forKey: .running) ?? false
-        statusLabel = try c.decodeIfPresent(String.self, forKey: .statusLabel) ?? ""
-        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "manual"
-        modeLabel = try c.decodeIfPresent(String.self, forKey: .modeLabel) ?? ""
-        powerLabel = try c.decodeIfPresent(String.self, forKey: .powerLabel) ?? ""
-        waitingBadge = try c.decodeIfPresent(String.self, forKey: .waitingBadge)
-        longWaits = try c.decodeIfPresent([LongWaitModel].self, forKey: .longWaits) ?? []
-        providers = try c.decodeIfPresent([ProviderCardModel].self, forKey: .providers) ?? []
-    }
-}
-
-// MARK: - Design Tokens (Matching src/styles/tokens.css)
-
-struct QuickPalette {
+/// The panel's colours: the system's greys and its accent, and the platforms'
+/// own for a dot or a name. The same as `src/styles/tokens.css`, laid thin
+/// enough for the window's material to be seen through.
+struct QuickPalette: Equatable {
     let isDark: Bool
+    /// The accent as text, and as the ground of a button with `onAccent` on it.
+    let accent: Color
+    let accentFill: Color
+    let onAccent: Color
 
-    var canvas: Color { isDark ? Self.hex(0x070B14) : Self.hex(0xF3F6FC) }
-    var surface: Color { isDark ? Self.hex(0x0E1525) : Self.hex(0xFFFFFF) }
-    var surfaceSubtle: Color { isDark ? Self.hex(0x121B2F) : Self.hex(0xEDF2FA) }
-    var elevated: Color { isDark ? Self.hex(0x17233B) : Self.hex(0xE5ECF7) }
-    var ink: Color { isDark ? Self.hex(0xECF2FF) : Self.hex(0x0F172A) }
-    var muted: Color { isDark ? Self.hex(0x8EA1C2) : Self.hex(0x526480) }
-    var line: Color { isDark ? Self.rgba(148, 174, 219, 0.145) : Self.rgba(15, 23, 42, 0.095) }
-    var lineStrong: Color { isDark ? Self.rgba(148, 174, 219, 0.26) : Self.rgba(15, 23, 42, 0.18) }
+    init(isDark: Bool, accent system: NSColor = .controlAccentColor) {
+        self.isDark = isDark
+        var named = system
+        NSAppearance(named: isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+            named = system.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 0, green: 0.48, blue: 1, alpha: 1)
+        }
+        let color = Tone(named)
+        let grounds: [Tone] = isDark
+            ? [Tone(0x2A2A2B), Tone(0x3A3A3C)]
+            : [Tone(0xF2F2F4), Tone(0xFFFFFF)]
+        accent = color.towards(isDark ? .white : .black) { tone in
+            grounds.allSatisfy {
+                tone.contrast($0) >= 4.5 && tone.contrast(tone.mixed(0.13, over: $0)) >= 4.5
+            }
+        }.color
+        // A colour already light, like yellow, keeps its look under dark text.
+        let light = color.luminance > 0.4
+        accentFill = (light ? color : color.towards(.black) { $0.contrast(.white) >= 4.5 }).color
+        onAccent = light ? Self.hex(0x1D1D1F) : .white
+    }
 
-    var accent: Color { isDark ? Self.hex(0x38BDF8) : Self.hex(0x0369A1) }
-    var accentBlue: Color { isDark ? Self.hex(0x60A5FA) : Self.hex(0x2563EB) }
-    var accentAmber: Color { isDark ? Self.hex(0xFBBF24) : Self.hex(0xB45309) }
-    var accentEmerald: Color { isDark ? Self.hex(0x34D399) : Self.hex(0x047857) }
-    var accentViolet: Color { isDark ? Self.hex(0xA78BFA) : Self.hex(0x6D28D9) }
-    var accentFuchsia: Color { isDark ? Self.hex(0xE879F9) : Self.hex(0xC026D3) }
-    var accentSoft: Color { isDark ? Self.rgba(56, 189, 248, 0.14) : Self.rgba(2, 132, 199, 0.11) }
-    var accentBlueSoft: Color { isDark ? Self.rgba(96, 165, 250, 0.14) : Self.rgba(37, 99, 235, 0.10) }
-    var accentAmberSoft: Color { isDark ? Self.rgba(251, 191, 36, 0.14) : Self.rgba(180, 83, 9, 0.10) }
-    var accentEmeraldSoft: Color { isDark ? Self.rgba(52, 211, 153, 0.14) : Self.rgba(5, 150, 105, 0.10) }
-    var accentVioletSoft: Color { isDark ? Self.rgba(167, 139, 250, 0.15) : Self.rgba(109, 40, 217, 0.09) }
-    var accentFuchsiaSoft: Color { isDark ? Self.rgba(232, 121, 249, 0.14) : Self.rgba(192, 38, 211, 0.10) }
+    private func pick(_ light: UInt32, _ dark: UInt32) -> Color { Self.hex(isDark ? dark : light) }
+    private func veil(_ light: Double, _ dark: Double) -> Color {
+        isDark ? Color.white.opacity(dark) : Color.black.opacity(light)
+    }
 
-    var success: Color { isDark ? Self.hex(0x34D399) : Self.hex(0x047857) }
-    var warning: Color { isDark ? Self.hex(0xFBBF24) : Self.hex(0xB45309) }
-    var warningSoft: Color { isDark ? Self.rgba(251, 191, 36, 0.15) : Self.rgba(217, 119, 6, 0.11) }
-    var error: Color { isDark ? Self.hex(0xFB7185) : Self.hex(0xE11D48) }
-    var errorSoft: Color { isDark ? Self.rgba(251, 113, 133, 0.15) : Self.rgba(225, 29, 72, 0.10) }
-    var iceAccent: Color { isDark ? Self.hex(0x7DD3FC) : Self.hex(0x0284C7) }
-    var iceBorder: Color { isDark ? Self.rgba(125, 211, 252, 0.46) : Self.rgba(56, 189, 248, 0.48) }
-    var onPrimary: Color { isDark ? Self.hex(0x051322) : Self.hex(0xFFFFFF) }
+    /// Over the material, to steady what is read on it.
+    var ground: Color { isDark ? Self.hex(0x232324, 0.42) : Self.hex(0xF4F4F6, 0.50) }
+    /// What stands in front of the panel: a sheet, a passing message.
+    var raised: Color { pick(0xFFFFFF, 0x323234) }
+    var group: Color { isDark ? Color.white.opacity(0.065) : Color.white.opacity(0.72) }
+    var field: Color { isDark ? Color.black.opacity(0.22) : Color.white }
+    var control: Color { veil(0.06, 0.10) }
+    var hover: Color { veil(0.05, 0.07) }
+    var segment: Color { pick(0xFFFFFF, 0x636367) }
+    var line: Color { veil(0.09, 0.10) }
+    var lineStrong: Color { veil(0.20, 0.22) }
+    var ink: Color { pick(0x1D1D1F, 0xECECEC) }
+    var muted: Color { pick(0x5A5A61, 0xABABB0) }
 
-    func clientColor(_ id: String) -> Color {
+    var accentSoft: Color { accent.opacity(isDark ? 0.20 : 0.11) }
+    var success: Color { pick(0x1A7433, 0x34D058) }
+    var warning: Color { pick(0x8F5300, 0xFFAB2E) }
+    var error: Color { pick(0xC4222B, 0xFF7369) }
+    var ice: Color { pick(0x0B6B7D, 0x4CC9DE) }
+
+    func client(_ id: String) -> Color {
         switch id {
-        case "claude": return accentBlue
-        case "grok": return accentAmber
-        case "dsh": return accentEmerald
-        case "agy": return accentViolet
-        case "pi": return accentFuchsia
-        default: return accent
+        case "claude": return pick(0xA8431A, 0xF0935F)
+        case "agy": return pick(0x7439BD, 0xC192FF)
+        case "grok": return pick(0x725800, 0xF2CF3D)
+        case "dsh": return pick(0x2858C4, 0x7FB0FF)
+        case "pi": return pick(0xAD2467, 0xFF8BBD)
+        default: return pick(0x0B6B7D, 0x4CC9DE)
         }
     }
 
-    func clientSoftColor(_ id: String) -> Color {
-        switch id {
-        case "claude": return accentBlueSoft
-        case "grok": return accentAmberSoft
-        case "dsh": return accentEmeraldSoft
-        case "agy": return accentVioletSoft
-        case "pi": return accentFuchsiaSoft
-        default: return accentSoft
-        }
-    }
-
-    // A healthy balance wears its client's colour; only trouble changes it.
-    func quotaColor(_ tone: String, clientId: String) -> Color {
+    /// A balance is plain text until there is something to see to.
+    func quota(_ tone: String) -> Color {
         switch tone {
-        case "good", "normal": return clientColor(clientId)
+        case "good", "normal": return ink
         case "warn": return warning
         case "critical": return error
         default: return muted
         }
     }
 
-    func quotaPillFill(_ tone: String, clientId: String) -> Color {
-        switch tone {
-        case "good", "normal": return clientSoftColor(clientId)
-        case "warn": return warningSoft
-        case "critical": return errorSoft
-        default: return surfaceSubtle
+    static func hex(_ value: UInt32, _ alpha: Double = 1) -> Color { Tone(value).color.opacity(alpha) }
+
+    /// A colour as three numbers, to tell how it reads on another.
+    private struct Tone {
+        let r: Double, g: Double, b: Double
+
+        static let white = Tone(0xFFFFFF)
+        static let black = Tone(0x000000)
+
+        init(r: Double, g: Double, b: Double) {
+            (self.r, self.g, self.b) = (r, g, b)
+        }
+        init(_ hex: UInt32) {
+            self.init(
+                r: Double((hex >> 16) & 0xFF) / 255,
+                g: Double((hex >> 8) & 0xFF) / 255,
+                b: Double(hex & 0xFF) / 255
+            )
+        }
+        init(_ color: NSColor) {
+            self.init(r: color.redComponent, g: color.greenComponent, b: color.blueComponent)
+        }
+
+        var color: Color { Color(.sRGB, red: r, green: g, blue: b, opacity: 1) }
+        var luminance: Double {
+            func linear(_ v: Double) -> Double {
+                v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        func contrast(_ other: Tone) -> Double {
+            let (a, b) = (luminance, other.luminance)
+            return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        }
+        func mixed(_ share: Double, over other: Tone) -> Tone {
+            Tone(
+                r: r * share + other.r * (1 - share),
+                g: g * share + other.g * (1 - share),
+                b: b * share + other.b * (1 - share)
+            )
+        }
+        /// This colour moved towards `end` only as far as it has to be.
+        func towards(_ end: Tone, until reads: (Tone) -> Bool) -> Tone {
+            for step in 0..<50 {
+                let next = mixed(1 - Double(step) * 0.02, over: end)
+                if reads(next) { return next }
+            }
+            return end
         }
     }
+}
 
-    func quotaPillBorder(_ tone: String, clientId: String) -> Color {
-        switch tone {
-        case "good", "normal": return clientColor(clientId).opacity(0.32)
-        case "warn": return warning.opacity(0.34)
-        case "critical": return error.opacity(0.36)
-        default: return line
-        }
-    }
-
-    static func hex(_ value: UInt32, alpha: Double = 1.0) -> Color {
-        let r = Double((value >> 16) & 0xFF) / 255.0
-        let g = Double((value >> 8) & 0xFF) / 255.0
-        let b = Double(value & 0xFF) / 255.0
-        return Color(.sRGB, red: r, green: g, blue: b, opacity: alpha)
-    }
-
-    static func rgba(_ r: Double, _ g: Double, _ b: Double, _ a: Double) -> Color {
-        Color(.sRGB, red: r / 255.0, green: g / 255.0, blue: b / 255.0, opacity: a)
+extension Font {
+    /// The panel's sizes of type: 11, 12, 13, 15 and 20, and no other.
+    static func panel(_ size: PanelType, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size.rawValue, weight: weight)
     }
 }
 
-// MARK: - Observable Store & Ephemeral Overlay State
-
-private struct QuickPanelVisibleKey: EnvironmentKey {
-    static let defaultValue: Bool = true
+enum PanelType: CGFloat {
+    case xs = 11, sm = 12, md = 13, lg = 15, xl = 20
 }
 
-extension EnvironmentValues {
-    var quickPanelVisible: Bool {
-        get { self[QuickPanelVisibleKey.self] }
-        set { self[QuickPanelVisibleKey.self] = newValue }
-    }
+private enum Metric {
+    static let width: CGFloat = 440
+    static let inset: CGFloat = 12
+    static let small: CGFloat = 6
+    static let medium: CGFloat = 10
+    static let large: CGFloat = 12
 }
 
-struct LimitPopoverDraft: Equatable {
-    let instanceId: String
-    let clientId: String
-    let providerId: String
-    let providerName: String
-    let kind: String // "concurrency" | "rpm"
-    var value: String
-    var expectedRevision: String?
-}
+/// A control as the system draws it in a panel: quiet until the pointer is
+/// over it, filled where it is to be found at once.
+struct PanelButton: ButtonStyle {
+    enum Kind { case quiet, filled, tinted, primary }
+    let palette: QuickPalette
+    var kind: Kind = .quiet
+    var height: CGFloat = 24
+    /// Square for an icon alone; otherwise as wide as the label asks.
+    var width: CGFloat?
+    var padding: CGFloat = 8
 
-struct DragSession: Equatable {
-    let instanceId: String
-    let clientId: String
-    let id: String
-    let initialIds: [String]
-    let expectedRevision: String
-    var currentIds: [String]
-}
-
-/// Row heights as laid out, keyed by provider id, for drag targets.
-struct ProviderRowHeightKey: PreferenceKey {
-    static var defaultValue: [String: CGFloat] = [:]
-    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { $1 })
-    }
-}
-
-struct FreezeStageWidthKey: PreferenceKey {
-    static var defaultValue: CGFloat = 368.0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        let next = nextValue()
-        if next > 0 { value = next }
-    }
-}
-
-struct QuickHoverButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        HoverBody(configuration: configuration)
+        Drawn(style: self, configuration: configuration)
     }
 
-    private struct HoverBody: View {
+    private struct Drawn: View {
+        let style: PanelButton
         let configuration: ButtonStyle.Configuration
         @Environment(\.isEnabled) private var isEnabled
         @State private var hovering = false
 
+        private var ground: Color {
+            switch style.kind {
+            case .quiet: return hovering && isEnabled ? style.palette.hover : .clear
+            case .filled: return style.palette.control
+            case .tinted: return style.palette.accentSoft
+            case .primary: return style.palette.accentFill
+            }
+        }
+
         var body: some View {
             configuration.label
-                .brightness(isEnabled && hovering ? 0.045 : 0)
-                .opacity(isEnabled && configuration.isPressed ? 0.78 : 1.0)
-                .animation(.easeOut(duration: 0.10), value: hovering)
+                .lineLimit(1)
+                .padding(.horizontal, style.width == nil ? style.padding : 0)
+                .frame(width: style.width, height: style.height)
+                .background(RoundedRectangle(cornerRadius: Metric.small, style: .continuous).fill(ground))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Metric.small, style: .continuous)
+                        .fill(hovering && isEnabled && style.kind != .quiet ? style.palette.hover : .clear)
+                )
+                .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
+                .contentShape(Rectangle())
                 .onHover { hovering = $0 }
         }
     }
 }
 
-struct QuickRefreshIconView: View {
-    let loading: Bool
-    let color: Color
-    let fontSize: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.quickPanelVisible) private var panelVisible
-    @State private var spinning = false
+private struct Panelled: ViewModifier {
+    let palette: QuickPalette
 
-    private var shouldSpin: Bool {
-        loading && panelVisible && !reduceMotion
+    func body(content: Content) -> some View {
+        content
+            .background(RoundedRectangle(cornerRadius: Metric.medium, style: .continuous).fill(palette.group))
+            .overlay(
+                RoundedRectangle(cornerRadius: Metric.medium, style: .continuous)
+                    .strokeBorder(palette.line, lineWidth: 0.5)
+            )
     }
+}
+
+private extension View {
+    /// Lays what belongs together on one ground.
+    func grouped(_ palette: QuickPalette) -> some View { modifier(Panelled(palette: palette)) }
+}
+
+/// A few choices side by side, the chosen one raised.
+struct PanelSegments<Choice: Identifiable & Equatable, Label: View>: View {
+    let choices: [Choice]
+    let chosen: Choice.ID?
+    /// On either side of each label.
+    let padding: CGFloat
+    let palette: QuickPalette
+    let choose: (Choice.ID) -> Void
+    @ViewBuilder let label: (Choice) -> Label
 
     var body: some View {
-        Image(systemName: "arrow.clockwise")
-            .font(.system(size: fontSize, weight: .medium))
-            .foregroundColor(color)
-            .rotationEffect(.degrees(spinning ? 360 : 0))
-            .animation(
-                shouldSpin
-                    ? .linear(duration: 1.0).repeatForever(autoreverses: false)
-                    : .default,
-                value: spinning
-            )
-            .onAppear { spinning = shouldSpin }
-            .onChange(of: shouldSpin) { active in spinning = active }
+        HStack(spacing: 2) {
+            ForEach(choices) { choice in
+                let on = choice.id == chosen
+                Button(action: { choose(choice.id) }) {
+                    label(choice)
+                        .padding(.horizontal, padding)
+                        .frame(maxHeight: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(on ? palette.segment : .clear)
+                                .shadow(color: .black.opacity(on ? 0.16 : 0), radius: 1, y: 0.5)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.control))
+    }
+}
+
+/// The system's switch, but one that shows its colour in a panel that was
+/// pinned and has not the focus.
+struct PanelSwitch: ToggleStyle {
+    let palette: QuickPalette
+    var height: CGFloat = 20
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(action: { configuration.isOn.toggle() }) {
+            Capsule()
+                .fill(configuration.isOn ? palette.accentFill : palette.lineStrong)
+                .overlay(
+                    Circle()
+                        .fill(Color.white)
+                        .shadow(color: .black.opacity(0.22), radius: 1, y: 0.5)
+                        .padding(1.5),
+                    alignment: configuration.isOn ? .trailing : .leading
+                )
+                .frame(width: height * 1.7, height: height)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isOn)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.45)
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
+    }
+}
+
+// MARK: - Store
+
+struct LimitDraft: Equatable {
+    let instanceId: String
+    let clientId: String
+    let providerId: String
+    let providerName: String
+    let kind: String // "concurrency" | "rpm"
+    let value: String
+    var expectedRevision: String?
+}
+
+/// A row being dragged: how far the pointer took it, and the place it has now.
+struct DragSession: Equatable {
+    let instanceId: String
+    let clientId: String
+    let id: String
+    let ids: [String]
+    let expectedRevision: String
+    var offset: CGFloat = 0
+    var target: Int
+
+    var from: Int { ids.firstIndex(of: id) ?? 0 }
+    var moved: [String] {
+        var ids = ids
+        ids.insert(ids.remove(at: from), at: target)
+        return ids
+    }
+}
+
+/// What the panel is made of from top to bottom, each as high as it wants to
+/// be. Only the middle gives way, and scrolls, where the screen ends. The
+/// sheet lies over the others.
+enum PanelPart: Hashable {
+    case top, middle, margin, bottom, sheet
+}
+
+struct PanelPartHeights: PreferenceKey {
+    static var defaultValue: [PanelPart: CGFloat] = [:]
+    static func reduce(value: inout [PanelPart: CGFloat], nextValue: () -> [PanelPart: CGFloat]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+/// Row heights as laid out, by provider: rows differ, so a drag goes by each.
+struct ProviderRowHeights: PreferenceKey {
+    static var defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+private extension View {
+    func measured<Key: Hashable, P: PreferenceKey>(_ key: Key, _ preference: P.Type) -> some View
+    where P.Value == [Key: CGFloat] {
+        background(
+            GeometryReader { geo in
+                Color.clear.preference(key: P.self, value: [key: geo.size.height])
+            }
+        )
+    }
+}
+
+/// How high the panel is to be.
+enum PanelFit {
+    static let least: CGFloat = 300
+    static let leastWithDetail: CGFloat = 440
+    static let most: CGFloat = 860
+
+    /// `wanted` by the content, on a screen with `room` for it. What comes in
+    /// by itself makes the panel higher and never lower: what is under the
+    /// pointer is not to move away. `anew` is when the user changed what is
+    /// shown.
+    static func height(wanted: CGFloat, shown: CGFloat, room: CGFloat, anew: Bool) -> CGFloat {
+        let ceiling = min(most, room)
+        let fitting = min(max(wanted, least), ceiling)
+        return anew ? fitting : max(fitting, min(shown, ceiling))
     }
 }
 
 final class QuickPanelStore: ObservableObject {
-    /// Not published: a height change must not redraw the list by itself.
+    @Published var decodeFailed = false
+    @Published private(set) var model: QuickPanelViewModel = .placeholder
+    @Published private(set) var light = QuickPalette(isDark: false)
+    @Published private(set) var dark = QuickPalette(isDark: true)
+    @Published var limit: LimitDraft?
+    @Published var detailId: String?
+    @Published var usageOpen = false
+    @Published var waitsOpen = false
+    @Published var drag: DragSession?
+    /// The rows the user opened or closed, against what they are by default.
+    @Published private var rows: [String: Bool] = [:]
+    /// The dials stay once something was spent while the panel is up.
+    @Published private(set) var dialsShown = false
+    /// Escape was pressed, and the button is still down.
+    private var dragCancelled = false
+    /// The order just dropped, until the gateway tells its own.
+    @Published private var dropped: (ids: [String], revision: String)?
+
+    /// Not published: heights alone must not draw anything again.
     var rowHeights: [String: CGFloat] = [:]
-    @Published var isVisible: Bool = false
-    @Published var decodeFailed: Bool = false
-    @Published var model: QuickPanelViewModel = .placeholder
-    @Published var limitPopover: LimitPopoverDraft? = nil
-    @Published var quotaDetailProviderId: String? = nil
-    @Published var quotaUsageExpanded: Bool = false
-    @Published var activeDrag: DragSession? = nil
+    /// As high as everything in the panel wants to be.
+    private(set) var wanted: CGFloat = 0
+    /// The panel is to be fitted anew once what the user asked for is there.
+    private(set) var refit = false
 
     var sendAction: (([String: Any]) -> Void)?
+    var onFit: (() -> Void)?
 
-    var activeInstanceId: String {
+    var instanceId: String {
         model.instances.first(where: { $0.selected })?.id ?? "local"
+    }
+    var clientId: String { model.gateway?.clientId ?? model.selectedClient ?? "" }
+
+    var providers: [ProviderCardModel] {
+        guard let gateway = model.gateway else { return [] }
+        guard let dropped = dropped, dropped.revision == gateway.revision else { return gateway.providers }
+        let known = Dictionary(gateway.providers.map { ($0.id, $0) }) { $1 }
+        let ordered = dropped.ids.compactMap { known[$0] }
+        return ordered.count == gateway.providers.count ? ordered : gateway.providers
     }
 
     func apply(_ next: QuickPanelViewModel) {
-        let prevInstance = activeInstanceId
-        let nextInstance = next.instances.first(where: { $0.selected })?.id ?? "local"
-        let instanceChanged = prevInstance != nextInstance
-        let clientChanged = model.selectedClient != next.selectedClient
-        let prevLimitClose = model.limitCloseSeq
-        let prevError = model.limitError
-
+        let before = model
+        let shownBefore = instanceId
         model = next
-
-        if clientChanged || instanceChanged {
-            limitPopover = nil
-            quotaDetailProviderId = nil
-            activeDrag = nil
+        let changed = before.selectedClient != next.selectedClient || shownBefore != instanceId
+        if changed {
+            limit = nil
+            detailId = nil
+            drag = nil
+            dropped = nil
+            waitsOpen = false
+            refit = true
         }
-        if next.gateway == nil {
-            activeDrag = nil
+        if shownBefore != instanceId { dialsShown = false }
+        if next.speed?.idle == false { dialsShown = true }
+        if next.limitCloseSeq != before.limitCloseSeq {
+            limit = nil
+        } else if limit != nil, let error = next.limitError, error != before.limitError {
+            // Tried again, it is tried against the gateway as it is by then.
+            limit?.expectedRevision = nil
         }
-        if next.limitCloseSeq != prevLimitClose {
-            limitPopover = nil
-        } else if limitPopover != nil && next.limitError != nil && next.limitError != prevError {
-            limitPopover?.expectedRevision = nil
-        }
-        if let drag = activeDrag, let gw = next.gateway, drag.expectedRevision != gw.revision {
-            activeDrag = nil
-        }
+        if let drag = drag, drag.expectedRevision != next.gateway?.revision { self.drag = nil }
+        // Refused, the order is the gateway's again. Taken, it stays until the
+        // gateway tells it: a server does so only when it is next read.
+        if dropped != nil, before.busy && !next.busy, next.errorBanner != nil { dropped = nil }
         // The detail goes with the provider, and with its quota once turned off.
-        if let qid = quotaDetailProviderId,
-           next.gateway?.providers.contains(where: { $0.id == qid && !$0.quotaOff }) != true {
-            quotaDetailProviderId = nil
+        if let id = detailId, next.gateway?.providers.contains(where: { $0.id == id && !$0.quotaOff }) != true {
+            detailId = nil
+            refit = true
         }
     }
 
+    /// Whether what the user asked to see is there to be fitted to.
+    var settled: Bool { model.absent?.busy != true }
+
+    func measured(_ parts: [PanelPart: CGFloat]) {
+        let sheet = parts[.sheet].map { max($0, PanelFit.leastWithDetail) } ?? 0
+        let height = max(sheet, parts.filter { $0.key != .sheet }.values.reduce(0, +))
+        guard abs(height - wanted) >= 0.5 else { return }
+        wanted = height
+        // Not from within the pass that measured it.
+        DispatchQueue.main.async { [weak self] in self?.onFit?() }
+    }
+    func askRefit() {
+        refit = true
+        onFit?()
+    }
+    func didRefit() { refit = false }
+
+    func takeAccent() {
+        light = QuickPalette(isDark: false)
+        dark = QuickPalette(isDark: true)
+    }
+
+    func isOpen(_ provider: ProviderCardModel) -> Bool {
+        rows[provider.id] ?? provider.isTuned
+    }
+    func toggle(_ provider: ProviderCardModel) {
+        rows[provider.id] = !isOpen(provider)
+        askRefit()
+    }
+
+    func showDetail(_ id: String?) {
+        usageOpen = false
+        detailId = id
+        askRefit()
+    }
+
+    func openLimit(_ provider: ProviderCardModel, _ kind: String) {
+        dispatch("clearLimitError")
+        limit = LimitDraft(
+            instanceId: instanceId,
+            clientId: clientId,
+            providerId: provider.id,
+            providerName: provider.name,
+            kind: kind,
+            value: String(kind == "rpm" ? provider.maxRpm : provider.maxConcurrency),
+            expectedRevision: model.gateway?.revision
+        )
+    }
+    func closeLimit() {
+        limit = nil
+        dispatch("clearLimitError")
+    }
+
+    // MARK: Order
+
+    func dragged(_ id: String, by offset: CGFloat) {
+        guard let gateway = model.gateway, !model.busy, !dragCancelled else { return }
+        var session = drag ?? DragSession(
+            instanceId: instanceId,
+            clientId: gateway.clientId,
+            id: id,
+            ids: providers.map(\.id),
+            expectedRevision: gateway.revision,
+            target: 0
+        )
+        guard session.id == id else { return }
+        session.offset = offset
+        // A neighbour gives way once the row is half over it.
+        let from = session.from
+        let passing = offset >= 0
+            ? Array(session.ids[(from + 1)...])
+            : session.ids[..<from].reversed()
+        var passed: CGFloat = 0
+        var target = from
+        for id in passing {
+            let height = rowHeights[id] ?? 38
+            guard abs(offset) > passed + height / 2 else { break }
+            passed += height
+            target += offset >= 0 ? 1 : -1
+        }
+        session.target = target
+        drag = session
+    }
+
+    /// Where a row stands while another is dragged past it.
+    func shift(of id: String) -> CGFloat {
+        guard let drag = drag else { return 0 }
+        if id == drag.id { return drag.offset }
+        guard let index = drag.ids.firstIndex(of: id) else { return 0 }
+        let height = rowHeights[drag.id] ?? 38
+        if index > drag.from && index <= drag.target { return -height }
+        if index < drag.from && index >= drag.target { return height }
+        return 0
+    }
+
+    func drop() {
+        dragCancelled = false
+        guard let session = drag else { return }
+        drag = nil
+        guard session.moved != session.ids else { return }
+        reorder(session.moved, session.expectedRevision, session.instanceId, session.clientId)
+    }
+
+    func move(_ id: String, by step: Int) {
+        guard let gateway = model.gateway else { return }
+        var ids = providers.map(\.id)
+        guard let from = ids.firstIndex(of: id), ids.indices.contains(from + step) else { return }
+        ids.insert(ids.remove(at: from), at: from + step)
+        reorder(ids, gateway.revision, instanceId, gateway.clientId)
+    }
+
+    private func reorder(_ ids: [String], _ revision: String, _ instance: String, _ client: String) {
+        dropped = (ids, revision)
+        sendAction?([
+            "op": "reorderProviders",
+            "ids": ids,
+            "expectedRevision": revision,
+            "instanceId": instance,
+            "clientId": client,
+        ])
+    }
+
+    // MARK: Actions
+
     func handleEscape() -> Bool {
-        if activeDrag != nil {
-            activeDrag = nil
-            return true
+        if drag != nil {
+            drag = nil
+            dragCancelled = true
+        } else if detailId != nil {
+            showDetail(nil)
+        } else if limit != nil {
+            closeLimit()
+        } else {
+            return false
         }
-        if quotaDetailProviderId != nil {
-            quotaDetailProviderId = nil
-            return true
-        }
-        if limitPopover != nil {
-            limitPopover = nil
-            sendAction?(["op": "clearLimitError"])
-            return true
-        }
-        return false
+        return true
     }
 
     func resetTransient() {
-        activeDrag = nil
-        quotaDetailProviderId = nil
-        limitPopover = nil
+        drag = nil
+        dragCancelled = false
+        dropped = nil
+        detailId = nil
+        limit = nil
+        rows = [:]
+        waitsOpen = false
+        dialsShown = false
+        refit = true
     }
 
-    func dispatch(_ payload: [String: Any]) {
-        sendAction?(payload)
+    func dispatch(_ op: String, _ more: [String: Any] = [:]) {
+        sendAction?(more.merging(["op": op]) { mine, _ in mine })
+    }
+
+    /// Acts on the gateway shown, which the action names: one that comes late
+    /// is not to reach the next.
+    func act(_ op: String, _ more: [String: Any] = [:]) {
+        dispatch(op, more.merging(["instanceId": instanceId, "clientId": clientId]) { mine, _ in mine })
+    }
+
+    func openMain(_ page: String, _ more: [String: Any] = [:]) {
+        dispatch("openMain", more.merging(["page": page]) { mine, _ in mine })
     }
 }
 
+extension ProviderCardModel {
+    /// Any of what the second line sets is not as it comes.
+    var isTuned: Bool {
+        handoffAfterCompaction || takeNewThreads || maxConcurrency > 0 || maxRpm > 0
+    }
+}
+
+// MARK: - Menus
+
 struct QuickPopupItemSpec {
-    let title: String
-    let checked: Bool
-    let enabled: Bool
-    let action: () -> Void
+    var title = ""
+    var checked = false
+    var enabled = true
+    var action: () -> Void = {}
+
+    static let separator = QuickPopupItemSpec()
 }
 
 private final class QuickPopupActionTarget: NSObject {
@@ -729,77 +864,73 @@ private final class QuickPopupActionTarget: NSObject {
     }
 }
 
+/// Opens a menu of AppKit's over a view of SwiftUI's: one that is this panel's
+/// own child, so that the panel does not take it for a click elsewhere.
 final class QuickMenuHostView: NSView {
-    var isEnabled: Bool = true
-    var openOnLeftClick: Bool = false
-    var openOnRightClick: Bool = false
-    var accessibilityTitle: String = ""
+    enum Click { case left, right }
+    var isEnabled = true
+    var opens: Click = .left
+    var accessibilityTitle = ""
     var items: () -> [QuickPopupItemSpec] = { [] }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let superview = superview, isEnabled else { return nil }
-        let local = convert(point, from: superview)
-        guard bounds.contains(local) else { return nil }
-        if openOnLeftClick {
-            return self
+        guard let superview = superview, isEnabled, bounds.contains(convert(point, from: superview)) else {
+            return nil
         }
-        if openOnRightClick, let event = NSApp.currentEvent {
-            if event.type == .rightMouseDown
-                || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
-                return self
-            }
+        // What lies below keeps every click but the one asked for.
+        if opens == .right {
+            guard let event = NSApp.currentEvent, asksForContextMenu(event) else { return nil }
         }
-        return nil
+        return self
+    }
+
+    private func asksForContextMenu(_ event: NSEvent) -> Bool {
+        event.type == .rightMouseDown
+            || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
     }
 
     override func mouseDown(with event: NSEvent) {
-        if openOnRightClick && event.modifierFlags.contains(.control) {
+        if opens == .left {
+            presentBelow()
+        } else {
             presentMenu(at: convert(event.locationInWindow, from: nil))
-            return
         }
-        guard openOnLeftClick else {
-            super.mouseDown(with: event)
-            return
-        }
-        let anchor = NSPoint(x: 0, y: isFlipped ? bounds.maxY + 4 : -4)
-        presentMenu(at: anchor)
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        guard openOnRightClick else {
+        guard opens == .right else {
             super.rightMouseDown(with: event)
             return
         }
         presentMenu(at: convert(event.locationInWindow, from: nil))
     }
 
-    override func isAccessibilityElement() -> Bool {
-        openOnLeftClick
-    }
-
-    override func accessibilityRole() -> NSAccessibility.Role? {
-        openOnLeftClick ? .popUpButton : nil
-    }
-
-    override func accessibilityLabel() -> String? {
-        openOnLeftClick ? accessibilityTitle : nil
-    }
+    override func isAccessibilityElement() -> Bool { opens == .left }
+    override func accessibilityRole() -> NSAccessibility.Role? { opens == .left ? .popUpButton : nil }
+    override func accessibilityLabel() -> String? { opens == .left ? accessibilityTitle : nil }
+    override func isAccessibilityEnabled() -> Bool { isEnabled }
 
     override func accessibilityPerformPress() -> Bool {
-        guard openOnLeftClick, isEnabled else { return false }
-        let anchor = NSPoint(x: 0, y: isFlipped ? bounds.maxY + 4 : -4)
-        presentMenu(at: anchor)
+        guard opens == .left, isEnabled else { return false }
+        presentBelow()
         return true
     }
 
+    private func presentBelow() {
+        presentMenu(at: NSPoint(x: 0, y: isFlipped ? bounds.maxY + 4 : -4))
+    }
+
     private func presentMenu(at point: NSPoint) {
-        guard isEnabled else { return }
         let specs = items()
-        guard !specs.isEmpty else { return }
+        guard isEnabled, !specs.isEmpty else { return }
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.appearance = window?.effectiveAppearance
         for spec in specs {
+            guard !spec.title.isEmpty else {
+                menu.addItem(.separator())
+                continue
+            }
             let target = QuickPopupActionTarget(spec.action)
             let item = NSMenuItem(
                 title: spec.title,
@@ -820,8 +951,7 @@ final class QuickMenuHostView: NSView {
 
 struct QuickPopupMenuOverlay: NSViewRepresentable {
     let isEnabled: Bool
-    let openOnLeftClick: Bool
-    let openOnRightClick: Bool
+    let opens: QuickMenuHostView.Click
     let accessibilityTitle: String
     let items: () -> [QuickPopupItemSpec]
 
@@ -833,15 +963,15 @@ struct QuickPopupMenuOverlay: NSViewRepresentable {
 
     func updateNSView(_ view: QuickMenuHostView, context: Context) {
         view.isEnabled = isEnabled
-        view.openOnLeftClick = openOnLeftClick
-        view.openOnRightClick = openOnRightClick
+        view.opens = opens
         view.accessibilityTitle = accessibilityTitle
         view.items = items
     }
 }
 
-// MARK: - AppKit NSVisualEffectView Wrapper
+// MARK: - Material and icons
 
+/// What lies behind the panel, seen through it.
 struct VisualEffectSurface: NSViewRepresentable {
     let isDark: Bool
 
@@ -849,1728 +979,1440 @@ struct VisualEffectSurface: NSViewRepresentable {
         let view = NSVisualEffectView()
         view.blendingMode = .behindWindow
         view.state = .active
-        view.material = isDark ? .hudWindow : .popover
+        // The window server rounds it by this, not by the shape SwiftUI clips to.
+        let radius = Metric.large
+        let side = radius * 2 + 1
+        let mask = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        mask.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        mask.resizingMode = .stretch
+        view.maskImage = mask
         return view
     }
 
     func updateNSView(_ view: NSVisualEffectView, context: Context) {
         view.material = isDark ? .hudWindow : .popover
-        view.state = .active
     }
 }
 
+/// A pulse between two ends, as the main window draws it.
 struct ConnectionTestPulseIcon: View {
     let color: Color
 
     var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            let h = geo.size.height
-            let sx = w / 24.0
-            let sy = h / 24.0
-            ZStack {
-                Path { p in
-                    p.move(to: CGPoint(x: 5 * sx, y: 12 * sy))
-                    p.addLine(to: CGPoint(x: 8 * sx, y: 12 * sy))
-                    p.addLine(to: CGPoint(x: 11 * sx, y: 6 * sy))
-                    p.addLine(to: CGPoint(x: 14 * sx, y: 18 * sy))
-                    p.addLine(to: CGPoint(x: 17 * sx, y: 12 * sy))
-                    p.addLine(to: CGPoint(x: 19 * sx, y: 12 * sy))
-                }
-                .stroke(color, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        ZStack {
+            Path { path in
+                path.addLines([
+                    CGPoint(x: 3, y: 7), CGPoint(x: 4.7, y: 7), CGPoint(x: 6.4, y: 3.5),
+                    CGPoint(x: 8.2, y: 10.5), CGPoint(x: 9.9, y: 7), CGPoint(x: 11, y: 7),
+                ])
+            }
+            .stroke(color, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+            ForEach([1.7, 12.3], id: \.self) { x in
                 Circle()
-                    .strokeBorder(color, lineWidth: 1.6)
-                    .frame(width: 3.6 * sx, height: 3.6 * sy)
-                    .position(x: 3 * sx, y: 12 * sy)
-                Circle()
-                    .strokeBorder(color, lineWidth: 1.6)
-                    .frame(width: 3.6 * sx, height: 3.6 * sy)
-                    .position(x: 21 * sx, y: 12 * sy)
+                    .strokeBorder(color, lineWidth: 1)
+                    .frame(width: 3, height: 3)
+                    .position(x: x, y: 7)
             }
         }
         .frame(width: 14, height: 14)
     }
 }
 
-// MARK: - Freeze Card & Header Toolbar
+// MARK: - Head of the panel
 
-struct QuickFreezeCardView: View {
+/// The freeze switch, the instance shown, and the panel's own two buttons.
+struct PanelHeader: View, Equatable {
+    let store: QuickPanelStore
     let freeze: FreezeCardModel
+    let instances: [InstanceTabModel]
+    let pinned: Bool
+    let busy: Bool
     let palette: QuickPalette
-    let onToggle: () -> Void
-    @State private var stageWidth: CGFloat = 368.0
 
-    private var toneColor: Color {
+    static func == (a: Self, b: Self) -> Bool {
+        a.freeze == b.freeze && a.instances == b.instances && a.pinned == b.pinned
+            && a.busy == b.busy && a.palette == b.palette
+    }
+
+    private var tone: Color {
         switch freeze.tone {
-        case "red": return palette.error
         case "yellow": return palette.warning
         case "green": return palette.success
-        case "ice": return palette.iceAccent
+        case "ice": return palette.ice
         default: return palette.muted
         }
     }
+    private var stages: String {
+        freeze.stages.map { "\($0.name) \($0.count)" }.joined(separator: " · ")
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(toneColor)
-                        .frame(width: 9, height: 9)
-                        .shadow(color: toneColor.opacity(0.55), radius: 4, x: 0, y: 0)
-                    Text(freeze.label)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(toneColor)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                Button(action: onToggle) {
-                    HStack(spacing: 5) {
-                        Image(systemName: freeze.frozen ? "play.fill" : "pause.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(freeze.buttonLabel)
-                            .font(.system(size: 14, weight: .semibold))
-                    }
-                    .foregroundColor(freeze.frozen ? palette.onPrimary : palette.ink)
-                    .padding(.horizontal, 14)
-                    .frame(minWidth: 100, minHeight: 36)
-                    .background(
-                        Capsule()
-                            .fill(freeze.frozen ? palette.accent : palette.surfaceSubtle)
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(freeze.frozen ? Color.clear : palette.lineStrong, lineWidth: 1)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(QuickHoverButtonStyle())
-                .disabled(freeze.disabled)
-                .opacity(freeze.disabled ? 0.52 : 1.0)
+        HStack(spacing: 6) {
+            Circle().fill(tone).frame(width: 7, height: 7)
+            Text(freeze.label)
+                .font(.panel(.md, .semibold))
+                .foregroundColor(freeze.tone == "green" ? palette.ink : tone)
+                .fixedSize()
+            Text(stages)
+                .font(.panel(.xs).monospacedDigit())
+                .foregroundColor(palette.muted)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(stages)
+            Button(action: {
+                store.dispatch("toggleFreeze", ["instanceId": store.instanceId])
+            }) {
+                Label(freeze.buttonLabel, systemImage: freeze.frozen ? "play.fill" : "snowflake")
+                    .labelStyle(CompactLabel())
+                    .font(.panel(.sm, .medium))
+                    .foregroundColor(freeze.frozen ? palette.onAccent : palette.ink)
             }
+            .buttonStyle(PanelButton(palette: palette, kind: freeze.frozen ? .primary : .filled))
+            .disabled(freeze.disabled)
+            if !instances.isEmpty { instanceMenu }
+            HStack(spacing: 0) {
+                Button(action: { store.dispatch("togglePinned") }) {
+                    Image(systemName: pinned ? "pin.fill" : "pin")
+                        .font(.panel(.sm, .medium))
+                        .foregroundColor(pinned ? palette.accent : palette.muted)
+                }
+                .buttonStyle(PanelButton(palette: palette, width: 24))
+                .accessibilityLabel(pinned ? "取消固定面板" : "固定面板")
+                .help(pinned ? "取消固定面板" : "固定面板")
+                Button(action: { store.dispatch("closePanel") }) {
+                    Image(systemName: "xmark")
+                        .font(.panel(.sm, .medium))
+                        .foregroundColor(palette.muted)
+                }
+                .buttonStyle(PanelButton(palette: palette, width: 24))
+                .accessibilityLabel("关闭快捷面板")
+                .help("关闭快捷面板")
+            }
+            .padding(.trailing, -4)
+        }
+        .frame(height: 28)
+    }
 
-            if !freeze.stages.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(Array(stageRows.enumerated()), id: \.offset) { _, row in
-                        HStack(spacing: 6) {
-                            ForEach(row) { stage in
-                                HStack(spacing: 4) {
-                                    Text(stage.name)
-                                        .foregroundColor(palette.muted)
-                                        .lineLimit(1)
-                                    Text("\(stage.count)")
-                                        .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                                        .foregroundColor(palette.ink)
-                                        .lineLimit(1)
-                                }
-                                .font(.system(size: 14))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(palette.surfaceSubtle))
-                                .fixedSize(horizontal: true, vertical: false)
-                            }
+    private var instanceMenu: some View {
+        let shown = instances.first(where: { $0.selected })
+        let name = shown?.label ?? ""
+        return HStack(spacing: 4) {
+            Image(systemName: shown?.id == "local" ? "desktopcomputer" : "server.rack")
+                .font(.panel(.xs))
+            Text(name)
+                .font(.panel(.sm, .medium))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundColor(palette.muted)
+        }
+        .foregroundColor(palette.ink)
+        .padding(.horizontal, 8)
+        .frame(height: 24)
+        .frame(maxWidth: 116)
+        .fixedSize(horizontal: true, vertical: false)
+        .background(RoundedRectangle(cornerRadius: Metric.small, style: .continuous).fill(palette.control))
+        .accessibilityHidden(true)
+        .overlay(
+            QuickPopupMenuOverlay(
+                isEnabled: !busy,
+                opens: .left,
+                accessibilityTitle: "当前实例：\(name)",
+                items: {
+                    instances.map { tab in
+                        QuickPopupItemSpec(title: tab.label, checked: tab.selected, enabled: !tab.selected) {
+                            store.dispatch("selectInstance", ["id": tab.id])
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(key: FreezeStageWidthKey.self, value: geo.size.width)
-                    }
-                )
-                .onPreferenceChange(FreezeStageWidthKey.self) { width in
-                    if width > 0, abs(width - stageWidth) > 0.5 {
-                        stageWidth = width
-                    }
-                }
-            }
-
-            if let err = freeze.error, !err.isEmpty {
-                Text(err)
-                    .font(.system(size: 12))
-                    .foregroundColor(palette.error)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(palette.surface)
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            gradient: Gradient(colors: [
-                                toneColor.opacity(freeze.tone == "ice" ? 0.18 : 0.09),
-                                Color.clear
-                            ]),
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-            }
+            )
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    freeze.tone == "ice" ? palette.iceBorder : toneColor.opacity(0.28),
-                    lineWidth: freeze.tone == "ice" ? 1.3 : 1.0
-                )
-        )
-        .shadow(
-            color: freeze.tone == "ice" ? palette.iceAccent.opacity(0.18) : Color.black.opacity(0.08),
-            radius: freeze.tone == "ice" ? 10 : 4,
-            x: 0,
-            y: 2
-        )
-    }
-
-    private var stageRows: [[FreezeStageModel]] {
-        let maxRowWidth: CGFloat = max(160.0, stageWidth)
-        let nameAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14)]
-        let countAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
-        ]
-        var rows: [[FreezeStageModel]] = []
-        var current: [FreezeStageModel] = []
-        var currentWidth: CGFloat = 0
-        for stage in freeze.stages {
-            let nameWidth = ceil((stage.name as NSString).size(withAttributes: nameAttrs).width)
-            let countWidth = ceil(("\(stage.count)" as NSString).size(withAttributes: countAttrs).width)
-            let chipWidth = nameWidth + countWidth + 4.0 + 16.0
-            let nextWidth = current.isEmpty ? chipWidth : (currentWidth + 6.0 + chipWidth)
-            if !current.isEmpty && nextWidth > maxRowWidth {
-                rows.append(current)
-                current = [stage]
-                currentWidth = chipWidth
-            } else {
-                current.append(stage)
-                currentWidth = nextWidth
-            }
-        }
-        if !current.isEmpty {
-            rows.append(current)
-        }
-        return rows
+        .opacity(busy ? 0.45 : 1)
+        .help(name)
     }
 }
 
-/// This machine and the servers: which one the panel shows and acts on.
-struct QuickInstanceRowView: View {
-    let instances: [InstanceTabModel]
-    let status: String?
-    let retry: Bool
+private struct CompactLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon.imageScale(.small)
+            configuration.title
+        }
+    }
+}
+
+/// The platforms, each with a dot that says how its gateway stands.
+struct PlatformTabs: View, Equatable {
+    let store: QuickPanelStore
+    let clients: [ClientTabModel]
     let busy: Bool
     let palette: QuickPalette
-    let onSelect: (String) -> Void
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.clients == b.clients && a.busy == b.busy && a.palette == b.palette
+    }
+
+    /// The room is shared out between the labels, not between the tabs: their
+    /// names differ too much in length. Each is as wide as when it is chosen.
+    private static func width(_ tab: ClientTabModel) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: PanelType.sm.rawValue, weight: .semibold)
+        let name = (tab.label as NSString).size(withAttributes: [.font: font]).width
+        return name.rounded(.up) + (tab.state == nil ? 0 : 11)
+    }
 
     var body: some View {
-        let active = instances.first(where: { $0.selected })
-        VStack(alignment: .leading, spacing: 4) {
+        let count = CGFloat(clients.count)
+        let room = Metric.width - 2 * Metric.inset - 4 - 2 * (count - 1)
+        let spare = room - clients.reduce(0) { $0 + Self.width($1) }
+        PanelSegments(
+            choices: clients,
+            chosen: clients.first(where: { $0.selected })?.id,
+            padding: max(2, spare / count / 2),
+            palette: palette,
+            choose: { store.dispatch("selectClient", ["clientId": $0]) }
+        ) { tab in
             HStack(spacing: 5) {
-                Image(systemName: active?.id == "local" ? "desktopcomputer" : "server.rack")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(palette.muted)
-                Text(active?.label ?? "")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(palette.ink)
+                if let state = tab.state { dot(state, of: tab.id) }
+                Text(tab.label)
+                    .font(.panel(.sm, tab.selected ? .semibold : .regular))
+                    .foregroundColor(tab.selected ? palette.ink : palette.muted)
                     .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundColor(palette.muted)
-                Spacer(minLength: 0)
+                    .fixedSize()
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSubtle))
-            .accessibilityHidden(true)
-            .contentShape(Rectangle())
-            .overlay(
-                QuickPopupMenuOverlay(
-                    isEnabled: !busy,
-                    openOnLeftClick: true,
-                    openOnRightClick: false,
-                    accessibilityTitle: "当前实例：\(active?.label ?? "")",
-                    items: {
-                        instances.map { tab in
-                            QuickPopupItemSpec(
-                                title: tab.label,
-                                checked: tab.selected,
-                                enabled: !tab.selected,
-                                action: { onSelect(tab.id) }
-                            )
-                        }
-                    }
-                )
-            )
-            .opacity(busy ? 0.55 : 1.0)
+            .frame(width: Self.width(tab))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(tab.label)
+            .accessibilityValue(Self.says(tab.state))
+            .help([tab.label, Self.says(tab.state)].filter { !$0.isEmpty }.joined(separator: " · "))
+        }
+        .frame(height: 28)
+        .disabled(busy)
+        .opacity(busy ? 0.6 : 1)
+    }
 
-            if let status = status, !status.isEmpty {
-                HStack(spacing: 6) {
-                    Text(status)
-                        .font(.system(size: 11.5))
-                        .foregroundColor(retry ? palette.error : palette.muted)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    if retry, let active = instances.first(where: { $0.selected }) {
-                        Button(action: { onSelect(active.id) }) {
-                            Text("重试")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundColor(palette.accent)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(QuickHoverButtonStyle())
-                        .disabled(busy)
-                    }
-                }
-                .padding(.horizontal, 8)
-            }
+    private static func says(_ state: String?) -> String {
+        switch state {
+        case "running": return "运行中"
+        case "piOnly": return "仅 pi 运行"
+        case "attention": return "需处理"
+        case "stopped": return "已关闭"
+        default: return ""
+        }
+    }
+
+    @ViewBuilder
+    private func dot(_ state: String, of id: String) -> some View {
+        switch state {
+        case "running":
+            Circle().fill(palette.client(id)).frame(width: 6, height: 6)
+        case "piOnly":
+            Circle().strokeBorder(palette.client(id), lineWidth: 1.6).frame(width: 6, height: 6)
+        case "attention":
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundColor(palette.warning)
+        default:
+            Circle().fill(palette.muted.opacity(0.4)).frame(width: 6, height: 6)
         }
     }
 }
 
-// MARK: - Speed Card
+// MARK: - Speed
 
 /// Where a dial's parts stand: its arc runs 240° from the lower left over the
 /// top to the lower right, and a level of 0 to 1 is that far along it.
-private enum DialGeometry {
-    static func angle(_ level: Double) -> Double {
-        (150.0 + 240.0 * min(max(level, 0.0), 1.0)) * .pi / 180.0
-    }
-
-    /// The centre and radius of the arc that fills `rect` drawn `lineWidth` wide.
-    static func fit(_ rect: CGRect, lineWidth: CGFloat) -> (center: CGPoint, radius: CGFloat) {
-        let radius = max(0, min((rect.width - lineWidth) / 2.0, (rect.height - lineWidth) / 1.5))
-        return (CGPoint(x: rect.midX, y: rect.minY + lineWidth / 2.0 + radius), radius)
-    }
-
-    static func point(_ center: CGPoint, _ radius: CGFloat, _ level: Double) -> CGPoint {
-        let a = angle(level)
-        return CGPoint(x: center.x + radius * CGFloat(cos(a)), y: center.y + radius * CGFloat(sin(a)))
-    }
-}
-
-/// The stretch of a dial's arc between two levels.
-private struct DialArc: Shape {
-    var from: Double
-    var to: Double
+private struct DialGeometry {
+    let size: CGSize
     let lineWidth: CGFloat
 
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(from, to) }
-        set {
-            from = newValue.first
-            to = newValue.second
-        }
-    }
+    var radius: CGFloat { min((size.width - lineWidth) / 2, (size.height - lineWidth) / 1.5) }
+    var center: CGPoint { CGPoint(x: size.width / 2, y: lineWidth / 2 + radius) }
 
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        guard to > from else { return path }
-        let (center, radius) = DialGeometry.fit(rect, lineWidth: lineWidth)
-        path.addArc(
-            center: center,
-            radius: radius,
-            startAngle: .radians(DialGeometry.angle(from)),
-            endAngle: .radians(DialGeometry.angle(to)),
-            clockwise: false
-        )
-        return path
+    static func angle(_ level: Double) -> CGFloat { CGFloat(150 + 240 * level) * .pi / 180 }
+
+    func point(_ level: Double, inside: CGFloat) -> CGPoint {
+        let angle = Self.angle(level)
+        let reach = radius - lineWidth / 2 - inside
+        return CGPoint(x: center.x + reach * cos(angle), y: center.y + reach * sin(angle))
     }
 }
 
-/// A dial's needle at a level: a blade from `inner` to `outer` of the radius,
-/// `width` wide where it begins.
-private struct DialNeedle: Shape {
-    var level: Double
-    let lineWidth: CGFloat
-    let inner: CGFloat
-    let outer: CGFloat
-    let width: CGFloat
-
-    var animatableData: Double {
-        get { level }
-        set { level = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let (center, radius) = DialGeometry.fit(rect, lineWidth: lineWidth)
-        let a = DialGeometry.angle(level)
-        let along = CGPoint(x: CGFloat(cos(a)), y: CGFloat(sin(a)))
-        let across = CGPoint(x: -along.y, y: along.x)
-        let base = CGPoint(x: center.x + along.x * radius * inner, y: center.y + along.y * radius * inner)
-        let tip = CGPoint(x: center.x + along.x * radius * outer, y: center.y + along.y * radius * outer)
-        var path = Path()
-        path.move(to: tip)
-        path.addLine(to: CGPoint(x: base.x + across.x * width / 2.0, y: base.y + across.y * width / 2.0))
-        path.addLine(to: CGPoint(x: base.x - across.x * width / 2.0, y: base.y - across.y * width / 2.0))
-        path.closeSubpath()
-        return path
-    }
-}
-
-/// The glow of a needle that is off its rest, breathing while the panel is shown.
-private struct DialGlow: View {
-    let needle: DialNeedle
-    let color: Color
+/// A dial's arc and needle, which Core Animation moves by itself: SwiftUI
+/// would go over the whole panel for every frame of it.
+private struct DialFace: NSViewRepresentable, Equatable {
+    let geometry: DialGeometry
+    let level: Double
+    let redline: Double?
+    /// Where the needle begins and ends, in radii, and how wide it begins.
+    let needle: (inner: CGFloat, outer: CGFloat, width: CGFloat)
+    let tint: Color
     let still: Bool
-    @Environment(\.quickPanelVisible) private var panelVisible
+    let palette: QuickPalette
 
-    var body: some View {
-        if still || !panelVisible {
-            needle
-                .fill(color)
-                .blur(radius: 3)
-                .opacity(0.6)
-        } else {
-            DialGlowPulse(needle: needle, color: color)
-        }
+    static func == (a: Self, b: Self) -> Bool {
+        a.level == b.level && a.redline == b.redline && a.tint == b.tint
+            && a.still == b.still && a.palette == b.palette
     }
+
+    func makeNSView(context: Context) -> DialFaceView { DialFaceView() }
+    func updateNSView(_ view: DialFaceView, context: Context) { view.show(self) }
 }
 
-private struct DialGlowPulse: View {
-    let needle: DialNeedle
-    let color: Color
-    @State private var bright = false
+private final class DialFaceView: NSView {
+    private let track = CAShapeLayer()
+    private let red = CAShapeLayer()
+    private let lit = CAShapeLayer()
+    private let needle = CAShapeLayer()
+    private var level: Double?
 
-    var body: some View {
-        needle
-            .fill(color)
-            .blur(radius: 3)
-            .opacity(bright ? 0.95 : 0.3)
-            .animation(
-                .easeInOut(duration: 1.25).repeatForever(autoreverses: true),
-                value: bright
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        let face = CALayer()
+        // Downwards, as the marks SwiftUI lays over it are placed.
+        face.isGeometryFlipped = true
+        for arc in [track, red, lit] {
+            arc.fillColor = nil
+            arc.lineCap = .round
+        }
+        [track, red, lit, needle].forEach(face.addSublayer)
+        layer?.addSublayer(face)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func show(_ dial: DialFace) {
+        let geometry = dial.geometry
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if level == nil {
+            let arc = CGMutablePath()
+            arc.addArc(
+                center: geometry.center, radius: geometry.radius,
+                startAngle: DialGeometry.angle(0), endAngle: DialGeometry.angle(1), clockwise: false
             )
-            .onAppear { bright = true }
+            for layer in [track, red, lit] {
+                layer.path = arc
+                layer.lineWidth = geometry.lineWidth
+            }
+            track.superlayer?.frame = CGRect(origin: .zero, size: geometry.size)
+            let (inner, outer, width) = dial.needle
+            let blade = CGMutablePath()
+            blade.addLines(between: [
+                CGPoint(x: geometry.radius * inner, y: width / 2),
+                CGPoint(x: geometry.radius * outer, y: 0),
+                CGPoint(x: geometry.radius * inner, y: -width / 2),
+            ])
+            blade.closeSubpath()
+            // One that begins at the centre turns on a hub.
+            if inner == 0 { blade.addEllipse(in: CGRect(x: -width, y: -width, width: width * 2, height: width * 2)) }
+            needle.path = blade
+            needle.position = geometry.center
+        }
+        track.strokeColor = NSColor(dial.palette.control).cgColor
+        red.strokeColor = NSColor(dial.palette.error.opacity(0.45)).cgColor
+        red.strokeStart = CGFloat(dial.redline ?? 1)
+        red.isHidden = dial.redline == nil
+        lit.strokeColor = NSColor(dial.tint).cgColor
+        needle.fillColor = NSColor(dial.palette.ink).cgColor
+        guard dial.level != level else { return }
+        let moves = level != nil && !dial.still
+        level = dial.level
+        lit.isHidden = dial.level <= 0
+        turn(lit, "strokeEnd", CGFloat(dial.level), moves)
+        turn(needle, "transform.rotation.z", DialGeometry.angle(dial.level), moves)
+    }
+
+    private func turn(_ layer: CALayer, _ key: String, _ value: CGFloat, _ moves: Bool) {
+        let from = layer.presentation()?.value(forKeyPath: key)
+        layer.setValue(value, forKeyPath: key)
+        guard moves else {
+            layer.removeAnimation(forKey: key)
+            return
+        }
+        let spring = CASpringAnimation(keyPath: key)
+        spring.stiffness = 62
+        spring.damping = 12
+        spring.fromValue = from
+        spring.duration = spring.settlingDuration
+        layer.add(spring, forKey: key)
     }
 }
 
 /// One dial: an arc lit as far as its level and a needle standing at it.
 /// The large one carries its marks, its reading and what it is of inside.
-struct QuickSpeedDialView: View {
+struct SpeedDial: View {
     let dial: SpeedDialModel
     let marks: [SpeedMarkModel]
     let large: Bool
     let palette: QuickPalette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var size: CGSize { large ? CGSize(width: 110, height: 78) : CGSize(width: 38, height: 27) }
-    private var lineWidth: CGFloat { large ? 6.0 : 3.5 }
-    private var tint: Color { large ? palette.accentViolet : palette.clientColor(dial.id) }
-
     var body: some View {
-        let level = min(max(dial.level, 0.0), 1.0)
-        let rect = CGRect(origin: .zero, size: size)
-        let (center, radius) = DialGeometry.fit(rect, lineWidth: lineWidth)
-        let needle = DialNeedle(
-            level: level,
-            lineWidth: lineWidth,
-            inner: large ? 0.70 : 0.0,
-            outer: large ? 1.04 : 0.80,
-            width: large ? 4.4 : 2.8
-        )
-        let redline = marks.last?.level ?? 1.0
+        let level = min(max(dial.level, 0), 1)
+        let geometry = large
+            ? DialGeometry(size: CGSize(width: 126, height: 92), lineWidth: 6)
+            : DialGeometry(size: CGSize(width: 38, height: 28), lineWidth: 3)
         ZStack(alignment: .topLeading) {
-            DialArc(from: 0, to: 1, lineWidth: lineWidth)
-                .stroke(palette.lineStrong, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-            if large {
-                DialArc(from: redline, to: 1, lineWidth: lineWidth)
-                    .stroke(palette.error.opacity(0.42), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-            }
-            lit(level, center: center)
-                .shadow(color: tint.opacity(level > 0 ? 0.6 : 0.0), radius: large ? 6 : 3.5)
+            DialFace(
+                geometry: geometry,
+                level: level,
+                redline: marks.last?.level,
+                needle: large ? (0.66, 1.05, 5) : (0, 0.8, 2.6),
+                tint: large ? palette.accent : palette.client(dial.id),
+                still: reduceMotion,
+                palette: palette
+            )
+            .equatable()
             if large {
                 ForEach(Array(marks.enumerated()), id: \.offset) { _, mark in
-                    Path { path in
-                        path.move(to: DialGeometry.point(center, radius - lineWidth / 2.0 - 2.0, mark.level))
-                        path.addLine(to: DialGeometry.point(center, radius - lineWidth / 2.0 - 5.5, mark.level))
-                    }
-                    .stroke(palette.muted.opacity(0.75), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
-                    Text(mark.label)
-                        .font(.system(size: 7.5, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundColor(palette.muted)
-                        .fixedSize()
-                        .position(DialGeometry.point(center, radius - lineWidth / 2.0 - 12.0, mark.level))
-                }
-            }
-            if level > 0.001 {
-                DialGlow(needle: needle, color: large ? palette.error : tint, still: reduceMotion)
-            }
-            needle.fill(palette.ink)
-            if large {
-                // Above the needle's reach and below the last mark, so that
-                // neither is ever drawn over the reading.
-                VStack(spacing: 1) {
-                    Text(dial.label)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundColor(palette.muted)
-                        .lineLimit(1)
-                    reading(size: 16, unitSize: 9)
-                }
-                .frame(width: 54)
-                .position(x: center.x, y: center.y + 7)
-            } else {
-                Circle()
-                    .fill(palette.surface)
-                    .overlay(Circle().strokeBorder(level > 0 ? tint : palette.muted, lineWidth: 1.3))
-                    .frame(width: 5.5, height: 5.5)
-                    .position(center)
-            }
-        }
-        .frame(width: size.width, height: size.height)
-        .animation(reduceMotion ? nil : .interpolatingSpring(stiffness: 62, damping: 10.5), value: level)
-    }
-
-    /// The arc from the dial's rest to its level: the client's colour, or for
-    /// the one of every client cool where it begins and hot where it ends.
-    @ViewBuilder
-    private func lit(_ level: Double, center: CGPoint) -> some View {
-        let arc = DialArc(from: 0, to: level, lineWidth: lineWidth)
-        let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-        if large {
-            arc.stroke(
-                AngularGradient(
-                    gradient: Gradient(stops: [
-                        .init(color: palette.accent, location: 0.0),
-                        .init(color: palette.accentViolet, location: 0.55),
-                        .init(color: palette.error, location: 1.0),
-                    ]),
-                    center: UnitPoint(x: center.x / size.width, y: center.y / size.height),
-                    startAngle: .degrees(150),
-                    endAngle: .degrees(390)
-                ),
-                style: style
-            )
-        } else {
-            arc.stroke(tint, style: style)
-        }
-    }
-
-    func reading(size: CGFloat, unitSize: CGFloat) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 1) {
-            Text(dial.reading)
-                .font(.system(size: size, weight: large ? .bold : .semibold, design: .rounded).monospacedDigit())
-                .foregroundColor(dial.level > 0 || large ? palette.ink : palette.muted)
-            if !dial.unit.isEmpty {
-                Text(dial.unit)
-                    .font(.system(size: unitSize, weight: .medium, design: .rounded))
-                    .foregroundColor(palette.muted)
-            }
-        }
-        .lineLimit(1)
-        .minimumScaleFactor(0.75)
-    }
-}
-
-/// How fast the shown instance is spending: every client together on the
-/// large dial, and each client the panel shows on a small one.
-struct QuickSpeedCardView: View {
-    let speed: SpeedCardModel
-    let palette: QuickPalette
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            QuickSpeedDialView(dial: speed.total, marks: speed.marks, large: true, palette: palette)
-                .help(speed.total.exact)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(speed.total.label)
-                .accessibilityValue(speed.total.reading + speed.total.unit)
-
-            HStack(alignment: .top, spacing: 0) {
-                ForEach(speed.clients) { client in
-                    let small = QuickSpeedDialView(dial: client, marks: [], large: false, palette: palette)
-                    VStack(spacing: 2) {
-                        small
-                        Text(client.label)
-                            .font(.system(size: 10, weight: .medium))
+                    // The needle stands over the one it is at.
+                    if abs(mark.level - level) >= 0.07 {
+                        Text(mark.label)
+                            .font(.panel(.xs).monospacedDigit())
                             .foregroundColor(palette.muted)
-                            .lineLimit(1)
-                        small.reading(size: 10.5, unitSize: 8)
+                            .fixedSize()
+                            .position(geometry.point(mark.level, inside: 11))
                     }
-                    .frame(maxWidth: .infinity)
-                    .help(client.exact)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(client.label) 速率")
-                    .accessibilityValue(client.reading + client.unit)
                 }
+                VStack(spacing: 0) {
+                    Text(dial.label)
+                        .font(.panel(.xs))
+                        .foregroundColor(palette.muted)
+                    HStack(alignment: .firstTextBaseline, spacing: 1) {
+                        Text(dial.reading).font(.panel(.lg, .semibold).monospacedDigit())
+                            .foregroundColor(palette.ink)
+                        Text(dial.unit).font(.panel(.xs)).foregroundColor(palette.muted)
+                    }
+                }
+                .fixedSize()
+                .position(x: geometry.center.x, y: geometry.size.height - 17)
             }
-            .frame(maxWidth: .infinity)
         }
-        .padding(.leading, 9)
-        .padding(.trailing, 7)
-        .padding(.vertical, 8)
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(palette.surface)
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            gradient: Gradient(colors: [
-                                palette.accent.opacity(0.10),
-                                palette.accentViolet.opacity(0.06),
-                                Color.clear,
-                            ]),
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-            }
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(palette.line, lineWidth: 1)
-        )
+        .frame(width: geometry.size.width, height: geometry.size.height)
     }
 }
 
-struct QuickToolbarView: View {
-    let clients: [ClientTabModel]
-    let pinned: Bool
-    let busy: Bool
+/// How fast the shown instance is spending: a line while it is not, and once
+/// it is, every client together on the large dial and each on a small one.
+struct SpeedCard: View, Equatable {
+    let speed: SpeedCardModel
+    let dials: Bool
     let palette: QuickPalette
-    let onSelectClient: (String) -> Void
-    let onTogglePin: () -> Void
-    let onClose: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
-            if !clients.isEmpty {
-                // A tab is as wide as its name at least, and what is left of
-                // the row is shared out: six tabs at equal width would cut
-                // "Claude" short in a 420pt panel.
-                HStack(spacing: 2) {
-                    ForEach(clients) { tab in
-                        Button(action: { onSelectClient(tab.id) }) {
-                            Text(tab.label)
-                                .font(.system(size: 12.5, weight: tab.selected ? .semibold : .medium))
-                                .foregroundColor(tab.selected ? palette.clientColor(tab.id) : palette.muted)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 5)
-                                .padding(.horizontal, 6)
-                                .background(
-                                    Capsule()
-                                        .fill(tab.selected ? palette.surface : Color.clear)
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(tab.selected ? palette.line : Color.clear, lineWidth: 1)
-                                )
-                                .contentShape(Rectangle())
+        if dials {
+            HStack(spacing: 6) {
+                SpeedDial(dial: speed.total, marks: speed.marks, large: true, palette: palette)
+                    .help(speed.total.exact)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(speed.total.label)
+                    .accessibilityValue(speed.total.reading + speed.total.unit)
+                HStack(spacing: 0) {
+                    ForEach(speed.clients) { client in
+                        VStack(spacing: 1) {
+                            SpeedDial(dial: client, marks: [], large: false, palette: palette)
+                            Text(client.label)
+                                .font(.panel(.xs))
+                                .foregroundColor(palette.muted)
+                            Text(client.reading)
+                                .font(.panel(.xs, .medium).monospacedDigit())
+                                .foregroundColor(client.level > 0 ? palette.ink : palette.muted)
                         }
-                        .buttonStyle(QuickHoverButtonStyle())
-                        .disabled(busy)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity)
+                        .help(client.exact)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(client.label) 速率")
+                        .accessibilityValue(client.reading + client.unit)
                     }
                 }
-                .padding(2)
-                .background(Capsule().fill(palette.surfaceSubtle))
-            } else {
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 6)
+            .padding(.vertical, 8)
+            .grouped(palette)
+        } else {
+            HStack(spacing: 6) {
+                Text(speed.total.label)
+                Text(speed.total.reading + speed.total.unit).monospacedDigit()
                 Spacer(minLength: 0)
             }
-
-            Button(action: onTogglePin) {
-                Image(systemName: pinned ? "pin.fill" : "pin")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundColor(pinned ? palette.accent : palette.muted)
-                    .frame(width: 28, height: 28)
-                    .background(Capsule().fill(pinned ? palette.accentSoft : Color.clear))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(QuickHoverButtonStyle())
-            .accessibilityLabel(pinned ? "取消固定面板" : "固定面板")
-            .help(pinned ? "取消固定面板" : "固定面板")
-
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(palette.muted)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(QuickHoverButtonStyle())
-            .accessibilityLabel("关闭快捷面板")
-            .help("关闭快捷面板")
+            .font(.panel(.xs))
+            .foregroundColor(palette.muted)
+            .frame(height: 16)
+            .help(speed.total.exact)
+            .accessibilityElement(children: .combine)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .frame(minHeight: 38)
-        .background(Capsule().fill(palette.surface))
-        .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
     }
 }
 
-// MARK: - Gateway Bar, Long Waits & Provider Rows
+// MARK: - Gateway
 
-struct QuickGatewayBarView: View {
+/// Whether the gateway shown runs, how it picks a provider, and its switch.
+struct GatewayBar: View, Equatable {
+    let store: QuickPanelStore
     let gateway: GatewayCardModel
     let busy: Bool
     let palette: QuickPalette
-    let onToggleMode: () -> Void
-    let onTogglePower: () -> Void
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.gateway.running == b.gateway.running && a.gateway.statusLabel == b.gateway.statusLabel
+            && a.gateway.mode == b.gateway.mode && a.gateway.waitingBadge == b.gateway.waitingBadge
+            && a.gateway.powerBlocked == b.gateway.powerBlocked
+            && a.busy == b.busy && a.palette == b.palette
+    }
+
+    private struct Mode: Identifiable, Equatable {
+        let id: String
+        let label: String
+    }
 
     var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(gateway.running ? palette.success : palette.muted)
-                    .frame(width: 7, height: 7)
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Text(gateway.statusLabel)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(gateway.running ? palette.success : palette.muted)
+                    .font(.panel(.md, .semibold))
+                    .foregroundColor(gateway.running ? palette.success : palette.ink)
+                if let waiting = gateway.waitingBadge {
+                    Text(waiting)
+                        .font(.panel(.sm, .medium).monospacedDigit())
+                        .foregroundColor(palette.warning)
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(
-                Capsule()
-                    .fill(gateway.running ? palette.success.opacity(0.13) : palette.surfaceSubtle)
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(gateway.running ? palette.success.opacity(0.30) : palette.line, lineWidth: 1)
-            )
-
             Spacer(minLength: 4)
-
-            Button(action: onToggleMode) {
-                Text(gateway.modeLabel)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(gateway.mode == "auto" ? palette.accent : palette.muted)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        Capsule()
-                            .fill(gateway.mode == "auto" ? palette.accentSoft : palette.surfaceSubtle)
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(gateway.mode == "auto" ? palette.accent.opacity(0.34) : palette.line, lineWidth: 1)
-                    )
-                    .contentShape(Rectangle())
+            PanelSegments(
+                choices: [Mode(id: "manual", label: "手动"), Mode(id: "auto", label: "自动")],
+                chosen: gateway.mode,
+                padding: 10,
+                palette: palette,
+                choose: { if $0 != gateway.mode { store.act("toggleGatewayMode") } }
+            ) { mode in
+                Text(mode.label)
+                    .font(.panel(.sm, mode.id == gateway.mode ? .medium : .regular))
+                    .foregroundColor(mode.id == gateway.mode ? palette.ink : palette.muted)
             }
-            .buttonStyle(QuickHoverButtonStyle())
+            .frame(height: 24)
             .disabled(busy)
-
-            Button(action: onTogglePower) {
-                Image(systemName: "power")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(gateway.running ? palette.accent : palette.ink)
-                    .frame(width: 28, height: 28)
-                    .background(Capsule().fill(palette.surfaceSubtle))
-                    .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(QuickHoverButtonStyle())
-            .disabled(busy)
-            .opacity(busy ? 0.45 : 1.0)
+            .opacity(busy ? 0.6 : 1)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("路由模式")
+            Toggle(
+                "",
+                isOn: Binding(get: { gateway.running }, set: { _ in store.act("toggleGatewayPower") })
+            )
+            .toggleStyle(PanelSwitch(palette: palette))
+            .disabled(busy || gateway.powerBlocked != nil)
             .accessibilityLabel(gateway.powerLabel)
-            .help(gateway.powerLabel)
+            .help(gateway.powerBlocked ?? gateway.powerLabel)
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.line, lineWidth: 1))
+        .frame(height: 28)
     }
 }
 
-struct QuickLongWaitsView: View {
+/// The requests that have waited a minute, two of them until asked for all.
+struct LongWaits: View, Equatable {
+    let store: QuickPanelStore
     let waits: [LongWaitModel]
+    let all: Bool
     let palette: QuickPalette
-    let onCancel: (String) -> Void
 
-    @ViewBuilder
-    private var rowsContent: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(waits.enumerated()), id: \.element.id) { idx, item in
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.providerName)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(palette.ink)
-                                .lineLimit(1)
-                            Text(item.model)
-                                .font(.system(size: 12))
-                                .foregroundColor(palette.muted)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        Button(action: { onCancel(item.requestId) }) {
-                            Text(item.cancelling ? "重发中…" : "重发")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(palette.ink)
-                                .padding(.horizontal, 11)
-                                .frame(height: 28)
-                                .background(Capsule().fill(palette.surfaceSubtle))
-                                .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(QuickHoverButtonStyle())
-                        .disabled(item.cancelling)
-                    }
-                    HStack(spacing: 8) {
-                        Text(item.startedAtText)
-                            .font(.system(size: 12).monospacedDigit())
-                        Spacer(minLength: 4)
-                        Text(item.phaseText)
-                            .font(.system(size: 12))
-                    }
-                    .foregroundColor(palette.muted)
-                    // This attempt, the whole request and what is left of its
-                    // budget have a line to themselves.
-                    Text(item.timingText)
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundColor(palette.muted)
-                        .lineLimit(1)
-                    if let received = item.receivedText, let rate = item.rateText {
-                        HStack(spacing: 8) {
-                            Text(received)
-                            Spacer(minLength: 4)
-                            Text(rate)
-                        }
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundColor(palette.muted)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                if idx + 1 < waits.count {
-                    Rectangle().fill(palette.line).frame(height: 1)
-                }
-            }
-        }
+    static func == (a: Self, b: Self) -> Bool {
+        a.waits == b.waits && a.all == b.all && a.palette == b.palette
     }
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            ForEach(all ? waits : Array(waits.prefix(2))) { wait in
+                if wait.id != waits.first?.id { hairline }
+                row(wait)
+            }
             if waits.count > 2 {
-                ScrollView(.vertical, showsIndicators: true) {
-                    rowsContent
+                hairline
+                Button(action: {
+                    store.waitsOpen.toggle()
+                    store.askRefit()
+                }) {
+                    Text(all ? "收起" : "其余 \(waits.count - 2) 个请求")
+                        .font(.panel(.sm))
+                        .foregroundColor(palette.accent)
+                        .frame(maxWidth: .infinity)
                 }
-                .frame(maxHeight: 220)
-            } else {
-                rowsContent
+                .buttonStyle(PanelButton(palette: palette, height: 28))
             }
         }
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.line, lineWidth: 1))
+        .grouped(palette)
+    }
+
+    private var hairline: some View {
+        Rectangle().fill(palette.line).frame(height: 0.5).padding(.leading, 10)
+    }
+
+    private func row(_ wait: LongWaitModel) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(wait.providerName)
+                        .font(.panel(.md, .medium))
+                        .foregroundColor(palette.ink)
+                        .layoutPriority(1)
+                    Text(wait.model).foregroundColor(palette.muted)
+                    Spacer(minLength: 0)
+                    Text(wait.startedAtText).foregroundColor(palette.muted).fixedSize()
+                }
+                Text("\(wait.phaseText) · \(wait.timingText)")
+                    .foregroundColor(palette.muted)
+                if let received = wait.receivedText, let rate = wait.rateText {
+                    Text("\(received) · \(rate)").foregroundColor(palette.muted)
+                }
+            }
+            .font(.panel(.sm).monospacedDigit())
+            .lineLimit(1)
+            Button(action: { store.act("cancelWait", ["requestId": wait.requestId]) }) {
+                Text(wait.cancelling ? "重发中…" : "重发")
+                    .font(.panel(.sm, .medium))
+                    .foregroundColor(palette.ink)
+            }
+            .buttonStyle(PanelButton(palette: palette, kind: .filled))
+            .disabled(wait.cancelling)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
     }
 }
 
-struct QuickProviderRowView: View {
-    @ObservedObject var store: QuickPanelStore
+// MARK: - Providers
+
+struct ProviderRow: View, Equatable {
+    let store: QuickPanelStore
     let provider: ProviderCardModel
-    let gatewayRevision: String
-    let clientId: String
-    let autoMode: Bool
-    let rowDisabled: Bool
-    let isDragging: Bool
+    let auto: Bool
+    let open: Bool
+    let busy: Bool
+    let lifted: Bool
     let palette: QuickPalette
-    let onDragChanged: (CGFloat) -> Void
-    let onDragEnded: () -> Void
-    let onMoveByStep: (Int) -> Void
+    @State private var hovering = false
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.provider == b.provider && a.auto == b.auto && a.open == b.open
+            && a.busy == b.busy && a.lifted == b.lifted && a.palette == b.palette
+    }
 
     /// In automatic mode a provider is put to use by being queued, and one
     /// that takes no ordinary request is in either mode. In manual mode one
     /// of the others is chosen.
-    private var actsOnQueue: Bool { autoMode || provider.specialOnly }
-    private var inUse: Bool { actsOnQueue ? provider.queued : provider.selected }
+    private var byQueue: Bool { auto || provider.specialOnly }
+    private var inUse: Bool { byQueue ? provider.queued : provider.selected }
+    private var chosen: Bool { !auto && provider.selected }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Row 1: Main controls
-            HStack(spacing: 4) {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(palette.muted)
-                    .frame(width: 18, height: 24)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 8, coordinateSpace: .named("providerList"))
-                            .onChanged { value in
-                                if !rowDisabled {
-                                    onDragChanged(value.translation.height)
-                                }
-                            }
-                            .onEnded { _ in
-                                onDragEnded()
-                            }
-                    )
-                    .overlay(
-                        QuickPopupMenuOverlay(
-                            isEnabled: !rowDisabled,
-                            openOnLeftClick: false,
-                            openOnRightClick: true,
-                            accessibilityTitle: "排序 \(provider.name)",
-                            items: {
-                                [
-                                    QuickPopupItemSpec(
-                                        title: "上移",
-                                        checked: false,
-                                        enabled: !rowDisabled && provider.canMoveUp,
-                                        action: { onMoveByStep(-1) }
-                                    ),
-                                    QuickPopupItemSpec(
-                                        title: "下移",
-                                        checked: false,
-                                        enabled: !rowDisabled && provider.canMoveDown,
-                                        action: { onMoveByStep(1) }
-                                    )
-                                ]
-                            }
-                        )
-                    )
-                    .help("拖动排序（右键可上移/下移）")
-
-                if let priority = provider.priority {
-                    Text(priority)
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundColor(provider.selected ? palette.accent : palette.accentBlue)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 23, minHeight: 20)
-                        .background(
-                            Capsule().fill(
-                                provider.selected
-                                    ? AnyShapeStyle(
-                                        LinearGradient(
-                                            colors: [palette.accentSoft, palette.accentBlueSoft],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                    : AnyShapeStyle(palette.surfaceSubtle)
-                            )
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    provider.selected ? palette.accent.opacity(0.34) : palette.line,
-                                    lineWidth: 1
-                                )
-                        )
-                        .fixedSize(horizontal: true, vertical: false)
-                } else if provider.specialOnly {
-                    // No place among the priorities: it takes only what it takes over.
-                    Text("仅特殊请求")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(palette.muted)
-                        .padding(.horizontal, 6)
-                        .frame(minHeight: 20)
-                        .background(Capsule().fill(palette.surfaceSubtle))
-                        .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-
+            HStack(spacing: 6) {
+                handle
+                place
                 Text(provider.name)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.panel(.md, .medium))
                     .foregroundColor(palette.ink)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .help(provider.name)
-
-                // Compact Quota Pill: the amount with its unit, never cut short (the
-                // name gives way); the subscription title stays in the tooltip and
-                // the detail overlay. A provider whose quota is turned off shows
-                // neither the pill nor the button that refreshes it.
-                if !provider.quotaOff {
-                    HStack(spacing: 2) {
-                        Button(action: {
-                            store.quotaUsageExpanded = false
-                            store.quotaDetailProviderId = provider.id
-                        }) {
-                            Text(provider.quota.compactValue)
-                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                .foregroundColor(palette.quotaColor(provider.quota.tone, clientId: clientId))
-                                .lineLimit(1)
-                                .padding(.horizontal, 6.5)
-                                .frame(height: 22)
-                                .background(
-                                    Capsule().fill(palette.quotaPillFill(provider.quota.tone, clientId: clientId))
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(
-                                        palette.quotaPillBorder(provider.quota.tone, clientId: clientId),
-                                        lineWidth: 1
-                                    )
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(QuickHoverButtonStyle())
-                        .help(
-                            [provider.quota.subscriptionLabel, provider.quota.headline]
-                                .compactMap { $0 }
-                                .joined(separator: " · ")
-                        )
-
-                        Button(action: {
-                            store.dispatch([
-                                "op": "refreshQuota",
-                                "id": provider.id,
-                                "instanceId": store.activeInstanceId,
-                                "clientId": clientId
-                            ])
-                        }) {
-                            QuickRefreshIconView(
-                                loading: provider.quota.loading,
-                                color: provider.quota.hasError ? palette.error : palette.muted,
-                                fontSize: 11
-                            )
-                            .frame(width: 20, height: 22)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(QuickHoverButtonStyle())
-                        .disabled(provider.quota.refreshDisabled)
-                        .opacity(provider.quota.refreshDisabled ? 0.42 : 1.0)
-                        .accessibilityLabel("刷新 \(provider.name) 额度")
-                        .help(provider.quota.refreshTitle)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
+                if !provider.quotaOff { quota }
+                use
+                Button(action: { store.toggle(provider) }) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(palette.muted)
+                        .rotationEffect(.degrees(open ? 90 : 0))
                 }
+                .buttonStyle(PanelButton(palette: palette, width: 20))
+                .accessibilityLabel(open ? "收起 \(provider.name) 的设置" : "展开 \(provider.name) 的设置")
+                .help(open ? "收起" : "展开接收范围、上限、编辑与测试")
+            }
+            .frame(height: 24)
+            if provider.specialOnly || provider.handoffStatus != nil || provider.runtimeAlert != nil {
+                says.padding(.leading, 50).padding(.top, 2)
+            }
+            if open {
+                settings.padding(.leading, 50).padding(.top, 6)
+            }
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, 6)
+        .padding(.vertical, 7)
+        .background(ground)
+        .onHover { hovering = $0 }
+        .overlay(
+            QuickPopupMenuOverlay(
+                isEnabled: !busy,
+                opens: .right,
+                accessibilityTitle: provider.name,
+                items: menu
+            )
+        )
+    }
 
-                // Main action: the queue switch, or the choice of the one provider.
+    @ViewBuilder
+    private var ground: some View {
+        if lifted {
+            RoundedRectangle(cornerRadius: Metric.small, style: .continuous)
+                .fill(palette.raised)
+                .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+        } else if chosen {
+            palette.accentSoft
+        } else if hovering {
+            palette.hover.opacity(0.6)
+        }
+    }
+
+    private var handle: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.panel(.xs))
+            .foregroundColor(palette.muted.opacity(hovering || lifted ? 0.9 : 0.45))
+            .frame(width: 14, height: 24)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 4, coordinateSpace: .named("providers"))
+                    .onChanged { store.dragged(provider.id, by: $0.translation.height) }
+                    .onEnded { _ in store.drop() }
+            )
+            .accessibilityLabel("排序 \(provider.name)")
+            .accessibilityAction(named: "上移") { store.move(provider.id, by: -1) }
+            .accessibilityAction(named: "下移") { store.move(provider.id, by: 1) }
+            .help("拖动排序，右键可上移或下移")
+    }
+
+    /// Its turn in the queue, or the mark of the one chosen.
+    @ViewBuilder
+    private var place: some View {
+        Group {
+            if auto {
+                Text(provider.priority ?? "")
+                    .font(.panel(.xs, .semibold).monospacedDigit())
+                    .foregroundColor(palette.muted)
+            } else if provider.selected {
+                Image(systemName: "checkmark")
+                    .font(.panel(.xs, .bold))
+                    .foregroundColor(palette.accent)
+            } else {
+                Color.clear
+            }
+        }
+        .frame(width: 24)
+    }
+
+    private var quota: some View {
+        HStack(spacing: 0) {
+            Button(action: { store.showDetail(provider.id) }) {
+                Text(provider.quota.compactValue)
+                    .font(.panel(.sm, .medium).monospacedDigit())
+                    .foregroundColor(palette.quota(provider.quota.tone))
+            }
+            .buttonStyle(PanelButton(palette: palette, padding: 5))
+            .accessibilityLabel("\(provider.name) 额度 \(provider.quota.compactValue)")
+            .help([provider.quota.subscriptionLabel, provider.quota.headline].compactMap { $0 }.joined(separator: " · "))
+            RefreshQuota(store: store, provider: provider, palette: palette)
+        }
+        .fixedSize()
+    }
+
+    /// The queue switch, or the choice of the one provider.
+    private var use: some View {
+        Button(action: {
+            store.act(byQueue ? "toggleProviderQueue" : "selectProvider", ["id": provider.id])
+        }) {
+            Text(byQueue ? provider.queueLabel : provider.selectLabel)
+                .font(.panel(.sm, .medium))
+                .foregroundColor(inUse ? palette.accent : palette.ink)
+                .frame(width: 42)
+        }
+        .buttonStyle(PanelButton(palette: palette, kind: inUse ? .tinted : .filled, padding: 5))
+        .disabled(busy)
+        .accessibilityLabel("\(provider.name) \(byQueue ? provider.queueLabel : provider.selectLabel)")
+        .help(byQueue ? (provider.queued ? "移出队列" : "加入队列") : "手动模式只使用所选供应商")
+    }
+
+    /// What there is to say of it now: nothing, as a rule.
+    private var says: some View {
+        HStack(spacing: 8) {
+            if provider.specialOnly {
+                Text("仅特殊请求").foregroundColor(palette.muted).fixedSize()
+            }
+            if let handoff = provider.handoffStatus {
+                Text(handoff).foregroundColor(palette.accent).fixedSize()
+            }
+            if let alert = provider.runtimeAlert {
                 Button(action: {
-                    store.dispatch([
-                        "op": actsOnQueue ? "toggleProviderQueue" : "selectProvider",
-                        "id": provider.id,
-                        "instanceId": store.activeInstanceId,
-                        "clientId": clientId
-                    ])
+                    var more: [String: Any] = ["clientId": store.clientId, "providerId": provider.id]
+                    if let event = provider.faultEventId { more["eventId"] = event }
+                    store.openMain("logs", more)
                 }) {
                     HStack(spacing: 3) {
-                        if inUse || actsOnQueue {
-                            Image(systemName: inUse ? "checkmark" : "plus")
-                                .font(.system(size: 10.5, weight: .bold))
-                        }
-                        Text(actsOnQueue ? provider.queueLabel : provider.selectLabel)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .lineLimit(1)
+                        Text(alert).truncationMode(.tail)
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
                     }
-                    .foregroundColor(inUse ? palette.accent : palette.ink)
-                    .padding(.horizontal, 7)
-                    .frame(height: 26)
-                    .background(Capsule().fill(inUse ? palette.accentSoft : palette.surfaceSubtle))
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(inUse ? palette.accent.opacity(0.42) : palette.line, lineWidth: 1)
-                    )
+                    .foregroundColor(palette.warning)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(QuickHoverButtonStyle())
-                .disabled(rowDisabled)
-                .help(
-                    actsOnQueue
-                        ? (provider.queued ? "移出队列" : "加入队列")
-                        : "手动模式只使用所选供应商"
-                )
-                .fixedSize(horizontal: true, vertical: false)
-
-                // Reset Circuit
-                iconCircleButton("arrow.counterclockwise", help: "重置熔断", label: "\(provider.name) 重置熔断") {
-                    store.dispatch([
-                        "op": "resetProvider",
-                        "id": provider.id,
-                        "instanceId": store.activeInstanceId,
-                        "clientId": clientId
-                    ])
-                }
-
-                // Edit API -> Main Window
-                iconCircleButton("square.and.pencil", help: "编辑 API", label: "\(provider.name) 编辑 API") {
-                    store.dispatch([
-                        "op": "openMain",
-                        "page": "gateway",
-                        "providerId": provider.id,
-                        "clientId": clientId,
-                        "providerAction": "edit"
-                    ])
-                }
-
-                // Connection Testing -> Main Window
-                Button(action: {
-                    store.dispatch([
-                        "op": "openMain",
-                        "page": "gateway",
-                        "providerId": provider.id,
-                        "clientId": clientId,
-                        "providerAction": "testing"
-                    ])
-                }) {
-                    ConnectionTestPulseIcon(color: palette.muted)
-                        .frame(width: 24, height: 24)
-                        .background(Capsule().fill(palette.surfaceSubtle.opacity(0.6)))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(QuickHoverButtonStyle())
-                .disabled(rowDisabled)
-                .accessibilityLabel("\(provider.name) 连接测试")
-                .help("连接测试")
-            }
-
-            if let handoff = provider.handoffStatus, !handoff.isEmpty {
-                Text(handoff)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(palette.accentBlue)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(palette.accentBlue.opacity(0.13)))
-                    .padding(.top, 5)
-                    .padding(.leading, 22)
-            }
-
-            if let alert = provider.runtimeAlert, !alert.isEmpty {
-                Button(action: {
-                    var payload: [String: Any] = [
-                        "op": "openMain",
-                        "page": "logs",
-                        "clientId": clientId
-                    ]
-                    if let eid = provider.faultEventId {
-                        payload["eventId"] = eid
-                    }
-                    if let pid = provider.faultProviderId {
-                        payload["providerId"] = pid
-                    }
-                    store.dispatch(payload)
-                }) {
-                    Text(alert)
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                        .foregroundColor(palette.warning)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(palette.warningSoft)
-                        )
-                        .contentShape(Rectangle())
-                }
                 .buttonStyle(.plain)
-                .padding(.top, 5)
-                .padding(.leading, 22)
-            }
-
-            Rectangle()
-                .fill(palette.line)
-                .frame(height: 1)
-                .padding(.vertical, 7)
-
-            // Row 2: Secondary 4-control bar (nowrap, never clips in 420pt)
-            HStack(spacing: 4) {
-                if provider.showCodexPolicies {
-                    policyChip("压缩后", active: provider.handoffAfterCompaction) {
-                        store.dispatch([
-                            "op": "toggleProviderPolicy",
-                            "id": provider.id,
-                            "field": "handoffAfterCompaction",
-                            "instanceId": store.activeInstanceId,
-                            "clientId": clientId
-                        ])
-                    }
-                }
-                if provider.showNewThreads {
-                    policyChip("新线程", active: provider.takeNewThreads) {
-                        store.dispatch([
-                            "op": "toggleProviderPolicy",
-                            "id": provider.id,
-                            "field": "takeNewThreads",
-                            "instanceId": store.activeInstanceId,
-                            "clientId": clientId
-                        ])
-                    }
-                }
-
-                secondaryChip(
-                    title: provider.concurrencyLabel,
-                    icon: nil,
-                    active: store.limitPopover?.providerId == provider.id && store.limitPopover?.kind == "concurrency"
-                ) {
-                    openLimit("concurrency", initial: provider.maxConcurrency)
-                }
-
-                secondaryChip(
-                    title: provider.rpmLabel,
-                    icon: "speedometer",
-                    active: store.limitPopover?.providerId == provider.id && store.limitPopover?.kind == "rpm"
-                ) {
-                    openLimit("rpm", initial: provider.maxRpm)
-                }
-
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(palette.surface)
-                if provider.selected {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: palette.accentSoft, location: 0.0),
-                                    .init(color: palette.accentBlueSoft, location: 0.64),
-                                    .init(color: palette.accentVioletSoft, location: 1.0)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
+                .help("\(alert)（点击查看日志）")
+                if provider.canReset == true {
+                    Button("重置") { store.act("resetProvider", ["id": provider.id]) }
+                        .buttonStyle(.plain)
+                        .foregroundColor(palette.accent)
+                        .disabled(busy)
+                        .accessibilityLabel("\(provider.name) 重置熔断")
+                        .help("重置熔断")
+                        .fixedSize()
                 }
             }
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(
-                    isDragging
-                        ? palette.accent
-                        : (provider.selected ? palette.accent.opacity(0.50) : palette.line),
-                    lineWidth: isDragging ? 1.4 : 1.0
-                )
-        )
-        .opacity(isDragging ? 0.92 : 1.0)
-    }
-
-    private func openLimit(_ kind: String, initial: UInt32) {
-        if store.limitPopover?.providerId == provider.id && store.limitPopover?.kind == kind {
-            store.limitPopover = nil
-            store.dispatch(["op": "clearLimitError"])
-        } else {
-            store.dispatch(["op": "clearLimitError"])
-            store.limitPopover = LimitPopoverDraft(
-                instanceId: store.activeInstanceId,
-                clientId: clientId,
-                providerId: provider.id,
-                providerName: provider.name,
-                kind: kind,
-                value: String(initial),
-                expectedRevision: gatewayRevision
-            )
+            Spacer(minLength: 0)
         }
+        .font(.panel(.xs, .medium).monospacedDigit())
+        .lineLimit(1)
+        .frame(height: 16)
     }
 
-    private func iconCircleButton(_ symbol: String, help: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(palette.muted)
-                .frame(width: 24, height: 24)
-                .background(Capsule().fill(palette.surfaceSubtle.opacity(0.6)))
-                .contentShape(Rectangle())
+    private var settings: some View {
+        HStack(spacing: 4) {
+            if provider.showCodexPolicies {
+                policy("压缩后", provider.handoffAfterCompaction, "handoffAfterCompaction")
+            }
+            if provider.showNewThreads {
+                policy("新线程", provider.takeNewThreads, "takeNewThreads")
+            }
+            limit(provider.concurrencyLabel, "concurrency", provider.maxConcurrency > 0)
+            limit(provider.rpmLabel, "rpm", provider.maxRpm > 0)
+            Spacer(minLength: 0)
+            icon("编辑 API", action: "edit") {
+                Image(systemName: "square.and.pencil").font(.panel(.sm)).foregroundColor(palette.muted)
+            }
+            icon("连接测试", action: "testing") {
+                ConnectionTestPulseIcon(color: palette.muted)
+            }
         }
-        .buttonStyle(QuickHoverButtonStyle())
-        .disabled(rowDisabled)
-        .accessibilityLabel(label)
-        .help(help)
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(busy)
     }
 
-    private func policyChip(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 3.5) {
-                Circle()
-                    .fill(active ? palette.accent : palette.muted.opacity(0.55))
-                    .frame(width: 5.5, height: 5.5)
+    private func policy(_ label: String, _ on: Bool, _ field: String) -> some View {
+        Button(action: { store.act("toggleProviderPolicy", ["id": provider.id, "field": field]) }) {
+            HStack(spacing: 3) {
+                if on { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)) }
                 Text(label)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
             }
-            .foregroundColor(active ? palette.accent : palette.muted)
-            .padding(.horizontal, 6)
-            .frame(height: 24)
-            .background(Capsule().fill(active ? palette.accentSoft : palette.surfaceSubtle))
-            .overlay(Capsule().strokeBorder(active ? palette.accent.opacity(0.35) : palette.line, lineWidth: 1))
-            .contentShape(Rectangle())
+            .font(.panel(.xs, .medium))
+            .foregroundColor(on ? palette.accent : palette.muted)
         }
-        .buttonStyle(QuickHoverButtonStyle())
-        .disabled(rowDisabled)
-        .fixedSize(horizontal: true, vertical: false)
+        .buttonStyle(PanelButton(palette: palette, kind: on ? .tinted : .filled, padding: 7))
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .fixedSize()
     }
 
-    private func secondaryChip(title: String, icon: String?, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 3.5) {
-                if let icon = icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    .lineLimit(1)
-            }
-            .foregroundColor(active ? palette.accent : palette.ink)
-            .padding(.horizontal, 6.5)
-            .frame(height: 24)
-            .background(Capsule().fill(active ? palette.accentSoft : palette.surfaceSubtle))
-            .overlay(Capsule().strokeBorder(active ? palette.accent.opacity(0.38) : palette.line, lineWidth: 1))
-            .contentShape(Rectangle())
+    private func limit(_ label: String, _ kind: String, _ set: Bool) -> some View {
+        Button(action: { store.openLimit(provider, kind) }) {
+            Text(label)
+                .font(.panel(.xs, .medium).monospacedDigit())
+                .foregroundColor(set ? palette.ink : palette.muted)
+                .minimumScaleFactor(0.8)
         }
-        .buttonStyle(QuickHoverButtonStyle())
-        .disabled(rowDisabled)
-        .fixedSize(horizontal: true, vertical: false)
+        .buttonStyle(PanelButton(palette: palette, kind: .filled, padding: 7))
+    }
+
+    private func icon<Icon: View>(_ label: String, action: String, @ViewBuilder icon: () -> Icon) -> some View {
+        Button(action: { openInMain(action) }, label: icon)
+            .buttonStyle(PanelButton(palette: palette, width: 24))
+            .accessibilityLabel("\(provider.name) \(label)")
+            .help(label)
+    }
+
+    private func openInMain(_ action: String) {
+        store.openMain("gateway", [
+            "clientId": store.clientId, "providerId": provider.id, "providerAction": action,
+        ])
+    }
+
+    private func menu() -> [QuickPopupItemSpec] {
+        var items = [
+            QuickPopupItemSpec(title: "编辑 API", action: { openInMain("edit") }),
+            QuickPopupItemSpec(title: "连接测试", action: { openInMain("testing") }),
+        ]
+        if provider.canReset == true {
+            items.append(QuickPopupItemSpec(title: "重置熔断") {
+                store.act("resetProvider", ["id": provider.id])
+            })
+        }
+        return items + [
+            .separator,
+            QuickPopupItemSpec(title: "上移", enabled: provider.canMoveUp) { store.move(provider.id, by: -1) },
+            QuickPopupItemSpec(title: "下移", enabled: provider.canMoveDown) { store.move(provider.id, by: 1) },
+        ]
     }
 }
 
-// MARK: - Controls Dock, Overlays & Root View
-
-struct QuickControlsDockView: View {
-    let controls: ControlsCardModel
+private struct RefreshQuota: View {
+    let store: QuickPanelStore
+    let provider: ProviderCardModel
     let palette: QuickPalette
-    let dispatch: ([String: Any]) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let powerErr = controls.powerError, !powerErr.isEmpty {
-                HStack(spacing: 6) {
-                    Text(powerErr)
-                        .font(.system(size: 12))
-                        .foregroundColor(palette.error)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button(action: { dispatch(["op": "dismissPowerError"]) }) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(palette.error)
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(QuickHoverButtonStyle())
-                    .accessibilityLabel("关闭电源错误提示")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.errorSoft))
-            }
-
-            if controls.showClamshell {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "moon")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundColor(palette.muted)
-                        Text("合盖不休眠")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(palette.ink)
-                        Spacer(minLength: 8)
-                        Toggle(
-                            "",
-                            isOn: Binding(
-                                get: { controls.clamshellEnabled },
-                                set: { _ in dispatch(["op": "toggleClamshell"]) }
-                            )
-                        )
-                        .labelsHidden()
-                        .accessibilityLabel("合盖不休眠")
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .disabled(controls.clamshellDisabled)
-                    }
-                    .padding(.horizontal, 4)
-
-                    if let readErr = controls.clamshellReadError, !readErr.isEmpty {
-                        Text(readErr)
-                            .font(.system(size: 11.5))
-                            .foregroundColor(palette.error)
-                            .padding(.horizontal, 4)
-                    }
-                }
-            }
-
-            HStack(spacing: 7) {
-                forceQuitButton(target: "codex", label: "ChatGPT / Codex")
-                forceQuitButton(target: "claude", label: "Claude Code")
+        Button(action: { store.act("refreshQuota", ["id": provider.id]) }) {
+            if provider.quota.loading {
+                ProgressView().controlSize(.mini)
+            } else {
+                Image(systemName: "arrow.clockwise")
+                    .font(.panel(.xs, .medium))
+                    .foregroundColor(provider.quota.hasError ? palette.error : palette.muted)
             }
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.line, lineWidth: 1))
-    }
-
-    private func forceQuitButton(target: String, label: String) -> some View {
-        let isBusy = controls.quitBusy == target
-        let anyBusy = controls.quitBusy != nil
-        return Button(action: {
-            dispatch(["op": "forceQuit", "target": target])
-        }) {
-            HStack(spacing: 6) {
-                Image(systemName: "power")
-                    .font(.system(size: 11.5, weight: .semibold))
-                Text(isBusy ? "正在退出…" : "退出 \(label)")
-                    .font(.system(size: 12, weight: .medium))
-                    .lineLimit(1)
-            }
-            .foregroundColor(palette.ink)
-            .frame(maxWidth: .infinity, minHeight: 32)
-            .padding(.horizontal, 6)
-            .background(Capsule().fill(palette.surfaceSubtle))
-            .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(QuickHoverButtonStyle())
-        .disabled(anyBusy)
-        .opacity(anyBusy ? 0.55 : 1.0)
+        .buttonStyle(PanelButton(palette: palette, width: 20))
+        .disabled(provider.quota.refreshDisabled)
+        .accessibilityLabel("刷新 \(provider.name) 额度")
+        .help(provider.quota.refreshTitle)
     }
 }
 
-struct QuickLimitOverlayView: View {
+struct ProviderList: View {
     @ObservedObject var store: QuickPanelStore
-    let draft: LimitPopoverDraft
     let palette: QuickPalette
-    @State private var textValue: String
-    @FocusState private var isFieldFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(store: QuickPanelStore, draft: LimitPopoverDraft, palette: QuickPalette) {
-        self.store = store
-        self.draft = draft
-        self.palette = palette
-        self._textValue = State(initialValue: draft.value)
+    var body: some View {
+        let providers = store.providers
+        let auto = store.model.gateway?.mode == "auto"
+        VStack(spacing: 0) {
+            ForEach(providers) { provider in
+                let lifted = store.drag?.id == provider.id
+                ProviderRow(
+                    store: store,
+                    provider: provider,
+                    auto: auto,
+                    open: store.isOpen(provider),
+                    busy: store.model.busy || (store.drag != nil && !lifted),
+                    lifted: lifted,
+                    palette: palette
+                )
+                .equatable()
+                .overlay(
+                    Rectangle()
+                        .fill(provider.id == providers.first?.id || store.drag != nil ? .clear : palette.line)
+                        .frame(height: 0.5)
+                        .padding(.leading, 50),
+                    alignment: .top
+                )
+                .measured(provider.id, ProviderRowHeights.self)
+                .offset(y: store.shift(of: provider.id))
+                .animation(
+                    lifted || reduceMotion || store.drag == nil
+                        ? nil : .interactiveSpring(response: 0.26, dampingFraction: 0.86),
+                    value: store.shift(of: provider.id)
+                )
+                .zIndex(lifted ? 1 : 0)
+            }
+        }
+        .coordinateSpace(name: "providers")
+        .onPreferenceChange(ProviderRowHeights.self) { store.rowHeights = $0 }
+        .clipShape(RoundedRectangle(cornerRadius: Metric.medium, style: .continuous))
+        .grouped(palette)
     }
+}
+
+/// What stands where there is nothing to list, and the one thing to do next.
+struct EmptyNote: View {
+    let title: String
+    var detail: String?
+    var busy = false
+    var button: String?
+    /// It has the panel to itself, and takes what is left of it.
+    let alone: Bool
+    let palette: QuickPalette
+    var action: () -> Void = {}
+
+    var body: some View {
+        if alone {
+            said.measured(PanelPart.middle, PanelPartHeights.self)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .grouped(palette)
+        } else {
+            said.frame(maxWidth: .infinity).grouped(palette)
+        }
+    }
+
+    private var said: some View {
+        VStack(spacing: 6) {
+            if busy { ProgressView().controlSize(.small) }
+            Text(title)
+                .font(.panel(.md, .medium))
+                .foregroundColor(busy ? palette.muted : palette.ink)
+            if let detail = detail {
+                Text(detail)
+                    .font(.panel(.sm))
+                    .foregroundColor(palette.muted)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(detail)
+            }
+            if let button = button {
+                Button(action: action) {
+                    Text(button).font(.panel(.sm, .medium)).foregroundColor(palette.onAccent)
+                }
+                .buttonStyle(PanelButton(palette: palette, kind: .primary, height: 28, padding: 14))
+                .padding(.top, 6)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 22)
+    }
+}
+
+// MARK: - Foot of the panel
+
+struct PanelFooter: View, Equatable {
+    let store: QuickPanelStore
+    /// What is this machine's alone; none for a server.
+    let controls: ControlsCardModel?
+    let palette: QuickPalette
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.controls == b.controls && a.palette == b.palette
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button(action: { store.dispatch("openMain") }) {
+                HStack(spacing: 3) {
+                    Text("打开 Vela")
+                    Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+                }
+            }
+            .buttonStyle(PanelButton(palette: palette, padding: 6))
+            Button("管理供应商") {
+                store.openMain("gateway", store.clientId.isEmpty ? [:] : ["clientId": store.clientId])
+            }
+            .buttonStyle(PanelButton(palette: palette, padding: 6))
+            Spacer(minLength: 4)
+            if let controls = controls {
+                if controls.showClamshell { clamshell(controls) }
+                quit(controls)
+            }
+        }
+        .font(.panel(.sm))
+        .foregroundColor(palette.muted)
+        .padding(.horizontal, 8)
+        .frame(height: 36)
+        .overlay(Rectangle().fill(palette.line).frame(height: 0.5), alignment: .top)
+    }
+
+    private func clamshell(_ controls: ControlsCardModel) -> some View {
+        HStack(spacing: 6) {
+            Text("合盖不休眠").accessibilityHidden(true)
+            if controls.clamshellReadError != nil {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.panel(.xs))
+                    .foregroundColor(palette.warning)
+            }
+            Toggle(
+                "",
+                isOn: Binding(
+                    get: { controls.clamshellEnabled },
+                    set: { _ in store.dispatch("toggleClamshell") }
+                )
+            )
+            .toggleStyle(PanelSwitch(palette: palette, height: 16))
+            .disabled(controls.clamshellDisabled)
+            .accessibilityLabel("合盖不休眠")
+        }
+        .padding(.trailing, 4)
+        .help(controls.clamshellReadError ?? "用电池时合上盖子也不休眠")
+    }
+
+    private func quit(_ controls: ControlsCardModel) -> some View {
+        let clients = [("codex", "ChatGPT / Codex"), ("claude", "Claude Code")]
+        let quitting = clients.first(where: { $0.0 == controls.quitBusy })?.1
+        return Group {
+            if let quitting = quitting {
+                ProgressView().controlSize(.mini).help("正在退出 \(quitting)…")
+            } else {
+                Image(systemName: "ellipsis").font(.panel(.sm, .semibold))
+            }
+        }
+        .frame(width: 28, height: 24)
+        .background(RoundedRectangle(cornerRadius: Metric.small, style: .continuous).fill(palette.control))
+        .accessibilityHidden(true)
+        .overlay(
+            QuickPopupMenuOverlay(
+                isEnabled: quitting == nil,
+                opens: .left,
+                accessibilityTitle: "退出客户端",
+                items: {
+                    clients.map { target, name in
+                        QuickPopupItemSpec(title: "退出 \(name)") {
+                            store.dispatch("forceQuit", ["target": target])
+                        }
+                    }
+                }
+            )
+        )
+    }
+}
+
+/// What is said for a while, over the panel's foot and in nobody's way.
+struct PanelToasts: View {
+    @ObservedObject var store: QuickPanelStore
+    let palette: QuickPalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Toast: Identifiable, Equatable {
+        let id: String
+        let text: String
+        let wrong: Bool
+        /// None for what stands until it is right again.
+        let dismiss: String?
+    }
+
+    private var toasts: [Toast] {
+        let model = store.model
+        let texts: [(String, String?, Bool, String?)] = [
+            ("decode", store.decodeFailed ? "面板数据格式不符，显示的是上一次的内容" : nil, true, nil),
+            ("power", model.remote ? nil : model.controls.powerError, true, "dismissPowerError"),
+            ("error", model.errorBanner, true, "dismissError"),
+            ("notice", model.noticeBanner, false, "dismissNotice"),
+        ]
+        return texts.compactMap { id, text, wrong, dismiss in
+            guard let text = text, !text.isEmpty else { return nil }
+            return Toast(id: id, text: text, wrong: wrong, dismiss: dismiss)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ForEach(toasts) { toast in
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: toast.wrong ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundColor(toast.wrong ? palette.error : palette.success)
+                        .accessibilityHidden(true)
+                    Text(toast.text)
+                        .foregroundColor(palette.ink)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .help(toast.text)
+                    if let dismiss = toast.dismiss {
+                        Button(action: { store.dispatch(dismiss) }) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundColor(palette.muted)
+                        }
+                        .buttonStyle(PanelButton(palette: palette, height: 20, width: 20))
+                        .accessibilityLabel("关闭提示")
+                    }
+                }
+                .font(.panel(.sm))
+                .padding(.leading, 10)
+                .padding(.trailing, 6)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: Metric.medium, style: .continuous)
+                        .fill(palette.raised)
+                        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Metric.medium, style: .continuous)
+                        .strokeBorder(palette.line, lineWidth: 0.5)
+                )
+                .accessibilityElement(children: .contain)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .padding(.horizontal, Metric.inset)
+        .padding(.bottom, 8)
+        .animation(.easeOut(duration: 0.18), value: toasts)
+    }
+}
+
+// MARK: - Sheets
+
+/// A card over the dimmed panel; a click beside it closes it.
+private struct Sheet<Content: View>: View {
+    let palette: QuickPalette
+    let width: CGFloat
+    let close: () -> Void
+    @ViewBuilder let content: Content
 
     var body: some View {
         ZStack {
-            Color.black.opacity(palette.isDark ? 0.34 : 0.16)
+            Color.black.opacity(palette.isDark ? 0.36 : 0.16)
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    store.limitPopover = nil
-                    store.dispatch(["op": "clearLimitError"])
-                }
+                .onTapGesture(perform: close)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 10) { content }
+                .padding(14)
+                .frame(width: width)
+                .background(
+                    RoundedRectangle(cornerRadius: Metric.large, style: .continuous)
+                        .fill(palette.raised)
+                        .shadow(color: .black.opacity(0.24), radius: 14, y: 6)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Metric.large, style: .continuous)
+                        .strokeBorder(palette.line, lineWidth: 0.5)
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityAddTraits(.isModal)
+        }
+    }
+}
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("\(draft.providerName) · \(draft.kind == "rpm" ? "RPM 上限" : "并发上限")")
-                    .font(.system(size: 13, weight: .semibold))
+/// How many requests a provider is given at once, or in a minute.
+struct LimitSheet: View {
+    @ObservedObject var store: QuickPanelStore
+    let draft: LimitDraft
+    let palette: QuickPalette
+    @State private var value: String
+    @FocusState private var focused: Bool
+
+    init(store: QuickPanelStore, draft: LimitDraft, palette: QuickPalette) {
+        self.store = store
+        self.draft = draft
+        self.palette = palette
+        _value = State(initialValue: draft.value)
+    }
+
+    var body: some View {
+        Sheet(palette: palette, width: 264, close: store.closeLimit) {
+            Text("\(draft.providerName) · \(draft.kind == "rpm" ? "RPM 上限" : "并发上限")")
+                .font(.panel(.md, .semibold))
+                .foregroundColor(palette.ink)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("上限（0 不限）").font(.panel(.sm)).foregroundColor(palette.muted)
+                TextField("0", text: $value, onCommit: submit)
+                    .focused($focused)
+                    .textFieldStyle(.plain)
+                    .font(.panel(.md).monospacedDigit())
                     .foregroundColor(palette.ink)
-                    .lineLimit(1)
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("上限（0 不限）")
-                        .font(.system(size: 12))
-                        .foregroundColor(palette.muted)
-
-                    TextField("0", text: $textValue, onCommit: { submit() })
-                        .focused($isFieldFocused)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13, weight: .medium).monospacedDigit())
-                        .foregroundColor(palette.ink)
-                        .padding(.horizontal, 9)
-                        .frame(height: 30)
-                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.surfaceSubtle))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.lineStrong, lineWidth: 1))
-                        .onAppear {
-                            DispatchQueue.main.async {
-                                isFieldFocused = true
-                            }
-                        }
-                }
-
-                if let err = store.model.limitError, !err.isEmpty {
-                    Text(err)
-                        .font(.system(size: 12))
-                        .foregroundColor(palette.error)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    Button(action: {
-                        store.limitPopover = nil
-                        store.dispatch(["op": "clearLimitError"])
-                    }) {
-                        Text("取消")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(palette.ink)
-                            .padding(.horizontal, 12)
-                            .frame(height: 28)
-                            .background(Capsule().fill(palette.surfaceSubtle))
-                            .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(QuickHoverButtonStyle())
-
-                    Button(action: { submit() }) {
-                        Text(store.model.busy ? "保存中…" : "保存")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(palette.onPrimary)
-                            .padding(.horizontal, 14)
-                            .frame(height: 28)
-                            .background(Capsule().fill(palette.accent))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(QuickHoverButtonStyle())
-                    .disabled(store.model.busy)
-                }
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .background(RoundedRectangle(cornerRadius: Metric.small, style: .continuous).fill(palette.field))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Metric.small, style: .continuous)
+                            .strokeBorder(focused ? palette.accent : palette.lineStrong, lineWidth: focused ? 1.5 : 0.5)
+                    )
+                    .accessibilityLabel("上限（0 不限）")
+                    .onAppear { DispatchQueue.main.async { focused = true } }
             }
-            .padding(14)
-            .frame(width: 256)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.surface))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.lineStrong, lineWidth: 1))
-            .shadow(color: Color.black.opacity(0.28), radius: 16, x: 0, y: 8)
+            if let error = store.model.limitError, !error.isEmpty {
+                Text(error)
+                    .font(.panel(.sm))
+                    .foregroundColor(palette.error)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Button(action: store.closeLimit) {
+                    Text("取消").font(.panel(.sm, .medium)).foregroundColor(palette.ink)
+                }
+                .buttonStyle(PanelButton(palette: palette, kind: .filled, height: 28, padding: 14))
+                Button(action: submit) {
+                    Text(store.model.busy ? "保存中…" : "保存")
+                        .font(.panel(.sm, .medium))
+                        .foregroundColor(palette.onAccent)
+                }
+                .buttonStyle(PanelButton(palette: palette, kind: .primary, height: 28, padding: 14))
+                .disabled(store.model.busy)
+            }
         }
     }
 
     private func submit() {
-        guard let current = store.limitPopover else { return }
+        guard let draft = store.limit, !store.model.busy else { return }
         var payload: [String: Any] = [
-            "op": "saveProviderLimit",
-            "instanceId": current.instanceId,
-            "clientId": current.clientId,
-            "id": current.providerId,
-            "kind": current.kind,
-            "value": textValue
+            "instanceId": draft.instanceId,
+            "clientId": draft.clientId,
+            "id": draft.providerId,
+            "kind": draft.kind,
+            "value": value,
         ]
-        if let rev = current.expectedRevision {
-            payload["expectedRevision"] = rev
-        }
-        store.dispatch(payload)
+        if let revision = draft.expectedRevision { payload["expectedRevision"] = revision }
+        store.dispatch("saveProviderLimit", payload)
     }
 }
 
-struct QuickQuotaDetailOverlayView: View {
+/// All there is to say of one provider's quota.
+struct QuotaSheet: View {
     @ObservedObject var store: QuickPanelStore
     let provider: ProviderCardModel
     let palette: QuickPalette
+    @State private var contentHeight: CGFloat = 0
+    /// The sheet's own head and padding, and the panel seen around it.
+    private static let around: CGFloat = 62 + 48
 
     private var detail: QuotaDetailModel { provider.quota.detail }
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(palette.isDark ? 0.38 : 0.18)
-                .contentShape(Rectangle())
-                .onTapGesture { store.quotaDetailProviderId = nil }
-
-            VStack(alignment: .leading, spacing: 10) {
+        GeometryReader { panel in
+            Sheet(palette: palette, width: 388, close: { store.showDetail(nil) }) {
                 HStack(spacing: 8) {
                     Text("\(provider.name) 额度")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.panel(.md, .semibold))
                         .foregroundColor(palette.ink)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                     Spacer(minLength: 4)
-                    Button(action: { store.quotaDetailProviderId = nil }) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(palette.muted)
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
+                    Button(action: { store.showDetail(nil) }) {
+                        Image(systemName: "xmark").font(.panel(.sm, .medium)).foregroundColor(palette.muted)
                     }
-                    .buttonStyle(QuickHoverButtonStyle())
+                    .buttonStyle(PanelButton(palette: palette, width: 24))
                     .accessibilityLabel("关闭额度详情")
                 }
-
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 9) {
-                        if let banner = detail.keyOnlyBanner {
-                            Text(banner)
-                                .font(.system(size: 11.5))
-                                .foregroundColor(palette.muted)
+                ScrollView(.vertical) {
+                    content.background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { contentHeight = geo.size.height }
+                                .onChange(of: geo.size.height) { contentHeight = $0 }
                         }
-
-                        HStack(spacing: 8) {
-                            Text(detail.headline)
-                                .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                                .foregroundColor(
-                                    palette.quotaColor(
-                                        provider.quota.tone,
-                                        clientId: store.model.gateway?.clientId ?? ""
-                                    )
-                                )
-                            Spacer(minLength: 4)
-                            if let src = detail.sourceLabel {
-                                Text(src)
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(palette.muted)
-                            }
-                            if let updated = detail.updatedTime {
-                                Text(updated)
-                                    .font(.system(size: 11.5).monospacedDigit())
-                                    .foregroundColor(palette.muted)
-                                    .help(detail.updatedTitle ?? "")
-                            }
-                            Button(action: {
-                                var payload: [String: Any] = [
-                                    "op": "refreshQuota",
-                                    "id": provider.id,
-                                    "instanceId": store.activeInstanceId
-                                ]
-                                if let cid = store.model.gateway?.clientId {
-                                    payload["clientId"] = cid
-                                }
-                                store.dispatch(payload)
-                            }) {
-                                QuickRefreshIconView(
-                                    loading: provider.quota.loading,
-                                    color: provider.quota.hasError ? palette.error : palette.muted,
-                                    fontSize: 11.5
-                                )
-                                .frame(width: 22, height: 22)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(QuickHoverButtonStyle())
-                            .disabled(provider.quota.refreshDisabled)
-                            .opacity(provider.quota.refreshDisabled ? 0.42 : 1.0)
-                            .accessibilityLabel("刷新 \(provider.name) 额度")
-                            .help(provider.quota.refreshTitle)
-                        }
-
-                        if let warn = detail.keyWarning {
-                            Text(warn)
-                                .font(.system(size: 11.5))
-                                .foregroundColor(palette.warning)
-                        }
-
-                        if let err = detail.errorText {
-                            Text(err)
-                                .font(.system(size: 11.5))
-                                .foregroundColor(palette.error)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        ForEach(detail.subscriptions) { sub in
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 6) {
-                                    Text(sub.title)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(palette.ink)
-                                    if let badge = sub.statusBadge {
-                                        Text(badge)
-                                            .font(.system(size: 11))
-                                            .foregroundColor(palette.warning)
-                                    }
-                                    Spacer(minLength: 4)
-                                    if let exp = sub.expiresText {
-                                        Text(exp)
-                                            .font(.system(size: 11).monospacedDigit())
-                                            .foregroundColor(palette.muted)
-                                    }
-                                }
-                                planTable(label: "周期", unit: sub.unitBadge, rows: sub.plans)
-                            }
-                            .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.surfaceSubtle))
-                        }
-
-                        if !detail.standalonePlans.isEmpty {
-                            VStack(alignment: .leading, spacing: 5) {
-                                planTable(label: "额度", unit: detail.standaloneUnit, rows: detail.standalonePlans)
-                            }
-                            .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.surfaceSubtle))
-                        }
-
-                        if let exp = detail.expiryText {
-                            Text(exp)
-                                .font(.system(size: 11.5).monospacedDigit())
-                                .foregroundColor(palette.muted)
-                        }
-
-                        if !detail.usageRows.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Button(action: { store.quotaUsageExpanded.toggle() }) {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: store.quotaUsageExpanded ? "chevron.down" : "chevron.right")
-                                            .font(.system(size: 10, weight: .semibold))
-                                        Text("用量统计")
-                                            .font(.system(size: 12, weight: .medium))
-                                        Spacer(minLength: 0)
-                                    }
-                                    .foregroundColor(palette.muted)
-                                    .padding(.vertical, 3)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(QuickHoverButtonStyle())
-
-                                if store.quotaUsageExpanded {
-                                    VStack(spacing: 4) {
-                                        HStack {
-                                            Text("时间").frame(width: 44, alignment: .leading)
-                                            Text("请求").frame(maxWidth: .infinity, alignment: .trailing)
-                                            Text("Token").frame(maxWidth: .infinity, alignment: .trailing)
-                                            Text("费用").frame(maxWidth: .infinity, alignment: .trailing)
-                                        }
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundColor(palette.muted)
-
-                                        ForEach(detail.usageRows) { row in
-                                            HStack {
-                                                Text(row.label)
-                                                    .foregroundColor(palette.muted)
-                                                    .frame(width: 44, alignment: .leading)
-                                                Text(row.requests)
-                                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                                Text(row.tokens)
-                                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                                Text(row.cost)
-                                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                            }
-                                            .font(.system(size: 11.5).monospacedDigit())
-                                            .foregroundColor(palette.ink)
-                                        }
-                                    }
-                                    .padding(8)
-                                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.surfaceSubtle))
-                                }
-                            }
-                        }
-                    }
+                    )
                 }
-                .frame(maxHeight: 360)
+                // As high as what it holds, and never past the panel.
+                .frame(height: min(max(contentHeight, 40), max(120, panel.size.height - Self.around)))
             }
-            .padding(14)
-            .frame(width: 372)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.surface))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.lineStrong, lineWidth: 1))
-            .shadow(color: Color.black.opacity(0.32), radius: 18, x: 0, y: 8)
+            .preference(key: PanelPartHeights.self, value: [.sheet: contentHeight + Self.around])
         }
     }
 
-    private func planTable(label: String, unit: String?, rows: [QuotaPlanRowModel]) -> some View {
-        VStack(spacing: 4) {
-            HStack {
-                Text(unit != nil ? "\(label) (\(unit!))" : label)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("剩余")
-                    .frame(width: 82, alignment: .trailing)
-                Text("已用 / 上限")
-                    .frame(width: 112, alignment: .trailing)
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let banner = detail.keyOnlyBanner { note(banner) }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(detail.headline)
+                    .font(.panel(.lg, .semibold).monospacedDigit())
+                    .foregroundColor(palette.quota(provider.quota.tone))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                if let source = detail.sourceLabel { note(source) }
+                if let updated = detail.updatedTime {
+                    note(updated).help(detail.updatedTitle ?? "")
+                }
+                RefreshQuota(store: store, provider: provider, palette: palette)
             }
-            .font(.system(size: 11, weight: .medium))
-            .foregroundColor(palette.muted)
-
-            ForEach(rows) { row in
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(row.name)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(palette.ink)
-                        if let reset = row.resetText {
-                            Text(reset)
-                                .font(.system(size: 10.5).monospacedDigit())
-                                .foregroundColor(palette.muted)
-                                .help(row.resetTitle ?? reset)
-                        }
+            if let warning = detail.keyWarning { note(warning, palette.warning) }
+            if let error = detail.errorText { note(error, palette.error) }
+            ForEach(detail.subscriptions) { subscription in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(subscription.title).font(.panel(.sm, .semibold)).foregroundColor(palette.ink)
+                        if let badge = subscription.statusBadge { note(badge, palette.warning) }
+                        Spacer(minLength: 4)
+                        if let expires = subscription.expiresText { note(expires) }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    plans("周期", unit: subscription.unitBadge, subscription.plans)
+                }
+                .padding(10)
+                .background(ground)
+            }
+            if !detail.standalonePlans.isEmpty {
+                plans("额度", unit: detail.standaloneUnit, detail.standalonePlans)
+                    .padding(10)
+                    .background(ground)
+            }
+            if let expiry = detail.expiryText { note(expiry) }
+            if !detail.usageRows.isEmpty { usage }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
-                    Text(row.remainingText)
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                        .foregroundColor(palette.ink)
-                        .frame(width: 82, alignment: .trailing)
+    private var ground: some View {
+        RoundedRectangle(cornerRadius: Metric.small, style: .continuous).fill(palette.control.opacity(0.7))
+    }
 
-                    Text("\(row.usedText) / \(row.totalText)")
-                        .font(.system(size: 11.5).monospacedDigit())
-                        .foregroundColor(palette.muted)
-                        .frame(width: 112, alignment: .trailing)
+    private func note(_ text: String, _ color: Color? = nil) -> some View {
+        Text(text)
+            .font(.panel(.xs).monospacedDigit())
+            .foregroundColor(color ?? palette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var usage: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(action: {
+                store.usageOpen.toggle()
+                store.askRefit()
+            }) {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(store.usageOpen ? 90 : 0))
+                    Text("用量统计").font(.panel(.sm, .medium))
+                }
+                .foregroundColor(palette.muted)
+            }
+            .buttonStyle(PanelButton(palette: palette, padding: 6))
+            .padding(.leading, -6)
+            if store.usageOpen {
+                VStack(spacing: 5) {
+                    cells("时间", "请求", "Token", "费用").foregroundColor(palette.muted)
+                    ForEach(detail.usageRows) { row in
+                        cells(row.label, row.requests, row.tokens, row.cost).foregroundColor(palette.ink)
+                    }
+                }
+                .padding(10)
+                .background(ground)
+            }
+        }
+    }
+
+    private func cells(_ first: String, _ rest: String...) -> some View {
+        HStack {
+            Text(first).foregroundColor(palette.muted).frame(width: 44, alignment: .leading)
+            ForEach(Array(rest.enumerated()), id: \.offset) { _, text in
+                Text(text).frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .font(.panel(.xs).monospacedDigit())
+        .lineLimit(1)
+    }
+
+    private func plans(_ label: String, unit: String?, _ rows: [QuotaPlanRowModel]) -> some View {
+        VStack(spacing: 6) {
+            planLine(
+                Text(unit.map { "\(label)（\($0)）" } ?? label),
+                Text("剩余"),
+                Text("已用 / 上限")
+            )
+            .font(.panel(.xs))
+            .foregroundColor(palette.muted)
+            ForEach(rows) { row in
+                VStack(alignment: .leading, spacing: 1) {
+                    planLine(
+                        Text(row.name).foregroundColor(palette.ink),
+                        Text(row.remainingText).fontWeight(.medium).foregroundColor(palette.ink),
+                        Text("\(row.usedText) / \(row.totalText)").foregroundColor(palette.muted)
+                    )
+                    .font(.panel(.sm).monospacedDigit())
+                    if let reset = row.resetText { note(reset).help(row.resetTitle ?? reset) }
                 }
             }
         }
+    }
+
+    private func planLine(_ name: Text, _ left: Text, _ used: Text) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            name.frame(maxWidth: .infinity, alignment: .leading)
+            left.frame(width: 84, alignment: .trailing)
+            used.frame(width: 124, alignment: .trailing)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
     }
 }
 
@@ -2664,38 +2506,17 @@ private struct IceRime: Shape {
         return path
     }
 }
-
 private struct IceColors {
-    let deep: Color
     let fill: Color
     let inner: Color
     let line: Color
     let bright: Color
-    let glow: Color
-    let thaw: Color
-    let violet = Color(.sRGB, red: 167 / 255, green: 139 / 255, blue: 250 / 255, opacity: 0.20)
 
     init(isDark: Bool) {
-        func c(_ r: Double, _ g: Double, _ b: Double, _ a: Double) -> Color {
-            Color(.sRGB, red: r / 255, green: g / 255, blue: b / 255, opacity: a)
-        }
-        if isDark {
-            deep = c(37, 99, 235, 0.18)
-            fill = c(114, 209, 250, 0.20)
-            inner = c(196, 243, 255, 0.30)
-            line = c(154, 228, 255, 0.78)
-            bright = c(236, 254, 255, 0.95)
-            glow = c(56, 189, 248, 0.30)
-            thaw = c(52, 211, 153, 0.24)
-        } else {
-            deep = c(56, 189, 248, 0.14)
-            fill = c(148, 224, 252, 0.24)
-            inner = c(224, 248, 255, 0.50)
-            line = c(56, 189, 248, 0.74)
-            bright = c(240, 253, 255, 0.94)
-            glow = c(125, 211, 252, 0.32)
-            thaw = c(52, 211, 153, 0.26)
-        }
+        fill = QuickPalette.hex(isDark ? 0x72D1FA : 0x94E0FC, isDark ? 0.09 : 0.26)
+        inner = QuickPalette.hex(isDark ? 0xC4F3FF : 0xE0F8FF, isDark ? 0.12 : 0.50)
+        line = QuickPalette.hex(isDark ? 0x9AE4FF : 0x38BDF8, isDark ? 0.36 : 0.60)
+        bright = QuickPalette.hex(isDark ? 0xECFEFF : 0xF0FDFF, isDark ? 0.42 : 0.94)
     }
 }
 
@@ -2708,7 +2529,7 @@ private struct IceCrystalView: View {
     var body: some View {
         ZStack {
             IceGlyph.deep
-                .fill(colors.deep)
+                .fill(colors.fill)
                 .overlay(IceGlyph.deep.stroke(colors.line.opacity(0.55), lineWidth: 0.5))
                 .scaleEffect(1 + 0.05 * drift, anchor: .topLeading)
             IceGlyph.facet
@@ -2716,34 +2537,28 @@ private struct IceCrystalView: View {
                 .overlay(IceGlyph.facet.stroke(colors.line, lineWidth: 0.6))
                 .scaleEffect(1 + 0.03 * drift, anchor: .topLeading)
             IceGlyph.inner
-                .fill(
-                    LinearGradient(
-                        colors: [colors.inner, colors.fill],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                .fill(colors.inner)
                 .overlay(IceGlyph.inner.stroke(colors.bright.opacity(0.8), lineWidth: 0.5))
             IceGlyph.vein
                 .trim(from: 0, to: vein)
                 .stroke(colors.line, style: StrokeStyle(lineWidth: 0.7, lineCap: .round))
-            IceGlyph.shardA
-                .fill(colors.inner)
-                .overlay(IceGlyph.shardA.stroke(colors.line, lineWidth: 0.4))
-                .offset(x: 9 * drift, y: 13 * drift)
-                .opacity(Double(1 - drift))
-            IceGlyph.shardB
-                .fill(colors.inner)
-                .overlay(IceGlyph.shardB.stroke(colors.line, lineWidth: 0.4))
-                .offset(x: 14 * drift, y: 8 * drift)
-                .opacity(Double(1 - drift))
+            shard(IceGlyph.shardA, x: 9, y: 13)
+            shard(IceGlyph.shardB, x: 14, y: 8)
             IceGlyph.glint
                 .fill(colors.bright)
                 .opacity(0.72 * Double(vein))
         }
-        .frame(width: 96, height: 96)
+        .frame(width: 84, height: 84)
         .scaleEffect(0.62 + 0.38 * grown, anchor: .topLeading)
         .opacity(Double(grown))
+    }
+
+    private func shard(_ glyph: IceGlyph, x: CGFloat, y: CGFloat) -> some View {
+        glyph
+            .fill(colors.inner)
+            .overlay(glyph.stroke(colors.line, lineWidth: 0.4))
+            .offset(x: x * drift, y: y * drift)
+            .opacity(Double(1 - drift))
     }
 }
 
@@ -2757,14 +2572,10 @@ struct QuickIceOverlayView: View {
     @State private var grown: CGFloat = 0
     @State private var vein: CGFloat = 0
     @State private var drift: CGFloat = 0
-    @State private var sweep: CGFloat = 1
-    @State private var pulse: CGFloat = 1
     @State private var running = false
     @State private var run = 0
 
-    private static let corners: [(Alignment, Double)] = [
-        (.topLeading, 0), (.topTrailing, 90), (.bottomTrailing, 180), (.bottomLeading, 270),
-    ]
+    private static let corners: [Alignment] = [.topLeading, .topTrailing, .bottomTrailing, .bottomLeading]
 
     private func ease(_ duration: Double, _ delay: Double = 0) -> Animation {
         (active
@@ -2777,30 +2588,17 @@ struct QuickIceOverlayView: View {
         let colors = IceColors(isDark: isDark)
         ZStack {
             if active || running {
-                if running {
-                    Circle()
-                        .stroke(active ? colors.glow : colors.thaw, lineWidth: 30)
-                        .blur(radius: 12)
-                        .scaleEffect(0.35 + 1.5 * pulse)
-                        .opacity(Double(1 - pulse))
-                        .animation(.easeOut(duration: active ? 1.12 : 0.76), value: pulse)
-                }
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(colors.glow, lineWidth: 7)
-                    .blur(radius: 6)
-                    .opacity(Double(grown))
-                    .animation(ease(1.42), value: grown)
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: Metric.large, style: .continuous)
                     .strokeBorder(colors.line, lineWidth: 1.5)
                     .opacity(Double(grown))
                     .animation(ease(1.42), value: grown)
                 ForEach(0..<2, id: \.self) { index in
                     IceRime()
                         .fill(colors.inner)
-                        .frame(height: 10)
-                        .padding(.horizontal, 96)
+                        .frame(height: 6)
+                        .padding(.horizontal, 84)
                         .scaleEffect(x: 1, y: grown, anchor: .top)
-                        .opacity(0.82 * Double(grown))
+                        .opacity(0.8 * Double(grown))
                         .scaleEffect(x: 1, y: index == 0 ? 1 : -1)
                         .frame(maxHeight: .infinity, alignment: index == 0 ? .top : .bottom)
                         .animation(ease(1.18, 0.09 + 0.04 * Double(index)), value: grown)
@@ -2811,32 +2609,8 @@ struct QuickIceOverlayView: View {
                         .animation(ease(1.26, stagger), value: grown)
                         .animation(ease(1.12, stagger + 0.08), value: vein)
                         .animation(.easeOut(duration: 0.79).delay(stagger), value: drift)
-                        .rotationEffect(.degrees(Self.corners[index].1))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: Self.corners[index].0)
-                }
-                if running {
-                    GeometryReader { proxy in
-                        Rectangle()
-                            .fill(
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: .clear, location: 0.34),
-                                        .init(color: colors.glow, location: 0.45),
-                                        .init(color: colors.bright.opacity(0.55), location: 0.50),
-                                        .init(color: active ? colors.violet : colors.thaw, location: 0.55),
-                                        .init(color: .clear, location: 0.66),
-                                    ],
-                                    startPoint: UnitPoint(x: 0, y: 0.3),
-                                    endPoint: UnitPoint(x: 1, y: 0.7)
-                                )
-                            )
-                            .offset(x: (sweep * 2 - 1) * proxy.size.width * 0.72)
-                            .animation(
-                                .timingCurve(0.22, 1, 0.36, 1, duration: active ? 1.32 : 0.76)
-                                    .delay(active ? 0.06 : 0),
-                                value: sweep
-                            )
-                    }
+                        .rotationEffect(.degrees(90 * Double(index)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: Self.corners[index])
                 }
             }
         }
@@ -2861,8 +2635,6 @@ struct QuickIceOverlayView: View {
             grown = on ? 1 : 0
             vein = grown
             drift = 0
-            sweep = 1
-            pulse = 1
         }
     }
 
@@ -2871,8 +2643,6 @@ struct QuickIceOverlayView: View {
         let current = run
         still {
             running = true
-            sweep = 0
-            pulse = 0
             drift = 0
             if on {
                 grown = 0
@@ -2883,8 +2653,6 @@ struct QuickIceOverlayView: View {
             guard current == run else { return }
             grown = on ? 1 : 0
             vein = grown
-            sweep = 1
-            pulse = 1
             if !on { drift = 1 }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + (on ? 1.6 : 0.95)) {
@@ -2897,364 +2665,170 @@ struct QuickIceOverlayView: View {
     }
 }
 
-// MARK: - Root SwiftUI View
+// MARK: - The panel
 
 struct QuickPanelRootView: View {
     @ObservedObject var store: QuickPanelStore
     @Environment(\.colorScheme) private var systemColorScheme
 
     private var palette: QuickPalette {
-        let isDark: Bool
         switch store.model.appearanceMode {
-        case "dark":
-            isDark = true
-        case "light":
-            isDark = false
-        default:
-            isDark = (systemColorScheme == .dark)
+        case "dark": return store.dark
+        case "light": return store.light
+        default: return systemColorScheme == .dark ? store.dark : store.light
         }
-        return QuickPalette(isDark: isDark)
     }
 
     var body: some View {
-        ZStack {
+        let palette = palette
+        let shape = RoundedRectangle(cornerRadius: Metric.large, style: .continuous)
+        ZStack(alignment: .bottom) {
             VisualEffectSurface(isDark: palette.isDark)
-            palette.canvas.opacity(palette.isDark ? 0.88 : 0.90)
-
-            VStack(spacing: 8) {
-                QuickFreezeCardView(
-                    freeze: store.model.freeze,
-                    palette: palette,
-                    onToggle: {
-                        store.dispatch([
-                            "op": "toggleFreeze",
-                            "instanceId": store.activeInstanceId
-                        ])
-                    }
-                )
-
-                if !store.model.instances.isEmpty {
-                    QuickInstanceRowView(
-                        instances: store.model.instances,
-                        status: store.model.instanceStatus,
-                        retry: store.model.instanceRetry,
-                        busy: store.model.busy,
-                        palette: palette,
-                        onSelect: { id in store.dispatch(["op": "selectInstance", "id": id]) }
-                    )
-                }
-
-                if let speed = store.model.speed {
-                    QuickSpeedCardView(speed: speed, palette: palette)
-                }
-
-                QuickToolbarView(
-                    clients: store.model.clients,
-                    pinned: store.model.pinned,
-                    busy: store.model.busy,
-                    palette: palette,
-                    onSelectClient: { cid in store.dispatch(["op": "selectClient", "clientId": cid]) },
-                    onTogglePin: { store.dispatch(["op": "togglePinned"]) },
-                    onClose: { store.dispatch(["op": "closePanel"]) }
-                )
-
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if store.decodeFailed {
-                            Text("面板数据格式不符，显示的是上一次的内容")
-                                .font(.system(size: 12))
-                                .foregroundColor(palette.error)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.errorSoft))
-                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.error.opacity(0.32), lineWidth: 1))
-                        }
-
-                        if let err = store.model.errorBanner, !err.isEmpty {
-                            Text(err)
-                                .font(.system(size: 12))
-                                .foregroundColor(palette.error)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.errorSoft))
-                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.error.opacity(0.32), lineWidth: 1))
-                        }
-
-                        if let notice = store.model.noticeBanner, !notice.isEmpty {
-                            Text(notice)
-                                .font(.system(size: 12))
-                                .foregroundColor(palette.ink)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.accentSoft))
-                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.accent.opacity(0.28), lineWidth: 1))
-                        }
-
-                        if !store.model.clientVisible {
-                            emptyCard(
-                                title: "未显示平台",
-                                buttonTitle: "设置平台",
-                                action: { store.dispatch(["op": "openMain", "page": "settings"]) }
-                            )
-                        } else if let gateway = store.model.gateway {
-                            QuickGatewayBarView(
-                                gateway: gateway,
-                                busy: store.model.busy,
-                                palette: palette,
-                                onToggleMode: {
-                                    store.dispatch([
-                                        "op": "toggleGatewayMode",
-                                        "instanceId": store.activeInstanceId,
-                                        "clientId": gateway.clientId
-                                    ])
-                                },
-                                onTogglePower: {
-                                    store.dispatch([
-                                        "op": "toggleGatewayPower",
-                                        "instanceId": store.activeInstanceId,
-                                        "clientId": gateway.clientId
-                                    ])
-                                }
-                            )
-
-                            if let badge = gateway.waitingBadge {
-                                Text(badge)
-                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                    .foregroundColor(palette.warning)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 5)
-                                    .background(Capsule().fill(palette.warningSoft))
-                                    .overlay(Capsule().strokeBorder(palette.warning.opacity(0.32), lineWidth: 1))
-                            }
-
-                            if !gateway.longWaits.isEmpty {
-                                QuickLongWaitsView(
-                                    waits: gateway.longWaits,
-                                    palette: palette,
-                                    onCancel: { reqId in
-                                        store.dispatch([
-                                            "op": "cancelWait",
-                                            "requestId": reqId,
-                                            "instanceId": store.activeInstanceId,
-                                            "clientId": gateway.clientId
-                                        ])
-                                    }
-                                )
-                            }
-
-                            if gateway.providers.isEmpty {
-                                emptyCard(
-                                    title: "尚无供应商",
-                                    buttonTitle: "添加供应商",
-                                    action: { store.dispatch(["op": "openMain", "page": "gateway"]) }
-                                )
-                            } else {
-                                providerList(gateway: gateway)
-                            }
-                        } else {
-                            Text("正在读取供应商…")
-                                .font(.system(size: 12.5))
-                                .foregroundColor(palette.muted)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 28)
-                                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.surface))
-                        }
-                    }
-                    .padding(.horizontal, 1)
-                }
-
-                // Sleep and the client apps are this machine's, not a server's.
-                if !store.model.remote {
-                    QuickControlsDockView(
-                        controls: store.model.controls,
-                        palette: palette,
-                        dispatch: { store.dispatch($0) }
-                    )
-                }
-
-                HStack {
-                    Button(action: { store.dispatch(["op": "openMain"]) }) {
-                        HStack(spacing: 4) {
-                            Text("打开 Vela")
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(palette.muted)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .frame(minHeight: 28)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(QuickHoverButtonStyle())
-
-                    Spacer()
-
-                    Button(action: { store.dispatch(["op": "openMain", "page": "gateway"]) }) {
-                        Text("管理供应商")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(palette.muted)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .frame(minHeight: 28)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(QuickHoverButtonStyle())
-                }
-                .frame(minHeight: 28)
-            }
-            .padding(10)
-
+            palette.ground
+            // Behind what is read and pressed.
             QuickIceOverlayView(active: store.model.freeze.tone == "ice", isDark: palette.isDark)
-
-            if let limitDraft = store.limitPopover {
-                QuickLimitOverlayView(store: store, draft: limitDraft, palette: palette)
-                    .id("\(limitDraft.instanceId):\(limitDraft.clientId):\(limitDraft.providerId):\(limitDraft.kind)")
-            } else if let qid = store.quotaDetailProviderId,
-                      let provider = store.model.gateway?.providers.first(where: { $0.id == qid }) {
-                QuickQuotaDetailOverlayView(store: store, provider: provider, palette: palette)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(palette.lineStrong, lineWidth: 1)
-        )
-        .environment(\.colorScheme, palette.isDark ? .dark : .light)
-        .environment(\.quickPanelVisible, store.isVisible)
-    }
-
-    private func emptyCard(title: String, buttonTitle: String, action: @escaping () -> Void) -> some View {
-        VStack(spacing: 10) {
-            Text(title)
-                .font(.system(size: 13))
-                .foregroundColor(palette.muted)
-            Button(action: action) {
-                Text(buttonTitle)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(palette.accent)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(palette.accentSoft))
-                    .overlay(Capsule().strokeBorder(palette.accent.opacity(0.32), lineWidth: 1))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(QuickHoverButtonStyle())
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.surface))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-                .foregroundColor(palette.lineStrong)
-        )
-    }
-
-    private func providerList(gateway: GatewayCardModel) -> some View {
-        let orderedProviders: [ProviderCardModel] = {
-            guard let drag = store.activeDrag else { return gateway.providers }
-            let map = Dictionary(uniqueKeysWithValues: gateway.providers.map { ($0.id, $0) })
-            return drag.currentIds.compactMap { map[$0] }
-        }()
-        let rowSpacing: CGFloat = 7.0
-        // Rows differ in height, so the target comes from each measured row.
-        let stride: (String) -> CGFloat = { id in (store.rowHeights[id] ?? 71.0) + rowSpacing }
-
-        return VStack(spacing: rowSpacing) {
-            ForEach(orderedProviders) { provider in
-                QuickProviderRowView(
+            VStack(spacing: 0) {
+                top(palette).measured(PanelPart.top, PanelPartHeights.self)
+                if listed {
+                    ScrollView(.vertical) {
+                        list(palette)
+                            .padding(.horizontal, Metric.inset)
+                            .padding(.bottom, Metric.inset)
+                            .measured(PanelPart.middle, PanelPartHeights.self)
+                    }
+                } else {
+                    note(palette).padding(.horizontal, Metric.inset)
+                    Color.clear.frame(height: Metric.inset).measured(PanelPart.margin, PanelPartHeights.self)
+                }
+                PanelFooter(
                     store: store,
-                    provider: provider,
-                    gatewayRevision: gateway.revision,
-                    clientId: gateway.clientId,
-                    autoMode: gateway.mode == "auto",
-                    rowDisabled: store.model.busy || (store.activeDrag != nil && store.activeDrag?.id != provider.id),
-                    isDragging: store.activeDrag?.id == provider.id,
-                    palette: palette,
-                    onDragChanged: { translationY in
-                        let ids = gateway.providers.map { $0.id }
-                        guard let startIdx = ids.firstIndex(of: provider.id) else { return }
-                        if store.activeDrag == nil {
-                            store.activeDrag = DragSession(
-                                instanceId: store.activeInstanceId,
-                                clientId: gateway.clientId,
-                                id: provider.id,
-                                initialIds: ids,
-                                expectedRevision: gateway.revision,
-                                currentIds: ids
-                            )
-                        }
-                        var targetIdx = startIdx
-                        var passed: CGFloat = 0
-                        let neighbours = translationY >= 0
-                            ? Array(ids[(startIdx + 1)...])
-                            : Array(ids[..<startIdx].reversed())
-                        for id in neighbours {
-                            let step = stride(id)
-                            guard abs(translationY) > passed + step / 2 else { break }
-                            passed += step
-                            targetIdx += translationY >= 0 ? 1 : -1
-                        }
-                        var reordered = ids
-                        let item = reordered.remove(at: startIdx)
-                        reordered.insert(item, at: targetIdx)
-                        if store.activeDrag?.currentIds != reordered {
-                            store.activeDrag?.currentIds = reordered
-                        }
-                    },
-                    onDragEnded: {
-                        guard let drag = store.activeDrag else { return }
-                        store.activeDrag = nil
-                        if drag.currentIds != drag.initialIds {
-                            store.dispatch([
-                                "op": "reorderProviders",
-                                "instanceId": drag.instanceId,
-                                "clientId": drag.clientId,
-                                "ids": drag.currentIds,
-                                "expectedRevision": drag.expectedRevision
-                            ])
-                        }
-                    },
-                    onMoveByStep: { step in
-                        var ids = gateway.providers.map { $0.id }
-                        guard let idx = ids.firstIndex(of: provider.id) else { return }
-                        let next = max(0, min(ids.count - 1, idx + step))
-                        guard next != idx else { return }
-                        let item = ids.remove(at: idx)
-                        ids.insert(item, at: next)
-                        store.dispatch([
-                            "op": "reorderProviders",
-                            "instanceId": store.activeInstanceId,
-                            "clientId": gateway.clientId,
-                            "ids": ids,
-                            "expectedRevision": gateway.revision
-                        ])
-                    }
+                    controls: store.model.remote ? nil : store.model.controls,
+                    palette: palette
                 )
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(
-                            key: ProviderRowHeightKey.self,
-                            value: [provider.id: geo.size.height]
-                        )
-                    }
-                )
+                .equatable()
+                .measured(PanelPart.bottom, PanelPartHeights.self)
+            }
+            PanelToasts(store: store, palette: palette).padding(.bottom, 36)
+            if let limit = store.limit {
+                LimitSheet(store: store, draft: limit, palette: palette)
+                    .id("\(limit.instanceId):\(limit.clientId):\(limit.providerId):\(limit.kind)")
+            } else if let provider = store.model.gateway?.providers.first(where: { $0.id == store.detailId }) {
+                QuotaSheet(store: store, provider: provider, palette: palette)
             }
         }
-        .coordinateSpace(name: "providerList")
-        .onPreferenceChange(ProviderRowHeightKey.self) { store.rowHeights = $0 }
+        .onPreferenceChange(PanelPartHeights.self) { store.measured($0) }
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(palette.lineStrong, lineWidth: 0.5))
+        .environment(\.colorScheme, palette.isDark ? .dark : .light)
+    }
+
+    private func top(_ palette: QuickPalette) -> some View {
+        let model = store.model
+        return VStack(spacing: 8) {
+            PanelHeader(
+                store: store,
+                freeze: model.freeze,
+                instances: model.instances,
+                pinned: model.pinned,
+                busy: model.busy,
+                palette: palette
+            )
+            .equatable()
+            if let speed = model.speed {
+                SpeedCard(speed: speed, dials: store.dialsShown, palette: palette).equatable()
+            }
+            if !model.clients.isEmpty {
+                PlatformTabs(store: store, clients: model.clients, busy: model.busy, palette: palette)
+                    .equatable()
+            }
+            if let gateway = model.gateway {
+                GatewayBar(store: store, gateway: gateway, busy: model.busy, palette: palette).equatable()
+            }
+            if let error = model.standingError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.panel(.sm))
+                    .foregroundColor(palette.error)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, Metric.inset)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+    }
+
+    /// There is something to list; otherwise what to do next stands there.
+    private var listed: Bool {
+        guard let gateway = store.model.gateway else { return false }
+        return !gateway.providers.isEmpty || !gateway.longWaits.isEmpty
+    }
+
+    private func list(_ palette: QuickPalette) -> some View {
+        let gateway = store.model.gateway
+        return VStack(spacing: 8) {
+            if let waits = gateway?.longWaits, !waits.isEmpty {
+                LongWaits(store: store, waits: waits, all: store.waitsOpen, palette: palette).equatable()
+            }
+            if gateway?.unattached != nil || gateway?.providers.isEmpty == true {
+                note(palette)
+            }
+            if gateway?.providers.isEmpty == false {
+                ProviderList(store: store, palette: palette)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func note(_ palette: QuickPalette) -> some View {
+        let model = store.model
+        if let gateway = model.gateway {
+            let open = { store.openMain("gateway", ["clientId": gateway.clientId]) }
+            if let name = gateway.unattached {
+                EmptyNote(
+                    title: "尚未接入 \(name)",
+                    detail: "请先在主窗口导入并接入 \(name)",
+                    button: "导入并接入",
+                    alone: !listed,
+                    palette: palette,
+                    action: open
+                )
+            } else {
+                EmptyNote(title: "尚无供应商", button: "添加供应商", alone: !listed, palette: palette, action: open)
+            }
+        } else if let absent = model.absent {
+            EmptyNote(
+                title: absent.title,
+                detail: absent.detail,
+                busy: absent.busy,
+                button: absent.retry ? "重试" : nil,
+                alone: true,
+                palette: palette
+            ) { store.dispatch("selectInstance", ["id": store.instanceId]) }
+        } else {
+            EmptyNote(title: "未显示平台", button: "设置平台", alone: true, palette: palette) {
+                store.openMain("settings")
+            }
+        }
     }
 }
-
-// MARK: - AppKit NSPanel & Controller
 
 final class VelaQuickPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+}
+
+/// Where the panel hangs: the edge that stays while its height changes.
+private struct PanelAnchor {
+    let x: CGFloat
+    let width: CGFloat
+    /// The top edge under a menu bar, or the bottom edge above the tray.
+    let edge: CGFloat
+    let hangs: Bool
+    let room: CGFloat
+
+    func frame(height: CGFloat) -> NSRect {
+        NSRect(x: x, y: hangs ? edge - height : edge, width: width, height: height)
+    }
 }
 
 final class QuickPanelController: NSObject {
@@ -3262,19 +2836,21 @@ final class QuickPanelController: NSObject {
 
     private let store = QuickPanelStore()
     private var panel: VelaQuickPanel?
+    /// None while the panel is away.
+    private var anchor: PanelAnchor?
     private weak var statusItem: NSStatusItem?
-    private var lastAnchorScreenRect: NSRect?
+    private var lastTrayRect: NSRect?
     private var callback: (@convention(c) (UnsafePointer<CChar>?) -> Void)?
     private var globalMouseMonitor: Any?
     private var localKeyMonitor: Any?
-    private var resignObserver: NSObjectProtocol?
-    private var menuTrackingDepth: Int = 0
+    private var observers: [NSObjectProtocol] = []
+    private var menuTrackingDepth = 0
+    private var fitsAgain = false
 
     private override init() {
         super.init()
-        store.sendAction = { [weak self] payload in
-            self?.emitToRust(payload)
-        }
+        store.sendAction = { [weak self] payload in self?.emitToRust(payload) }
+        store.onFit = { [weak self] in self?.fit() }
     }
 
     func setCallback(_ cb: @escaping @convention(c) (UnsafePointer<CChar>?) -> Void) {
@@ -3286,9 +2862,7 @@ final class QuickPanelController: NSObject {
         statusItem = Unmanaged<NSStatusItem>.fromOpaque(raw).takeUnretainedValue()
     }
 
-    var isVisible: Bool {
-        panel?.isVisible ?? false
-    }
+    var isVisible: Bool { panel?.isVisible ?? false }
 
     func beginMenuTracking() {
         menuTrackingDepth += 1
@@ -3296,19 +2870,15 @@ final class QuickPanelController: NSObject {
 
     func endMenuTracking() {
         menuTrackingDepth = max(0, menuTrackingDepth - 1)
-        if menuTrackingDepth == 0, let p = panel, p.isVisible {
-            p.makeKey()
+        if menuTrackingDepth == 0, let panel = panel, panel.isVisible {
+            panel.makeKey()
         }
     }
 
     private var isTrackingPopupOrChild: Bool {
-        if menuTrackingDepth > 0 { return true }
-        if RunLoop.current.currentMode == .eventTracking { return true }
-        if let p = panel {
-            if !(p.childWindows ?? []).isEmpty { return true }
-            if NSApp.keyWindow?.parent === p { return true }
-        }
-        return false
+        if menuTrackingDepth > 0 || RunLoop.current.currentMode == .eventTracking { return true }
+        guard let panel = panel else { return false }
+        return !(panel.childWindows ?? []).isEmpty || NSApp.keyWindow?.parent === panel
     }
 
     func updateJson(_ jsonPtr: UnsafePointer<CChar>?) {
@@ -3317,7 +2887,8 @@ final class QuickPanelController: NSObject {
         if let decoded = try? JSONDecoder().decode(QuickPanelViewModel.self, from: data) {
             store.decodeFailed = false
             store.apply(decoded)
-            applyPanelAppearance(decoded.appearanceMode)
+            applyAppearance(decoded.appearanceMode)
+            fit()
         } else {
             // Keep the last good view and say why it stopped updating.
             store.decodeFailed = true
@@ -3325,7 +2896,7 @@ final class QuickPanelController: NSObject {
     }
 
     func toggle(jsonPtr: UnsafePointer<CChar>?) -> Bool {
-        if let panel = panel, panel.isVisible {
+        if isVisible {
             hide(notifyRust: true)
             return false
         }
@@ -3334,20 +2905,20 @@ final class QuickPanelController: NSObject {
         return true
     }
 
-    func show() {
-        let p = ensurePanel()
-        applyPanelAppearance(store.model.appearanceMode)
-        positionPanel(p)
-        store.isVisible = true
+    private func show() {
+        let panel = ensurePanel()
+        applyAppearance(store.model.appearanceMode)
+        anchor = trayAnchor()
+        fit(opening: true)
         installMonitors()
-        p.orderFrontRegardless()
-        p.makeKey()
+        panel.orderFrontRegardless()
+        panel.makeKey()
     }
 
     func hide(notifyRust: Bool) {
         removeMonitors()
         menuTrackingDepth = 0
-        store.isVisible = false
+        anchor = nil
         store.resetTransient()
         panel?.orderOut(nil)
         if notifyRust {
@@ -3356,105 +2927,122 @@ final class QuickPanelController: NSObject {
     }
 
     private func ensurePanel() -> VelaQuickPanel {
-        if let existing = panel {
-            return existing
-        }
-        let style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel, .fullSizeContentView]
-        let p = VelaQuickPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 720),
-            styleMask: style,
+        if let panel = panel { return panel }
+        let frame = NSRect(x: 0, y: 0, width: Metric.width, height: PanelFit.least)
+        let made = VelaQuickPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        p.title = "Vela 快捷面板"
-        p.isFloatingPanel = true
-        p.level = .popUpMenu
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        p.hidesOnDeactivate = false
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = true
-        p.isMovable = false
+        made.title = "Vela 快捷面板"
+        made.isFloatingPanel = true
+        made.level = .popUpMenu
+        made.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        made.hidesOnDeactivate = false
+        made.isOpaque = false
+        made.backgroundColor = .clear
+        made.hasShadow = true
+        made.isMovable = false
 
         let hosting = NSHostingView(rootView: QuickPanelRootView(store: store))
-        hosting.frame = NSRect(x: 0, y: 0, width: 420, height: 720)
+        // The window is as high as `fit` makes it, not as SwiftUI would.
+        if #available(macOS 13.0, *) { hosting.sizingOptions = [] }
+        hosting.frame = frame
         hosting.autoresizingMask = [.width, .height]
-        p.contentView = hosting
+        made.contentView = hosting
 
-        resignObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResignKeyNotification,
-            object: p,
-            queue: .main
-        ) { [weak self] _ in
-            self?.handleDidResignKey()
-        }
-
-        panel = p
-        return p
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: NSWindow.didResignKeyNotification, object: made, queue: .main) {
+                [weak self] _ in self?.handleDidResignKey()
+            },
+            center.addObserver(forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main) {
+                [weak self] _ in self?.store.takeAccent()
+            },
+            center.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self = self, self.isVisible else { return }
+                self.anchor = self.trayAnchor()
+                self.fit(opening: true)
+            },
+        ]
+        panel = made
+        return made
     }
 
-    private func applyPanelAppearance(_ mode: String) {
-        guard let panel = panel else { return }
+    private func applyAppearance(_ mode: String) {
         switch mode {
-        case "dark":
-            panel.appearance = NSAppearance(named: .darkAqua)
-        case "light":
-            panel.appearance = NSAppearance(named: .aqua)
-        default:
-            panel.appearance = nil
+        case "dark": panel?.appearance = NSAppearance(named: .darkAqua)
+        case "light": panel?.appearance = NSAppearance(named: .aqua)
+        default: panel?.appearance = nil
         }
     }
 
-    private func currentTrayScreenRect() -> NSRect? {
-        if let button = statusItem?.button, let win = button.window {
-            let inWin = button.convert(button.bounds, to: nil)
-            let rect = win.convertToScreen(inWin)
-            lastAnchorScreenRect = rect
-            return rect
+    // MARK: Place and height
+
+    private func trayRect() -> NSRect? {
+        if let button = statusItem?.button, let window = button.window {
+            lastTrayRect = window.convertToScreen(button.convert(button.bounds, to: nil))
         }
-        return lastAnchorScreenRect
+        return lastTrayRect
     }
 
     private func isMouseInsideTrayButton() -> Bool {
-        guard let rect = currentTrayScreenRect() else { return false }
-        return rect.insetBy(dx: -3, dy: -3).contains(NSEvent.mouseLocation)
+        trayRect()?.insetBy(dx: -3, dy: -3).contains(NSEvent.mouseLocation) ?? false
     }
 
-    private func positionPanel(_ p: NSPanel) {
-        let trayRect = currentTrayScreenRect()
-        let mouse = NSEvent.mouseLocation
-        let anchorPoint = trayRect.map { CGPoint(x: $0.midX, y: $0.minY) } ?? mouse
-
+    private func trayAnchor() -> PanelAnchor {
+        let tray = trayRect()
+        let point = tray.map { CGPoint(x: $0.midX, y: $0.minY) } ?? NSEvent.mouseLocation
         let screen = statusItem?.button?.window?.screen
-            ?? NSScreen.screens.first(where: { $0.frame.contains(anchorPoint) })
+            ?? NSScreen.screens.first(where: { $0.frame.contains(point) })
             ?? NSScreen.main
             ?? NSScreen.screens.first
-
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let width = min(420.0, visible.width)
-        let height = min(720.0, visible.height)
-
-        let rawX = anchorPoint.x - width / 2.0
-        let x = min(max(rawX, visible.minX), visible.maxX - width)
-
-        let rawY: CGFloat
-        if let tray = trayRect {
-            if tray.minY >= visible.midY {
-                rawY = tray.minY - height - 4.0
-            } else {
-                rawY = tray.maxY + 4.0
-            }
-        } else {
-            rawY = visible.maxY - height - 4.0
+        let width = min(Metric.width, visible.width)
+        let x = min(max(point.x - width / 2, visible.minX), visible.maxX - width)
+        if let tray = tray, tray.minY < visible.midY {
+            let edge = max(tray.maxY + 4, visible.minY)
+            return PanelAnchor(x: x, width: width, edge: edge, hangs: false, room: visible.maxY - edge)
         }
-        let y = min(max(rawY, visible.minY), visible.maxY - height)
-        p.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
+        let edge = min((tray?.minY ?? visible.maxY) - 4, visible.maxY)
+        return PanelAnchor(x: x, width: width, edge: edge, hangs: true, room: edge - visible.minY)
     }
 
+    /// Makes the panel as high as what it holds. What the user changed is
+    /// fitted at once, so that nothing is drawn at the old height, and once
+    /// more when SwiftUI has laid out what it puts off.
+    private func fit(opening: Bool = false) {
+        guard let panel = panel, let anchor = anchor, store.drag == nil else { return }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let anew = opening || (store.refit && store.settled)
+        let height = PanelFit.height(
+            wanted: store.wanted,
+            shown: panel.frame.height,
+            room: anchor.room,
+            anew: anew
+        )
+        let frame = anchor.frame(height: height.rounded(.up))
+        if frame != panel.frame {
+            panel.setFrame(frame, display: true)
+            panel.invalidateShadow()
+        }
+        guard anew, !fitsAgain else { return }
+        fitsAgain = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.fit(opening: opening)
+            self.fitsAgain = false
+            if self.store.settled { self.store.didRefit() }
+        }
+    }
+
+    // MARK: Coming and going
+
     private func handleDidResignKey() {
-        guard let p = panel, p.isVisible, !store.model.pinned else { return }
-        if isTrackingPopupOrChild { return }
-        if isMouseInsideTrayButton() { return }
+        guard isVisible, !store.model.pinned, !isTrackingPopupOrChild, !isMouseInsideTrayButton() else { return }
         hide(notifyRust: true)
     }
 
@@ -3464,59 +3052,46 @@ final class QuickPanelController: NSObject {
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] _ in
             guard let self = self,
-                  let p = self.panel,
-                  p.isVisible,
-                  !self.store.model.pinned else { return }
-            if self.isTrackingPopupOrChild { return }
+                  let panel = self.panel,
+                  panel.isVisible,
+                  !self.store.model.pinned,
+                  !self.isTrackingPopupOrChild else { return }
             let mouse = NSEvent.mouseLocation
-            if p.frame.contains(mouse)
-                || (p.childWindows ?? []).contains(where: { $0.isVisible && $0.frame.contains(mouse) })
+            if panel.frame.contains(mouse)
+                || (panel.childWindows ?? []).contains(where: { $0.isVisible && $0.frame.contains(mouse) })
                 || self.isMouseInsideTrayButton() {
                 return
             }
             self.hide(notifyRust: true)
         }
-
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self = self,
-                  let p = self.panel,
-                  p.isVisible,
-                  p.isKeyWindow else { return event }
-            if event.keyCode == 53 { // Escape
-                if let textView = p.firstResponder as? NSTextView, textView.hasMarkedText() {
-                    return event
-                }
-                if !self.store.handleEscape() {
-                    self.hide(notifyRust: true)
-                }
-                return nil
-            }
-            return event
+                  let panel = self.panel,
+                  panel.isVisible,
+                  panel.isKeyWindow,
+                  event.keyCode == 53 else { return event } // Escape
+            // An input method takes back what it has not yet committed.
+            if let text = panel.firstResponder as? NSTextView, text.hasMarkedText() { return event }
+            if !self.store.handleEscape() { self.hide(notifyRust: true) }
+            return nil
         }
     }
 
     private func removeMonitors() {
-        if let monitor = globalMouseMonitor {
-            NSEvent.removeMonitor(monitor)
-            globalMouseMonitor = nil
-        }
-        if let monitor = localKeyMonitor {
-            NSEvent.removeMonitor(monitor)
-            localKeyMonitor = nil
-        }
+        [globalMouseMonitor, localKeyMonitor].compactMap { $0 }.forEach(NSEvent.removeMonitor)
+        globalMouseMonitor = nil
+        localKeyMonitor = nil
     }
 
     private func emitToRust(_ payload: [String: Any]) {
-        guard let cb = callback,
-              let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+        guard let callback = callback,
+              let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
-        json.withCString { ptr in
-            cb(ptr)
-        }
+        json.withCString { callback($0) }
     }
 }
 
-// MARK: - C FFI Entrypoints
+// MARK: - Entry points for Rust
 
 @_cdecl("vela_macos_effective_dark")
 public func vela_macos_effective_dark() -> Bool {

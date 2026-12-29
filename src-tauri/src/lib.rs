@@ -192,9 +192,7 @@ impl runtime::Sink for Host {
                     let _ = window.emit(name, view);
                 }
                 #[cfg(target_os = "macos")]
-                if quick_macos::is_visible() {
-                    quick_macos::notify_state_changed(app);
-                }
+                quick_macos::gateway_changed(app, view);
             }
             Event::Freeze(view) => {
                 for window in visible_windows(app) {
@@ -239,12 +237,12 @@ impl runtime::Sink for Host {
                 }
             }
             #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-            Event::Quota { client_id, quota } => {
+            Event::Quota { client_id, .. } => {
                 for window in visible_windows(app) {
                     let _ = window.emit(name, &event);
                 }
                 #[cfg(target_os = "macos")]
-                quick_macos::push_quota(app, *client_id, (*quota).clone());
+                quick_macos::quota_changed(*client_id);
             }
             Event::Config(state) => {
                 emit_main_config_state(app, &state["clientId"].to_string(), (*state).clone())
@@ -1020,6 +1018,7 @@ pub fn run() {
             quick::get_quick,
             quick::set_quick,
             quick::quick_ready,
+            quick::resize_quick,
             quick::hide_quick,
             reveal_provider_token,
             commands::preview_account_import,

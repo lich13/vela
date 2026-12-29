@@ -291,11 +291,19 @@ it("adds what a receiving request has taken in, with its rate or its silence", (
       error={vi.fn()}
     />,
   );
-  const rows = [...document.querySelectorAll<HTMLElement>(".quick-wait-row")];
+  const listed = () => [
+    ...document.querySelectorAll<HTMLElement>(".quick-wait-row"),
+  ];
+  // Two of them, until all are asked for.
+  expect(listed()).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "其余 1 个请求" }));
+  const rows = listed();
   expect(rows).toHaveLength(3);
   expect(within(rows[0]).getByText("已收 718.6 KB")).toBeInTheDocument();
   expect(within(rows[0]).getByText("1.6 KB/s")).toBeInTheDocument();
   expect(within(rows[1]).getByText("已收 512 B")).toBeInTheDocument();
   expect(within(rows[1]).getByText("静默 45 秒")).toBeInTheDocument();
   expect(rows[2].querySelector(".quick-wait-transfer")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "收起" }));
+  expect(listed()).toHaveLength(2);
 });

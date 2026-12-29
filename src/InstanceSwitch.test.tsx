@@ -10,7 +10,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
-import InstanceSwitch, { QuickInstances } from "./InstanceSwitch";
+import InstanceSwitch from "./InstanceSwitch";
 import type { InstanceState, Machine } from "./bridge-contracts";
 import { currentInstance, setInstanceState } from "./instance";
 
@@ -540,35 +540,13 @@ it("lets a failed switch go after eight seconds", async () => {
   }
 });
 
-it("keeps an offline server's error until it is connected again", () => {
-  serve({
-    active: "m1",
-    machines: [tokyo],
-    connection: connection("offline", "与 tokyo 的连接已断开"),
-  });
-  vi.useFakeTimers();
-  try {
-    render(<QuickInstances />);
-    act(() => vi.advanceTimersByTime(20_000));
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "离线：与 tokyo 的连接已断开",
-    );
-    act(() =>
-      setInstanceState({ ...server, connection: connection("connected") }),
-    );
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 it("shows a server dialed again in the background as connecting, and offers the retry only once it is told offline", () => {
   serve({
     active: "m1",
     machines: [tokyo],
     connection: connection("connected"),
   });
-  const { unmount } = render(<InstanceSwitch confirm={confirm} />);
+  render(<InstanceSwitch confirm={confirm} />);
   expect(screen.getByRole("status")).toHaveTextContent("已连接");
   // What was known of the server stays with it while it is away.
   const dialing = { ...connection("connecting"), version: "0.41.0" };
@@ -586,15 +564,6 @@ it("shows a server dialed again in the background as connecting, and offers the 
   expect(screen.getByRole("status")).toHaveTextContent("离线");
   expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
   // Why is told over the page.
-  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  unmount();
-
-  render(<QuickInstances />);
-  act(() => setInstanceState({ ...server, connection: dialing }));
-  expect(screen.getByRole("status")).toHaveTextContent("连接中…");
-  expect(
-    screen.queryByRole("button", { name: "重试" }),
-  ).not.toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
@@ -629,69 +598,24 @@ it("retries an offline server", async () => {
   ).not.toBeInTheDocument();
 });
 
-it("the quick panel offers instances only once a server exists", async () => {
-  const user = userEvent.setup();
-  const { container, unmount } = render(<QuickInstances />);
-  expect(container).toBeEmptyDOMElement();
-  unmount();
-
-  serve({ machines: [tokyo] });
-  render(<QuickInstances />);
-  // Closed, the menu names the instance shown.
-  const menu = screen.getByLabelText("当前实例：本机").closest("details")!;
-  expect(menu).not.toHaveAttribute("open");
-  await openMenu(user);
-  expect(menu).toHaveAttribute("open");
-  expect(screen.getByRole("button", { name: "本机" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  expect(
-    screen.queryByRole("button", { name: "管理实例" }),
-  ).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "东京" }));
-  // Choosing closes the menu, and the summary follows the choice.
-  expect(menu).not.toHaveAttribute("open");
-  await screen.findByLabelText("当前实例：东京");
-  expect(calls("select_instance")).toEqual([
-    ["select_instance", { id: "m1", expectedRevision: "r1" }],
-  ]);
-});
-
-it("the instance menu closes on Escape, which it keeps from the panel, and on a press outside", async () => {
+it("the instance menu closes on Escape, which it keeps to itself, and on a press outside", async () => {
   serve({ machines: [tokyo] });
   const user = userEvent.setup();
   const escaped = vi.fn();
   document.addEventListener("keydown", escaped);
-  render(<QuickInstances />);
+  render(<InstanceSwitch confirm={confirm} />);
   const menu = screen.getByLabelText(/^当前实例/).closest("details")!;
   await openMenu(user);
   await user.keyboard("{Escape}");
   expect(menu).not.toHaveAttribute("open");
   expect(escaped).not.toHaveBeenCalled();
-  // Closed, Escape is the panel's again.
+  // Closed, Escape is the page's again.
   await user.keyboard("{Escape}");
   expect(escaped).toHaveBeenCalledTimes(1);
   await openMenu(user);
   await user.click(document.body);
   expect(menu).not.toHaveAttribute("open");
   document.removeEventListener("keydown", escaped);
-});
-
-it("the quick panel reports an offline server and retries it", async () => {
-  serve({
-    active: "m1",
-    machines: [tokyo],
-    connection: connection("offline", "连接已断开"),
-  });
-  const user = userEvent.setup();
-  render(<QuickInstances />);
-  expect(screen.getByRole("alert")).toHaveTextContent("离线：连接已断开");
-  await user.click(screen.getByRole("button", { name: "重试" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
-  );
-  expect(server.connection.status).toBe("connected");
 });
 
 it("reports unsaved instance manager edits via onDirtyChange and clears on unmount", async () => {

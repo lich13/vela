@@ -271,8 +271,7 @@ it("a server's gateway hands keys out unless it cannot be taken over", async () 
 it("the quick panel of a server offers the instances and drops the controls of this machine", async () => {
   localStorage.setItem("vela.quick.client", "agy");
   render(<QuickPanel />);
-  await screen.findByRole("button", { name: "启用网关" });
-  expect(screen.getByRole("button", { name: "启用网关" })).toBeDisabled();
+  expect(await screen.findByRole("switch", { name: "启用网关" })).toBeDisabled();
   expect(
     within(
       screen.getByLabelText("当前实例：东京").closest("details")!,

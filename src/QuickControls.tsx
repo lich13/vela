@@ -1,11 +1,19 @@
 import { subscriptions } from "./subscriptions";
 import { useEffect, useRef, useState } from "react";
-import { Moon, SquarePower, X } from "lucide-react";
+import { Loader2, MoreHorizontal, SquarePower, TriangleAlert } from "lucide-react";
 import { command } from "./bridge";
+import DetailsMenu, { MenuItem } from "./DetailsMenu";
 import type { PowerState } from "./PowerSettings";
+import QuickToast from "./QuickToast";
 import Switch from "./Switch";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
+const clients = {
+  codex: "ChatGPT / Codex",
+  claude: "Claude Code",
+};
+type Client = keyof typeof clients;
+/** At the panel's foot, what acts on this machine only. */
 export default function QuickControls({
   visible,
   notify,
@@ -17,7 +25,7 @@ export default function QuickControls({
 }) {
   const [state, setState] = useState<PowerState | null>(null),
     [powerBusy, setPowerBusy] = useState(false),
-    [quitBusy, setQuitBusy] = useState<"codex" | "claude" | null>(null),
+    [quitBusy, setQuitBusy] = useState<Client | null>(null),
     [readError, setReadError] = useState(""),
     // A failed toggle goes after a while; the alert Rust sends after a
     // background change stays until it sends null or it is closed.
@@ -81,7 +89,7 @@ export default function QuickControls({
       setPowerBusy(false);
     }
   };
-  const quit = async (target: "codex" | "claude") => {
+  const quit = async (target: Client) => {
     setQuitBusy(target);
     try {
       const r = await command("force_quit_agent_clients", { target });
@@ -95,53 +103,62 @@ export default function QuickControls({
     }
   };
   return (
-    <div className="quick-controls">
-      {powerError && (
-        <div className="quick-feedback error quick-power-error" role="alert">
-          <span>{powerError}</span>
-          <button
-            type="button"
-            aria-label="关闭电源告警"
-            onClick={() => {
-              setToggleError("");
-              setPowerAlert("");
-            }}
-          >
-            <X size={16} />
-          </button>
-        </div>
-      )}
+    <>
       {(state?.supported || readError) && (
-        <div className="quick-power">
+        <span
+          className="quick-power"
+          title={readError || "用电池时合上盖子也不休眠"}
+        >
           <Switch
             checked={state?.enabled ?? false}
             disabled={powerBusy || !!readError || !state}
             onChange={() => void toggle()}
           >
-            <Moon size={14} />
             合盖不休眠
           </Switch>
-          {readError && <span role="alert">{readError}</span>}
-        </div>
+          {readError && (
+            <TriangleAlert
+              size={13}
+              className="warning"
+              role="img"
+              aria-label={readError}
+            />
+          )}
+        </span>
       )}
-      <div className="quick-quit-actions">
-        {(
-          [
-            ["codex", "ChatGPT / Codex"],
-            ["claude", "Claude Code"],
-          ] as const
-        ).map(([target, label]) => (
-          <button
+      <DetailsMenu
+        label={quitBusy ? `正在退出 ${clients[quitBusy]}…` : "退出客户端"}
+        summary={
+          quitBusy ? (
+            <Loader2 size={14} className="spin" />
+          ) : (
+            <MoreHorizontal size={16} />
+          )
+        }
+      >
+        {(Object.keys(clients) as Client[]).map((target) => (
+          <MenuItem
             key={target}
-            className="quick-force"
+            icon={SquarePower}
             disabled={quitBusy !== null}
-            onClick={() => void quit(target)}
+            onPick={() => void quit(target)}
           >
-            <SquarePower size={14} />
-            {quitBusy === target ? "正在退出…" : `退出 ${label}`}
-          </button>
+            退出 {clients[target]}
+          </MenuItem>
         ))}
-      </div>
-    </div>
+      </DetailsMenu>
+      {powerError && (
+        <QuickToast
+          error
+          closeLabel="关闭电源告警"
+          close={() => {
+            setToggleError("");
+            setPowerAlert("");
+          }}
+        >
+          {powerError}
+        </QuickToast>
+      )}
+    </>
   );
 }
