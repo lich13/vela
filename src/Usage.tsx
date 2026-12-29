@@ -7,10 +7,17 @@ import { currentInstance, useInstance } from "./instance";
 import Detail from "./UsageDetail";
 import Sources from "./UsageSources";
 import UsageLogTable, { UsageLogControls } from "./UsageLogTable";
+import UsageMetric from "./UsageMetric";
+import UsagePagination from "./UsagePagination";
+import UsageRanking, {
+  initialRanking,
+  type RankingView,
+} from "./UsageRanking";
+import UsageTimeRange, { ranges } from "./UsageTimeRange";
+import { syncReason, syncStatus } from "./usage-sync";
 import { readGatewayDirectory } from "./gateway-directory";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
-import { useDialogFocus } from "./Modal";
 import Tabs from "./Tabs";
 import { changeUsageSettings } from "./usage-settings";
 import { useUsageSpeed } from "./usage-speed";
@@ -23,7 +30,6 @@ import type {
 import {
   Suspense,
   lazy,
-  memo,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -34,10 +40,6 @@ import {
 } from "react";
 import {
   Download,
-  ArrowDown,
-  ArrowUp,
-  ChevronLeft,
-  ChevronRight,
   Database,
   RefreshCw,
   ChevronDown,
@@ -49,15 +51,10 @@ import { useTransientError } from "./transient-error";
 import { localSecond } from "./usage-format";
 import {
   claudeCycles,
-  currentCycle,
   cycleBrief,
-  cycleDays,
   cycleExact,
-  cycleSpan,
   findCycle,
   isCycle,
-  type ClaudeCycle,
-  type ClaudeCycles,
 } from "./usage-cycles";
 import { confirmAction } from "./confirmation";
 import {
@@ -71,13 +68,11 @@ import {
   firstTokenLabel,
   firstTokenTitle,
   ownEntryKey,
-  type Totals,
   compact,
   money,
   numeric,
   tokenTotal,
   type Dashboard,
-  type Group,
   type UsageFilter,
   type UsagePage,
   type UsageRecord,
@@ -115,53 +110,7 @@ function sameEntryKeys(a: EntryKey[] | undefined, b: EntryKey[]): boolean {
   }
   return true;
 }
-function syncStatus(state: UsageState | null, client: string) {
-  if (!state) return "";
-  if (state.maintenance) return state.maintenance;
-  const reports = client
-    ? [state.reports[client]].filter(Boolean)
-    : Object.values(state.reports);
-  if (
-    reports.some((r) =>
-      ["syncing", "scanning", "rebuilding"].includes(r.phase ?? ""),
-    ) ||
-    (!client && state.syncing)
-  )
-    return "同步中…";
-  if (!reports.length) return "";
-  if (reports.every((r) => r.phase === "failed")) return "同步失败";
-  if (
-    reports.some(
-      (r) => r.phase === "failed" || r.phase === "partial" || r.errors > 0,
-    )
-  )
-    return "部分未同步";
-  return reports.every((r) => r.completedAt != null) ? "已同步" : "";
-}
-/** Why the shown sources are not fully synced, for the status tooltip. */
-function syncReason(state: UsageState | null, client: string) {
-  if (!state) return undefined;
-  const reports = client
-    ? [state.reports[client]].filter(Boolean)
-    : Object.values(state.reports);
-  return reports.find((r) => r.lastError)?.lastError ?? undefined;
-}
 const local = (n: number) => localSecond(n).slice(0, 16);
-const ranges = [
-  ["today", "今日"],
-  ["1", "最近 24 小时"],
-  ["7", "7 天"],
-  ["14", "14 天"],
-  ["30", "30 天"],
-  ["all", "全部"],
-  ["custom", "自定义"],
-];
-type RankingView = {
-  page: number;
-  sort: "requests" | "cost" | "tokens" | "firstToken";
-  asc: boolean;
-};
-const initialRanking: RankingView = { page: 1, sort: "requests", asc: false };
 const empty: UsagePage = { rows: [], page: 1, total: 0, detailSince: 0 };
 /** No host has its providers shown apart: what an instance that keeps none says. */
 const unsplit: string[] = [];
@@ -1077,17 +1026,17 @@ export default function Usage({
       )}
       {totalled && (
         <div className="usage-metrics">
-          <Metric
+          <UsageMetric
             label="估算费用"
             value={t ? money(t.cost) : "—"}
             title={t?.cost}
           />
-          <Metric
+          <UsageMetric
             label="已报告 Token"
             value={t ? compact(tokenTotal(t.tokens)) : "—"}
             title={t ? numeric(tokenTotal(t.tokens)) : undefined}
           />
-          <Metric
+          <UsageMetric
             label="缓存命中率"
             value={cacheRate == null ? "—" : `${cacheRate.toFixed(1)}%`}
             title={
@@ -1096,7 +1045,7 @@ export default function Usage({
                 : `${numeric(t?.cacheReadEligible)} / ${numeric(t?.cacheInputEligible)}`
             }
           />
-          <Metric
+          <UsageMetric
             label="平均首字"
             value={firstTokenLabel(averageFirstToken(t))}
             title={firstTokenTitle(t)}
@@ -1211,7 +1160,7 @@ export default function Usage({
         </button>
       </div>
       {timeOpen && (
-        <TimeRange
+        <UsageTimeRange
           range={activeRange}
           from={from}
           to={to}
@@ -1274,7 +1223,7 @@ export default function Usage({
             name={name}
             open={open}
           />
-          <Pagination page={logs.page} total={logs.total} onChange={setPage} />
+          <UsagePagination page={logs.page} total={logs.total} onChange={setPage} />
         </>
       ) : independent ? (
         <Suspense fallback={null}>
@@ -1343,7 +1292,7 @@ export default function Usage({
           />
         </Suspense>
       ) : (
-        <Ranking
+        <UsageRanking
           groups={rankingGroups}
           unread={!data}
           name={rankingName}
@@ -1400,529 +1349,5 @@ export default function Usage({
         />
       )}
     </section>
-  );
-}
-function Metric({
-  label,
-  value,
-  title,
-}: {
-  label: string;
-  value: string;
-  title?: string;
-}) {
-  const [focused, setFocused] = useState(false);
-  return (
-    <div className="usage-metric">
-      <span>{label}</span>
-      <strong
-        tabIndex={0}
-        title={title}
-        aria-label={title}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") setFocused(false);
-        }}
-      >
-        {value}
-      </strong>
-      {focused && title && (
-        <span className="usage-exact-value" role="tooltip">
-          {title}
-        </span>
-      )}
-    </div>
-  );
-}
-function NumberValue({
-  value,
-  missing = "历史缺失",
-}: {
-  value: number | null | undefined;
-  missing?: string;
-}) {
-  const [focused, setFocused] = useState(false);
-  return (
-    <span
-      className="usage-number"
-      tabIndex={0}
-      title={value == null ? missing : numeric(value)}
-      aria-label={value == null ? missing : numeric(value)}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
-    >
-      {value == null ? "—" : focused ? numeric(value) : compact(value)}
-    </span>
-  );
-}
-function TimeRange({
-  range,
-  from,
-  to,
-  live,
-  cycles,
-  chosen,
-  anchor,
-  close,
-  apply,
-}: {
-  range: string;
-  from: string;
-  to: string;
-  live: boolean;
-  /** Claude Code's cycles, on its own page. */
-  cycles?: ClaudeCycles;
-  /** The cycle in force, the one a page that offers none still lists. */
-  chosen?: ClaudeCycle | null;
-  anchor: HTMLButtonElement | null;
-  close: () => void;
-  apply: (value: {
-    range: string;
-    from: string;
-    to: string;
-    live: boolean;
-  }) => void;
-}) {
-  const [draft, setDraft] = useState({ range, from, to, live }),
-    // The months before this one open on the one in force.
-    [pastOpen, setPastOpen] = useState(range.startsWith(`${currentCycle}:`)),
-    [error, setError] = useTransientError();
-  const { ref, dialog, backdrop } = useDialogFocus({ onClose: close });
-  const customExpanded = draft.range === "custom";
-  // A cycle is listed with its bounds beside its name.
-  const wide = customExpanded || cycles != null || chosen != null;
-  const listed = pastOpen ? (cycles?.past.length ?? 0) : 0;
-  useEffect(() => {
-    const placed = ref.current;
-    if (placed && anchor) {
-      const rect = anchor.getBoundingClientRect();
-      const width = wide ? 316 : 196;
-      placed.style.left = `${Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))}px`;
-      placed.style.top = `${Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - placed.offsetHeight - 12))}px`;
-    }
-    // Placed again as it grows taller, to stay within the window.
-  }, [anchor, wide, customExpanded, listed, ref]);
-  useEffect(() => {
-    return () => {
-      if (anchor?.isConnected) anchor.focus({ preventScroll: true });
-    };
-  }, [anchor]);
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (
-      !Number.isFinite(new Date(draft.from).getTime()) ||
-      !Number.isFinite(new Date(draft.to).getTime()) ||
-      new Date(draft.from).getTime() >
-        (draft.live ? Date.now() : new Date(draft.to).getTime())
-    ) {
-      setError("请选择有效时间范围");
-      return;
-    }
-    apply({ ...draft, range: "custom" });
-  };
-  const preset = ([v, n]: string[]) => {
-    const active = draft.range === v;
-    return (
-      <button
-        type="button"
-        key={v}
-        className={`usage-range-option${active ? " active" : ""}`}
-        aria-pressed={active}
-        onClick={() => {
-          setError("");
-          if (v === "custom") {
-            setDraft((prev) => ({ ...prev, range: "custom" }));
-            return;
-          }
-          apply({ range: v, from, to, live: true });
-        }}
-      >
-        <span>{n}</span>
-      </button>
-    );
-  };
-  /** A cycle to choose by `name`, or why there is none to choose. */
-  const cycleOption = (
-    name: string,
-    cycle: ClaudeCycle | null,
-    bounds: string | null,
-    missing?: string | null,
-  ) => {
-    const active = cycle != null && draft.range === cycle.id;
-    return (
-      <button
-        type="button"
-        key={cycle?.id ?? name}
-        className={`usage-range-option${active ? " active" : ""}`}
-        aria-label={name}
-        aria-pressed={active}
-        disabled={!cycle}
-        title={cycle ? cycleExact(cycle) : (missing ?? undefined)}
-        onClick={() => {
-          if (cycle) apply({ range: cycle.id, from, to, live: true });
-        }}
-      >
-        <span>{name}</span>
-        {bounds && <small>{bounds}</small>}
-      </button>
-    );
-  };
-  return (
-    <dialog
-      {...dialog}
-      {...backdrop}
-      className={`usage-range-dialog${wide ? " custom-open" : ""}`}
-      aria-label="选择时间范围"
-    >
-      <div className="usage-range-menu" role="group" aria-label="时间范围选项">
-        {ranges.filter(([v]) => v !== "custom").map(preset)}
-        {cycles ? (
-          <div
-            className="usage-range-cycles"
-            role="group"
-            aria-label="Claude 周期"
-          >
-            {cycleOption(
-              cycles.week?.label ?? "当前 7d 周期",
-              cycles.week,
-              cycles.week && cycleSpan(cycles.week),
-              cycles.missing.week,
-            )}
-            {cycleOption(
-              "当前订阅周期",
-              cycles.current,
-              cycles.current && cycleSpan(cycles.current),
-              cycles.missing.current,
-            )}
-            <button
-              type="button"
-              className="usage-range-option"
-              aria-label="过往订阅周期"
-              aria-expanded={listed > 0}
-              disabled={!cycles.past.length}
-              title={cycles.missing.past ?? undefined}
-              onClick={() => setPastOpen((open) => !open)}
-            >
-              <span>过往订阅周期</span>
-              <ChevronDown size={13} />
-            </button>
-            {listed > 0 && (
-              <div
-                className="usage-range-past"
-                role="group"
-                aria-label="过往订阅周期"
-              >
-                {cycles.past.map((cycle) =>
-                  cycleOption(cycleDays(cycle), cycle, null),
-                )}
-              </div>
-            )}
-          </div>
-        ) : (
-          // Only Claude Code's own page offers its cycles; one chosen there
-          // stays a choice wherever it is in force.
-          chosen &&
-          cycleOption(
-            chosen.label,
-            chosen,
-            chosen.live ? cycleSpan(chosen) : null,
-          )
-        )}
-        {ranges.filter(([v]) => v === "custom").map(preset)}
-      </div>
-      {customExpanded && (
-        <form className="usage-range-custom" onSubmit={submit}>
-          <div className="usage-range-fields">
-            <label className="usage-field">
-              开始时间
-              <input
-                type="datetime-local"
-                value={draft.from}
-                onChange={(e) => setDraft({ ...draft, from: e.target.value })}
-              />
-            </label>
-            <label className="usage-field">
-              结束时间
-              <input
-                type="datetime-local"
-                value={draft.to}
-                disabled={draft.live}
-                onChange={(e) => setDraft({ ...draft, to: e.target.value })}
-              />
-            </label>
-            <label className="usage-range-live">
-              <input
-                type="checkbox"
-                checked={draft.live}
-                onChange={(e) => setDraft({ ...draft, live: e.target.checked })}
-              />
-              跟随当前
-            </label>
-          </div>
-          {error && (
-            <p role="alert" className="form-error">
-              {error}
-            </p>
-          )}
-          <div className="usage-form-actions">
-            <button type="button" onClick={close}>
-              取消
-            </button>
-            <button className="primary">确定</button>
-          </div>
-        </form>
-      )}
-    </dialog>
-  );
-}
-function Pagination({
-  page,
-  total,
-  onChange,
-}: {
-  page: number;
-  total: number;
-  onChange: (page: number) => void;
-}) {
-  const count = Math.max(1, Math.ceil(total / 20));
-  const pages = [1, page - 1, page, page + 1, count]
-    .filter((n, i, a) => n > 0 && n <= count && a.indexOf(n) === i)
-    .sort((a, b) => a - b);
-  return (
-    <div className="usage-pagination">
-      <span title={numeric(total)}>{compact(total)} 条</span>
-      <button
-        className="icon-button"
-        aria-label="上一页"
-        disabled={page <= 1}
-        onClick={() => onChange(page - 1)}
-      >
-        <ChevronLeft size={16} />
-      </button>
-      {pages.map((n, i) => (
-        <span key={n}>
-          {i > 0 && n - pages[i - 1] > 1 && <span>…</span>}
-          <button
-            aria-current={n === page ? "page" : undefined}
-            onClick={() => onChange(n)}
-          >
-            {n}
-          </button>
-        </span>
-      ))}
-      <button
-        className="icon-button"
-        aria-label="下一页"
-        disabled={page >= count}
-        onClick={() => onChange(page + 1)}
-      >
-        <ChevronRight size={16} />
-      </button>
-      <input
-        aria-label="跳转页码"
-        type="number"
-        min="1"
-        max={count}
-        key={`${page}-${count}`}
-        defaultValue={page}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            const n = Number(e.currentTarget.value);
-            if (Number.isInteger(n) && n > 0 && n <= count) onChange(n);
-          }
-        }}
-      />
-    </div>
-  );
-}
-const Ranking = memo(function Ranking({
-  groups,
-  unread,
-  name,
-  kind,
-  view,
-  onChange,
-}: {
-  groups: Group[];
-  /** The overview is yet to be read: no groups is then no answer. */
-  unread: boolean;
-  name: (id: string) => string;
-  kind: string;
-  view: RankingView;
-  onChange: (view: RankingView) => void;
-}) {
-  const { sorted, maxMetric } = useMemo(() => {
-    const keyed = groups.map((group) => {
-      const value =
-        view.sort === "cost"
-          ? Number(group.totals.cost)
-          : view.sort === "tokens"
-            ? tokenTotal(group.totals.tokens)
-            : view.sort === "firstToken"
-              ? averageFirstToken(group.totals)
-              : group.totals.requests;
-      return { group, value, bar: value ?? 0 };
-    });
-    keyed.sort((a, b) => {
-      if (a.value == null || b.value == null)
-        return a.value == null
-          ? b.value == null
-            ? a.group.id.localeCompare(b.group.id)
-            : 1
-          : -1;
-      return (
-        (a.value - b.value) * (view.asc ? 1 : -1) ||
-        a.group.id.localeCompare(b.group.id)
-      );
-    });
-    let max = 0;
-    for (const item of keyed) {
-      if (item.bar > max) max = item.bar;
-    }
-    return { sorted: keyed, maxMetric: max };
-  }, [groups, view.sort, view.asc]);
-  const page = Math.min(view.page, Math.max(1, Math.ceil(sorted.length / 20)));
-  return (
-    <>
-      <div className="usage-table-scroll">
-        <table className="usage-table usage-ranking">
-          <thead>
-            <tr>
-              <th>{kind}</th>
-              {[
-                ["requests", "请求"],
-                ["tokens", "Token"],
-                ["cost", "费用"],
-              ].map(([key, label]) => (
-                <th key={key}>
-                  <button
-                    onClick={() =>
-                      onChange({
-                        ...view,
-                        page: 1,
-                        sort: key as RankingView["sort"],
-                        asc: view.sort === key ? !view.asc : false,
-                      })
-                    }
-                  >
-                    {label}
-                    {view.sort === key &&
-                      (view.asc ? (
-                        <ArrowUp size={12} />
-                      ) : (
-                        <ArrowDown size={12} />
-                      ))}
-                  </button>
-                </th>
-              ))}
-              <th>成功率</th>
-              <th>
-                <button
-                  onClick={() =>
-                    onChange({
-                      ...view,
-                      page: 1,
-                      sort: "firstToken",
-                      asc: view.sort === "firstToken" ? !view.asc : true,
-                    })
-                  }
-                >
-                  平均首字
-                  {view.sort === "firstToken" &&
-                    (view.asc ? (
-                      <ArrowUp size={12} />
-                    ) : (
-                      <ArrowDown size={12} />
-                    ))}
-                </button>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {sorted.slice((page - 1) * 20, page * 20).map(({ group, bar }) => {
-              const { id, totals: t } = group;
-              const ratio =
-                maxMetric > 0
-                  ? Math.min(100, Math.max(2, (bar / maxMetric) * 100))
-                  : 0;
-              return (
-                <tr key={id}>
-                  <td title={name(id)}>
-                    <div className="usage-rank-cell">
-                      <span>{name(id)}</span>
-                      <i className="usage-rank-bar" aria-hidden="true">
-                        <b style={{ width: `${ratio}%` }} />
-                      </i>
-                    </div>
-                  </td>
-                  <td>
-                    <NumberValue value={t.requests} />
-                  </td>
-                  <td>
-                    <NumberValue value={tokenTotal(t.tokens)} />
-                  </td>
-                  <td title={t.cost}>{money(t.cost)}</td>
-                  <td>
-                    <SuccessRate totals={t} />
-                  </td>
-                  <td>
-                    <FirstTokenValue totals={t} />
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {!sorted.length && !unread && (
-          <div className="usage-empty">暂无数据</div>
-        )}
-      </div>
-      <Pagination
-        page={page}
-        total={sorted.length}
-        onChange={(page) => onChange({ ...view, page })}
-      />
-    </>
-  );
-});
-// Those that succeeded out of those that succeeded or failed: a request cut
-// short, or one whose end was never told, counts as neither. How many stand
-// on each side is told on hover and on focus.
-function SuccessRate({ totals }: { totals: Totals }) {
-  const [focused, setFocused] = useState(false);
-  if (!totals.statusKnown) return <>—</>;
-  const rate = `${((totals.success / totals.statusKnown) * 100).toFixed(1)}%`;
-  const counts = `成功 ${numeric(totals.success)} · 错误 ${numeric(
-    totals.statusKnown - totals.success,
-  )}`;
-  return (
-    <span
-      tabIndex={0}
-      className="usage-number"
-      title={counts}
-      aria-label={`${rate}，${counts}`}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
-    >
-      {focused ? counts : rate}
-    </span>
-  );
-}
-function FirstTokenValue({ totals }: { totals: Totals }) {
-  const [focused, setFocused] = useState(false);
-  return (
-    <span
-      tabIndex={0}
-      className="usage-number"
-      title={firstTokenTitle(totals)}
-      aria-label={firstTokenTitle(totals)}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
-    >
-      {focused
-        ? firstTokenTitle(totals)
-        : firstTokenLabel(averageFirstToken(totals))}
-    </span>
   );
 }
