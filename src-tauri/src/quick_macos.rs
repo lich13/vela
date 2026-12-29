@@ -11,7 +11,6 @@ use crate::{
     usage::speed::{Rate, Speed},
     Runtime,
 };
-use chrono::{Local, TimeZone};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -26,6 +25,10 @@ use std::{
 };
 use tauri::Manager;
 use tokio::sync::watch;
+
+mod actions;
+
+use actions::Place;
 
 extern "C" {
     fn vela_macos_effective_dark() -> bool;
@@ -78,14 +81,6 @@ pub struct InstanceTabModel {
     pub selected: bool,
 }
 
-/// A card worked out here, or the one a server answered with.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum Shown<T> {
-    Here(T),
-    There(Value),
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlsCardModel {
@@ -136,13 +131,13 @@ pub struct QuickPanelViewModel {
     pub appearance_mode: String,
     pub pinned: bool,
     pub busy: bool,
-    pub freeze: Shown<FreezeCardModel>,
+    pub freeze: FreezeCardModel,
     pub clients: Vec<ClientTabModel>,
     pub selected_client: Option<ClientId>,
     pub client_visible: bool,
     pub error_banner: Option<String>,
     pub notice_banner: Option<String>,
-    pub gateway: Option<Shown<GatewayCardModel>>,
+    pub gateway: Option<GatewayCardModel>,
     pub controls: ControlsCardModel,
     pub limit_error: Option<String>,
     pub limit_close_seq: u64,
@@ -514,37 +509,13 @@ pub fn derive_speed_card(speed: &Speed, visible: &[ClientId]) -> SpeedCardModel 
     }
 }
 
-/// The cards of a server's answer with what only this panel knows laid over
-/// them: the start of each wait in this machine's time, the waits being
-/// interrupted, and a freeze switch that is in use.
-pub fn server_cards(
-    snapshot: &Value,
-    cancelling: &HashSet<String>,
-    freeze_busy: bool,
-) -> (Value, Option<Value>) {
-    let mut freeze = snapshot["freeze"].clone();
-    if freeze_busy {
-        freeze["disabled"] = Value::Bool(true);
+/// Lays what only this panel knows over a server's cards: the start of each
+/// wait in this machine's time, and the waits being interrupted.
+pub fn lay_over(cards: &mut Snapshot, cancelling: &HashSet<String>) {
+    for wait in cards.gateway.iter_mut().flat_map(|g| &mut g.long_waits) {
+        wait.started_at_text = clock_time(wait.started_at);
+        wait.cancelling |= cancelling.contains(&wait.request_id);
     }
-    let mut gateway = snapshot.get("gateway").filter(|g| !g.is_null()).cloned();
-    let waits = gateway
-        .as_mut()
-        .and_then(|gateway| gateway["longWaits"].as_array_mut());
-    for wait in waits.into_iter().flatten() {
-        let started = wait["startedAt"]
-            .as_i64()
-            .and_then(|at| Local.timestamp_opt(at, 0).single());
-        if let Some(started) = started {
-            wait["startedAtText"] = started.format("%H:%M:%S").to_string().into();
-        }
-        if wait["requestId"]
-            .as_str()
-            .is_some_and(|id| cancelling.contains(id))
-        {
-            wait["cancelling"] = Value::Bool(true);
-        }
-    }
-    (freeze, gateway)
 }
 
 /// What the panel says once a wait was interrupted.
@@ -586,141 +557,6 @@ pub fn select_notice(client: ClientId, running: bool, official: bool) -> String 
 
 // MARK: - Host State, Action Dispatcher & Schedulers
 
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
-enum QuickAction {
-    PanelVisibility {
-        visible: bool,
-    },
-    ToggleFreeze {
-        #[serde(default, rename = "instanceId")]
-        instance_id: Option<String>,
-    },
-    SelectClient {
-        #[serde(rename = "clientId")]
-        client_id: ClientId,
-    },
-    TogglePinned,
-    ClosePanel,
-    OpenMain {
-        page: Option<String>,
-        #[serde(rename = "providerId")]
-        provider_id: Option<String>,
-        #[serde(rename = "clientId")]
-        client_id: Option<ClientId>,
-        #[serde(rename = "eventId")]
-        event_id: Option<String>,
-        #[serde(rename = "providerAction")]
-        provider_action: Option<crate::ProviderAction>,
-    },
-    ToggleGatewayMode {
-        #[serde(default, rename = "instanceId")]
-        instance_id: Option<String>,
-        #[serde(default, rename = "clientId")]
-        client_id: Option<ClientId>,
-    },
-    ToggleGatewayPower {
-        #[serde(default, rename = "instanceId")]
-        instance_id: Option<String>,
-        #[serde(default, rename = "clientId")]
-        client_id: Option<ClientId>,
-    },
-    CancelWait {
-        #[serde(rename = "requestId")]
-        request_id: String,
-        #[serde(default, rename = "instanceId")]
-        instance_id: Option<String>,
-        #[serde(default, rename = "clientId")]
-        client_id: Option<ClientId>,
-    },
-    ReorderProviders {
-        ids: Vec<String>,
-        #[serde(rename = "expectedRevision")]
-        expected_revision: Option<String>,
-        #[serde(default, rename = "instanceId")]
-        instance_id: Option<String>,
-        #[serde(default, rename = "clientId")]
-        client_id: Option<ClientId>,
-    },
-    RefreshQuota {
-        id: String,
-        #[serde(default, rename = "instanceId")]
-        instance_id: Option<String>,
-        #[serde(default, rename = "clientId")]
-        client_id: Option<ClientId>,
-    },
-    SelectProvider {
-        id: String,
-        #[serde(default, rename = "instanceId")]
-        instance_id: Option<String>,
-        #[serde(default, rename = "clientId")]
-        client_id: Option<ClientId>,
-    },
-    ResetProvider {
-        id: String,
-        #[serde(default, rename = "instanceId")]
-        instance_id: Option<String>,
-        #[serde(default, rename = "clientId")]
-        client_id: Option<ClientId>,
-    },
-    ToggleProviderPolicy {
-        id: String,
-        field: String,
-        #[serde(default, rename = "instanceId")]
-        instance_id: Option<String>,
-        #[serde(default, rename = "clientId")]
-        client_id: Option<ClientId>,
-    },
-    SaveProviderLimit {
-        id: String,
-        kind: String,
-        value: String,
-        #[serde(rename = "expectedRevision")]
-        expected_revision: Option<String>,
-        #[serde(default, rename = "instanceId")]
-        instance_id: Option<String>,
-        #[serde(default, rename = "clientId")]
-        client_id: Option<ClientId>,
-    },
-    ClearLimitError,
-    ToggleProviderQueue {
-        id: String,
-        #[serde(default, rename = "instanceId")]
-        instance_id: Option<String>,
-        #[serde(default, rename = "clientId")]
-        client_id: Option<ClientId>,
-    },
-    DismissPowerError,
-    ToggleClamshell,
-    ForceQuit {
-        target: process_control::Target,
-    },
-    SelectInstance {
-        id: String,
-    },
-}
-
-/// Rejects actions originating from a previously selected instance or client so
-/// late clicks/submits can never mutate a newly selected target.
-fn matches_action_target(
-    current_instance: &str,
-    current_client: Option<ClientId>,
-    action_instance: Option<&str>,
-    action_client: Option<ClientId>,
-) -> bool {
-    if let Some(inst) = action_instance {
-        if inst != current_instance {
-            return false;
-        }
-    }
-    if let Some(cid) = action_client {
-        if current_client != Some(cid) {
-            return false;
-        }
-    }
-    true
-}
-
 /// The machine reached as the selected server; none for this one.
 fn active_target(state: &InstanceState) -> Option<Target> {
     let selected = state.machines.iter().find(|m| m.id == state.active)?;
@@ -743,41 +579,9 @@ fn apply_instances_transition(st: &mut EphemeralState, state: &InstanceState) {
 
 /// What a server last answered about one of its clients.
 struct Answer {
-    instance: String,
-    channel: u64,
+    place: Place,
     client: ClientId,
-    snapshot: Value,
-}
-
-/// The little of a gateway the actions decide by, from this machine's gateway
-/// or from a server's answer.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Lens {
-    revision: String,
-    running: bool,
-    /// Run for pi alone; only this machine's gateway tells it.
-    #[serde(skip)]
-    pi_only: bool,
-    /// Claude Code is left signed in to Anthropic; only Claude's tells it.
-    #[serde(default)]
-    official_login: bool,
-    mode: String,
-    providers: Vec<LensProvider>,
-    #[serde(skip)]
-    config_revision: Option<String>,
-    #[serde(skip)]
-    recovery_pending: bool,
-    #[serde(skip)]
-    channel: Option<u64>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LensProvider {
-    id: String,
-    queued: bool,
-    handoff_after_compaction: bool,
-    take_new_threads: bool,
+    snapshot: Snapshot,
 }
 
 #[derive(Default)]
@@ -812,10 +616,7 @@ struct EphemeralState {
 
 /// How fast an instance was spending when it was last asked.
 struct SpeedRead {
-    /// The server that answered; none where this machine did.
-    server: Option<String>,
-    /// The channel generation when `server` is `Some`.
-    channel: Option<u64>,
+    place: Place,
     at: Instant,
     speed: Speed,
 }
@@ -858,24 +659,6 @@ struct Host {
     wake_seq: std::sync::atomic::AtomicU64,
     /// Wakes only the power poller: the panel was shown or the switch used.
     power_wake_tx: watch::Sender<u64>,
-}
-
-extern "C" fn on_swift_action(raw: *const c_char) {
-    let _ = std::panic::catch_unwind(|| {
-        if raw.is_null() {
-            return;
-        }
-        let Ok(json) = unsafe { CStr::from_ptr(raw) }.to_str() else {
-            return;
-        };
-        let Ok(action) = serde_json::from_str::<QuickAction>(json) else {
-            return;
-        };
-        let Some(host) = PANEL_HOST.get().cloned() else {
-            return;
-        };
-        host.handle_action(action);
-    });
 }
 
 impl Host {
@@ -932,28 +715,6 @@ impl Host {
         (state.active != instances::LOCAL).then(|| state.active.clone())
     }
 
-    fn active_instance_id(&self) -> String {
-        self.server().unwrap_or_else(|| instances::LOCAL.to_owned())
-    }
-
-    fn resolve_action_target(
-        &self,
-        action_instance: Option<&str>,
-        action_client: Option<ClientId>,
-    ) -> Option<(String, ClientId)> {
-        let current_instance = self.active_instance_id();
-        let current_client = self.current_selected_client();
-        if !matches_action_target(
-            &current_instance,
-            current_client,
-            action_instance,
-            action_client,
-        ) {
-            return None;
-        }
-        Some((current_instance, current_client?))
-    }
-
     fn active_server_channel(&self, instance: &str) -> Option<u64> {
         self.app
             .try_state::<Arc<instances::Service>>()
@@ -1003,47 +764,11 @@ impl Host {
         }
         tauri::async_runtime::spawn(async move {
             loop {
-                let asked = host.server().zip(host.current_selected_client());
-                let answer = match &asked {
-                    Some((instance, client)) => {
-                        let cancelling: Vec<String> =
-                            host.state.lock().cancelling_waits.iter().cloned().collect();
-                        let args = json!({ "clientId": client, "cancelling": cancelling });
-                        Some(
-                            host.ask_channel(instance, None, "quick_snapshot", args)
-                                .await,
-                        )
-                    }
-                    None => None,
-                };
-                let current_channel = asked
-                    .as_ref()
-                    .and_then(|(instance, _)| host.active_server_channel(instance));
+                host.take_answer().await;
                 let again = {
                     let mut st = host.state.lock();
-                    match (asked, answer) {
-                        (Some((instance, client)), Some(Ok((channel, snapshot)))) => {
-                            if current_channel == Some(channel)
-                                && st.instances.as_ref().map(|s| s.active.as_str())
-                                    == Some(instance.as_str())
-                            {
-                                st.server_error = None;
-                                st.server = Some(Answer {
-                                    instance,
-                                    channel,
-                                    client,
-                                    snapshot,
-                                });
-                            }
-                        }
-                        (_, Some(Err(error))) if error.code != crate::errors::code::STALE => {
-                            st.server_error = Some(error.message);
-                        }
-                        _ => {}
-                    }
-                    let again = std::mem::take(&mut st.server_stale);
-                    st.server_reading = again;
-                    again
+                    st.server_reading = std::mem::take(&mut st.server_stale);
+                    st.server_reading
                 };
                 host.render_if_visible();
                 if !again {
@@ -1053,70 +778,38 @@ impl Host {
         });
     }
 
-    /// The server's answer about `client`, if it is the selected server's and
-    /// still matches the active connection channel generation.
-    fn answer<T>(&self, client: ClientId, read: impl FnOnce(u64, &Value) -> T) -> Option<T> {
-        let active = self.server()?;
-        let current_channel = self.active_server_channel(&active)?;
-        let st = self.state.lock();
-        let still_active = st.instances.as_ref().map(|state| state.active.as_str());
-        st.server
-            .as_ref()
-            .filter(|answer| {
-                Some(answer.instance.as_str()) == still_active
-                    && answer.instance == active
-                    && answer.channel == current_channel
-                    && answer.client == client
-            })
-            .map(|answer| read(answer.channel, &answer.snapshot))
-    }
-
-    fn snapshot_channel(&self, instance: &str, client: ClientId) -> Option<u64> {
-        let current_channel = self.active_server_channel(instance)?;
-        let st = self.state.lock();
-        st.server
-            .as_ref()
-            .filter(|answer| {
-                answer.instance == instance
-                    && answer.channel == current_channel
-                    && answer.client == client
-            })
-            .map(|answer| answer.channel)
-    }
-
-    fn lens(&self, client: ClientId) -> Option<Lens> {
-        if self.server().is_none() {
-            let r = self.app.try_state::<Arc<Runtime>>()?;
-            let view = r.gateway(client).try_view().ok()?;
-            return Some(Lens {
-                revision: view.revision,
-                running: view.running,
-                pi_only: view.pi_only,
-                official_login: view.official_login == Some(true),
-                mode: view.mode,
-                providers: view
-                    .providers
-                    .into_iter()
-                    .map(|p| LensProvider {
-                        id: p.id,
-                        queued: p.queued,
-                        handoff_after_compaction: p.handoff_after_compaction,
-                        take_new_threads: p.take_new_threads,
-                    })
-                    .collect(),
-                config_revision: view.config_revision,
-                recovery_pending: view.recovery_pending,
-                channel: None,
-            });
+    async fn take_answer(&self) {
+        let Some((id, client)) = self.server().zip(self.current_selected_client()) else {
+            return;
+        };
+        let cancelling = self.state.lock().cancelling_waits.clone();
+        let args = json!({ "clientId": client, "cancelling": cancelling });
+        let cards = self.ask_channel(&id, None, "quick_snapshot", args).await;
+        let cards = cards.and_then(|(channel, cards)| match serde_json::from_value(cards) {
+            Ok(snapshot) => Ok((channel, snapshot)),
+            Err(_) => Err(crate::storage::AppError::new(
+                crate::errors::code::STATE,
+                "服务器的应答无法识别",
+            )),
+        });
+        match cards {
+            Ok((channel, snapshot)) => {
+                let place = Place::Server { id, channel };
+                if self.shows(&place) {
+                    let mut st = self.state.lock();
+                    st.server_error = None;
+                    st.server = Some(Answer {
+                        place,
+                        client,
+                        snapshot,
+                    });
+                }
+            }
+            Err(e) if e.code != crate::errors::code::STALE && self.server() == Some(id) => {
+                self.state.lock().server_error = Some(e.message);
+            }
+            Err(_) => {}
         }
-        self.answer(client, |channel, snapshot| {
-            let mut lens: Lens = serde_json::from_value(snapshot["gateway"].clone()).ok()?;
-            lens.config_revision = snapshot["configRevision"].as_str().map(str::to_owned);
-            lens.recovery_pending = snapshot["recoveryPending"] == true;
-            lens.channel = Some(channel);
-            Some(lens)
-        })
-        .flatten()
     }
 
     /// Keeps what the instances service told. Touches nothing but the panel's
@@ -1131,11 +824,6 @@ impl Host {
         self.read_server();
         self.bump_wake();
         self.render_if_visible();
-    }
-
-    fn wait_interrupted(&self, request_id: &str, outcome: &str) {
-        self.state.lock().cancelling_waits.remove(request_id);
-        self.set_notice(interrupted_notice(outcome).into());
     }
 
     /// Shows `text` for `ttl` and takes it away again.
@@ -1178,101 +866,63 @@ impl Host {
             _ => "system".to_owned(),
         };
 
-        let server_channel = server
-            .as_deref()
-            .and_then(|instance| self.active_server_channel(instance));
-        let freeze_view = r.gateway.freeze_gate().view();
-        let gateway_result = selected_client
+        let place = match &server {
+            None => Some(Place::Here),
+            Some(id) => self.active_server_channel(id).map(|channel| Place::Server {
+                id: id.clone(),
+                channel,
+            }),
+        };
+        let own = selected_client
             .filter(|_| server.is_none())
-            .map(|cid| r.gateway(cid).try_view());
+            .map(|client| r.gateway(client).try_view());
 
         let now_inst = Instant::now();
-        let now_secs = gateway::quota::now();
-
         let startup_now = r.startup_error.lock().clone();
         let mut st = self.state.lock();
         let startup = startup_now.as_ref().map(|e| e.message.as_str());
         st.messages.stand(Speaker::Startup, startup);
 
-        let mut gateway_err: Option<String> = None;
-        // The resume notice of the tab shown, once its gateway has been read.
-        let mut resume_now: Option<Option<String>> = None;
-        let gateway_card = match (selected_client, gateway_result) {
-            (Some(cid), Some(Ok(gw))) => {
-                gateway_err = gw.error.clone();
-                resume_now = Some(gw.resume_error.clone());
-                let refused: HashMap<String, QuotaView> = gw
-                    .providers
-                    .iter()
-                    .filter_map(|p| {
-                        let refusal = st.quota_refusals.get(&(cid, p.id.clone()))?;
-                        Some((p.id.clone(), refused_quota(p, refusal)?))
-                    })
-                    .collect();
-                Some(derive_gateway_card(
-                    &gw,
-                    &refused,
-                    now_secs,
-                    &st.cancelling_waits,
-                ))
-            }
-            (_, Some(Err(e))) => {
-                gateway_err = Some(e.message);
-                None
-            }
-            _ => None,
+        let answer = st
+            .server
+            .as_ref()
+            .filter(|answer| Some(&answer.place) == place.as_ref());
+        let mut freeze = match (&server, answer) {
+            (None, _) => derive_freeze_card(Some(&r.gateway.freeze_gate().view())),
+            (_, Some(answer)) => answer.snapshot.freeze.clone(),
+            (_, None) => derive_freeze_card(None),
         };
-
-        let (freeze_card, gateway_card) = match &server {
-            None => (
-                Shown::Here(derive_freeze_card(Some(&freeze_view), st.freeze_busy)),
-                gateway_card.map(Shown::Here),
-            ),
-            Some(instance) => {
-                let answer = st
-                    .server
-                    .as_ref()
-                    .filter(|a| &a.instance == instance && Some(a.channel) == server_channel);
-                gateway_err = st.server_error.clone().or_else(|| {
-                    answer.and_then(|a| a.snapshot["error"].as_str().map(str::to_owned))
-                });
-                match answer {
-                    Some(answer) => {
-                        if Some(answer.client) == selected_client {
-                            let notice = answer.snapshot["resumeError"].as_str();
-                            resume_now = Some(notice.map(str::to_owned));
-                        }
-                        let (freeze, gateway) =
-                            server_cards(&answer.snapshot, &st.cancelling_waits, st.freeze_busy);
-                        (
-                            Shown::There(freeze),
-                            gateway
-                                .filter(|_| Some(answer.client) == selected_client)
-                                .map(Shown::There),
-                        )
-                    }
-                    None => (Shown::Here(derive_freeze_card(None, false)), None),
-                }
-            }
+        freeze.disabled |= st.freeze_busy;
+        let cards = match own {
+            Some(view) => Some(self.own_cards(&r, view, &st)),
+            None => answer
+                .filter(|answer| Some(answer.client) == selected_client)
+                .map(|answer| {
+                    let mut cards = answer.snapshot.clone();
+                    lay_over(&mut cards, &st.cancelling_waits);
+                    cards
+                }),
         };
         let tab = selected_client.map(|client| (server.clone(), client));
-        if let (Some(tab), Some(notice)) = (&tab, resume_now) {
+        if let (Some(tab), Some(cards)) = (&tab, &cards) {
             let speaker = Speaker::Resume(tab.clone());
-            st.messages.stand(speaker, notice.as_deref());
+            st.messages.stand(speaker, cards.resume_error.as_deref());
         }
         let (banner, fresh) = st.messages.banner(tab, now_inst);
         let notice_banner = st.messages.said(&Speaker::Notice, now_inst);
         let limit_error = st.messages.said(&Speaker::Limit, now_inst);
         // What is wrong with this machine's accounts says nothing of a server's.
-        let error_banner = banner
-            .or(gateway_err)
-            .or_else(|| st.accounts_error.clone().filter(|_| server.is_none()));
+        let lasting = match &server {
+            None => st.accounts_error.clone(),
+            Some(_) => st.server_error.clone(),
+        };
+        let (gateway, error) = cards.map_or((None, None), |cards| (cards.gateway, cards.error));
+        let error_banner = banner.or(error).or(lasting);
         let (instances, instance_status, instance_retry) = instance_row(st.instances.as_ref());
         // The dials rest until the shown instance has been read.
         let speed = speed_supported(st.instances.as_ref()).then(|| {
             let read = st.speed.as_ref().filter(|read| {
-                read.server == server
-                    && read.channel == server_channel
+                Some(&read.place) == place.as_ref()
                     && now_inst.saturating_duration_since(read.at) < SPEED_TTL
             });
             match read {
@@ -1303,13 +953,13 @@ impl Host {
             appearance_mode,
             pinned: prefs.pinned,
             busy: st.busy || st.instance_busy,
-            freeze: freeze_card,
+            freeze,
             clients,
             selected_client,
             client_visible,
             error_banner,
             notice_banner,
-            gateway: gateway_card,
+            gateway,
             controls,
             limit_error,
             limit_close_seq: st.limit_close_seq,
@@ -1325,6 +975,25 @@ impl Host {
         }
         let json = serde_json::to_string(&vm).ok()?;
         CString::new(json).ok()
+    }
+
+    /// The cards of a gateway of this machine, with the quotas that could not
+    /// be asked for.
+    fn own_cards(
+        &self,
+        r: &Runtime,
+        view: crate::storage::Result<gateway::View>,
+        st: &EphemeralState,
+    ) -> Snapshot {
+        let refused = view.iter().flat_map(|view| {
+            view.providers.iter().filter_map(|p| {
+                let refusal = st.quota_refusals.get(&(view.client_id, p.id.clone()))?;
+                Some((p.id.clone(), refused_quota(p, refusal)?))
+            })
+        });
+        let refused = refused.collect();
+        let freeze = r.gateway.freeze_gate().view();
+        Snapshot::of(view, &freeze, &refused, &st.cancelling_waits)
     }
 
     fn render_if_visible(&self) {
@@ -1368,814 +1037,6 @@ impl Host {
 }
 
 impl Host {
-    fn handle_action(self: &Arc<Self>, action: QuickAction) {
-        match action {
-            QuickAction::PanelVisibility { visible } => {
-                VISIBLE.store(visible, Ordering::Release);
-                if let Some(r) = self.app.try_state::<Arc<Runtime>>() {
-                    r.mark_window_visible("quick", visible);
-                }
-                self.bump_wake();
-            }
-            QuickAction::ClosePanel => {
-                hide(&self.app);
-            }
-            QuickAction::TogglePinned => {
-                if let Some(panel) = self.app.try_state::<quick::Panel>() {
-                    let current = panel.snapshot().pinned;
-                    if let Err(e) = panel.update(&self.app, Some(!current), None, None) {
-                        self.set_error(e.message);
-                    }
-                }
-            }
-            QuickAction::SelectClient { client_id } => {
-                if let Some(panel) = self.app.try_state::<quick::Panel>() {
-                    self.state.lock().messages.hush(&Speaker::Limit);
-                    if let Err(e) = panel.update(&self.app, None, None, Some(client_id)) {
-                        self.set_error(e.message);
-                        self.bump_wake();
-                    }
-                    self.prepare();
-                }
-            }
-            QuickAction::OpenMain {
-                page,
-                provider_id,
-                client_id,
-                event_id,
-                provider_action,
-            } => {
-                let app = self.app.clone();
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(e) = crate::open_main(
-                        app,
-                        page,
-                        provider_id,
-                        client_id,
-                        event_id,
-                        provider_action,
-                    )
-                    .await
-                    {
-                        host.set_error(e.message);
-                    }
-                });
-            }
-            QuickAction::ToggleFreeze { instance_id } => {
-                let origin_instance = self.active_instance_id();
-                if !matches_action_target(&origin_instance, None, instance_id.as_deref(), None) {
-                    return;
-                }
-                let server = (origin_instance != instances::LOCAL).then(|| origin_instance.clone());
-                // Whether it is frozen, and whether the switch is locked.
-                let (frozen, locked, channel) =
-                    match &server {
-                        None => {
-                            let Some(r) = self.app.try_state::<Arc<Runtime>>() else {
-                                return;
-                            };
-                            let view = r.gateway.freeze_gate().view();
-                            (view.frozen, view.frozen && view.draining > 0, None)
-                        }
-                        Some(instance) => {
-                            let Some(current_channel) = self.active_server_channel(instance) else {
-                                return;
-                            };
-                            let st = self.state.lock();
-                            let Some(answer) = st.server.as_ref().filter(|a| {
-                                &a.instance == instance && a.channel == current_channel
-                            }) else {
-                                return;
-                            };
-                            let card = &answer.snapshot["freeze"];
-                            (
-                                card["frozen"] == true,
-                                card["disabled"] == true,
-                                Some(answer.channel),
-                            )
-                        }
-                    };
-                if locked {
-                    return;
-                }
-                {
-                    let mut st = self.state.lock();
-                    if st.freeze_busy {
-                        return;
-                    }
-                    st.freeze_busy = true;
-                }
-                self.render_if_visible();
-                match server {
-                    None => {
-                        let res = self
-                            .app
-                            .try_state::<Arc<Runtime>>()
-                            .map(|r| r.gateway.freeze_gate().set(!frozen));
-                        self.state.lock().freeze_busy = false;
-                        if let Some(Err(e)) = res {
-                            self.set_error(e.message);
-                        }
-                        self.bump_wake();
-                        self.render_if_visible();
-                    }
-                    Some(instance) => {
-                        let host = self.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let args = json!({ "frozen": !frozen });
-                            let res = host
-                                .ask_channel(&instance, channel, "set_gateway_frozen", args)
-                                .await;
-                            host.state.lock().freeze_busy = false;
-                            if host.active_instance_id() != origin_instance
-                                || host.active_server_channel(&instance) != channel
-                            {
-                                host.render_if_visible();
-                                return;
-                            }
-                            if let Err(e) = res {
-                                host.set_error(e.message);
-                            }
-                            host.read_server();
-                            host.render_if_visible();
-                        });
-                    }
-                }
-            }
-            QuickAction::ToggleGatewayMode {
-                instance_id,
-                client_id,
-            } => {
-                let Some((origin_instance, cid)) =
-                    self.resolve_action_target(instance_id.as_deref(), client_id)
-                else {
-                    return;
-                };
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    if host.active_instance_id() != origin_instance {
-                        return;
-                    }
-                    let Some(view) = host.lens(cid) else {
-                        return;
-                    };
-                    let next_mode = if view.mode == "auto" {
-                        "manual"
-                    } else {
-                        "auto"
-                    };
-                    host.commit_gateway_edit(
-                        &origin_instance,
-                        cid,
-                        gateway::Edit::Mode {
-                            mode: next_mode.into(),
-                        },
-                        Some(view.revision),
-                        true,
-                    )
-                    .await;
-                });
-            }
-            QuickAction::ToggleGatewayPower {
-                instance_id,
-                client_id,
-            } => {
-                let Some((origin_instance, cid)) =
-                    self.resolve_action_target(instance_id.as_deref(), client_id)
-                else {
-                    return;
-                };
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    if host.active_instance_id() != origin_instance {
-                        return;
-                    }
-                    let Some(view) = host.lens(cid) else {
-                        return;
-                    };
-                    let server =
-                        (origin_instance != instances::LOCAL).then(|| origin_instance.clone());
-                    let r = host
-                        .app
-                        .try_state::<Arc<Runtime>>()
-                        .map(|r| r.inner().clone());
-                    {
-                        let mut st = host.state.lock();
-                        if st.busy {
-                            return;
-                        }
-                        st.busy = true;
-                        st.messages.clear_banner(Instant::now());
-                    }
-                    host.render_if_visible();
-                    let config = view.config_revision.as_deref();
-                    let stop = view.running || view.recovery_pending;
-                    let outcome = match (&server, &r) {
-                        (Some(instance), _) => {
-                            let Some(channel) = view.channel else {
-                                host.state.lock().busy = false;
-                                host.render_if_visible();
-                                return;
-                            };
-                            if stop {
-                                let args =
-                                    json!({ "clientId": cid, "expectedConfigRevision": config });
-                                host.ask_channel(instance, Some(channel), "stop_gateway", args)
-                                    .await
-                            } else {
-                                let args = json!({
-                                    "clientId": cid,
-                                    "expectedRevision": view.revision,
-                                    "expectedConfigRevision": config,
-                                });
-                                host.ask_channel(instance, Some(channel), "start_gateway", args)
-                                    .await
-                            }
-                            .map(|_| ())
-                        }
-                        (None, Some(r)) => if stop {
-                            crate::rpc::handlers::stop_gateway_for(r, cid, config).await
-                        } else {
-                            crate::rpc::handlers::start_gateway_for(r, cid, &view.revision, config)
-                                .await
-                        }
-                        .map(|_| ()),
-                        (None, None) => Ok(()),
-                    };
-                    host.state.lock().busy = false;
-                    if host.active_instance_id() != origin_instance
-                        || server.as_deref().is_some_and(|instance| {
-                            host.active_server_channel(instance) != view.channel
-                        })
-                    {
-                        host.bump_wake();
-                        host.render_if_visible();
-                        return;
-                    }
-                    match outcome {
-                        // A server says so itself, as it does to every window.
-                        Ok(()) if server.is_some() => host.read_server(),
-                        Ok(()) => host.set_notice(power_notice(cid, !stop)),
-                        Err(e) => host.set_error(e.message),
-                    }
-                    host.bump_wake();
-                    host.render_if_visible();
-                });
-            }
-            QuickAction::CancelWait {
-                request_id,
-                instance_id,
-                client_id,
-            } => {
-                let Some((origin_instance, cid)) =
-                    self.resolve_action_target(instance_id.as_deref(), client_id)
-                else {
-                    return;
-                };
-                self.state
-                    .lock()
-                    .cancelling_waits
-                    .insert(request_id.clone());
-                self.render_if_visible();
-                let Some(instance) =
-                    (origin_instance != instances::LOCAL).then(|| origin_instance.clone())
-                else {
-                    if let Some(r) = self.app.try_state::<Arc<Runtime>>() {
-                        let outcome = r.gateway(cid).interrupt_wait(&request_id);
-                        self.wait_interrupted(&request_id, outcome);
-                    }
-                    return;
-                };
-                let Some(channel) = self.snapshot_channel(&instance, cid) else {
-                    self.state.lock().cancelling_waits.remove(&request_id);
-                    self.render_if_visible();
-                    return;
-                };
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    let args = json!({ "clientId": cid, "requestId": request_id });
-                    let res = host
-                        .ask_channel(&instance, Some(channel), "cancel_gateway_wait", args)
-                        .await;
-                    if host.active_instance_id() != origin_instance
-                        || host.active_server_channel(&instance) != Some(channel)
-                    {
-                        host.state.lock().cancelling_waits.remove(&request_id);
-                        return;
-                    }
-                    match res {
-                        Ok((_, outcome)) => {
-                            host.wait_interrupted(&request_id, outcome.as_str().unwrap_or(""));
-                        }
-                        Err(e) => {
-                            host.state.lock().cancelling_waits.remove(&request_id);
-                            host.set_error(e.message);
-                        }
-                    }
-                    host.read_server();
-                });
-            }
-            QuickAction::ReorderProviders {
-                ids,
-                expected_revision,
-                instance_id,
-                client_id,
-            } => {
-                let Some((origin_instance, cid)) =
-                    self.resolve_action_target(instance_id.as_deref(), client_id)
-                else {
-                    return;
-                };
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    host.commit_gateway_edit(
-                        &origin_instance,
-                        cid,
-                        gateway::Edit::Reorder { ids },
-                        expected_revision,
-                        true,
-                    )
-                    .await;
-                });
-            }
-            QuickAction::RefreshQuota {
-                id,
-                instance_id,
-                client_id,
-            } => {
-                let Some((origin_instance, cid)) =
-                    self.resolve_action_target(instance_id.as_deref(), client_id)
-                else {
-                    return;
-                };
-                let Some(instance) =
-                    (origin_instance != instances::LOCAL).then(|| origin_instance.clone())
-                else {
-                    if let Some(key) = self.quota_key(cid, &id) {
-                        self.query_quota(key, true);
-                    }
-                    return;
-                };
-                let Some(channel) = self.snapshot_channel(&instance, cid) else {
-                    return;
-                };
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    let args = json!({ "clientId": cid, "providerId": id, "force": true });
-                    let res = host
-                        .ask_channel(&instance, Some(channel), "query_provider_quota", args)
-                        .await;
-                    if host.active_instance_id() != origin_instance
-                        || host.active_server_channel(&instance) != Some(channel)
-                    {
-                        return;
-                    }
-                    if let Err(e) = res {
-                        host.set_error(e.message);
-                    }
-                    host.read_server();
-                });
-            }
-            QuickAction::SelectProvider {
-                id,
-                instance_id,
-                client_id,
-            } => {
-                let Some((origin_instance, cid)) =
-                    self.resolve_action_target(instance_id.as_deref(), client_id)
-                else {
-                    return;
-                };
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    if host.active_instance_id() != origin_instance {
-                        return;
-                    }
-                    let before = host.lens(cid);
-                    let running_before = before
-                        .as_ref()
-                        .is_some_and(|view| view.running || view.pi_only);
-                    let official = before.is_some_and(|view| view.official_login);
-                    // A server says what the choice did itself, as it does to every window.
-                    if host
-                        .commit_gateway_edit(
-                            &origin_instance,
-                            cid,
-                            gateway::Edit::Select { id },
-                            None,
-                            true,
-                        )
-                        .await
-                        && origin_instance == instances::LOCAL
-                        && host.active_instance_id() == origin_instance
-                    {
-                        host.set_notice(select_notice(cid, running_before, official));
-                    }
-                });
-            }
-            QuickAction::ResetProvider {
-                id,
-                instance_id,
-                client_id,
-            } => {
-                let Some((origin_instance, cid)) =
-                    self.resolve_action_target(instance_id.as_deref(), client_id)
-                else {
-                    return;
-                };
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    if host
-                        .commit_gateway_edit(
-                            &origin_instance,
-                            cid,
-                            gateway::Edit::Reset { id },
-                            None,
-                            true,
-                        )
-                        .await
-                        && host.active_instance_id() == origin_instance
-                    {
-                        host.set_notice("已重置熔断".into());
-                    }
-                });
-            }
-            QuickAction::ToggleProviderPolicy {
-                id,
-                field,
-                instance_id,
-                client_id,
-            } => {
-                let Some((origin_instance, cid)) =
-                    self.resolve_action_target(instance_id.as_deref(), client_id)
-                else {
-                    return;
-                };
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    if host.active_instance_id() != origin_instance {
-                        return;
-                    }
-                    let Some(view) = host.lens(cid) else {
-                        return;
-                    };
-                    let Some(p) = view.providers.iter().find(|p| p.id == id) else {
-                        return;
-                    };
-                    let edit = match field.as_str() {
-                        "handoffAfterCompaction" => gateway::Edit::TakeoverProvider {
-                            id,
-                            handoff_after_compaction: Some(!p.handoff_after_compaction),
-                            take_new_threads: None,
-                        },
-                        "takeNewThreads" => gateway::Edit::TakeoverProvider {
-                            id,
-                            handoff_after_compaction: None,
-                            take_new_threads: Some(!p.take_new_threads),
-                        },
-                        _ => return,
-                    };
-                    host.commit_gateway_edit(
-                        &origin_instance,
-                        cid,
-                        edit,
-                        Some(view.revision),
-                        true,
-                    )
-                    .await;
-                });
-            }
-            QuickAction::ClearLimitError => {
-                self.state.lock().messages.hush(&Speaker::Limit);
-                self.render_if_visible();
-            }
-            QuickAction::SaveProviderLimit {
-                id,
-                kind,
-                value,
-                expected_revision,
-                instance_id,
-                client_id,
-            } => {
-                let Some((origin_instance, cid)) =
-                    self.resolve_action_target(instance_id.as_deref(), client_id)
-                else {
-                    return;
-                };
-                let parsed = match validate_limit_input(&value) {
-                    Ok(v) => v,
-                    Err(msg) => {
-                        self.say(Speaker::Limit, msg.into(), ERROR_TTL);
-                        return;
-                    }
-                };
-                let edit = if kind == "rpm" {
-                    gateway::Edit::RpmProvider {
-                        id,
-                        max_rpm: parsed,
-                    }
-                } else {
-                    gateway::Edit::ConcurrencyProvider {
-                        id,
-                        max_concurrency: parsed,
-                    }
-                };
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    host.state.lock().messages.hush(&Speaker::Limit);
-                    if host
-                        .commit_gateway_edit(&origin_instance, cid, edit, expected_revision, false)
-                        .await
-                        && host.active_instance_id() == origin_instance
-                        && host.current_selected_client() == Some(cid)
-                    {
-                        let mut st = host.state.lock();
-                        st.messages.hush(&Speaker::Limit);
-                        st.limit_close_seq += 1;
-                        drop(st);
-                        host.render_if_visible();
-                    }
-                });
-            }
-            QuickAction::ToggleProviderQueue {
-                id,
-                instance_id,
-                client_id,
-            } => {
-                let Some((origin_instance, cid)) =
-                    self.resolve_action_target(instance_id.as_deref(), client_id)
-                else {
-                    return;
-                };
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    if host.active_instance_id() != origin_instance {
-                        return;
-                    }
-                    let Some(view) = host.lens(cid) else {
-                        return;
-                    };
-                    let Some(p) = view.providers.iter().find(|p| p.id == id) else {
-                        return;
-                    };
-                    host.commit_gateway_edit(
-                        &origin_instance,
-                        cid,
-                        gateway::Edit::QueueProvider {
-                            id,
-                            queued: !p.queued,
-                        },
-                        Some(view.revision),
-                        true,
-                    )
-                    .await;
-                });
-            }
-            QuickAction::DismissPowerError => {
-                self.state.lock().power_error = None;
-                self.render_if_visible();
-            }
-            QuickAction::ToggleClamshell => {
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    let Some(r) = host
-                        .app
-                        .try_state::<Arc<Runtime>>()
-                        .map(|s| s.inner().clone())
-                    else {
-                        return;
-                    };
-                    let target = {
-                        let mut st = host.state.lock();
-                        if st.power_busy {
-                            return;
-                        }
-                        let Some(cur) = st.power_state.clone() else {
-                            return;
-                        };
-                        st.power_busy = true;
-                        st.power_error = None;
-                        (!cur.enabled, cur.revision)
-                    };
-                    host.render_if_visible();
-                    // The shared path publishes the new state or the error to
-                    // this panel and the main window alike.
-                    let res =
-                        crate::commands::set_clamshell(&host.app, &r, target.0, target.1).await;
-                    host.state.lock().power_busy = false;
-                    match res {
-                        Ok(next) => host.set_notice(if next.enabled {
-                            "已开启合盖不休眠".into()
-                        } else {
-                            "已恢复电池休眠设置".into()
-                        }),
-                        Err(_) => host.render_if_visible(),
-                    }
-                    host.bump_power_wake();
-                });
-            }
-            QuickAction::SelectInstance { id } => {
-                let Some(service) = self
-                    .app
-                    .try_state::<Arc<instances::Service>>()
-                    .map(|service| service.inner().clone())
-                else {
-                    return;
-                };
-                let revision = {
-                    let mut st = self.state.lock();
-                    let Some(revision) = st.instances.as_ref().map(|s| s.revision.clone()) else {
-                        return;
-                    };
-                    if st.instance_busy {
-                        return;
-                    }
-                    st.instance_busy = true;
-                    st.messages.clear_banner(Instant::now());
-                    revision
-                };
-                self.render_if_visible();
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    // The same instance again is how an offline one is retried.
-                    let selected = service.select(&revision, &id).await;
-                    host.state.lock().instance_busy = false;
-                    // On a failure too: the list may be what was stale.
-                    if let Ok(state) = service.state() {
-                        host.keep_instances(&state);
-                    }
-                    if let Err(e) = selected {
-                        host.set_error(e.message);
-                    }
-                    host.show_instances();
-                });
-            }
-            QuickAction::ForceQuit { target } => {
-                let label = match target {
-                    process_control::Target::Codex => "codex",
-                    process_control::Target::Claude => "claude",
-                    // The panel has no control for it.
-                    process_control::Target::Agy => return,
-                };
-                {
-                    let mut st = self.state.lock();
-                    if st.quit_busy.is_some() {
-                        return;
-                    }
-                    st.quit_busy = Some(label.into());
-                }
-                self.render_if_visible();
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    let Some(r) = host
-                        .app
-                        .try_state::<Arc<Runtime>>()
-                        .map(|s| s.inner().clone())
-                    else {
-                        host.state.lock().quit_busy = None;
-                        return;
-                    };
-                    let res = crate::commands::force_quit(&r, target).await;
-                    host.state.lock().quit_busy = None;
-                    match res {
-                        Ok(out) => {
-                            let failed = if out.failed > 0 {
-                                format!("，{} 个未能退出", out.failed)
-                            } else {
-                                String::new()
-                            };
-                            let term = if out.terminal_cleanup_failed > 0 {
-                                "；部分终端未能安全恢复，请重新打开对应终端"
-                            } else {
-                                ""
-                            };
-                            host.set_notice(format!(
-                                "已退出 {} 个进程{failed}{term}",
-                                out.terminated
-                            ));
-                        }
-                        Err(e) => host.set_error(e.message),
-                    }
-                    host.render_if_visible();
-                });
-            }
-        }
-    }
-}
-
-impl Host {
-    async fn commit_gateway_edit(
-        self: &Arc<Self>,
-        expected_instance: &str,
-        client_id: ClientId,
-        edit: gateway::Edit,
-        expected_revision: Option<String>,
-        surface_in_banner: bool,
-    ) -> bool {
-        let Some(r) = self
-            .app
-            .try_state::<Arc<Runtime>>()
-            .map(|s| s.inner().clone())
-        else {
-            return false;
-        };
-        if self.active_instance_id() != expected_instance {
-            return false;
-        }
-        let server = (expected_instance != instances::LOCAL).then(|| expected_instance.to_owned());
-        // What the server last answered is what the edit is checked against.
-        let seen = server.as_ref().map(|_| self.lens(client_id));
-        if matches!(seen, Some(None)) {
-            return false;
-        }
-        {
-            let mut st = self.state.lock();
-            if st.busy {
-                return false;
-            }
-            st.busy = true;
-            if surface_in_banner {
-                st.messages.clear_banner(Instant::now());
-            }
-        }
-        self.render_if_visible();
-
-        let expected_channel = seen
-            .as_ref()
-            .and_then(|opt| opt.as_ref().and_then(|current| current.channel));
-        let outcome = if let (Some(instance), Some(Some(current))) = (&server, seen) {
-            let Some(channel) = current.channel else {
-                self.state.lock().busy = false;
-                self.render_if_visible();
-                return false;
-            };
-            let config = (matches!(&edit, gateway::Edit::Select { .. }) && !current.running)
-                .then_some(current.config_revision)
-                .flatten();
-            let args = json!({
-                "clientId": client_id,
-                "edit": edit,
-                "expectedRevision": expected_revision.unwrap_or(current.revision),
-                "expectedConfigRevision": config,
-            });
-            self.ask_channel(instance, Some(channel), "update_gateway", args)
-                .await
-                .map(|_| ())
-        } else {
-            let _guard = r.official_tx.lock().await;
-            match (r.home(client_id), r.gateway(client_id).try_view()) {
-                (Ok(home), Ok(current)) => {
-                    let rev = expected_revision.unwrap_or_else(|| current.revision.clone());
-                    let cfg_rev =
-                        if matches!(&edit, gateway::Edit::Select { .. }) && !current.running {
-                            current.config_revision.as_deref()
-                        } else {
-                            None
-                        };
-                    r.gateway(client_id)
-                        .edit_checked(edit, &rev, &home, cfg_rev)
-                        .map(|_| ())
-                        .map_err(|e| r.config_failure(client_id, e))
-                }
-                (Err(e), _) | (_, Err(e)) => Err(e),
-            }
-        };
-
-        self.state.lock().busy = false;
-        let still_same_instance = self.active_instance_id() == expected_instance
-            && server
-                .as_deref()
-                .is_none_or(|instance| self.active_server_channel(instance) == expected_channel);
-        match outcome {
-            Ok(()) if server.is_some() => {
-                if still_same_instance {
-                    self.read_server();
-                }
-                self.render_if_visible();
-                still_same_instance
-            }
-            Ok(()) => {
-                let _ = r.refresh();
-                self.bump_wake();
-                self.render_if_visible();
-                still_same_instance
-            }
-            Err(e) => {
-                if still_same_instance {
-                    if surface_in_banner {
-                        self.set_error(e.message);
-                    } else if self.current_selected_client() == Some(client_id) {
-                        self.say(Speaker::Limit, e.message, ERROR_TTL);
-                    }
-                }
-                self.bump_wake();
-                self.render_if_visible();
-                false
-            }
-        }
-    }
-
     fn quota_key(&self, client_id: ClientId, provider_id: &str) -> Option<QuotaKey> {
         let r = self.app.try_state::<Arc<Runtime>>()?;
         let view = r.gateway(client_id).try_view().ok()?;
@@ -2350,48 +1211,31 @@ impl Host {
     /// One that cannot be had leaves the dials at rest: it is asked again in
     /// a moment, and nothing is said of it.
     async fn read_speed(&self) {
-        let server = self.server();
-        let (channel, speed) = match &server {
+        let (place, speed) = match self.server() {
             None => {
-                let Some(r) = self
-                    .app
-                    .try_state::<Arc<Runtime>>()
-                    .map(|r| r.inner().clone())
-                else {
-                    return;
-                };
-                let speed = tauri::async_runtime::spawn_blocking(move || r.usage.speed())
-                    .await
-                    .ok()
-                    .and_then(Result::ok);
-                (None, speed)
+                let r = self.app.state::<Arc<Runtime>>().inner().clone();
+                let speed = tauri::async_runtime::spawn_blocking(move || r.usage.speed()).await;
+                (Place::Here, speed.ok().and_then(Result::ok))
             }
-            Some(instance) => {
+            Some(id) => {
                 if !speed_supported(self.state.lock().instances.as_ref()) {
                     return;
                 }
-                match self
-                    .ask_channel(instance, None, "get_usage_speed", json!({}))
-                    .await
-                {
+                let name = "get_usage_speed";
+                match self.ask_channel(&id, None, name, json!({})).await {
                     Ok((channel, answer)) => {
-                        (Some(channel), serde_json::from_value::<Speed>(answer).ok())
+                        let speed = serde_json::from_value::<Speed>(answer).ok();
+                        (Place::Server { id, channel }, speed)
                     }
-                    Err(_) => (None, None),
+                    Err(_) => return,
                 }
             }
         };
-        if self.server() != server {
+        if !self.shows(&place) {
             return;
         }
-        if let Some(instance) = server.as_deref() {
-            if self.active_server_channel(instance) != channel {
-                return;
-            }
-        }
         self.state.lock().speed = speed.map(|speed| SpeedRead {
-            server,
-            channel,
+            place,
             at: Instant::now(),
             speed,
         });
@@ -2454,7 +1298,7 @@ pub fn connect(app: &tauri::AppHandle) {
     });
     if PANEL_HOST.set(host.clone()).is_ok() {
         let _ = app.run_on_main_thread(|| unsafe {
-            vela_quick_init(on_swift_action);
+            vela_quick_init(actions::on_swift_action);
         });
         host.spawn_pacer();
         host.spawn_power_poller();
@@ -2639,6 +1483,7 @@ mod tests {
             CapacityRetry, HandoffWaiting,
         },
     };
+    use chrono::{Local, TimeZone};
 
     fn sample_health() -> Health {
         Health {
@@ -2756,7 +1601,7 @@ mod tests {
             partial: false,
             clients: vec![],
         };
-        let unfrozen = derive_freeze_card(Some(&v), false);
+        let unfrozen = derive_freeze_card(Some(&v));
         assert_eq!(unfrozen.tone, "green");
         assert_eq!(unfrozen.label, "未冻结");
         assert_eq!(unfrozen.button_label, "全局冻结");
@@ -2771,13 +1616,13 @@ mod tests {
 
         v.total.frozen = true;
         v.total.draining = 1;
-        let draining = derive_freeze_card(Some(&v), false);
+        let draining = derive_freeze_card(Some(&v));
         assert_eq!(draining.tone, "yellow");
         assert_eq!(draining.label, "等待收尾");
         assert!(draining.disabled);
 
         v.total.draining = 0;
-        let ready = derive_freeze_card(Some(&v), false);
+        let ready = derive_freeze_card(Some(&v));
         assert_eq!(ready.tone, "ice");
         assert_eq!(ready.label, "可休眠");
         assert_eq!(ready.button_label, "解冻");
@@ -3510,36 +2355,88 @@ mod tests {
 
     #[test]
     fn a_servers_cards_are_shown_with_what_only_this_panel_knows() {
-        let snapshot = json!({
-            "freeze": { "frozen": false, "disabled": false },
-            "gateway": {
-                "revision": "r1",
-                "longWaits": [
-                    { "requestId": "a", "startedAt": 0, "startedAtText": "server", "cancelling": false },
-                    { "requestId": "b", "startedAt": 0, "startedAtText": "server", "cancelling": false },
-                ],
-            },
-        });
-        let cancelling = HashSet::from(["b".to_owned()]);
-        let (freeze, gateway) = server_cards(&snapshot, &cancelling, true);
-        assert_eq!(freeze["disabled"], true);
-        let waits = &gateway.expect("gateway")["longWaits"];
+        let mut cards: Snapshot = serde_json::from_value(server_answer()).unwrap();
+        lay_over(&mut cards, &HashSet::from(["b".to_owned()]));
+        let waits = &cards.gateway.as_ref().unwrap().long_waits;
         // The start is told in this machine's time, not the server's.
         let here = Local.timestamp_opt(0, 0).single().expect("epoch");
         assert_eq!(
-            waits[0]["startedAtText"],
+            waits[0].started_at_text,
             here.format("%H:%M:%S").to_string()
         );
-        assert_eq!(waits[0]["cancelling"], false);
-        assert_eq!(waits[1]["cancelling"], true);
+        assert_eq!((waits[0].cancelling, waits[1].cancelling), (false, true));
+        assert_eq!(cards.resume_error.as_deref(), Some("上次未恢复"));
 
-        let (freeze, gateway) = server_cards(
-            &json!({ "freeze": {}, "gateway": null }),
-            &cancelling,
-            false,
-        );
-        assert!(freeze.get("disabled").is_none());
-        assert!(gateway.is_none());
+        // The oldest server the panel shows and one of a later version: what
+        // it adds is not this panel's to read.
+        let mut later = server_answer();
+        later["gateway"]["added"] = json!(1);
+        assert!(serde_json::from_value::<Snapshot>(later).is_ok());
+        let unread = json!({
+            "freeze": server_answer()["freeze"],
+            "gateway": null,
+            "error": "读取失败",
+            "configRevision": null,
+            "recoveryPending": false,
+        });
+        let unread: Snapshot = serde_json::from_value(unread).unwrap();
+        assert!(unread.gateway.is_none() && unread.resume_error.is_none());
+    }
+
+    /// What a server of v0.65.0 answers.
+    fn server_answer() -> Value {
+        let mut answer: Value = serde_json::from_str(
+            r#"{
+                "freeze": {
+                    "tone": "green", "label": "未冻结", "buttonLabel": "全局冻结",
+                    "frozen": false, "disabled": false, "error": null,
+                    "stages": [{ "name": "接收中", "count": 1 }]
+                },
+                "gateway": {
+                    "clientId": "codex", "revision": "r1", "running": true,
+                    "statusLabel": "运行中", "mode": "auto", "modeLabel": "自动",
+                    "powerLabel": "停用网关", "waitingBadge": null, "longWaits": [],
+                    "providers": [{
+                        "id": "p1", "name": "甲", "priority": "P1", "specialOnly": false,
+                        "selected": false, "selectLabel": "选择", "handoffStatus": null,
+                        "runtimeAlert": null, "faultEventId": null, "faultProviderId": null,
+                        "showCodexPolicies": true, "showNewThreads": true,
+                        "handoffAfterCompaction": false, "takeNewThreads": false,
+                        "concurrencyLabel": "并发 0/∞", "maxConcurrency": 0,
+                        "rpmLabel": "RPM 0/∞", "maxRpm": 0, "queued": true,
+                        "queueLabel": "已入队", "canMoveUp": false, "canMoveDown": false,
+                        "quotaOff": false,
+                        "quota": {
+                            "tone": "neutral", "subscriptionLabel": null, "compactValue": "—",
+                            "headline": "未查询", "refreshDisabled": false, "loading": false,
+                            "hasError": false, "refreshTitle": "刷新额度",
+                            "detail": {
+                                "keyOnlyBanner": null, "headline": "未查询",
+                                "sourceLabel": null, "updatedTime": null, "updatedTitle": null,
+                                "keyWarning": null, "errorText": null, "subscriptions": [],
+                                "standaloneUnit": null, "standalonePlans": [],
+                                "expiryText": null, "usageRows": []
+                            }
+                        }
+                    }]
+                },
+                "error": null, "resumeError": "上次未恢复",
+                "configRevision": "c1", "recoveryPending": false
+            }"#,
+        )
+        .unwrap();
+        answer["gateway"]["longWaits"] = ["a", "b"]
+            .map(|id| {
+                json!({
+                    "requestId": id, "startedAt": 0, "providerName": "甲", "model": "m",
+                    "startedAtText": "server", "phaseText": "等待首字节",
+                    "timingText": "本次 70 秒 · 总计 70 秒", "cancelling": false,
+                    "receivedText": null, "rateText": null,
+                })
+            })
+            .to_vec()
+            .into();
+        answer
     }
 
     #[test]
@@ -3911,66 +2808,6 @@ mod tests {
     }
 
     #[test]
-    fn quick_actions_decode_target_fields_and_reject_mismatched_instance_or_client() {
-        assert!(matches_action_target(
-            "srv-a",
-            Some(ClientId::Codex),
-            Some("srv-a"),
-            Some(ClientId::Codex),
-        ));
-        assert!(!matches_action_target(
-            "srv-b",
-            Some(ClientId::Codex),
-            Some("srv-a"),
-            Some(ClientId::Codex),
-        ));
-        assert!(!matches_action_target(
-            "srv-a",
-            Some(ClientId::Claude),
-            Some("srv-a"),
-            Some(ClientId::Codex),
-        ));
-        assert!(!matches_action_target(
-            "srv-a",
-            None,
-            Some("srv-a"),
-            Some(ClientId::Codex),
-        ));
-        assert!(matches_action_target(
-            "srv-a",
-            Some(ClientId::Codex),
-            None,
-            None,
-        ));
-
-        let decoded: QuickAction = serde_json::from_str(
-            r#"{"op":"selectProvider","id":"p1","instanceId":"srv-a","clientId":"claude"}"#,
-        )
-        .unwrap();
-        match decoded {
-            QuickAction::SelectProvider {
-                id,
-                instance_id,
-                client_id,
-            } => {
-                assert_eq!(id, "p1");
-                assert_eq!(instance_id.as_deref(), Some("srv-a"));
-                assert_eq!(client_id, Some(ClientId::Claude));
-            }
-            _ => panic!("expected SelectProvider"),
-        }
-
-        let freeze: QuickAction =
-            serde_json::from_str(r#"{"op":"toggleFreeze","instanceId":"srv-a"}"#).unwrap();
-        match freeze {
-            QuickAction::ToggleFreeze { instance_id } => {
-                assert_eq!(instance_id.as_deref(), Some("srv-a"));
-            }
-            _ => panic!("expected ToggleFreeze"),
-        }
-    }
-
-    #[test]
     fn same_id_host_change_clears_remote_snapshot_and_speed() {
         let machine = |ssh_host: &str| instances::Machine {
             id: "srv-a".into(),
@@ -3993,15 +2830,17 @@ mod tests {
         };
         let mut st = EphemeralState::default();
         apply_instances_transition(&mut st, &state_a);
-        st.server = Some(Answer {
-            instance: "srv-a".into(),
+        let place = Place::Server {
+            id: "srv-a".into(),
             channel: 1,
+        };
+        st.server = Some(Answer {
+            place: place.clone(),
             client: ClientId::Codex,
-            snapshot: json!({ "freeze": { "frozen": true, "disabled": false } }),
+            snapshot: serde_json::from_value(server_answer()).unwrap(),
         });
         st.speed = Some(SpeedRead {
-            server: Some("srv-a".into()),
-            channel: Some(1),
+            place,
             at: Instant::now(),
             speed: Speed::idle(0),
         });

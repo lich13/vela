@@ -11,19 +11,20 @@ use crate::{
         ClientId, ProviderView,
     },
     runtime::Runtime,
+    storage::Result,
 };
 use chrono::{Datelike, Local, TimeZone};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FreezeStageModel {
     pub name: String,
     pub count: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FreezeCardModel {
     pub tone: String,
@@ -34,7 +35,7 @@ pub struct FreezeCardModel {
     pub stages: Vec<FreezeStageModel>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LongWaitModel {
     pub request_id: String,
@@ -52,7 +53,7 @@ pub struct LongWaitModel {
     pub rate_text: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaPlanRowModel {
     pub id: usize,
@@ -64,7 +65,7 @@ pub struct QuotaPlanRowModel {
     pub total_text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaSubscriptionDetailModel {
     pub id: usize,
@@ -75,7 +76,7 @@ pub struct QuotaSubscriptionDetailModel {
     pub plans: Vec<QuotaPlanRowModel>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaUsageRowModel {
     pub label: String,
@@ -84,7 +85,7 @@ pub struct QuotaUsageRowModel {
     pub cost: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaDetailModel {
     pub key_only_banner: Option<String>,
@@ -101,7 +102,7 @@ pub struct QuotaDetailModel {
     pub usage_rows: Vec<QuotaUsageRowModel>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaCardModel {
     pub tone: String,
@@ -115,7 +116,7 @@ pub struct QuotaCardModel {
     pub detail: QuotaDetailModel,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderCardModel {
     pub id: String,
@@ -152,7 +153,7 @@ pub struct ProviderCardModel {
     pub quota: QuotaCardModel,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayCardModel {
     pub client_id: ClientId,
@@ -167,7 +168,7 @@ pub struct GatewayCardModel {
     pub providers: Vec<ProviderCardModel>,
 }
 
-pub(crate) fn derive_freeze_card(view: Option<&freeze::View>, busy: bool) -> FreezeCardModel {
+pub(crate) fn derive_freeze_card(view: Option<&freeze::View>) -> FreezeCardModel {
     let draining = view.is_some_and(|v| v.frozen && v.draining > 0);
     let (tone, label) = if let Some(v) = view {
         if v.partial {
@@ -208,7 +209,7 @@ pub(crate) fn derive_freeze_card(view: Option<&freeze::View>, busy: bool) -> Fre
         label: label.into(),
         button_label: button_label.into(),
         frozen,
-        disabled: view.is_none() || busy || draining,
+        disabled: view.is_none() || draining,
         stages,
     }
 }
@@ -527,11 +528,6 @@ fn derive_long_waits(view: &gateway::View, cancelling: &HashSet<String>) -> Vec<
                 .and_then(|pid| view.providers.iter().find(|p| p.id == pid))
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| "等待供应商".into());
-            let started_at_text = Local
-                .timestamp_opt(r.started_at as i64, 0)
-                .single()
-                .map(|dt| dt.format("%H:%M:%S").to_string())
-                .unwrap_or_default();
             // The attempt or wait in progress first, then the whole request,
             // which a resend or a retry does not start over.
             let mut timing_text = format!(
@@ -553,7 +549,7 @@ fn derive_long_waits(view: &gateway::View, cancelling: &HashSet<String>) -> Vec<
                 started_at: r.started_at,
                 provider_name,
                 model: r.model.clone().unwrap_or_else(|| "未指定模型".into()),
-                started_at_text,
+                started_at_text: clock_time(r.started_at),
                 phase_text: wait_phase_label(&r.phase).into(),
                 timing_text,
                 cancelling: cancelling.contains(&r.request_id),
@@ -562,6 +558,14 @@ fn derive_long_waits(view: &gateway::View, cancelling: &HashSet<String>) -> Vec<
             })
         })
         .collect()
+}
+
+pub(crate) fn clock_time(secs: u64) -> String {
+    Local
+        .timestamp_opt(secs as i64, 0)
+        .single()
+        .map(|dt| dt.format("%H:%M:%S").to_string())
+        .unwrap_or_default()
 }
 
 /// 1024 to a step, one decimal from KB up: `718.6 KB`.
@@ -1160,7 +1164,7 @@ pub(crate) fn derive_gateway_card(
 }
 
 /// Everything the panel shows of one client, in one answer.
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub freeze: FreezeCardModel,
@@ -1176,36 +1180,51 @@ pub struct Snapshot {
     pub recovery_pending: bool,
 }
 
-/// The panel's view of `client` as of now. `cancelling` are the waits the
-/// panel is interrupting, which it shows as such until they are gone.
+impl Snapshot {
+    /// What is shown of a gateway read as `view`. `refused` are the quotas
+    /// that could not be asked for, and `cancelling` the waits the panel is
+    /// interrupting, which it shows as such until they are gone.
+    pub(crate) fn of(
+        view: Result<gateway::View>,
+        freeze: &freeze::View,
+        refused: &HashMap<String, QuotaView>,
+        cancelling: &HashSet<String>,
+    ) -> Self {
+        let freeze = derive_freeze_card(Some(freeze));
+        match view {
+            Ok(view) => Self {
+                freeze,
+                gateway: Some(derive_gateway_card(
+                    &view,
+                    refused,
+                    gateway::quota::now(),
+                    cancelling,
+                )),
+                error: view.error,
+                resume_error: view.resume_error,
+                config_revision: view.config_revision,
+                recovery_pending: view.recovery_pending,
+            },
+            Err(error) => Self {
+                freeze,
+                gateway: None,
+                error: Some(error.message),
+                resume_error: None,
+                config_revision: None,
+                recovery_pending: false,
+            },
+        }
+    }
+}
+
+/// The panel's view of `client` as of now.
 pub(crate) fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<String>) -> Snapshot {
     if let Ok(home) = rt.home(client) {
         rt.gateway(client).observe_home(&home);
     }
-    let freeze = derive_freeze_card(Some(&rt.gateway.freeze_gate().view()), false);
-    match rt.gateway(client).try_view() {
-        Ok(view) => Snapshot {
-            freeze,
-            gateway: Some(derive_gateway_card(
-                &view,
-                &HashMap::new(),
-                gateway::quota::now(),
-                cancelling,
-            )),
-            error: view.error.clone(),
-            resume_error: view.resume_error.clone(),
-            config_revision: view.config_revision,
-            recovery_pending: view.recovery_pending,
-        },
-        Err(error) => Snapshot {
-            freeze,
-            gateway: None,
-            error: Some(error.message),
-            resume_error: None,
-            config_revision: None,
-            recovery_pending: false,
-        },
-    }
+    let view = rt.gateway(client).try_view();
+    let freeze = rt.gateway.freeze_gate().view();
+    Snapshot::of(view, &freeze, &HashMap::new(), cancelling)
 }
 
 #[cfg(test)]
