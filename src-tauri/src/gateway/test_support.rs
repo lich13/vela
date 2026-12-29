@@ -120,9 +120,10 @@ impl Drop for NotifyOnDrop {
     }
 }
 
-/// Polls until the condition holds and panics after three seconds.
+/// Polls until the condition holds and panics after ten seconds: Windows takes
+/// two to refuse a connection, and a busy machine longer.
 pub(crate) async fn until(f: impl Fn() -> bool) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         while !f() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
