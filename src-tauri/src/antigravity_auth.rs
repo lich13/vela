@@ -956,9 +956,12 @@ fn entry_matches(e: &StoredEntry, digest: Option<&str>, email: Option<&str>) -> 
     digest == Some(payload_digest(&e.payload).as_str())
         || matches!((e.email.as_deref(), email), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
 }
+/// The state with the login `oauth_raw`. One newly found in use is taken to
+/// have been so since `since`.
 fn state_with_oauth(
     paths: &Paths,
     oauth_raw: Option<String>,
+    since: i64,
 ) -> Result<(AntigravityAuthState, bool)> {
     let (mut vault, mut vault_rev) = load_vault(paths)?;
     let (mut dirty, mut clean) = (vault.merge_placeholders(), true);
@@ -1035,7 +1038,7 @@ fn state_with_oauth(
         let since = if vault.activations.is_empty() {
             observed_activation_ms(paths)
         } else {
-            now_ms()
+            since
         };
         dirty |= push_span(&mut vault.activations, &id, since);
     }
@@ -1047,7 +1050,8 @@ fn state_with_oauth(
     Ok((state, clean))
 }
 pub fn state_at(paths: &Paths) -> Result<AntigravityAuthState> {
-    state_with_oauth(paths, read_oauth(paths, true)?).map(|(s, _)| s)
+    let oauth = read_oauth(paths, true)?;
+    state_with_oauth(paths, oauth, now_ms()).map(|(s, _)| s)
 }
 fn verify_revision(paths: &Paths, expected: &str) -> Result<AntigravityAuthState> {
     Vault::verify(state_at(paths)?, expected)
@@ -1424,11 +1428,15 @@ fn vault_file_stamp(paths: &Paths) -> String {
         String::from("v0;")
     }
 }
+/// One round of the poll. A login newly found in use is taken to have been so
+/// since `since`, or since now.
 pub(crate) fn poll_state_attentive(
     paths: &Paths,
     last_stamp: &mut Option<String>,
     attentive: bool,
+    since: Option<i64>,
 ) -> Result<Option<AntigravityAuthState>> {
+    let since = || since.unwrap_or_else(now_ms);
     with_lock(|| {
         if !paths.system_store() {
             for attempt in 0..2 {
@@ -1439,7 +1447,7 @@ pub(crate) fn poll_state_attentive(
                     return Ok(None);
                 }
                 let oauth = read_oauth_mode(paths, false, !attentive)?;
-                let (state, clean) = state_with_oauth(paths, oauth)?;
+                let (state, clean) = state_with_oauth(paths, oauth, since())?;
                 let oauth_after = oauth_file_stamp(paths)?;
                 if oauth_after == oauth_before {
                     if clean {
@@ -1463,7 +1471,7 @@ pub(crate) fn poll_state_attentive(
         if last_stamp.as_ref() == Some(&stamp) {
             return Ok(None);
         }
-        let (state, clean) = state_with_oauth(paths, oauth)?;
+        let (state, clean) = state_with_oauth(paths, oauth, since())?;
         if clean {
             // State observation may have saved a new account or activation.
             *last_stamp = Some(auth_stamp(paths, &oauth_revision));
