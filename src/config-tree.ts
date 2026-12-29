@@ -12,6 +12,8 @@ export type ConfigTreeNode =
   | { kind: "other"; text: string }
   /** A credential: Rust reports only that it exists. */
   | { kind: "secret" };
+export type Leaf = Extract<ConfigTreeNode, { value: unknown }>;
+export const leaf = (node: ConfigTreeNode): node is Leaf => "value" in node;
 /** What a visual control may write; `null` removes the key or item. */
 export type ConfigTreeValue = boolean | number | string | (boolean | number | string)[];
 

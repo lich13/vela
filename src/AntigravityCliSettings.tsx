@@ -1,6 +1,8 @@
 import type { Field } from "./claude-settings";
-import { JsonRoot, JsonSettings, Rules, Settings } from "./ClaudeSettings";
+import { Settings } from "./config-controls";
 import { describeFromFields } from "./config-descriptions";
+import { JsonRoot, JsonSettings } from "./ConfigJson";
+import Rules from "./ConfigRules";
 
 const antigravityCliGroups = [
   "外观与交互",

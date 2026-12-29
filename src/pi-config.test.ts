@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { changes, formatJson } from "./claude-settings";
-import { jsonEditing } from "./ClaudeSettings";
+import { jsonEditing } from "./ConfigJson";
 import { piDocument, piSecret, piSyntax } from "./pi-config";
 
 it("names keys and every custom header value as secrets, at each of the three places", () => {

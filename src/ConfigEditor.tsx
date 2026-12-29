@@ -21,7 +21,7 @@ import {
   ConfigProblems,
   DraftTools,
 } from "./ConfigToolbar";
-import type { ConfigTreeControl } from "./ConfigTreeSettings";
+import type { ConfigTreeControl } from "./config-tree-patches";
 import type { ConfigTreeNode } from "./config-tree";
 import { formatJson, get, type Json } from "./claude-settings";
 import {

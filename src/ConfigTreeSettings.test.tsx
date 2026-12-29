@@ -15,7 +15,8 @@ import { describeCodexPath, type PathDescriber } from "./config-descriptions";
 import { edited, nodeAt, plain, type ConfigTreeNode } from "./config-tree";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-import ConfigTreeSettings, { type ConfigTreeControl } from "./ConfigTreeSettings";
+import type { ConfigTreeControl } from "./config-tree-patches";
+import ConfigTreeSettings from "./ConfigTreeSettings";
 
 // Synthetic drafts: the fixture maps each draft text to the tree Rust would read.
 let trees: Record<string, ConfigTreeNode>;

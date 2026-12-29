@@ -3,7 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-import ClaudeSettings, { Rules, jsonEditing } from "./ClaudeSettings";
+import ClaudeSettings from "./ClaudeSettings";
+import { jsonEditing } from "./ConfigJson";
+import Rules from "./ConfigRules";
 import { describeClaudePath } from "./config-descriptions";
 
 let draft = "";

@@ -7,9 +7,8 @@ import { ConfigHeading, ConfigProblems } from "./ConfigToolbar";
 import { useDirtyReport } from "./draft-report";
 import type { DshFileKey, DshFileView } from "./bridge-contracts";
 import { configClients } from "./config-fields";
-import ConfigTreeSettings, {
-  type ConfigTreeControl,
-} from "./ConfigTreeSettings";
+import ConfigTreeSettings from "./ConfigTreeSettings";
+import type { ConfigTreeControl } from "./config-tree-patches";
 import type { ConfigTreeNode } from "./config-tree";
 import { errorOf, type AppError, type ConfigClientId } from "./types";
 import { confirmAction } from "./confirmation";

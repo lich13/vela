@@ -3,13 +3,12 @@ import { Plus, Trash2 } from "lucide-react";
 import { useTransientError } from "./transient-error";
 import type { Json, Path } from "./claude-settings";
 import {
-  JsonNode,
   Setting,
   SubTabs,
-  jsonEditing,
   sourceOnly,
   type Editing,
-} from "./ClaudeSettings";
+} from "./config-controls";
+import { JsonNode, jsonEditing } from "./ConfigJson";
 import { jsonc, piDocument, piSecret } from "./pi-config";
 import { piHiddenKey, piNodes } from "./pi-gateway";
 
