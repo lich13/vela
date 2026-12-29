@@ -6,8 +6,7 @@ import PiLinks, { type PiDefault, type PiWebModels } from "./PiLinks";
 import DshRoutes from "./DshRoutes";
 import GatewayKeys from "./GatewayKeys";
 import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
-import { subscriptions } from "./subscriptions";
-import type { GatewayEdit, ProviderAction } from "./bridge-contracts";
+import type { ProviderAction } from "./bridge-contracts";
 import QuotaRefreshSettings from "./QuotaRefreshSettings";
 import { otherInstances, useInstance } from "./instance";
 import ClientSelection, {
@@ -15,7 +14,7 @@ import ClientSelection, {
   clientName,
 } from "./ClientSelection";
 import { GATEWAY_CLIENTS, type ClientId } from "./types";
-import { saveGatewayEdit, type EditRevision } from "./gateway-edit";
+import { gatewayActions, useGateway } from "./gateway-actions";
 import { confirmAction } from "./confirmation";
 import ProviderRow, { type RowAction } from "./GatewayProviderRow";
 import SortableProviders, { type ProviderCommit } from "./SortableProviders";
@@ -40,7 +39,6 @@ import {
 import { Network } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
-import { useTransientError } from "./transient-error";
 import { useWindowDialog } from "./window-dialogs";
 import "./styles/gateway.css";
 
@@ -51,7 +49,6 @@ const DeepSeekKey = lazy(() => import("./DeepSeekKey"));
 const PiImport = lazy(() => import("./PiImport"));
 const GatewayModels = lazy(() => import("./GatewayModels"));
 
-type Edit = GatewayEdit;
 type Dialog =
   | {
       kind: "testing";
@@ -151,7 +148,8 @@ function GatewayContent({
     action?: ProviderAction;
   } | null;
 }) {
-  const { takeover, state: instance } = useInstance();
+  const at = useInstance();
+  const { takeover, state: instance } = at;
   // Where else a copy of a provider can go. A server never takes over agy,
   // so its providers stay on the machine they are on.
   const elsewhere =
@@ -169,12 +167,18 @@ function GatewayContent({
       ),
     [onDirtyChange],
   );
-  const [state, setState] = useState<GatewayState | null>(null);
-  const [error, setError] = useTransientError();
-  // The page has nothing to show without a first state, so a failed first
-  // read stays; later failures go after a while.
-  const [readError, setReadError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const {
+    state,
+    readError,
+    refresh,
+    update: setState,
+    busy,
+    error,
+    setError,
+    action,
+    run,
+    edit,
+  } = useGateway(clientId);
   const [dialog, setDialog] = useState<Dialog>(null);
   // The dialogs that are components of their own see to this themselves.
   useWindowDialog(() =>
@@ -190,50 +194,6 @@ function GatewayContent({
     quotaRefreshSeconds,
     setError,
   );
-  // Reads the gateway again, for what changes it without answering with it.
-  const reread = useRef(() => {});
-  useEffect(() => {
-    let disposed = false;
-    let sequence = 0;
-    let received = false;
-    const events = subscriptions((e) => setError(errorOf(e).message));
-    const refresh = async () => {
-      const request = ++sequence;
-      try {
-        const value = await command("get_gateway", { clientId });
-        if (!disposed && request === sequence && value.clientId === clientId) {
-          received = true;
-          setState(value);
-        }
-      } catch (e) {
-        if (!disposed && request === sequence)
-          (received ? setError : setReadError)(errorOf(e).message);
-      }
-    };
-    void refresh();
-    reread.current = () => void refresh();
-    events.watch("app-visibility", (visible) => {
-      if (visible) void refresh();
-      else sequence++;
-    });
-    events.watch("gateway-state", (s) => {
-      if (s.clientId === clientId) {
-        sequence++;
-        received = true;
-        setState(s);
-      }
-    });
-    // What stands of pi's node comes from pi's own files, which change
-    // without the gateway: a `vela` login in auth.json, the node edited.
-    if (clientId === "pi")
-      events.watch("config-state", (c) => {
-        if (c.clientId === "pi") void refresh();
-      });
-    return () => {
-      disposed = true;
-      events.dispose();
-    };
-  }, []);
   const focusHandled = useRef<number | null>(null);
   const [dialogVersion, setDialogVersion] = useState(0);
   useEffect(() => {
@@ -277,32 +237,6 @@ function GatewayContent({
     (action: RowAction, id: string) => rowAction.current(action, id),
     [],
   );
-  const action = useCallback(
-    async (fn: () => Promise<unknown>, surfaceError = true) => {
-      setBusy(true);
-      setError("");
-      try {
-        await fn();
-      } catch (e) {
-        if (surfaceError) setError(errorOf(e).message);
-        throw e;
-      } finally {
-        setBusy(false);
-      }
-    },
-    [],
-  );
-  const edit = useCallback(
-    async (payload: Edit, expected?: EditRevision) => {
-      const current = stateRef.current;
-      if (!current) return;
-      return saveGatewayEdit(clientId, current, payload, expected, setState);
-    },
-    [clientId],
-  );
-  const run = (fn: () => Promise<unknown>) => {
-    void action(fn).catch(() => {});
-  };
   // pi's link to another platform's gateway, made or taken back.
   const link = (target: Exclude<ClientId, "pi">, enabled: boolean) =>
     run(async () => {
@@ -356,31 +290,24 @@ function GatewayContent({
     return readError ? (
       <LoadFailure
         message={readError}
-        retry={() => {
-          setReadError("");
-          reread.current();
-        }}
+        retry={() => void refresh()}
       />
     ) : (
       <div className="empty" role="status">
         {error || "正在读取网关…"}
       </div>
     );
-  const choose = (p: Provider) =>
-    run(async () => {
-      await edit({ op: "select", id: p.id });
-      notify(
-        state.running || state.piOnly
-          ? "已切换供应商，新请求立即生效"
-          : clientId === "dsh"
-            ? "已选择供应商，可在接入面板启用路由"
-            : // None writes a file of its client's until its gateway is on:
-              // Claude Code's is left alone while it keeps its own login.
-              clientId === "agy" || clientId === "pi" || state.officialLogin
-              ? "已选择供应商，启用网关后生效"
-              : `文件已切换，请重新打开 ${clientName(clientId)}`,
-      );
-    });
+  const actions = gatewayActions({
+    clientId,
+    state,
+    instance: at,
+    visibleClients,
+    run,
+    edit,
+    update: setState,
+    open: setDialog,
+    notify,
+  });
   const resetProvider = (p: Provider) =>
     run(async () => {
       await edit({ op: "reset", id: p.id });
@@ -410,7 +337,7 @@ function GatewayContent({
     if (!p) return;
     switch (action) {
       case "choose":
-        return choose(p);
+        return actions.choose(p);
       case "queue":
         return run(() =>
           edit({ op: "queueProvider", id, queued: !p.queued }),
@@ -457,11 +384,10 @@ function GatewayContent({
       <GatewayControls
         clientId={clientId}
         state={state}
-        visibleClients={visibleClients}
+        actions={actions}
         busy={busy}
         run={run}
         edit={edit}
-        update={setState}
         open={setDialog}
         notify={notify}
       />
@@ -477,9 +403,9 @@ function GatewayContent({
           {state.configWarning}
         </div>
       )}
-      {(error || state.error || state.configError) && (
+      {(error || readError || state.error || state.configError) && (
         <div className="banner error" role="alert">
-          {error || state.error || state.configError}
+          {error || readError || state.error || state.configError}
         </div>
       )}
       {/* What stopped the client coming back has a bar of its own: another
@@ -741,7 +667,7 @@ function GatewayContent({
             )}
             close={() => setDialog(null)}
             notify={notify}
-            refresh={() => reread.current()}
+            refresh={() => void refresh()}
           />
         </Suspense>
       )}
