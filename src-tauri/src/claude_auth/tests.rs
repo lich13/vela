@@ -173,6 +173,7 @@ enum Fault {
     Raced(Value),
 }
 const GARBLED: &str = r#"{"claudeAiOauth":{"accessToken":"fixture-garb"#;
+type Slow = Box<dyn FnOnce() + Send>;
 type Reread = Box<dyn FnOnce(&MemoryStore) + Send>;
 /// A login store kept in memory, with the faults and the outside writers a
 /// test asks for.
@@ -193,9 +194,9 @@ struct MemoryStore {
     reread: Mutex<Option<Reread>>,
     /// What the next write does first once it goes ahead, as long as it
     /// takes.
-    slow: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    slow: Mutex<Option<Slow>>,
     /// The same of the read of that number.
-    slow_reads: Mutex<Vec<(usize, Box<dyn FnOnce() + Send>)>>,
+    slow_reads: Mutex<Vec<(usize, Slow)>>,
 }
 impl MemoryStore {
     /// Has `then` happen while the next write looks at the login again.
