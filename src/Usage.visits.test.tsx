@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setInstanceState } from "./instance";
@@ -126,8 +133,37 @@ it("shows the day of what it was asked for about", async () => {
   );
   await waitFor(() => expect(calls("get_usage_logs")).not.toHaveLength(0));
   for (const [, { filter }] of calls("get_usage_logs")) {
-    const day = [filter.start!, filter.end!].map((at) => new Date(at));
-    expect(day[0]).toEqual(new Date(2026, 0, 5));
-    expect(day[1].getDate()).toBe(5);
+    expect(filter.start).toBe(new Date(2026, 0, 5).getTime());
+    // To its last instant: what is kept by the day counts for whole days only.
+    expect(filter.end).toBe(new Date(2026, 0, 6).getTime() - 1);
+  }
+});
+
+it("goes on counting today when that is the day of what it was asked for about", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 0, 5, 23, 59, 30) });
+  try {
+    const at = Math.floor(new Date(2026, 0, 5, 9, 30).getTime() / 1000);
+    render(
+      <Usage
+        focus={{ clientId: "codex", providerId: null, at, sequence: 1 }}
+        consumed={() => {}}
+      />,
+    );
+    await waitFor(() => expect(calls("get_usage_logs")).not.toHaveLength(0));
+    expect(calls("get_usage_logs").at(-1)![1].filter).toMatchObject({
+      start: new Date(2026, 0, 5).getTime(),
+      end: Date.now(),
+    });
+    const reads = calls("get_usage_logs").length;
+    vi.setSystemTime(new Date(2026, 0, 6, 0, 10));
+    fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
+    await waitFor(() =>
+      expect(calls("get_usage_logs").length).toBeGreaterThan(reads),
+    );
+    expect(calls("get_usage_logs").at(-1)![1].filter.start).toBe(
+      new Date(2026, 0, 6).getTime(),
+    );
+  } finally {
+    vi.useRealTimers();
   }
 });

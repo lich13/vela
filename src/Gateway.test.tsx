@@ -24,7 +24,7 @@ import {
   tokyo,
 } from "./test-fixtures";
 import { providerTestingPreview } from "./provider-testing-preview";
-import { openPane, openSettings } from "./test-provider";
+import { openPane, openSettings, touch } from "./test-provider";
 let state: GatewayState;
 let claudeState: GatewayState;
 beforeEach(() => {
@@ -278,6 +278,40 @@ describe("gateway controls", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows a provider's quota in full where its amount is pressed, once what is edited is settled", async () => {
+    const user = userEvent.setup();
+    const [first, second] = state.providers;
+    render(<Gateway notify={() => {}} />);
+    await openPane(first.name, "连接");
+    const amount = (name: string) =>
+      within(
+        within(rowOf(name)).getByLabelText(`${name} 额度`),
+      ).getAllByRole("button")[0];
+    await user.click(amount(second.name));
+    const other = within(
+      await screen.findByRole("region", { name: second.name }),
+    );
+    expect(other.getByRole("tab", { name: "概况" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // The same provider's, over a form of its own.
+    await openPane(second.name, "连接");
+    touch();
+    await user.click(amount(second.name));
+    await answerDraft("取消");
+    expect(screen.getByLabelText("名称")).toHaveValue("fixture-name");
+    await user.click(amount(second.name));
+    await answerDraft("放弃修改");
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "概况" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
+  });
+
   it("shows the provider it is asked for, on what was asked of it, once", async () => {
     const handled = vi.fn();
     const { id, name } = state.providers[1];
@@ -364,6 +398,43 @@ describe("gateway controls", () => {
       providerId: target.id,
     });
     expect(calls("provider_test_start")).toHaveLength(0);
+  });
+
+  it("begins the test of another provider asked for anew, and of the same one asked for again", async () => {
+    const user = userEvent.setup();
+    const [first, second] = state.providers;
+    const page = (id: string, sequence: number) => (
+      <Gateway
+        notify={() => {}}
+        focusProvider={{ id, clientId: "codex", action: "testing", sequence }}
+      />
+    );
+    const dialog = (name: string) =>
+      screen.findByRole("dialog", { name: `${name} · 测试` });
+    const connection = async (name: string) =>
+      within(await dialog(name)).getByRole("tab", { name: "连接测试" });
+    const { rerender } = render(page(first.id, 1));
+    await user.click(
+      within(await dialog(first.name)).getByRole("tab", { name: "模型指纹" }),
+    );
+    rerender(page(second.id, 2));
+    expect(await connection(second.name)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const asked = calls("provider_test_models")
+      .map(([, args]) => args)
+      .filter(({ providerId }) => providerId === second.id);
+    expect(asked).not.toHaveLength(0);
+    for (const { endpoint } of asked) expect(endpoint).toBe(second.baseUrl);
+    await user.click(
+      within(await dialog(second.name)).getByRole("tab", { name: "模型指纹" }),
+    );
+    rerender(page(second.id, 3));
+    expect(await connection(second.name)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   });
 
   it("accepts an optional display name without adding model settings", async () => {

@@ -1,5 +1,5 @@
 import type { GatewayEdit } from "./bridge-contracts";
-import { command } from "./bridge";
+import { pinned } from "./pinned";
 import type { ClientId, GatewayState } from "./types";
 
 // null is an explicit retry: fetch an authoritative version before another write.
@@ -13,13 +13,17 @@ export type SaveProvider = (
   done?: string,
 ) => Promise<GatewayState | undefined>;
 
-/** Writes one edit; what comes back holds the revision the next is written against. */
+/**
+ * Writes one edit; what comes back holds the revision the next is written
+ * against. `command` asks the instance the edit was begun on, and no other.
+ */
 export async function saveGatewayEdit(
   clientId: ClientId,
   current: GatewayState,
   edit: GatewayEdit,
   expected: EditRevision | undefined,
   update: (state: GatewayState) => void,
+  command = pinned(),
 ): Promise<GatewayState> {
   if (expected === null) {
     current = await command("get_gateway", { clientId });

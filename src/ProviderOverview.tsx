@@ -3,7 +3,7 @@ import { useEffect, useId, useRef } from "react";
 import { command } from "./bridge";
 import { CAP_NAMES, capEdit, capOf, capProblem, type Cap } from "./cap-edit";
 import { reasonText } from "./event-text";
-import type { SaveProvider } from "./gateway-edit";
+import type { EditRevision, SaveProvider } from "./gateway-edit";
 import { live } from "./live";
 import { usePageRefresh } from "./page-refresh";
 import { circuitTripped } from "./provider-status";
@@ -16,6 +16,7 @@ import {
   firstTokenLabel,
   formatCostOrUnpriced,
   tokenTotal,
+  usageClient,
 } from "./usage-types";
 import { useEdit } from "./use-edit";
 
@@ -29,8 +30,13 @@ const fromKey = (key: string) => {
 /** What a provider was sent today. */
 const usage = live({
   read: async (key: string) => {
+    const { client, provider } = fromKey(key);
     const { totals } = await command("get_usage_dashboard", {
-      filter: { ...fromKey(key), start: new Date().setHours(0, 0, 0, 0) },
+      filter: {
+        client: usageClient(client),
+        provider,
+        start: new Date().setHours(0, 0, 0, 0),
+      },
     });
     return {
       requests: totals.requests,
@@ -172,6 +178,31 @@ function CapRow({
   );
 }
 
+/**
+ * Saves the edits that stand side by side, each by itself: what one of them
+ * wrote is no change made elsewhere to another begun at the same revision.
+ * What others change is still one.
+ */
+function useSideBySide(save: SaveProvider): SaveProvider {
+  // What each of these left behind the revision it was written over.
+  const moved = useRef(new Map<string, string>());
+  return async (edit, revision, done) => {
+    const from = follow(moved.current, revision);
+    const next = await save(edit, from, done);
+    if (next && from !== null && from !== next.revision) {
+      // A revision come back to leads nowhere further.
+      moved.current.delete(next.revision);
+      moved.current.set(from, next.revision);
+    }
+    return next;
+  };
+}
+const follow = (moved: Map<string, string>, revision: EditRevision) => {
+  let at = revision;
+  while (at !== null && moved.has(at)) at = moved.get(at)!;
+  return at;
+};
+
 /** How a provider is doing: what holds it back, what is left of it, what it was sent and what went wrong. */
 export default function ProviderOverview({
   clientId,
@@ -222,7 +253,7 @@ export default function ProviderOverview({
     ],
     ["首字", firstTokenLabel(counts.firstToken)],
   ];
-  const caps = { provider: p, revision, disabled, save };
+  const caps = { provider: p, revision, disabled, save: useSideBySide(save) };
   return (
     <div className="provider-overview">
       {status && (

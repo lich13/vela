@@ -316,6 +316,34 @@ describe("gateway provider token visibility", () => {
     },
   );
 
+  it("puts what was shown away with the edit it was shown in, and one still being read as well", async () => {
+    selectInitialClient("codex");
+    const user = userEvent.setup();
+    render(<Gateway notify={() => {}} />);
+    await openConnection("codex");
+    const token = () => screen.getByLabelText(tokenLabel("codex"));
+
+    await user.click(screen.getByRole("button", { name: "显示 Token" }));
+    await waitFor(() =>
+      expect(token()).toHaveValue("fixture-stored-codex-token"),
+    );
+    touch();
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(hasDrafts()).toBe(false));
+    expect(token()).toHaveAttribute("type", "password");
+    expect(token()).toHaveValue("");
+
+    const { promise, resolve } = deferred<string>();
+    revealToken = () => promise;
+    await user.click(screen.getByRole("button", { name: "显示 Token" }));
+    touch();
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(hasDrafts()).toBe(false));
+    await act(async () => resolve("fixture-late-token"));
+    expect(token()).toHaveAttribute("type", "password");
+    expect(token()).toHaveValue("");
+  });
+
   it("clears the revealed value when explicitly hidden while retaining typed input", async () => {
     selectInitialClient("codex");
     const user = userEvent.setup();

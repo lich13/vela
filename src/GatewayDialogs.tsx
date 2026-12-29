@@ -18,7 +18,12 @@ const PiImport = lazy(() => import("./PiImport"));
 /** What lies over the page: something to fill in, or done with one provider. */
 export type Dialog =
   | GatewayDialog
-  | { kind: "testing"; item: Provider }
+  | {
+      kind: "testing";
+      item: Provider;
+      /** Which request for it from outside the page; none from the page itself. */
+      sequence?: number;
+    }
   | {
       kind: "copy";
       item: Provider;
@@ -133,6 +138,8 @@ export default function GatewayDialogs({
       case "testing":
         return (
           <ProviderTesting
+            // Asked for from the quick panel while it is open, it begins anew.
+            key={`${dialog.item.id}#${dialog.sequence ?? ""}`}
             onDirtyChange={onDirtyChange}
             gateway={state}
             provider={

@@ -8,9 +8,9 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { calls, mock } from "./test-bridge";
+import { answer, calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-import { hasDrafts } from "./drafts";
+import { hasDrafts, settleDrafts } from "./drafts";
 import type { EventRecord } from "./EventLog";
 import ProviderOverview from "./ProviderOverview";
 import {
@@ -95,6 +95,35 @@ it("tells what the provider was sent today, and reads it again as the provider f
   expect(calls("get_usage_dashboard")).toHaveLength(1);
   rerender(shown());
   await waitFor(() => expect(calls("get_usage_dashboard")).toHaveLength(2));
+});
+
+it("asks for the usage of agy by the name it is counted under", async () => {
+  render(shown({ clientId: "agy" }));
+  await part("今日用量").findByText("75.0%");
+  expect(calls("get_usage_dashboard")[0][1].filter.client).toBe("antigravity");
+  // Its events are kept under the gateway's own.
+  expect(calls("get_app_events")[0][1].filter.clientId).toBe("agy");
+});
+
+it("shows what it was sent though more is counted before each reading answers, and never an older reading over a newer", async () => {
+  const reads: ReturnType<typeof deferred<unknown>>[] = [];
+  answer("get_usage_dashboard", () => {
+    reads.push(deferred());
+    return reads.at(-1)!.promise;
+  });
+  render(shown());
+  await waitFor(() => expect(reads).toHaveLength(1));
+  const more = () => act(() => mock.listeners.get("usage-state")!());
+  const tells = (read: number, requests: number) =>
+    act(async () => reads[read].resolve(usageDashboard(requests)));
+  more();
+  await tells(0, 21);
+  const today = part("今日用量");
+  expect(today.getByText("21")).toBeInTheDocument();
+  more();
+  await tells(2, 23);
+  await tells(1, 22);
+  expect(today.getByText("23")).toBeInTheDocument();
 });
 
 it.each([
@@ -207,6 +236,61 @@ it("writes a cap where it is read, by itself, and lets go of it on Escape", asyn
     { op: "concurrencyProvider", id: "provider-1", maxConcurrency: 9 },
     "r1",
     "并发上限已保存",
+  );
+});
+
+it("saves both caps as the page is left, the second over what the first left and over nothing changed elsewhere", async () => {
+  const user = userEvent.setup();
+  render(shown());
+  const type = async (name: string, value: string) => {
+    const cap = screen.getByRole("spinbutton", { name });
+    await user.clear(cap);
+    await user.type(cap, value);
+  };
+  const leave = async () => {
+    let left!: Promise<boolean>;
+    act(() => {
+      left = settleDrafts("离开前要保存吗？");
+    });
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "保存",
+      }),
+    );
+    return act(() => left);
+  };
+  const sent = () =>
+    save.mock.calls.map(([{ op }, revision]) => [op, revision]);
+  // The gateway as it is: a write over any other revision is refused.
+  let revision = "r1";
+  save.mockImplementation(async (_, expected) => {
+    if (expected !== revision)
+      throw { code: "CONFLICT", message: "网关设置已变化" };
+    return { revision: (revision = `${revision}+`) };
+  });
+  await type("并发上限", "8");
+  await type("RPM 上限", "90");
+  expect(await leave()).toBe(true);
+  expect(sent()).toEqual([
+    ["concurrencyProvider", "r1"],
+    ["rpmProvider", "r1+"],
+  ]);
+  expect(hasDrafts()).toBe(false);
+
+  // Changed elsewhere between the two, the second is told of it.
+  revision = "r1";
+  save.mockClear();
+  const usual = save.getMockImplementation()!;
+  save.mockImplementationOnce(async (...args) => {
+    const next = await usual(...args);
+    revision = "elsewhere";
+    return next;
+  });
+  await type("并发上限", "8");
+  await type("RPM 上限", "90");
+  expect(await leave()).toBe(false);
+  expect(part("并发与 RPM").getByRole("alert")).toHaveTextContent(
+    "网关设置已变化",
   );
 });
 

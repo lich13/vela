@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { command } from "./bridge";
 import { confirmAction } from "./confirmation";
+import { useCommand } from "./pinned";
 import { errorOf } from "./types";
 
 let beforeLeave: ((onBeforeConfirm?: () => Promise<void>) => Promise<boolean>) | null =
@@ -9,6 +9,7 @@ export const flushTestPrompt = (onBeforeConfirm?: () => Promise<void>) =>
   beforeLeave?.(onBeforeConfirm) ?? Promise.resolve(true);
 
 export function useTestPrompt(initial: string | undefined) {
+  const command = useCommand();
   const [prompt, setPrompt] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -50,7 +51,7 @@ export function useTestPrompt(initial: string | undefined) {
       if (flight.current === result) flight.current = null;
     });
     return result;
-  }, []);
+  }, [command]);
   const change = useCallback(
     (value: string) => {
       draft.current = value;

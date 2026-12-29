@@ -42,6 +42,7 @@ import { usePageRefresh } from "./page-refresh";
 import { errorOf, type ClientId } from "./types";
 import { useTransientError } from "./transient-error";
 import { claudeCycles, findCycle, isCycle } from "./usage-cycles";
+import { endOf } from "./usage-format";
 import { confirmAction } from "./confirmation";
 import {
   type ClaudeUsageQuota,
@@ -49,6 +50,7 @@ import {
   deletedKeyName,
   ownEntryKey,
   numeric,
+  usageClient,
   type Group,
   type UsageFilter,
   type UsageRecord,
@@ -118,7 +120,7 @@ export default function Usage({
     setFocused(focus.sequence);
     narrow({
       tab: "requests",
-      client: focus.clientId === "agy" ? "antigravity" : focus.clientId,
+      client: usageClient(focus.clientId),
       provider: focus.providerId ?? "",
       operation: "",
       entryKey: "",
@@ -176,7 +178,7 @@ export default function Usage({
         end: picked.live ? Math.min(now, last) : last,
       };
     }
-    const end = live ? now : new Date(to).getTime();
+    const end = live ? now : endOf(to);
     let start: number | undefined;
     if (activeRange === "today") {
       const d = new Date(end);

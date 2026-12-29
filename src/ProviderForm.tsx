@@ -206,6 +206,7 @@ export default function ProviderForm({
         hidden={tab !== "connection"}
       >
         <ProviderConnection
+          key={edit.dropped}
           {...fields}
           connectionMode={connectionMode}
           accounts={accounts}

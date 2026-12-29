@@ -254,7 +254,11 @@ function GatewayContent({
             ? "modelMap"
             : "whitelist",
     );
-    setDialog(focus.action === "testing" ? { kind: "testing", item: p } : null);
+    setDialog(
+      focus.action === "testing"
+        ? { kind: "testing", item: p, sequence: focus.sequence }
+        : null,
+    );
   });
   useEffect(() => {
     if (
@@ -329,6 +333,8 @@ function GatewayContent({
     switch (action) {
       case "open":
         return void go({ provider: id });
+      case "quota":
+        return void go({ provider: id }, "overview");
       case "choose":
         return actions?.choose(p);
       case "queue":

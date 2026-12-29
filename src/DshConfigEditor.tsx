@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
 import { History } from "lucide-react";
-import { command } from "./bridge";
 import type { DshFileKey, DshFileView } from "./bridge-contracts";
 import { readTree, useConfigFile } from "./config-file";
 import ConfigSource from "./ConfigSource";
@@ -10,6 +9,7 @@ import { confirmAction } from "./confirmation";
 import { settleDrafts } from "./drafts";
 import { preferredDshProfile, rememberDshProfile } from "./dsh-profile";
 import Modal from "./Modal";
+import { useCommand } from "./pinned";
 import { errorOf } from "./types";
 
 const names: Record<DshFileKey, string> = {
@@ -44,6 +44,7 @@ export default function DshConfigEditor({
   onDirty: (dirty: boolean) => void;
   onMessage: (message: string) => void;
 }) {
+  const command = useCommand();
   const [asked, ask] = useState<{ profile: string; key: DshFileKey }>(() => ({
     profile: preferredDshProfile(),
     key: "profilePatch",

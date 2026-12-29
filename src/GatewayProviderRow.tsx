@@ -123,7 +123,7 @@ function ProviderRow({
             provider={p}
             quota={quota}
             refresh={pick("refreshQuota")}
-            details={pick("open")}
+            details={pick("quota")}
           />
         )}
         <span className="provider-limits" title={notes}>

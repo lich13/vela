@@ -1,3 +1,4 @@
+import type { ClientId } from "./types";
 import type { UsageOperation } from "./usage-operations";
 
 // Counts of a provider's own tools in one response (usage `toolUse`). A count
@@ -740,6 +741,9 @@ export const tokenTotal = (t: Tokens) =>
         (a, b) => a + (b ?? 0),
         0,
       );
+/** What usage calls a platform's gateway: agy's goes by Antigravity's name there. */
+export const usageClient = (id: ClientId): ProviderPriceMapping["client"] =>
+  id === "agy" ? "antigravity" : id;
 // The app and the CLI are one platform here; rows an older version stored
 // under the CLI's own client id show the same name.
 export const clientName = (c: string) =>

@@ -27,16 +27,17 @@ export type UsageView = {
 };
 
 const local = (n: number) => localSecond(n).slice(0, 16);
-/** The span of the local day `seconds` falls on. */
+/** The span of the local day `seconds` falls on: today goes on. */
 export function dayOf(
   seconds: number,
 ): Pick<UsageView, "range" | "from" | "to" | "live"> {
   const day = localSecond(seconds * 1000).slice(0, 10);
+  const today = day === localSecond(Date.now()).slice(0, 10);
   return {
-    range: day === localSecond(Date.now()).slice(0, 10) ? "today" : "custom",
+    range: today ? "today" : "custom",
     from: `${day}T00:00`,
     to: `${day}T23:59`,
-    live: false,
+    live: today,
   };
 }
 export const initialView = (): UsageView => ({

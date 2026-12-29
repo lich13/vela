@@ -144,7 +144,14 @@ function Shell({
     () => enabledClients(quick, instance.active),
     [quick, instance.active],
   );
-  const [state, setState] = useState<ViewState | null>(null);
+  const [state, showState] = useState<ViewState | null>(null);
+  // How often the state was asked for, and which of these what is shown is as
+  // new as: one that came by itself is newer than any read that was out.
+  const reads = useRef({ asked: 0, told: 0 });
+  const setState = useCallback((next: ViewState) => {
+    reads.current.told = reads.current.asked;
+    showState(next);
+  }, []);
   const [settings, setSettings] = useState(false);
   const [error, setError] = useTransientError();
   // Without a first state there are no accounts and no configuration to show,
@@ -358,15 +365,11 @@ function Shell({
   );
   useEffect(() => {
     let disposed = (gone.current = false);
-    let receivedAccountState = false;
     let receivedAppUpdate = false;
     let receivedAppInstall = false;
     const events = subscriptions(failed);
     const readyWatches = Promise.all([
-      events.watch("switch-state", (next) => {
-        receivedAccountState = true;
-        setState(next);
-      }),
+      events.watch("switch-state", setState),
       events.watch("switch-notice", setMessage),
       events.watch("switch-error", failed),
       events.watch("navigate", (p) =>
@@ -427,10 +430,14 @@ function Shell({
     ]);
     const read = async () => {
       setLoadError("");
+      const turn = ++reads.current.asked;
       try {
         const [s] = await Promise.all([command("get_state"), readyWatches]);
         if (disposed) return;
-        if (!receivedAccountState) setState(s);
+        if (turn > reads.current.told) {
+          reads.current.told = turn;
+          showState(s);
+        }
         void command("frontend_ready").catch(failed);
         void command("get_startup_error")
           .then((error) => {
@@ -469,7 +476,16 @@ function Shell({
       events.dispose();
       media.removeEventListener("change", change);
     };
-  }, [navigate, openSettings, leave, show, unsaved, anyUnsaved, failed]);
+  }, [
+    navigate,
+    openSettings,
+    leave,
+    show,
+    unsaved,
+    anyUnsaved,
+    failed,
+    setState,
+  ]);
   useEffect(() => {
     if (!message) return;
     const t = setTimeout(() => setMessage(""), 6500);

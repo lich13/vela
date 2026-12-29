@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { EventMap } from "./bridge-contracts";
-import { instanceKey } from "./instance";
+import { currentReturns, currentShowing, watchInstance } from "./instance";
 import { forgetLive, held as entries } from "./live-cache";
 import { subscriptions } from "./subscriptions";
 import { errorOf } from "./types";
@@ -10,7 +10,8 @@ import { errorOf } from "./types";
  * page shows what was last known at once and reads it again behind that. A
  * value that came with an event, or as the answer to a command, is newer than
  * any read that was under way. Nothing here outlasts the instance it was read
- * of, a lost connection to it included.
+ * of. A server back after it was lost is the same one: what is shown of it
+ * stays while it is read again, and with it what is edited on it.
  *
  * Only what may be shown without asking is kept here: no token, no text of a
  * configuration file and no upstream's answer in full.
@@ -26,7 +27,10 @@ type Watches = {
 type Held<T> = {
   get: () => T | undefined;
   set: (value: T) => void;
-  /** Reads it again; a call while a read is out is answered by a later one. */
+  /**
+   * Reads it again. A read that is out all the same still answers until this
+   * one does: events that come faster than it answers leave it to be shown.
+   */
   refresh: () => Promise<void>;
 };
 type Shown<T> = {
@@ -41,8 +45,10 @@ class Entry<Arg, T> implements Held<T> {
   shown: Shown<T> = { value: undefined, error: "", fresh: false };
   private listeners = new Set<() => void>();
   private events: ReturnType<typeof subscriptions> | undefined;
-  /** Counts what was asked and what came: only the latest of them counts. */
-  private turn = 0;
+  /** How many reads were asked for. */
+  private asked = 0;
+  /** Which of them what is shown is as new as: no answer up to it counts. */
+  private told = 0;
 
   constructor(
     private source: Source<Arg, T>,
@@ -57,23 +63,36 @@ class Entry<Arg, T> implements Held<T> {
     for (const fn of [...this.listeners]) fn();
   }
 
-  set = (value: T) => {
-    this.turn++;
+  private take(value: T) {
     const same = share(this.shown.value, value) as T;
     if (same === this.shown.value && this.shown.fresh && !this.shown.error)
       return;
     this.show({ value: same, error: "", fresh: true });
+  }
+
+  set = (value: T) => {
+    this.told = this.asked;
+    this.take(value);
   };
 
   refresh = async () => {
-    const turn = ++this.turn;
+    const turn = ++this.asked;
     try {
       const value = await this.source.read(this.arg);
-      if (turn === this.turn) this.set(value);
+      if (turn <= this.told) return;
+      this.told = turn;
+      this.take(value);
     } catch (e) {
-      if (turn === this.turn) this.show({ error: errorOf(e).message });
+      if (turn > this.told && turn === this.asked)
+        this.show({ error: errorOf(e).message });
     }
   };
+
+  /** Its server is back: what happened there meanwhile was not told. */
+  back() {
+    this.shown = { ...this.shown, fresh: false };
+    if (this.events) void this.refresh();
+  }
 
   listen = (fn: () => void) => {
     this.listeners.add(fn);
@@ -100,7 +119,7 @@ class Entry<Arg, T> implements Held<T> {
         if (this.listeners.size || !this.events) return;
         this.events.dispose();
         this.events = undefined;
-        this.turn++;
+        this.told = this.asked;
       });
     };
   };
@@ -108,17 +127,22 @@ class Entry<Arg, T> implements Held<T> {
 
 const unwanted = () => () => {};
 
-let of = instanceKey();
+let showing = currentShowing();
+let returns = currentReturns();
+watchInstance(() => {
+  if (showing !== currentShowing()) forgetLive();
+  else if (returns !== currentReturns())
+    for (const entry of entries.values())
+      if (entry instanceof Entry) entry.back();
+  showing = currentShowing();
+  returns = currentReturns();
+});
 let names = 0;
 
 /** Declares a value of the instance; call it once, outside any component. */
 export function live<Arg extends string | void, T>(source: Source<Arg, T>) {
   const name = `${++names}`;
   const entry = (arg: Arg): Entry<Arg, T> => {
-    if (of !== instanceKey()) {
-      of = instanceKey();
-      forgetLive();
-    }
     const key = `${name}:${arg ?? ""}`;
     let found = entries.get(key) as Entry<Arg, T> | undefined;
     if (!found) entries.set(key, (found = new Entry(source, arg)));

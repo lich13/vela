@@ -1,5 +1,5 @@
-import { command } from "./bridge";
 import { currentInstance } from "./instance";
+import { pinned } from "./pinned";
 import type { UsageSettings, UsageState } from "./usage-types";
 
 /** The last change asked of each instance. */
@@ -15,12 +15,11 @@ export function changeUsageSettings(
   change: (now: UsageSettings) => Partial<UsageSettings>,
 ): Promise<UsageState> {
   const instance = currentInstance();
+  const command = pinned();
   const next = (last.get(instance) ?? Promise.resolve())
     .catch(() => {})
     .then(async () => {
       const { settings } = await command("get_usage_state");
-      if (currentInstance() !== instance)
-        throw { code: "CONFLICT", message: "已切换实例，用量设置未保存" };
       return command("set_usage_settings", {
         settings: { ...settings, ...change(settings) },
       });

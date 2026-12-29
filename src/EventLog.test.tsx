@@ -137,8 +137,9 @@ describe("event log", () => {
     fireEvent.change(screen.getByLabelText("开始时间"), {
       target: { value: "2026-10-05T10:00" },
     });
+    // The last minute of the day, and all of it.
     fireEvent.change(screen.getByLabelText("结束时间"), {
-      target: { value: "2026-10-05T11:00" },
+      target: { value: "2026-10-05T23:59" },
     });
 
     await waitFor(() => {
@@ -151,8 +152,8 @@ describe("event log", () => {
           reason: "model_unavailable",
           statusGroup: "client_error",
           page: 1,
-          from: expect.any(Number),
-          to: expect.any(Number),
+          from: new Date(2026, 9, 5, 10).getTime() / 1000,
+          to: new Date(2026, 9, 6).getTime() / 1000 - 1,
         }),
       });
     });
@@ -786,7 +787,7 @@ it("clearing logs starts a fresh query even when the previous query is still pen
 });
 
 it.each(["上游报错", "网关内部"])(
-  "refreshes %s events received during a slow query",
+  "reads %s events received during a slow query once that has answered, however many come",
   async (tab) => {
     vi.useFakeTimers();
     try {
@@ -805,14 +806,29 @@ it.each(["上游报错", "网关内部"])(
         await Promise.resolve();
       });
       const before = eventCalls().length;
-      act(() => {
-        mock.listeners.get("app-event")?.({});
-        mock.listeners.get("app-event")?.({});
+      // Faster than the query answers, over and over.
+      for (let i = 0; i < 4; i++) {
+        act(() => {
+          mock.listeners.get("app-event")?.({});
+          mock.listeners.get("app-event")?.({});
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+      }
+      expect(eventCalls()).toHaveLength(before);
+      await act(async () => {
+        finish.pop()!({
+          ...page(1),
+          items: [{ ...record, errorCode: "SLOW_ANSWER" }],
+        });
       });
+      expect(screen.getByText("SLOW_ANSWER")).toBeInTheDocument();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(250);
       });
       expect(eventCalls()).toHaveLength(before + 1);
+      // Asked for by hand, it is not waited for.
       fireEvent.click(screen.getByRole("button", { name: "刷新日志" }));
       expect(eventCalls()).toHaveLength(before + 2);
       await act(async () => {
@@ -858,13 +874,15 @@ it("offers Antigravity in the client filter and preserves live gateway-state upd
   await waitFor(() => expect(eventCalls().at(-1)?.[1].filter.clientId).toBe("agy"));
   await waitFor(() => expect(mock.listeners.has("gateway-state")).toBe(true));
 
-  act(() =>
-    mock.listeners.get("gateway-state")?.({
-      clientId: "agy",
-      providers: [{ id: "provider-live", name: "Live Agy Provider" }],
-    }),
-  );
-  // The event had the directory read again: the first answer comes too late.
+  // Told of itself over and over, faster than the directory is read.
+  for (const activeConnections of [1, 2, 3])
+    act(() =>
+      mock.listeners.get("gateway-state")?.({
+        clientId: "agy",
+        providers: [{ id: "provider-live", name: "Live Agy Provider" }],
+        activeConnections,
+      }),
+    );
   const directory = (agy: { id: string; name: string }) => ({
     codex: {
       providers: [{ id: "provider-1", name: "Codex Directory Provider" }],
@@ -875,15 +893,14 @@ it("offers Antigravity in the client filter and preserves live gateway-state upd
     grok: { providers: [], entryKeys: [] },
     dsh: { providers: [], entryKeys: [] },
   });
-  expect(finishDirectory).toHaveLength(2);
-  await act(async () => {
-    finishDirectory[1](
-      directory({ id: "provider-live", name: "Live Agy Provider" }),
-    );
+  // The one read is still waited for: what it tells of agy is older than the
+  // events, and what it tells of the others is all there is.
+  expect(finishDirectory).toHaveLength(1);
+  await act(async () =>
     finishDirectory[0](
       directory({ id: "provider-stale", name: "Stale Agy Provider" }),
-    );
-  });
+    ),
+  );
 
   const providerSelect = screen.getByRole("combobox", { name: "供应商" });
   expect(
@@ -892,6 +909,13 @@ it("offers Antigravity in the client filter and preserves live gateway-state upd
   expect(
     within(providerSelect).queryByRole("option", { name: "Stale Agy Provider" }),
   ).not.toBeInTheDocument();
+  await user.selectOptions(clientSelect, "codex");
+  expect(
+    within(screen.getByRole("combobox", { name: "供应商" })).getByRole(
+      "option",
+      { name: "Codex Directory Provider" },
+    ),
+  ).toBeInTheDocument();
   expect(calls("get_gateway")).toHaveLength(0);
 });
 

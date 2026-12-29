@@ -1,7 +1,6 @@
 import { flushTestPrompt, useTestPrompt } from "./provider-test-prompt";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronRight, Copy, RefreshCw } from "lucide-react";
-import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { confirmAction } from "./confirmation";
 import { subscriptions } from "./subscriptions";
@@ -9,6 +8,7 @@ import { useVisible } from "./visibility";
 import Modal from "./Modal";
 import Tabs from "./Tabs";
 import { errorOf, type GatewayState, type Provider } from "./types";
+import { useCommand } from "./pinned";
 import { useTransientError } from "./transient-error";
 import {
   type DetectionPlatform,
@@ -117,6 +117,7 @@ export default function ProviderTesting({
   close: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
+  const command = useCommand();
   const visible = useVisible("app-visibility", (message) => setError(message));
   const tabsId = useId();
   const scope = { clientId: gateway.clientId, providerId: provider.id };

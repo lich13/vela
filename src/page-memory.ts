@@ -1,17 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { instanceKey } from "./instance";
+import { currentShowing } from "./instance";
 import { held } from "./live-cache";
 
-type Kept = { of: string; value: unknown };
+type Kept = { of: number; value: unknown };
 
 /** What was kept under `name` of the instance on screen, if anything was. */
 export function recall<T>(name: string): T | undefined {
   const kept = held.get(name) as Kept | undefined;
-  return kept?.of === instanceKey() ? (kept.value as T) : undefined;
+  return kept?.of === currentShowing() ? (kept.value as T) : undefined;
 }
 /** Keeps it for as long as this instance is on screen. */
 export const remember = (name: string, value: unknown) =>
-  void held.set(name, { of: instanceKey(), value } satisfies Kept);
+  void held.set(name, { of: currentShowing(), value } satisfies Kept);
 
 /**
  * `useState` for what a page is to be found at when it is shown again: its

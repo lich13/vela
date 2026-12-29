@@ -47,6 +47,8 @@ const isFormTab = (tab: ProviderTab): tab is FormTab =>
 /** What is asked of the page about a provider, from its row or its pane. */
 export type ProviderAct =
   | "open"
+  /** Its quota in full, which the overview has. */
+  | "quota"
   | "choose"
   | "queue"
   | "reset"

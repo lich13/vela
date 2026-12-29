@@ -23,6 +23,7 @@ import { subscriptions } from "./subscriptions";
 import Tabs from "./Tabs";
 import { useTransientError } from "./transient-error";
 import { errorOf, type ClientId } from "./types";
+import { endOf } from "./usage-format";
 import { useReading } from "./usage-readings";
 import type { RoutingDetails } from "./usage-types";
 import { useVisible } from "./visibility";
@@ -189,8 +190,8 @@ export default function EventLog({
     scope,
     shown: visible,
     read: () => {
-      const second = (time: string) =>
-        time ? Math.floor(new Date(time).getTime() / 1000) : null;
+      const second = (at: number) =>
+        Number.isFinite(at) ? Math.floor(at / 1000) : null;
       return command("get_app_events", {
         filter: {
           ...Object.fromEntries(
@@ -198,13 +199,13 @@ export default function EventLog({
           ),
           origin,
           page,
-          from: second(filters.from),
-          to: second(filters.to),
+          from: second(new Date(filters.from).getTime()),
+          to: second(endOf(filters.to)),
         },
       });
     },
   });
-  const { load } = log;
+  const { load, under } = log;
   // What was read for other filters stays up, dimmed, until what was asked
   // for is; nothing of it is no answer to those.
   const read = log.lost ? undefined : log.value;
@@ -221,18 +222,22 @@ export default function EventLog({
     if (!visible) return;
     const events = subscriptions((e) => setError(errorOf(e).message));
     let timer: number | undefined;
-    // They come in bursts, one for every request that failed.
-    events.watch("app-event", () => {
+    // They come in bursts, one for every request that failed, and may well
+    // come faster than a page is read: one that is out is left to answer, and
+    // what came meanwhile is read after it.
+    const tell = () => {
       timer ??= window.setTimeout(() => {
         timer = undefined;
-        void load();
+        if (under.current) tell();
+        else void load();
       }, 250);
-    });
+    };
+    events.watch("app-event", tell);
     return () => {
       window.clearTimeout(timer);
       events.dispose();
     };
-  }, [visible, load, setError]);
+  }, [visible, load, under, setError]);
 
   const directory = gatewayDirectory.use(undefined, visible);
   const names = useMemo(

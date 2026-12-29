@@ -1,20 +1,29 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { calls, mock } from "./test-bridge";
+import { answer, calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => ({
   ...(await import("./test-bridge")).unfrozenBridge,
   preview: true,
 }));
 import { renderAccounts } from "./test-app";
+import App from "./App";
 import AntigravityAccounts from "./AntigravityAccounts";
 import Gateway from "./Gateway";
 import QuickPanel from "./QuickPanel";
 import type { InstanceState } from "./bridge-contracts";
 import { gatewayDemo, instanceState, tokyo } from "./test-fixtures";
 import { setInstanceState } from "./instance";
-import { openSettings } from "./test-provider";
+import { openPane, openSettings, touch } from "./test-provider";
 import { demo } from "./preview";
+import type { GatewayState } from "./types";
 
 const instances = (active: "local" | "m1"): InstanceState => ({
   ...instanceState(active),
@@ -311,4 +320,81 @@ it("the look and the notification switch stay this machine's", async () => {
   );
   expect(calls("set_preferences")).toHaveLength(0);
   await waitFor(() => expect(document.documentElement.dataset.theme).toBe("light"));
+});
+
+/** Opens the gateway page of the window, with a provider of the list set. */
+async function openFixture(tab?: string) {
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "网关" }));
+  return openPane(gatewayDemo.providers[0].name, tab);
+}
+
+it("a save under way when another instance comes to be shown writes nothing to that one", async () => {
+  setInstanceState(instances("local"));
+  const written = deferred<GatewayState>();
+  answer("update_gateway", () => written.promise);
+  const pane = await openFixture("连接");
+  touch();
+  fireEvent.click(pane.getByRole("tab", { name: "用途" }));
+  await userEvent.selectOptions(
+    pane.getByRole("combobox", { name: "接收" }),
+    "只接新对话",
+  );
+  await userEvent.click(pane.getByRole("button", { name: "保存" }));
+  expect(calls("update_gateway").map(([, { edit }]) => edit.op)).toEqual([
+    "saveProvider",
+  ]);
+  // Chosen in the quick panel, which asks nothing of the window.
+  act(() => setInstanceState(instances("m1")));
+  // And back, where what was asked of the first showing is just as over.
+  act(() => setInstanceState(instances("local")));
+  await act(async () => written.resolve(structuredClone(gatewayDemo)));
+  await screen.findByRole("button", { name: gatewayDemo.providers[0].name });
+  expect(calls("update_gateway")).toHaveLength(1);
+});
+
+it("takes what is being asked for dismissed as another instance comes to be shown", async () => {
+  setInstanceState(instances("local"));
+  const pane = await openFixture();
+  fireEvent.click(pane.getByRole("button", { name: "删除" }));
+  await screen.findByRole("dialog", { name: "确认操作" });
+  act(() => setInstanceState(instances("m1")));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "确认操作" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(calls("update_gateway")).toHaveLength(0);
+});
+
+it("a server that comes back leaves what is typed on the gateway page as it is, over what it holds by then", async () => {
+  const pane = await openFixture("连接");
+  touch();
+  act(() => setInstanceState(away("connecting")));
+  act(() => setInstanceState(instances("m1")));
+  // Read again behind the page: what happened meanwhile was not told.
+  const again = calls("get_gateway").filter(([, { clientId }]) => clientId === "codex");
+  expect(again.length).toBeGreaterThan(1);
+  await act(async () => {});
+  expect(pane.getByLabelText("名称")).toHaveValue("fixture-name");
+  await userEvent.click(pane.getByRole("button", { name: "保存" }));
+  expect(calls("update_gateway")).toHaveLength(1);
+});
+
+it("shows what a server held while it is read again, and nothing of the one another address leads to", async () => {
+  const pane = await openFixture("连接");
+  touch();
+  const name = gatewayDemo.providers[0].name;
+  answer("get_gateway", () => new Promise(() => {}));
+  act(() => setInstanceState(away("offline")));
+  act(() => setInstanceState(instances("m1")));
+  expect(pane.getByLabelText("名称")).toHaveValue("fixture-name");
+  // Its settings are changed while it is on screen, and it answers under them.
+  const elsewhere = [{ ...tokyo, sshHost: "osaka" }];
+  act(() => setInstanceState({ ...away("offline"), machines: elsewhere }));
+  expect(pane.getByLabelText("名称")).toHaveValue("fixture-name");
+  act(() => setInstanceState({ ...instances("m1"), machines: elsewhere }));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name })).not.toBeInTheDocument(),
+  );
 });

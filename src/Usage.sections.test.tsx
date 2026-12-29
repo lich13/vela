@@ -448,6 +448,20 @@ describe("time ranges", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(dateButton).toHaveTextContent("自定义");
     expect(dateButton).toHaveFocus();
+
+    // Times go by the minute: the last one of a day is the whole of it.
+    await user.click(dateButton);
+    const again = within(screen.getByRole("dialog"));
+    fireEvent.change(again.getByLabelText("结束时间"), {
+      target: { value: "2026-10-01T23:59" },
+    });
+    await user.click(again.getByRole("button", { name: "确定" }));
+    await waitFor(() =>
+      expect(calls("get_usage_logs").at(-1)![1].filter).toMatchObject({
+        start: filter.start,
+        end: filter.end - 1,
+      }),
+    );
   });
 
   it("applies preset ranges in a single click, discards custom drafts on Escape and restores focus", async () => {

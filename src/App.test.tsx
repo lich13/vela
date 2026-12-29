@@ -37,6 +37,7 @@ import {
   tokyo,
   viewState,
 } from "./test-fixtures";
+import { refreshPage } from "./page-refresh";
 import { providerTestingPreview } from "./provider-testing-preview";
 import { clients } from "./ClientSelection";
 import { setInstanceState } from "./instance";
@@ -1031,6 +1032,28 @@ describe("user workflows", () => {
       await initialState;
     });
     await waitFor(expectCurrentPlus);
+  });
+
+  it("reads the accounts again when asked to after one was told of, and shows what is told of meanwhile over that", async () => {
+    const named = (name: string): ViewState => ({
+      ...structuredClone(state),
+      accounts: [{ ...state.accounts[0], name }],
+    });
+    renderAccounts();
+    await screen.findByText("个人账号");
+    act(() => mocks.listeners.get("switch-state")?.(named("事件里的账号")));
+    expect(screen.getByText("事件里的账号")).toBeInTheDocument();
+
+    answer("get_state", () => named("重读到的账号"));
+    act(refreshPage);
+    expect(await screen.findByText("重读到的账号")).toBeInTheDocument();
+
+    const { promise, resolve } = deferred<ViewState>();
+    answer("get_state", () => promise);
+    act(refreshPage);
+    act(() => mocks.listeners.get("switch-state")?.(named("更新的账号")));
+    await act(async () => resolve(named("更早的账号")));
+    expect(screen.getByText("更新的账号")).toBeInTheDocument();
   });
 
   it("keeps current login progress when the initial login snapshot arrives late", async () => {

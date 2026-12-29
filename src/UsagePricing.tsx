@@ -15,6 +15,7 @@ import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { useInstance } from "./instance";
 import { errorOf } from "./types";
+import { useCommand } from "./pinned";
 import { useTransientError } from "./transient-error";
 import { confirmAction } from "./confirmation";
 import ProviderPriceMappings from "./ProviderPriceMappings";
@@ -113,6 +114,7 @@ export default function Pricing({
     [page, setPage] = useState<PricingSearchPage>({ rows: [], total: 0 }),
     [loading, setLoading] = useState(false);
   const { remote } = useInstance();
+  const command = useCommand();
   const priceFile = useRef<HTMLInputElement>(null);
   const searchGeneration = useRef(0);
   useEffect(() => {
