@@ -24,6 +24,8 @@ pub(crate) mod grok_config;
 mod grok_import;
 mod grok_layers;
 mod held_stream;
+#[cfg(test)]
+mod provider_form_tests;
 pub mod provider_protocol;
 pub use grok_import::Preview as GrokImportPreview;
 #[cfg(test)]
