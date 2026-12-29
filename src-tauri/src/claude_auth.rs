@@ -6,12 +6,13 @@
 //! export.
 use crate::{
     account_store::{
-        self, clean_label, kept_while, push_span, remember_observed, ActivationSpan, Exchange,
-        POLL_LOCK_WAIT,
+        self, clean_label, kept_while, outlasts, push_span, remember_observed, unusable,
+        ActivationSpan, Exchange, Vault as _, POLL_LOCK_WAIT,
     },
     errors::code,
+    gateway::ClientId,
     locks::{self, DirLock, Terms},
-    runtime::{Event, PollFailure},
+    runtime::Event,
     storage::{self, now_ms, now_secs, AppError, Result},
     Runtime,
 };
@@ -197,13 +198,40 @@ impl StoredEntry {
         }
     }
 }
-impl Vault {
-    fn index_of(&self, id: &str) -> Result<usize> {
-        self.entries
-            .iter()
-            .position(|entry| entry.id == id)
-            .ok_or_else(|| err(code::ACCOUNT, "未找到指定的 Claude 账号"))
+impl account_store::Vault for Vault {
+    const APP: &'static str = "Claude";
+    const UNKNOWN: &'static str = "未找到指定的 Claude 账号";
+    const IN_USE: &'static str = "正在使用中的账号不可直接删除，请先切换到其他账号";
+    const CHANGED: &'static str = "Claude 登录状态已变化，请刷新后重试";
+    type Paths = Paths;
+    type State = ClaudeAuthState;
+    fn load(paths: &Paths) -> Result<Self> {
+        load_vault(&paths.vault_file())
     }
+    fn save(&self, paths: &Paths) -> Result<()> {
+        save_vault(paths, self)
+    }
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.id.as_str())
+    }
+    fn revision(state: &ClaudeAuthState) -> &str {
+        &state.revision
+    }
+    fn is_current(state: &ClaudeAuthState, id: &str) -> bool {
+        state.accounts.iter().any(|a| a.id == id && a.current)
+    }
+}
+impl account_store::Watched for Vault {
+    const CLIENT: ClientId = ClientId::Claude;
+    const ADDED_NOTICE: &'static str = ADDED_NOTICE;
+    fn added(state: &ClaudeAuthState) -> bool {
+        state.added
+    }
+    fn event(state: &ClaudeAuthState) -> Event<'_> {
+        Event::ClaudeAuth(state)
+    }
+}
+impl Vault {
     fn holder(&self, identity: &Identity) -> Option<usize> {
         self.entries
             .iter()
@@ -534,12 +562,8 @@ fn state_at(paths: &Paths, store: &dyn LoginStore) -> Result<ClaudeAuthState> {
     let live = Live::read(paths, store, true)?;
     Ok(state_with_live(paths, &live, BRIEF_WAIT)?.state)
 }
-fn changed_since() -> AppError {
-    err(code::CONFLICT, "Claude 登录状态已变化，请刷新后重试")
-}
-/// Has `alter` change the saved accounts, given them and the state they
-/// give, if that state is still the one `expected` names; `alter` answers
-/// whether it changed anything. Answers the state after.
+/// Changes the saved accounts as `account_store::change` does, by the login
+/// as it is found once.
 fn change(
     paths: &Paths,
     store: &dyn LoginStore,
@@ -548,16 +572,8 @@ fn change(
 ) -> Result<ClaudeAuthState> {
     with_lock(|| {
         let live = Live::read(paths, store, true)?;
-        let before = state_with_live(paths, &live, BRIEF_WAIT)?.state;
-        if before.revision != expected {
-            return Err(changed_since());
-        }
-        let mut vault = load_vault(&paths.vault_file())?;
-        if !alter(&mut vault, &before)? {
-            return Ok(before);
-        }
-        save_vault(paths, &vault)?;
-        Ok(state_with_live(paths, &live, BRIEF_WAIT)?.state)
+        let look = || Ok(state_with_live(paths, &live, BRIEF_WAIT)?.state);
+        account_store::change(paths, expected, look, alter)
     })
 }
 
@@ -789,12 +805,10 @@ fn switch_account_with(
     let read = || Live::read(paths, store, true);
     let live = kept_while(waits.beat, &mut || locks.renew(), |_| read()).0?;
     let seen = state_with_live(paths, &live, BRIEF_WAIT)?.state;
-    if seen.revision != expected_revision {
-        return Err(changed_since());
-    }
+    let seen = Vault::verify(seen, expected_revision)?;
     let mut vault = load_vault(&paths.vault_file())?;
     let target = vault.entries[vault.index_of(id)?].clone();
-    if seen.accounts.iter().any(|a| a.id == id && a.current) {
+    if Vault::is_current(&seen, id) {
         return Ok(seen);
     }
     if target.item(false).expired {
@@ -878,8 +892,7 @@ fn rename_account_at(
         Ok(true)
     })
 }
-/// Forgets the saved account `id`, which may not be the one signed in: its
-/// login would be saved again the moment it is looked at.
+/// Forgets the saved account `id`, which may not be the one signed in.
 fn delete_account_at(
     paths: &Paths,
     store: &dyn LoginStore,
@@ -887,14 +900,7 @@ fn delete_account_at(
     expected_revision: &str,
 ) -> Result<ClaudeAuthState> {
     change(paths, store, expected_revision, |vault, before| {
-        let index = vault.index_of(id)?;
-        if before.accounts.iter().any(|a| a.id == id && a.current) {
-            return Err(err(
-                code::CONFLICT,
-                "正在使用中的账号不可直接删除，请先切换到其他账号",
-            ));
-        }
-        let removed = vault.entries.remove(index);
+        let removed = vault.entries.remove(vault.deletable(id, before)?);
         remember_observed(
             &mut vault.observed_revisions,
             payload_digest(&removed.payload),
@@ -908,8 +914,7 @@ fn delete_account_at(
     })
 }
 
-static EXCHANGE: Exchange<ExchangedAccount> =
-    Exchange::new("vela-claude-accounts", unwritable, not_exported);
+static EXCHANGE: Exchange<ExchangedAccount> = Exchange::new("Claude", "vela-claude-accounts");
 #[derive(Serialize, Deserialize)]
 struct ExchangedAccount {
     name: String,
@@ -918,12 +923,6 @@ struct ExchangedAccount {
     /// `oauthAccount` as Claude Code recorded it for the account, if it did.
     #[serde(default)]
     profile: Option<Value>,
-}
-fn not_exported() -> AppError {
-    err(code::IMPORT, "所选文件不是 Vela 导出的 Claude 账号文件")
-}
-fn unwritable() -> AppError {
-    err(code::EXPORT, "无法序列化 Claude 账号")
 }
 /// The chosen accounts as one document, in the order they are saved. The
 /// login of the account that is signed in is the one Claude Code holds now:
@@ -935,19 +934,9 @@ fn export_accounts_document(
     ids: &[String],
 ) -> Result<Value> {
     with_lock(|| {
-        if state_at(paths, store)?.revision != expected_revision {
-            return Err(changed_since());
-        }
-        let vault = load_vault(&paths.vault_file())?;
-        if ids.is_empty() {
-            return Err(err(code::ACCOUNT, "请选择要导出的 Claude 账号"));
-        }
-        if ids
-            .iter()
-            .any(|id| !vault.entries.iter().any(|entry| &entry.id == id))
-        {
-            return Err(err(code::ACCOUNT, "所选 Claude 账号已不存在"));
-        }
+        Vault::verify(state_at(paths, store)?, expected_revision)?;
+        let vault = Vault::load(paths)?;
+        vault.exportable(ids)?;
         let accounts = vault
             .entries
             .into_iter()
@@ -970,12 +959,6 @@ struct Incoming {
 }
 impl Incoming {
     fn read(account: ExchangedAccount) -> Result<Self> {
-        let unusable = || {
-            err(
-                code::IMPORT,
-                "账号文件中有无法识别或缺少登录的账号，未导入任何账号",
-            )
-        };
         if account.payload.len() > PAYLOAD_LIMIT {
             return Err(unusable());
         }
@@ -1026,7 +1009,6 @@ fn import_accounts_document(
         .collect::<Result<Vec<_>>>()?;
     let (mut added, mut updated, mut skipped) = (0, 0, 0);
     let state = change(paths, store, expected_revision, |vault, before| {
-        let current = before.accounts.iter().find(|a| a.current).map(|a| &a.id);
         for account in incoming {
             let index = match vault.holder(&account.identity) {
                 None => {
@@ -1034,17 +1016,13 @@ fn import_accounts_document(
                     added += 1;
                     vault.entries.len() - 1
                 }
-                Some(index) if current == Some(&vault.entries[index].id) => {
+                Some(index) if Vault::is_current(before, &vault.entries[index].id) => {
                     skipped += 1;
                     continue;
                 }
                 Some(index) => {
                     let saved = &mut vault.entries[index];
-                    let newer = match (expires_at(&account.payload), expires_at(&saved.payload)) {
-                        (Some(theirs), Some(ours)) => theirs > ours,
-                        (theirs, _) => theirs.is_some(),
-                    };
-                    if !newer {
+                    if !outlasts(expires_at(&account.payload), expires_at(&saved.payload)) {
                         skipped += 1;
                         continue;
                     }
@@ -1147,55 +1125,15 @@ pub(crate) fn poll_state_attentive(
     }
     Ok(None)
 }
-/// What the runtime's poll keeps of Claude Code's login between rounds.
-#[derive(Default)]
-pub(crate) struct Watch {
-    memo: PollMemo,
-    /// The state whoever watches was last told, as it was told.
-    told: Option<String>,
-    failure: PollFailure,
-}
-/// One round of the runtime's poll. A login nobody had saved joins the
-/// accounts whether or not anyone is watching; whoever watches is told the
-/// state when it differs from the one told last, and of a login that newly
-/// joined in a notice beside it. A failure goes to the journal once.
+pub(crate) type Watch = account_store::Watch<PollMemo>;
+/// One round of the runtime's poll of Claude Code's login.
 pub(crate) async fn poll(r: &Arc<Runtime>, watch: &mut Watch, attentive: bool) {
     let paths = r.claude_auth_paths();
-    let mut memo = std::mem::take(&mut watch.memo);
-    let polled = tokio::task::spawn_blocking(move || {
+    account_store::poll::<Vault, _>(r, watch, move |memo| {
         let store = live::system_store(&paths);
-        let polled = poll_state_attentive(&paths, store.as_ref(), &mut memo, attentive);
-        (memo, polled)
+        poll_state_attentive(&paths, store.as_ref(), memo, attentive)
     })
     .await;
-    let polled = match polled {
-        Ok((memo, polled)) => {
-            watch.memo = memo;
-            polled
-        }
-        Err(_) => Err(err(code::PROCESS, "读取 Claude 账号任务异常中断")),
-    };
-    match polled {
-        // Nothing was looked at: what was told still stands.
-        Ok(None) => {}
-        Ok(Some(state)) => {
-            watch.failure.over();
-            let told = serde_json::to_string(&state).ok();
-            if watch.told != told {
-                watch.told = told;
-                r.emit(Event::ClaudeAuth(&state));
-            }
-            if state.added {
-                r.notice(ADDED_NOTICE);
-            }
-        }
-        Err(error) => watch.failure.tell(
-            &r.diagnostics,
-            Some(crate::gateway::ClientId::Claude.into()),
-            crate::events::Reason::AccountSync,
-            error,
-        ),
-    }
 }
 
 /// A saved account as the usage page names it: no identifier and no token.
@@ -1255,22 +1193,14 @@ pub(crate) fn usage_vault(data_dir: &Path) -> Result<(Vec<UsageAccount>, UsageTi
     Ok((accounts, timeline))
 }
 
-/// Tells whoever watches the accounts, and of a login that newly joined
-/// them.
-fn tell(r: &Runtime, state: &ClaudeAuthState) {
-    r.emit(Event::ClaudeAuth(state));
-    if state.added {
-        r.notice(ADDED_NOTICE);
-    }
-}
 pub async fn get_claude_auth_state(r: &Runtime) -> Result<ClaudeAuthState> {
     let paths = r.claude_auth_paths();
     let state = tokio::task::spawn_blocking(move || {
         with_lock(|| state_at(&paths, live::system_store(&paths).as_ref()))
     })
     .await
-    .map_err(|_| err(code::PROCESS, "读取 Claude 账号任务异常中断"))??;
-    tell(r, &state);
+    .map_err(|_| account_store::interrupted::<Vault>())??;
+    account_store::tell::<Vault>(r, &state);
     Ok(state)
 }
 pub async fn switch_claude_account(
@@ -1290,7 +1220,7 @@ pub async fn switch_claude_account(
     // well.
     r.usage.forget_claude_quota().await;
     let state = switched??;
-    tell(r, &state);
+    account_store::tell::<Vault>(r, &state);
     Ok(state)
 }
 pub fn rename_claude_account(
@@ -1349,12 +1279,9 @@ pub async fn export_claude_accounts(
     expected_revision: String,
 ) -> Result<Option<usize>> {
     let args = json!({ "ids": ids, "expectedRevision": expected_revision });
-    let to = (
-        "vela-claude-accounts.json",
-        "export_claude_account_document",
-    );
+    let command = "export_claude_account_document";
     EXCHANGE
-        .export(app, &r, &instances, &instance, args, to)
+        .export(app, &r, &instances, &instance, args, command)
         .await
 }
 /// Has `instance` take in the Claude accounts of a file the user picks, as
@@ -1368,12 +1295,9 @@ pub async fn import_claude_accounts(
     instance: String,
     expected_revision: String,
 ) -> Result<Option<Value>> {
-    let from = (
-        "选择 Vela 导出的 Claude 账号文件",
-        "import_claude_account_document",
-    );
+    let command = "import_claude_account_document";
     EXCHANGE
-        .import(app, &r, &instances, &instance, expected_revision, from)
+        .import(app, &r, &instances, &instance, expected_revision, command)
         .await
 }
 #[cfg(test)]

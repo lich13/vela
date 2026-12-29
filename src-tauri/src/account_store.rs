@@ -11,7 +11,11 @@ use serde_json::Value;
 use std::{path::Path, time::Duration};
 
 mod exchange;
-pub(crate) use exchange::Exchange;
+mod vault;
+mod watch;
+pub(crate) use exchange::{unusable, Exchange};
+pub(crate) use vault::{change, outlasts, Vault};
+pub(crate) use watch::{interrupted, poll, tell, Watch, Watched};
 
 /// From when an account was the one signed in, as Claude Code's accounts and
 /// pi's have it. Antigravity's file has the account under another name.

@@ -11,12 +11,13 @@
 //! from is kept here and nowhere else.
 use crate::{
     account_store::{
-        self, clean_label, kept_while, push_span, remember_observed, ActivationSpan, Exchange,
-        POLL_LOCK_WAIT,
+        self, clean_label, kept_while, outlasts, push_span, remember_observed, unusable,
+        ActivationSpan, Exchange, Vault as _, POLL_LOCK_WAIT,
     },
     errors::code,
+    gateway::ClientId,
     locks::{self, DirLock, Terms},
-    runtime::{Event, PollFailure, Runtime},
+    runtime::{Event, Runtime},
     storage::{self, now_ms, AppError, Result},
 };
 use parking_lot::Mutex;
@@ -289,13 +290,41 @@ impl StoredEntry {
         }
     }
 }
-impl Vault {
-    fn index_of(&self, id: &str) -> Result<usize> {
-        self.entries
-            .iter()
-            .position(|entry| entry.id == id)
-            .ok_or_else(|| err(code::ACCOUNT, "未找到指定的 pi 账号"))
+impl account_store::Vault for Vault {
+    const APP: &'static str = "pi";
+    const UNKNOWN: &'static str = "未找到指定的 pi 账号";
+    const IN_USE: &'static str = "正在使用中的账号不可直接删除，请先切换到其他账号";
+    const CHANGED: &'static str = "pi 登录状态已变化，请刷新后重试";
+    type Paths = Paths;
+    type State = PiAuthState;
+    fn load(paths: &Paths) -> Result<Self> {
+        load_vault(&paths.vault_file())
     }
+    fn save(&self, paths: &Paths) -> Result<()> {
+        save_vault(paths, self)
+    }
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.id.as_str())
+    }
+    fn revision(state: &PiAuthState) -> &str {
+        &state.revision
+    }
+    fn is_current(state: &PiAuthState, id: &str) -> bool {
+        let mut accounts = state.groups.iter().flat_map(|g| &g.accounts);
+        accounts.any(|a| a.id == id && a.current)
+    }
+}
+impl account_store::Watched for Vault {
+    const CLIENT: ClientId = ClientId::Pi;
+    const ADDED_NOTICE: &'static str = ADDED_NOTICE;
+    fn added(state: &PiAuthState) -> bool {
+        state.added
+    }
+    fn event(state: &PiAuthState) -> Event<'_> {
+        Event::PiAuth(state)
+    }
+}
+impl Vault {
     /// What an account of `provider` is called until somebody names it: its
     /// address, else the provider and the first number no other account of
     /// the provider is called by.
@@ -836,12 +865,8 @@ fn state_at(paths: &Paths, file: &dyn AuthFile, profiles: &dyn Profiles) -> Resu
     let raw = file.read()?;
     Ok(state_with(paths, raw.as_deref(), profiles)?.state)
 }
-fn changed_since() -> AppError {
-    err(code::CONFLICT, "pi 登录状态已变化，请刷新后重试")
-}
-/// Has `alter` change the saved accounts, given them and the state they
-/// give, if that state is still the one `expected` names; `alter` answers
-/// whether it changed anything. Answers the state after.
+/// Changes the saved accounts as `account_store::change` does, by the logins
+/// as they are found once.
 fn change(
     paths: &Paths,
     file: &dyn AuthFile,
@@ -851,24 +876,9 @@ fn change(
 ) -> Result<PiAuthState> {
     with_lock(|| {
         let raw = file.read()?;
-        let before = state_with(paths, raw.as_deref(), profiles)?.state;
-        if before.revision != expected {
-            return Err(changed_since());
-        }
-        let mut vault = load_vault(&paths.vault_file())?;
-        if !alter(&mut vault, &before)? {
-            return Ok(before);
-        }
-        save_vault(paths, &vault)?;
-        Ok(state_with(paths, raw.as_deref(), profiles)?.state)
+        let look = || Ok(state_with(paths, raw.as_deref(), profiles)?.state);
+        account_store::change(paths, expected, look, alter)
     })
-}
-fn is_current(state: &PiAuthState, id: &str) -> bool {
-    state
-        .groups
-        .iter()
-        .flat_map(|g| &g.accounts)
-        .any(|a| a.id == id && a.current)
 }
 
 /// How long a switch waits for pi's lock, and how often it marks the lock
@@ -995,14 +1005,12 @@ fn switch_account_with(
         if !held {
             return Err(busy(LOCK_LOST));
         }
-        if seen.state.revision != expected_revision {
-            return Err(changed_since());
-        }
+        let state = Vault::verify(seen.state, expected_revision)?;
         if !seen.clean {
             return Err(live::unreadable());
         }
-        if is_current(&seen.state, id) {
-            return Ok(seen.state);
+        if Vault::is_current(&state, id) {
+            return Ok(state);
         }
         if seen.unknown.contains(&target.provider) {
             return Err(err(
@@ -1069,7 +1077,7 @@ fn rename_account_at(
     })
 }
 /// Forgets the saved account `id`, which may not be the one its provider
-/// holds: that login would be saved again the moment it is looked at.
+/// holds.
 fn delete_account_at(
     paths: &Paths,
     file: &dyn AuthFile,
@@ -1078,14 +1086,7 @@ fn delete_account_at(
     expected_revision: &str,
 ) -> Result<PiAuthState> {
     change(paths, file, profiles, expected_revision, |vault, before| {
-        let index = vault.index_of(id)?;
-        if is_current(before, id) {
-            return Err(err(
-                code::CONFLICT,
-                "正在使用中的账号不可直接删除，请先切换到其他账号",
-            ));
-        }
-        let removed = vault.entries.remove(index);
+        let removed = vault.entries.remove(vault.deletable(id, before)?);
         let book = vault.providers.entry(removed.provider).or_default();
         let digest = storage::digest(removed.credential.as_bytes());
         remember_observed(&mut book.observed_revisions, digest);
@@ -1152,8 +1153,7 @@ fn split_account_at(
 }
 
 const EXCHANGE_SCHEMA: &str = "vela-pi-accounts";
-static EXCHANGE: Exchange<ExchangedAccount> =
-    Exchange::new(EXCHANGE_SCHEMA, unwritable, not_exported);
+static EXCHANGE: Exchange<ExchangedAccount> = Exchange::new("pi", EXCHANGE_SCHEMA);
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExchangedAccount {
@@ -1173,12 +1173,6 @@ struct ExchangedAccount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     signed_in_at: Option<i64>,
 }
-fn not_exported() -> AppError {
-    err(code::IMPORT, "所选文件不是 Vela 导出的 pi 账号文件")
-}
-fn unwritable() -> AppError {
-    err(code::EXPORT, "无法序列化 pi 账号")
-}
 /// The chosen accounts as one document, in the order they are saved. The
 /// login a provider holds is the one pi holds now: checking the revision
 /// takes it into the vault first.
@@ -1190,19 +1184,9 @@ fn export_accounts_document(
     ids: &[String],
 ) -> Result<Value> {
     with_lock(|| {
-        if state_at(paths, file, profiles)?.revision != expected_revision {
-            return Err(changed_since());
-        }
-        let vault = load_vault(&paths.vault_file())?;
-        if ids.is_empty() {
-            return Err(err(code::ACCOUNT, "请选择要导出的 pi 账号"));
-        }
-        if ids
-            .iter()
-            .any(|id| !vault.entries.iter().any(|e| &e.id == id))
-        {
-            return Err(err(code::ACCOUNT, "所选 pi 账号已不存在"));
-        }
+        Vault::verify(state_at(paths, file, profiles)?, expected_revision)?;
+        let vault = Vault::load(paths)?;
+        vault.exportable(ids)?;
         let accounts = vault
             .entries
             .into_iter()
@@ -1230,12 +1214,6 @@ struct Incoming {
 }
 impl Incoming {
     fn read(account: ExchangedAccount) -> Result<Self> {
-        let unusable = || {
-            err(
-                code::IMPORT,
-                "账号文件中有无法识别或缺少登录的账号，未导入任何账号",
-            )
-        };
         let provider = clean_label(&account.provider).map_err(|_| unusable())?;
         if provider == GATEWAY_PROVIDER || provider != account.provider {
             return Err(unusable());
@@ -1341,17 +1319,14 @@ fn import_accounts_document(
                     added += 1;
                     index
                 }
-                Some(index) if is_current(before, &vault.entries[index].id) => {
+                Some(index) if Vault::is_current(before, &vault.entries[index].id) => {
                     skipped += 1;
                     continue;
                 }
                 Some(index) => {
                     let entry = &mut vault.entries[index];
-                    let newer = match (login.expires(), expires_of(&value_of(&entry.credential))) {
-                        (Some(theirs), Some(ours)) => theirs > ours,
-                        (theirs, _) => theirs.is_some(),
-                    };
-                    if entry.credential == login.text || !newer {
+                    let ours = expires_of(&value_of(&entry.credential));
+                    if entry.credential == login.text || !outlasts(login.expires(), ours) {
                         skipped += 1;
                         continue;
                     }
@@ -1383,16 +1358,9 @@ fn import_accounts_document(
     })
 }
 
-/// What the poll keeps of pi's logins between rounds.
-#[derive(Default)]
-pub(crate) struct Watch {
-    /// What `auth.json` and the vault looked like when the logins were last
-    /// read whole.
-    stamp: Option<String>,
-    /// The state whoever watches was last told, as it was told.
-    told: Option<String>,
-    failure: PollFailure,
-}
+/// Keeps what `auth.json` and the vault looked like when the logins were
+/// last read whole.
+pub(crate) type Watch = account_store::Watch<Option<String>>;
 fn poll_stamp(paths: &Paths, login: &str) -> String {
     let vault = storage::user_file_stamp(&paths.vault_file(), u64::MAX);
     format!("{}|{login}|{vault:?}", paths.auth.display())
@@ -1424,59 +1392,20 @@ fn poll_state(
     Ok(Some(seen.state))
 }
 fn paths(r: &Runtime) -> Result<Paths> {
-    Ok(Paths::new(&r.home(crate::gateway::ClientId::Pi)?, &r.data))
+    Ok(Paths::new(&r.home(ClientId::Pi)?, &r.data))
 }
-/// One round of the runtime's poll. A login nobody had saved joins the
-/// accounts whether or not anyone is watching; whoever watches is told the
-/// state when it differs from the one told last, and of a login that newly
-/// joined in a notice beside it. A failure goes to the journal once.
+/// One round of the runtime's poll of pi's logins.
 pub(crate) async fn poll(r: &Arc<Runtime>, watch: &mut Watch) {
-    let mut stamp = watch.stamp.take();
-    let polled = match paths(r) {
-        Ok(paths) => tokio::task::spawn_blocking(move || {
-            let file = live::File::new(&paths);
-            let profiles = identity::Official::default();
-            let polled = poll_state(&paths, &file, &profiles, &mut stamp);
-            (stamp, polled)
-        })
-        .await
-        .map_err(|_| err(code::PROCESS, "读取 pi 账号任务异常中断"))
-        .and_then(|(stamp, polled)| {
-            watch.stamp = stamp;
-            polled
-        }),
-        Err(error) => Err(error),
-    };
-    match polled {
-        Ok(None) => {}
-        Ok(Some(state)) => {
-            watch.failure.over();
-            let told = serde_json::to_string(&state).ok();
-            if watch.told != told {
-                watch.told = told;
-                r.emit(Event::PiAuth(&state));
-            }
-            if state.added {
-                r.notice(ADDED_NOTICE);
-            }
-        }
-        Err(error) => watch.failure.tell(
-            &r.diagnostics,
-            Some(crate::gateway::ClientId::Pi.into()),
-            crate::events::Reason::AccountSync,
-            error,
-        ),
-    }
+    let paths = paths(r);
+    account_store::poll::<Vault, _>(r, watch, move |stamp| {
+        // Logins that could not be found are read again once they can.
+        let paths = paths.inspect_err(|_| *stamp = None)?;
+        let file = live::File::new(&paths);
+        poll_state(&paths, &file, &identity::Official::default(), stamp)
+    })
+    .await;
 }
 
-/// Tells whoever watches the accounts, and of a login that newly joined
-/// them.
-fn tell(r: &Runtime, state: &PiAuthState) {
-    r.emit(Event::PiAuth(state));
-    if state.added {
-        r.notice(ADDED_NOTICE);
-    }
-}
 /// Runs `work` on pi's logins where it may wait: an Anthropic login may be
 /// asked of Anthropic.
 async fn blocking<T: Send + 'static>(
@@ -1511,7 +1440,7 @@ pub async fn get_pi_auth_state(r: &Runtime) -> Result<PiAuthState> {
         with_lock(|| state_at(paths, file, profiles))
     })
     .await?;
-    tell(r, &state);
+    account_store::tell::<Vault>(r, &state);
     Ok(state)
 }
 pub async fn switch_pi_account(
@@ -1523,7 +1452,7 @@ pub async fn switch_pi_account(
         switch_account_at(paths, file, profiles, &id, &expected_revision)
     })
     .await?;
-    tell(r, &state);
+    account_store::tell::<Vault>(r, &state);
     Ok(state)
 }
 pub fn rename_pi_account(
@@ -1589,9 +1518,9 @@ pub async fn export_pi_accounts(
     expected_revision: String,
 ) -> Result<Option<usize>> {
     let args = json!({ "ids": ids, "expectedRevision": expected_revision });
-    let to = ("vela-pi-accounts.json", "export_pi_account_document");
+    let command = "export_pi_account_document";
     EXCHANGE
-        .export(app, &r, &instances, &instance, args, to)
+        .export(app, &r, &instances, &instance, args, command)
         .await
 }
 /// Has `instance` take in the pi accounts of a file the user picks, as
@@ -1605,9 +1534,9 @@ pub async fn import_pi_accounts(
     instance: String,
     expected_revision: String,
 ) -> Result<Option<Value>> {
-    let from = ("选择 Vela 导出的 pi 账号文件", "import_pi_account_document");
+    let command = "import_pi_account_document";
     EXCHANGE
-        .import(app, &r, &instances, &instance, expected_revision, from)
+        .import(app, &r, &instances, &instance, expected_revision, command)
         .await
 }
 #[cfg(test)]

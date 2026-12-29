@@ -3,7 +3,7 @@ use crate::keychain::cached_keychain_read_with_ttl;
 #[cfg(target_os = "macos")]
 use crate::keychain::{keychain_fingerprint, KeychainCache};
 use crate::{
-    account_store::{self, clean_label, remember_observed, Exchange},
+    account_store::{self, clean_label, remember_observed, Exchange, Vault as _},
     errors::code,
     storage::{self, AppError, Result},
     Runtime,
@@ -824,13 +824,30 @@ pub fn parse_oauth_metadata(raw: &str) -> Result<(String, Option<String>)> {
         .unwrap_or_else(|| "oauth".to_owned());
     Ok((method, email))
 }
-impl Vault {
-    fn index_of(&self, id: &str) -> Result<usize> {
-        self.entries
-            .iter()
-            .position(|e| e.id == id)
-            .ok_or_else(|| err(code::ACCOUNT, "未找到指定的 Antigravity 凭据条目"))
+impl account_store::Vault for Vault {
+    const APP: &'static str = "Antigravity";
+    const UNKNOWN: &'static str = "未找到指定的 Antigravity 凭据条目";
+    const IN_USE: &'static str = "当前正在使用中的凭据不可直接删除，请先切换到其他凭据";
+    const CHANGED: &'static str = "Antigravity 凭据状态已变更，请刷新后重试";
+    type Paths = Paths;
+    type State = AntigravityAuthState;
+    fn load(paths: &Paths) -> Result<Self> {
+        load_vault(paths).map(|(vault, _)| vault)
     }
+    fn save(&self, paths: &Paths) -> Result<()> {
+        save_vault(paths, self).map(|_| ())
+    }
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|e| e.id.as_str())
+    }
+    fn revision(state: &AntigravityAuthState) -> &str {
+        &state.revision
+    }
+    fn is_current(state: &AntigravityAuthState, id: &str) -> bool {
+        state.accounts.iter().any(|a| a.id == id && a.current)
+    }
+}
+impl Vault {
     fn push_new(
         &mut self,
         name: String,
@@ -1033,10 +1050,16 @@ pub fn state_at(paths: &Paths) -> Result<AntigravityAuthState> {
     state_with_oauth(paths, read_oauth(paths, true)?).map(|(s, _)| s)
 }
 fn verify_revision(paths: &Paths, expected: &str) -> Result<AntigravityAuthState> {
-    let current = state_at(paths)?;
-    (current.revision == expected)
-        .then_some(current)
-        .ok_or_else(|| err(code::CONFLICT, "Antigravity 凭据状态已变更，请刷新后重试"))
+    Vault::verify(state_at(paths)?, expected)
+}
+/// Changes the saved accounts as `account_store::change` does. The login is
+/// looked at again after: deleting an account may have removed it.
+fn change(
+    paths: &Paths,
+    expected: &str,
+    alter: impl FnOnce(&mut Vault, &AntigravityAuthState) -> Result<bool>,
+) -> Result<AntigravityAuthState> {
+    with_lock(|| account_store::change(paths, expected, || state_at(paths), alter))
 }
 fn restore_file(path: &Path, prev: Option<&[u8]>, user_file: bool) -> Result<()> {
     match prev {
@@ -1159,31 +1182,17 @@ pub fn rename_account_at(
     name: &str,
     rev: &str,
 ) -> Result<AntigravityAuthState> {
-    with_lock(|| {
-        verify_revision(paths, rev)?;
-        let (cleaned, (mut vault, _)) = (clean_label(name)?, load_vault(paths)?);
+    change(paths, rev, |vault, _| {
+        let name = clean_label(name)?;
         let idx = vault.index_of(id)?;
-        vault.entries[idx].name = cleaned;
+        vault.entries[idx].name = name;
         vault.entries[idx].updated_at = now_secs();
-        save_vault(paths, &vault)?;
-        state_at(paths)
+        Ok(true)
     })
 }
 pub fn delete_account_at(paths: &Paths, id: &str, rev: &str) -> Result<AntigravityAuthState> {
-    with_lock(|| {
-        if verify_revision(paths, rev)?
-            .accounts
-            .iter()
-            .any(|a| a.id == id && a.current)
-        {
-            return Err(err(
-                code::CONFLICT,
-                "当前正在使用中的凭据不可直接删除，请先切换到其他凭据",
-            ));
-        }
-        let (mut vault, _) = load_vault(paths)?;
-        let idx = vault.index_of(id)?;
-        let target = vault.entries[idx].clone();
+    change(paths, rev, |vault, before| {
+        let target = vault.entries.remove(vault.deletable(id, before)?);
         let holds_target = |raw: &str| {
             let email = parse_oauth_metadata(raw).ok().and_then(|(_, email)| email);
             entry_matches(&target, Some(&payload_digest(raw)), email.as_deref())
@@ -1208,16 +1217,14 @@ pub fn delete_account_at(paths: &Paths, id: &str, rev: &str) -> Result<Antigravi
                 }
             }
         }
-        let removed = vault.entries.remove(idx);
         remember_observed(
             &mut vault.observed_revisions,
-            payload_digest(&removed.payload),
+            payload_digest(&target.payload),
         );
         if vault.active_oauth_id.as_deref() == Some(id) {
             vault.active_oauth_id = None;
         }
-        save_vault(paths, &vault)?;
-        state_at(paths)
+        Ok(true)
     })
 }
 fn auth_stamp(paths: &Paths, oauth_revision: &str) -> String {
@@ -1574,8 +1581,7 @@ mod retired {
 }
 pub(crate) use retired::migrate as migrate_retired_accounts;
 const EXCHANGE_SCHEMA: &str = "vela-antigravity-accounts";
-static EXCHANGE: Exchange<ExchangedAccount> =
-    Exchange::new(EXCHANGE_SCHEMA, unwritable, not_exported);
+static EXCHANGE: Exchange<ExchangedAccount> = Exchange::new("Antigravity", EXCHANGE_SCHEMA);
 #[derive(Serialize, Deserialize)]
 struct ExchangedAccount {
     name: String,
@@ -1589,36 +1595,19 @@ pub struct AntigravityImport {
     /// Accounts the document holds that were already saved.
     pub skipped: usize,
 }
-fn not_exported() -> AppError {
-    err(
-        code::IMPORT,
-        "所选文件不是 Vela 导出的 Antigravity 账号文件",
-    )
-}
-fn unwritable() -> AppError {
-    err(code::EXPORT, "无法序列化 Antigravity 账号")
-}
 /// The chosen accounts as one document, in the order they are saved.
 pub fn export_accounts_document(paths: &Paths, rev: &str, ids: &[String]) -> Result<Value> {
     with_lock(|| {
         verify_revision(paths, rev)?;
-        let (vault, _) = load_vault(paths)?;
-        if ids.is_empty() {
-            return Err(err(code::ACCOUNT, "请选择要导出的 Antigravity 账号"));
-        }
-        if ids
-            .iter()
-            .any(|id| !vault.entries.iter().any(|e| &e.id == id))
-        {
-            return Err(err(code::ACCOUNT, "所选 Antigravity 账号已不存在"));
-        }
+        let vault = Vault::load(paths)?;
+        vault.exportable(ids)?;
         let accounts = vault
             .entries
-            .iter()
+            .into_iter()
             .filter(|e| ids.contains(&e.id))
             .map(|e| ExchangedAccount {
-                name: e.name.clone(),
-                payload: e.payload.clone(),
+                name: e.name,
+                payload: e.payload,
             });
         EXCHANGE.document(accounts.collect())
     })
@@ -1635,10 +1624,10 @@ pub fn import_accounts_document(
         .into_iter()
         .map(|account| {
             if account.payload.len() as u64 > CREDENTIAL_LIMIT {
-                return Err(not_exported());
+                return Err(EXCHANGE.not_exported());
             }
             let (method, email) =
-                parse_oauth_metadata(&account.payload).map_err(|_| not_exported())?;
+                parse_oauth_metadata(&account.payload).map_err(|_| EXCHANGE.not_exported())?;
             let name = clean_label(match account.name.trim() {
                 "" => email.as_deref().unwrap_or(UNNAMED),
                 name => name,
@@ -1646,11 +1635,8 @@ pub fn import_accounts_document(
             Ok((name, method, email, account.payload))
         })
         .collect::<Result<Vec<_>>>()?;
-    with_lock(|| {
-        verify_revision(paths, rev)?;
-        let (mut vault, _) = load_vault(paths)?;
-        let before = vault.entries.len();
-        let total = incoming.len();
+    let (mut added, total) = (0, incoming.len());
+    let state = change(paths, rev, |vault, _| {
         for (name, method, email, payload) in incoming {
             let (digest, token) = (payload_digest(&payload), oauth_refresh_token(&payload));
             let saved = vault.entries.iter().any(|e| {
@@ -1659,17 +1645,15 @@ pub fn import_accounts_document(
             });
             if !saved {
                 vault.push_new(name, &method, email, payload);
+                added += 1;
             }
         }
-        let added = vault.entries.len() - before;
-        if added > 0 {
-            save_vault(paths, &vault)?;
-        }
-        Ok(AntigravityImport {
-            state: state_at(paths)?,
-            added,
-            skipped: total - added,
-        })
+        Ok(added > 0)
+    })?;
+    Ok(AntigravityImport {
+        state,
+        added,
+        skipped: total - added,
     })
 }
 pub(crate) fn with_usage_sync<T>(
@@ -1762,12 +1746,9 @@ pub async fn export_antigravity_accounts(
     expected_revision: String,
 ) -> Result<Option<usize>> {
     let args = serde_json::json!({ "ids": ids, "expectedRevision": expected_revision });
-    let to = (
-        "vela-antigravity-accounts.json",
-        "export_antigravity_account_document",
-    );
+    let command = "export_antigravity_account_document";
     EXCHANGE
-        .export(app, &r, &instances, &instance, args, to)
+        .export(app, &r, &instances, &instance, args, command)
         .await
 }
 /// Has `instance` take in the Antigravity accounts of a file the user picks,
@@ -1781,12 +1762,9 @@ pub async fn import_antigravity_accounts(
     instance: String,
     expected_revision: String,
 ) -> Result<Option<Value>> {
-    let from = (
-        "选择 Vela 导出的 Antigravity 账号文件",
-        "import_antigravity_account_document",
-    );
+    let command = "import_antigravity_account_document";
     EXCHANGE
-        .import(app, &r, &instances, &instance, expected_revision, from)
+        .import(app, &r, &instances, &instance, expected_revision, command)
         .await
 }
 #[cfg(test)]
