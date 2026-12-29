@@ -110,6 +110,7 @@ pub(crate) mod model_list;
 mod new_thread_policy_tests;
 #[cfg(test)]
 mod partial_response_tests;
+mod plan;
 mod protocol;
 #[cfg(test)]
 mod protocol_tests;
@@ -119,9 +120,11 @@ mod quota_probe_routing_tests;
 #[cfg(test)]
 mod quota_routing_tests;
 mod quota_wait;
+mod relay;
 mod replay;
 #[cfg(test)]
 mod replay_boundary_tests;
+mod reply;
 mod resources;
 mod routing;
 mod routing_log;
@@ -133,12 +136,14 @@ pub(crate) mod testing;
 mod token_reveal_tests;
 #[cfg(test)]
 mod tool_use_tests;
+mod upstream;
 #[cfg(test)]
 mod upstream_error_tests;
 #[cfg(test)]
 mod usage_stream_tests;
 pub(crate) mod wait_budget;
 mod websocket;
+mod websocket_peer;
 mod wire_progress;
 pub use quota::QuotaView;
 mod takeover;
