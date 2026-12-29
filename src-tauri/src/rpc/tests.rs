@@ -397,6 +397,22 @@ fn runtime_in(root: &std::path::Path) -> Arc<crate::runtime::Runtime> {
     runtime.unwrap()
 }
 
+/// The panel of an earlier version is told a server's freeze as it was.
+#[tokio::test]
+async fn a_quick_snapshot_tells_the_freeze_with_every_field_it_had() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime_in(dir.path());
+    let asked = serde_json::json!({"clientId": "codex", "cancelling": []});
+    let told = call(&rt, "quick_snapshot", asked).await.unwrap();
+    assert_eq!(
+        told["freeze"],
+        serde_json::json!({
+            "tone": "green", "label": "未冻结", "buttonLabel": "全局冻结",
+            "frozen": false, "disabled": false, "stages": [], "error": null,
+        })
+    );
+}
+
 #[tokio::test]
 async fn deepseek_s_key_is_added_to_each_client_once_whatever_becomes_of_the_others() {
     use crate::gateway::ClientId;

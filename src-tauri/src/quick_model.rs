@@ -33,6 +33,9 @@ pub struct FreezeCardModel {
     pub frozen: bool,
     pub disabled: bool,
     pub stages: Vec<FreezeStageModel>,
+    /// Always none: a server still answers it, as panels of earlier versions
+    /// were told it.
+    error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -230,6 +233,7 @@ pub(crate) fn derive_freeze_card(view: Option<&freeze::View>) -> FreezeCardModel
         frozen,
         disabled: view.is_none() || draining,
         stages,
+        error: None,
     }
 }
 
