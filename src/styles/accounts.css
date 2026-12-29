@@ -223,6 +223,12 @@
 }
 
 /* --- What goes into a file or comes from one, picked from a list. */
+.exchange-format {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .exchange-format select {
   display: block;
   width: 100%;
