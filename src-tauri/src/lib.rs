@@ -1015,6 +1015,8 @@ pub fn run() {
             main_window::ack_main_close,
             main_window::set_window_theme,
             main_window::get_accent_color,
+            tray_quota::get_official_quota,
+            tray_quota::refresh_official_quota,
             quick::get_quick,
             quick::set_quick,
             quick::quick_ready,

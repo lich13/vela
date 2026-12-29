@@ -3,8 +3,8 @@ import type { TrayQuotaAccount } from "./usage-types";
 
 /** `?quota=partial` has one platform's quota fail to be read, `none` none read yet. */
 const shown = new URLSearchParams(location.search).get("quota");
-const HOUR = 3600;
-const now = () => Math.floor(Date.now() / 1000);
+const HOUR = 3_600_000;
+const now = () => Date.now();
 
 const account = (
   name: string,
@@ -42,6 +42,7 @@ const read = (): OfficialQuota["clients"] => [
   {
     client: "codex",
     reading: false,
+    asked: true,
     accounts: [
       account("工作账号", "Pro", ["62", "41"]),
       account("备用账号", "Plus", ["8", "73"], { current: false }),
@@ -51,6 +52,7 @@ const read = (): OfficialQuota["clients"] => [
   {
     client: "claude",
     reading: false,
+    asked: true,
     accounts:
       shown === "partial" ? [] : [account("dev@example.invalid", "Max", ["88", "54"])],
     error: shown === "partial" ? "额度查询失败：连接超时" : null,
@@ -58,14 +60,20 @@ const read = (): OfficialQuota["clients"] => [
   {
     client: "antigravity",
     reading: false,
+    asked: true,
     accounts: [account("dev@example.invalid", "Pro", ["100", "96"])],
     error: null,
   },
-  { client: "grok", reading: false, accounts: [], error: null },
-  { client: "pi", reading: false, accounts: [], error: null },
+  { client: "grok", reading: false, asked: true, accounts: [], error: null },
+  { client: "pi", reading: false, asked: true, accounts: [], error: null },
 ];
 const unread = (): OfficialQuota["clients"] =>
-  read().map((entry) => ({ ...entry, accounts: [], error: null }));
+  read().map((entry) => ({
+    ...entry,
+    asked: false,
+    accounts: [],
+    error: null,
+  }));
 
 let clients = shown === "none" ? unread() : read();
 export const officialQuotaCommands = [
