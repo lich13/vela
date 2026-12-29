@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { gatewayDirectory } from "./gateway-directory";
 import { antigravityAuth } from "./usage-readings";
+import { usageClient } from "./usage-types";
 
 /** The gateways that hand keys out, in the order the page lists their keys. */
 const keyGateways = ["codex", "claude", "grok", "dsh", "agy", "pi"] as const;
@@ -29,8 +30,7 @@ export function useUsageNames(visible: boolean) {
       ),
     [gateways, antigravity],
   );
-  // Every key handed out, under the name usage knows its client by: the agy
-  // gateway is antigravity there.
+  // Every key handed out, under the name usage knows its client by.
   const keys = useMemo(
     () =>
       keyGateways.flatMap((clientId) =>
@@ -38,7 +38,7 @@ export function useUsageNames(visible: boolean) {
           gateways?.find((one) => one.clientId === clientId)?.entryKeys ?? []
         ).map((key) => ({
           ...key,
-          client: clientId === "agy" ? "antigravity" : clientId,
+          client: usageClient(clientId),
         })),
       ),
     [gateways],

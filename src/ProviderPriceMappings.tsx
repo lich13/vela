@@ -6,10 +6,11 @@ import { readGatewayDirectory } from "./gateway-directory";
 import { currentInstance, useInstance } from "./instance";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
-import type {
-  PricingConfig,
-  PricingView,
-  ProviderPriceMapping,
+import {
+  usageClient,
+  type PricingConfig,
+  type PricingView,
+  type ProviderPriceMapping,
 } from "./usage-types";
 import { confirmAction } from "./confirmation";
 type MappingEntry = { id: number; rule: ProviderPriceMapping };
@@ -49,7 +50,7 @@ export default function ProviderPriceMappings({
         if (disposed || currentInstance() !== instance) return;
         const mapped = Object.fromEntries(
           items.map((item) => [
-            item.clientId === "agy" ? "antigravity" : item.clientId,
+            usageClient(item.clientId),
             item.providers.map(({ id, name }) => ({ id, name })),
           ]),
         );

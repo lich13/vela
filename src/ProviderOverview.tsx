@@ -16,6 +16,7 @@ import {
   firstTokenLabel,
   formatCostOrUnpriced,
   tokenTotal,
+  usageClient,
 } from "./usage-types";
 import { useEdit } from "./use-edit";
 
@@ -29,8 +30,13 @@ const fromKey = (key: string) => {
 /** What a provider was sent today. */
 const usage = live({
   read: async (key: string) => {
+    const { client, provider } = fromKey(key);
     const { totals } = await command("get_usage_dashboard", {
-      filter: { ...fromKey(key), start: new Date().setHours(0, 0, 0, 0) },
+      filter: {
+        client: usageClient(client),
+        provider,
+        start: new Date().setHours(0, 0, 0, 0),
+      },
     });
     return {
       requests: totals.requests,

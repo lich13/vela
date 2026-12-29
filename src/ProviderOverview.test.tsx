@@ -97,6 +97,14 @@ it("tells what the provider was sent today, and reads it again as the provider f
   await waitFor(() => expect(calls("get_usage_dashboard")).toHaveLength(2));
 });
 
+it("asks for the usage of agy by the name it is counted under", async () => {
+  render(shown({ clientId: "agy" }));
+  await part("今日用量").findByText("75.0%");
+  expect(calls("get_usage_dashboard")[0][1].filter.client).toBe("antigravity");
+  // Its events are kept under the gateway's own.
+  expect(calls("get_app_events")[0][1].filter.clientId).toBe("agy");
+});
+
 it.each([
   ["get_usage_dashboard", "今日用量", "用量读取失败：读取失败"],
   ["get_app_events", "最近错误", "日志读取失败：读取失败"],

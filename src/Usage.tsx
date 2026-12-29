@@ -49,6 +49,7 @@ import {
   deletedKeyName,
   ownEntryKey,
   numeric,
+  usageClient,
   type Group,
   type UsageFilter,
   type UsageRecord,
@@ -118,7 +119,7 @@ export default function Usage({
     setFocused(focus.sequence);
     narrow({
       tab: "requests",
-      client: focus.clientId === "agy" ? "antigravity" : focus.clientId,
+      client: usageClient(focus.clientId),
       provider: focus.providerId ?? "",
       operation: "",
       entryKey: "",
