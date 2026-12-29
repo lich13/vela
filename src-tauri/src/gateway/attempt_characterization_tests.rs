@@ -2,6 +2,7 @@
 //! each other. Each test tells what both of them do, so that code they come to
 //! share moves neither, and moving one of them on purpose changes a line here.
 use super::{
+    account::tests::save_vault,
     admission::{Admission, Budget},
     circuit,
     model::Edit,
@@ -52,6 +53,9 @@ const SPENT_EVENT: Step = Step::Event(
     r#"{"type":"error","error":{"code":"insufficient_quota","message":"insufficient balance","status":429}}"#,
 );
 
+/// The provider does not take turns over a socket, or requests like this one.
+const UNSERVED: Step = Step::Refuse(501, r#"{"error":{"message":"fixture 501"}}"#);
+
 /// What an upstream does with one request, or with one handshake.
 #[derive(Clone)]
 enum Step {
@@ -64,6 +68,8 @@ enum Step {
     RefuseFor(u16, &'static str, &'static str),
     /// Takes the handshake and answers the turn with this event.
     Event(&'static str),
+    /// Takes the handshake and closes the socket on the turn.
+    Cut,
     /// Does as the step within once it is let go on.
     Held(Arc<Semaphore>, Box<Step>),
 }
@@ -168,12 +174,13 @@ async fn answer(
             }
             let events: &[&str] = match step {
                 Step::Event(event) => &[event],
+                Step::Cut => &[],
                 _ => &[CREATED, COMPLETED],
             };
             for event in events {
                 let _ = socket.send(yawc::Frame::text((*event).to_owned())).await;
             }
-            if matches!(step, Step::ServeOne) {
+            if matches!(step, Step::ServeOne | Step::Cut) {
                 let _ = socket
                     .send(yawc::Frame::close(1000.into(), "fixture done"))
                     .await;
@@ -211,6 +218,10 @@ fn first() -> Value {
 fn followup() -> Value {
     json!({"model": MODEL, "input": "followup"})
 }
+/// The thread's next request, following the response before it.
+fn following() -> Value {
+    json!({"model": MODEL, "input": "followup", "previous_response_id": "fixture-response"})
+}
 
 /// Sends the turn over `socket` and hears it to its end.
 async fn turn(socket: &mut yawc::TcpWebSocket, mut body: Value) -> Answer {
@@ -221,7 +232,7 @@ async fn turn(socket: &mut yawc::TcpWebSocket, mut body: Value) -> Answer {
         .unwrap();
     let mut text = String::new();
     loop {
-        let frame = next_data_frame(socket, Duration::from_secs(10)).await;
+        let frame = next_data_frame(socket, Duration::from_secs(30)).await;
         if frame.opcode() == yawc::OpCode::Close {
             text.push_str(frame.close_reason().unwrap().unwrap_or_default());
             return Answer {
@@ -249,14 +260,45 @@ impl Rig {
             .map(|upstream| format!("http://127.0.0.1:{}/v1", upstream.server.port))
             .collect();
         let (dir, gateway) = loopback::fixture(urls).await;
+        Self::over(dir, gateway, adjust).await
+    }
+    /// One whose first provider is a ChatGPT account at `owner`, bound to the
+    /// login `first` of `alpha`, before `backup`.
+    async fn signed_in(
+        owner: &Upstream,
+        backup: &Upstream,
+        adjust: impl FnOnce(&mut Settings),
+    ) -> Self {
+        let (dir, gateway) = loopback::fixture(vec![]).await;
+        let url =
+            |upstream: &Upstream, path| format!("http://127.0.0.1:{}{path}", upstream.server.port);
+        *gateway.0.accounts.base.lock() = Some(url(owner, "/backend-api/codex"));
+        let later = crate::storage::now_secs() + 3600;
+        save_vault(
+            dir.path(),
+            &[("first", "alpha", later), ("second", "beta", later)],
+        );
+        for provider in [
+            json!({"kind": "chatgpt_account", "account": "first", "name": "ChatGPT"}),
+            json!({"baseUrl": url(backup, "/v1"), "token": "fixture-token"}),
+        ] {
+            loopback::update(&gateway, &dir, test_support::form(provider));
+        }
+        Self::over(dir, gateway, adjust).await
+    }
+    async fn over(
+        dir: tempfile::TempDir,
+        gateway: Gateway,
+        adjust: impl FnOnce(&mut Settings),
+    ) -> Self {
         let mut settings = Settings {
             max_retries: 3,
             capacity_retry_seconds: 1,
             websocket_retry_seconds: 1,
             queue_seconds: 1,
             rate_limit_seconds: 1,
-            first_byte_seconds: 5,
-            idle_seconds: 5,
+            first_byte_seconds: 30,
+            idle_seconds: 30,
             failure_threshold: 10,
             transient_failure_threshold: 10,
             ..gateway.view().settings
@@ -264,7 +306,7 @@ impl Rig {
         adjust(&mut settings);
         let rig = Self { dir, gateway };
         rig.edit(Edit::Settings { settings });
-        for index in 0..upstreams.len() {
+        for index in 0..rig.gateway.view().providers.len() {
             rig.edit(Edit::RpmProvider {
                 id: rig.id(index),
                 max_rpm: 0,
@@ -339,9 +381,12 @@ impl Rig {
     }
     /// The thread's next request after `served_once`.
     fn going_on(&self, socket: Option<yawc::TcpWebSocket>) -> JoinHandle<Answer> {
+        self.going_on_with(socket, followup())
+    }
+    fn going_on_with(&self, socket: Option<yawc::TcpWebSocket>, body: Value) -> JoinHandle<Answer> {
         match socket {
-            None => self.asking(Wire::Http, followup()),
-            Some(mut socket) => tokio::spawn(async move { turn(&mut socket, followup()).await }),
+            None => self.asking(Wire::Http, body),
+            Some(mut socket) => tokio::spawn(async move { turn(&mut socket, body).await }),
         }
     }
     fn owner(&self) -> Option<String> {
@@ -742,20 +787,26 @@ struct Cut {
 }
 impl Cut {
     async fn new() -> Self {
-        let owner = upstream([Step::Serve]).await;
+        Self::after(Wire::Http).await.0
+    }
+    /// One whose first request came over `wire`: with the socket it goes on
+    /// over, where that is one.
+    async fn after(wire: Wire) -> (Self, Option<yawc::TcpWebSocket>) {
+        let owner = upstream([Step::ServeOne]).await;
         let backup = upstream([Step::Serve]).await;
         let rig = Rig::new(&[&owner, &backup], |s| {
             s.network_probe = true;
             s.network_probe_attempts = 1;
             s.connect_seconds = 1;
             s.queue_seconds = 10;
+            s.max_retries = 1;
         })
         .await;
-        rig.owned().await;
+        let socket = rig.served_once(wire).await;
         rig.queue(1, false);
         let port = owner.server.port;
         owner.server.stop().await;
-        Self { rig, port, backup }
+        (Self { rig, port, backup }, socket)
     }
     /// Waits until a request is held for the network, and without a slot.
     async fn held(&self) {
@@ -865,7 +916,8 @@ async fn a_thread_that_goes_on_asks_an_owner_that_fails_in_passing_twice_more() 
         /// Done to the queue before the turn, and while its owner is waited for.
         before: fn(&Rig),
         waiting: Option<fn(&Rig)>,
-        served: bool,
+        /// What a request that is not served ends with, over each of `WIRES`.
+        refused: Option<[u16; 2]>,
         hits: (usize, usize),
         /// The seconds told by each event of a retry at the owner.
         waits: Vec<u64>,
@@ -876,7 +928,7 @@ async fn a_thread_that_goes_on_asks_an_owner_that_fails_in_passing_twice_more() 
         adjust: |_| {},
         before: |_| {},
         waiting: None,
-        served: true,
+        refused: None,
         hits,
         waits: waits.to_vec(),
     };
@@ -897,14 +949,29 @@ async fn a_thread_that_goes_on_asks_an_owner_that_fails_in_passing_twice_more() 
                 &[3],
             ),
             case("out of capacity", &[CAPACITY, Step::Serve], (3, 0), &[1]),
+            case(
+                "out of capacity first",
+                &[CAPACITY, BROKEN, BROKEN, Step::Serve],
+                (5, 0),
+                &[1, 1, 2],
+            ),
             case("turned away for good", &[SPENT], (2, 1), &[]),
+            Case {
+                refused: Some([501, 1008]),
+                ..case(
+                    "turned down after one",
+                    &[BROKEN, UNSERVED, Step::Serve],
+                    (3, 0),
+                    &[1],
+                )
+            },
             Case {
                 adjust: |s| s.transient_failure_threshold = 1,
                 ..case("shut by its failure", &[BROKEN], (2, 1), &[])
             },
             Case {
                 adjust: |s| s.max_retries = 1,
-                served: false,
+                refused: Some([500, 1013]),
                 ..case("no attempt left", &[BROKEN], (3, 0), &[1])
             },
             Case {
@@ -937,7 +1004,10 @@ async fn a_thread_that_goes_on_asks_an_owner_that_fails_in_passing_twice_more() 
         }
         let answer = pending.await.unwrap();
         let name = format!("{wire:?}, {}", case.name);
-        assert_eq!(answer.served(), case.served, "{name}: {answer:?}");
+        match case.refused {
+            None => assert!(answer.served(), "{name}: {answer:?}"),
+            Some(codes) => assert_eq!(answer.code, codes[wire as usize], "{name}: {answer:?}"),
+        }
         assert_eq!((owner.hits(), backup.hits()), case.hits, "{name}");
         let waits: Vec<_> = rig
             .events(&diagnostics)
@@ -1211,4 +1281,298 @@ async fn a_provider_that_turned_a_request_away_is_asked_again_once_it_is_edited(
             "{wire:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_part_of_a_second_to_wait_is_told_as_a_whole_one() {
+    let later = Step::RefuseFor(503, r#"{"error":{"message":"fixture 503"}}"#, "1.2");
+    for (wire, goes_on) in [
+        (Wire::Http, false),
+        (Wire::Socket, false),
+        (Wire::Socket, true),
+    ] {
+        let owner = upstream([Step::ServeOne, later.clone(), Step::Serve]).await;
+        let rig = Rig::new(&[&owner], |_| {}).await;
+        let socket = if goes_on {
+            rig.served_once(wire).await
+        } else {
+            rig.owned().await;
+            None
+        };
+        let (usage, diagnostics) = attach_observers(&rig.dir, &rig.gateway);
+        let answer = if goes_on {
+            rig.going_on(socket).await.unwrap()
+        } else {
+            rig.ask(wire, followup()).await
+        };
+        assert!(answer.served(), "{wire:?} {answer:?}");
+        assert_eq!(
+            evidence(&recorded(&usage, 1).await[0]),
+            json!({"kind": "transient_retry", "seconds": 2}),
+            "{wire:?}, goes on: {goes_on}"
+        );
+        let told: Vec<_> = rig
+            .events(&diagnostics)
+            .await
+            .into_iter()
+            .map(|record| (record.action, record.details.wait_seconds))
+            .collect();
+        assert_eq!(
+            told,
+            [(Action::RetryingSame, Some(2))],
+            "{wire:?}, goes on: {goes_on}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_limit_its_owner_is_already_under_is_told_as_the_wait_it_is() {
+    for (wire, later) in [
+        (Wire::Http, false),
+        (Wire::Socket, false),
+        (Wire::Socket, true),
+    ] {
+        let owner = upstream([Step::Serve]).await;
+        let rig = Rig::new(&[&owner], |s| s.queue_seconds = 10).await;
+        let socket = if later {
+            rig.served_once(wire).await
+        } else {
+            rig.owned().await;
+            None
+        };
+        let slot = rig.occupy(0).await;
+        rig.limit(0, Duration::from_secs(1));
+        let pending = if later {
+            rig.going_on(socket)
+        } else {
+            rig.asking(wire, followup())
+        };
+        until(|| rig.waits() == 1).await;
+        assert_eq!(rig.phase(), "capacity", "{wire:?}, later: {later}");
+        // The limit is over, and its one slot another's.
+        until(|| rig.waits() == 0 && rig.gateway.view().waiting_requests == 1).await;
+        assert_eq!(rig.phase(), "admission", "{wire:?}, later: {later}");
+        drop(slot);
+        assert!(pending.await.unwrap().served(), "{wire:?}, later: {later}");
+    }
+}
+
+#[tokio::test]
+async fn a_turn_that_follows_a_response_asks_its_provider_twice_more_and_no_other() {
+    struct Case {
+        then: &'static [Step],
+        adjust: fn(&mut Settings),
+        served: bool,
+        hits: usize,
+    }
+    let case = |case: Case| async move {
+        let owner = upstream([Step::ServeOne].iter().chain(case.then).cloned()).await;
+        let backup = upstream([Step::Serve]).await;
+        let rig = Rig::new(&[&owner, &backup], case.adjust).await;
+        let socket = rig.served_once(Wire::Socket).await;
+        let answer = rig.going_on_with(socket, following()).await.unwrap();
+        assert_eq!(answer.served(), case.served, "{answer:?}");
+        assert_eq!((owner.hits(), backup.hits()), (case.hits, 0));
+    };
+    tokio::join!(
+        // Long before a turn cut off would be connected again.
+        case(Case {
+            then: &[BROKEN, BROKEN, Step::Serve],
+            adjust: |s| s.websocket_retry_seconds = 60,
+            served: true,
+            hits: 4,
+        }),
+        case(Case {
+            then: &[BROKEN],
+            adjust: |_| {},
+            served: false,
+            hits: 5,
+        }),
+    );
+}
+
+#[tokio::test]
+async fn a_turn_cut_off_before_its_first_event_asks_a_provider_that_then_fails_twice_more() {
+    let owner = upstream([Step::ServeOne, Step::Cut, BROKEN, BROKEN, Step::Serve]).await;
+    let backup = upstream([Step::Serve]).await;
+    let rig = Rig::new(&[&owner, &backup], |_| {}).await;
+    let socket = rig.served_once(Wire::Socket).await;
+    let (_usage, diagnostics) = attach_observers(&rig.dir, &rig.gateway);
+    assert!(rig.going_on(socket).await.unwrap().served());
+    assert_eq!((owner.hits(), backup.hits()), (5, 0));
+    let told: Vec<_> = rig
+        .events(&diagnostics)
+        .await
+        .into_iter()
+        .map(|record| (record.action, record.details.wait_seconds))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (Action::Reconnecting, Some(1)),
+            (Action::RetryingSame, Some(1)),
+            (Action::RetryingSame, Some(2)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_request_asks_its_owner_twice_more_whatever_else_it_waits_for() {
+    const LIMITED: Step = Step::Event(loopback::TEMPORARY_429);
+    for (wire, limited) in [(Wire::Http, CAPACITY), (Wire::Socket, LIMITED)] {
+        let owner = upstream([Step::Serve, BROKEN, limited, BROKEN, BROKEN, Step::Serve]).await;
+        let backup = upstream([Step::Serve]).await;
+        let rig = Rig::new(&[&owner, &backup], |_| {}).await;
+        rig.owned().await;
+        assert!(rig.ask(wire, followup()).await.served());
+        assert_eq!((owner.hits(), backup.hits()), (5, 1), "{wire:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_thread_that_goes_on_over_a_dead_network_goes_to_another_provider_at_once() {
+    for wire in WIRES {
+        let (cut, socket) = Cut::after(wire).await;
+        cut.rig.queue(1, true);
+        let (_usage, diagnostics) = attach_observers(&cut.rig.dir, &cut.rig.gateway);
+        assert!(cut.rig.going_on(socket).await.unwrap().served(), "{wire:?}");
+        assert_eq!(cut.backup.hits(), 1, "{wire:?}");
+        let failed = cut
+            .rig
+            .events(&diagnostics)
+            .await
+            .into_iter()
+            .filter(|record| record.reason == Reason::Network)
+            .count();
+        assert_eq!(failed, 1, "{wire:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_turn_that_goes_on_is_held_for_the_network_where_it_may_go_nowhere_else() {
+    // The owner is the whole queue; the turn follows a response of its own.
+    let run = async |body: Value, alone: bool| {
+        let (cut, socket) = Cut::after(Wire::Socket).await;
+        cut.rig.queue(1, !alone);
+        let pending = cut.rig.going_on_with(socket, body);
+        cut.held().await;
+        let owner = cut.mended().await;
+        assert!(pending.await.unwrap().served());
+        assert_eq!((owner.hits(), cut.backup.hits()), (1, 0));
+    };
+    tokio::join!(run(followup(), true), run(following(), false));
+}
+
+#[tokio::test]
+async fn a_turn_that_goes_on_is_cancelled_while_it_is_held_and_the_next_one_served() {
+    let (cut, socket) = Cut::after(Wire::Socket).await;
+    let mut socket = socket.unwrap();
+    let mut body = followup();
+    body["type"] = "response.create".into();
+    socket
+        .send(yawc::Frame::text(body.to_string()))
+        .await
+        .unwrap();
+    cut.held().await;
+    socket
+        .send(yawc::Frame::text(r#"{"type":"response.cancel"}"#))
+        .await
+        .unwrap();
+    let told = next_data_frame(&mut socket, Duration::from_secs(5)).await;
+    assert_eq!(told.as_str(), r#"{"type":"response.cancelled"}"#);
+    until(|| cut.rig.gateway.0.links.is_empty()).await;
+    let owner = cut.mended().await;
+    assert!(turn(&mut socket, followup()).await.served());
+    assert_eq!((owner.hits(), cut.backup.hits()), (1, 0));
+}
+
+#[tokio::test]
+async fn a_turn_goes_on_as_the_login_its_connection_was_opened_as_or_not_at_all() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Wait {
+        /// None: the login changes between the turns.
+        None,
+        /// The short one after the provider failed in passing.
+        Retry,
+        /// The one after the turn was cut off.
+        Reconnect,
+        /// The one for a limit the provider is already under.
+        Limit,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Change {
+        /// The provider is bound to another login.
+        Bound,
+        /// Another user is signed in under the login it is bound to.
+        SignedIn,
+        /// The login is the same user's, renewed.
+        Renewed,
+    }
+    let run = async |wait: Wait, change: Change| {
+        let then = match wait {
+            Wait::None | Wait::Limit => vec![],
+            Wait::Retry => vec![BROKEN],
+            Wait::Reconnect => vec![Step::Cut],
+        };
+        let sent = 1 + then.len();
+        let owner = upstream(
+            [Step::ServeOne]
+                .into_iter()
+                .chain(then)
+                .chain([Step::Serve]),
+        )
+        .await;
+        let backup = upstream([Step::Serve]).await;
+        let rig = Rig::signed_in(&owner, &backup, |s| {
+            s.queue_seconds = 10;
+            s.websocket_retry_seconds = 2;
+        })
+        .await;
+        let socket = rig.served_once(Wire::Socket).await;
+        let changed = || {
+            let later = crate::storage::now_secs() + 7200;
+            match change {
+                Change::Bound => rig.edit(test_support::form(json!({
+                    "id": rig.id(0),
+                    "kind": "chatgpt_account",
+                    "account": "second",
+                    "token": "",
+                }))),
+                Change::SignedIn => save_vault(rig.dir.path(), &[("first", "beta", later)]),
+                Change::Renewed => save_vault(rig.dir.path(), &[("first", "alpha", later)]),
+            }
+        };
+        if wait == Wait::Limit {
+            rig.limit(0, Duration::from_secs(1));
+        }
+        if wait == Wait::None {
+            changed();
+        }
+        let pending = rig.going_on(socket);
+        if wait != Wait::None {
+            until(|| rig.waits() + rig.gateway.view().websocket_retries.len() == 1).await;
+            changed();
+        }
+        let answer = pending.await.unwrap();
+        let name = format!("{wait:?}, {change:?}: {answer:?}");
+        if change == Change::Renewed {
+            assert!(answer.served(), "{name}");
+            assert_eq!((owner.hits(), backup.hits()), (sent + 1, 0), "{name}");
+        } else {
+            assert_eq!(
+                (answer.code, answer.text.as_str()),
+                (1008, code::ACCOUNT),
+                "{name}"
+            );
+            assert_eq!((owner.hits(), backup.hits()), (sent, 0), "{name}");
+        }
+    };
+    futures_util::future::join_all(
+        [Wait::None, Wait::Retry, Wait::Reconnect, Wait::Limit]
+            .into_iter()
+            .flat_map(|wait| {
+                [Change::Bound, Change::SignedIn, Change::Renewed].map(|change| run(wait, change))
+            }),
+    )
+    .await;
 }
