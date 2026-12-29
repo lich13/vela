@@ -2,9 +2,11 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InstanceState, PiAuthState } from "./bridge-contracts";
-import type { PiUsageQuota } from "./usage-types";
 import { calls, mock } from "./test-bridge";
-vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
+vi.mock(
+  "./bridge",
+  async () => (await import("./test-bridge")).unaskedBridge,
+);
 import { setInstanceState } from "./instance";
 import { instanceState, tokyo } from "./test-fixtures";
 import PiAccounts from "./PiAccounts";
@@ -29,7 +31,6 @@ const item = (
   ...rest,
 });
 let state: PiAuthState;
-let quota: PiUsageQuota | Error;
 /** Answers given by name over the default ones. */
 let answers: Record<string, (args: any) => unknown>;
 const notify = vi.fn();
@@ -77,29 +78,6 @@ beforeEach(() => {
       },
     ],
   };
-  const period = (label: string, remaining: string) => ({
-    label,
-    remaining,
-    bounds: null,
-  });
-  quota = {
-    accounts: [
-      {
-        id: "fixture-a1",
-        provider: "anthropic",
-        providerLabel: "Anthropic",
-        name: "工作账号",
-        plan: "Max",
-        current: true,
-        refreshedAt: 1,
-        tracks: [
-          { name: null, periods: [period("5 小时", "62%"), period("7 天", "18%")] },
-        ],
-        note: null,
-        expired: false,
-      },
-    ],
-  };
   answers = {};
   notify.mockReset();
   setError.mockReset();
@@ -107,17 +85,13 @@ beforeEach(() => {
   mock.command.mockReset().mockImplementation(async (name: string, args) => {
     if (name in answers) return answers[name](args);
     if (name === "get_pi_auth_state") return structuredClone(state);
-    if (name === "get_pi_usage_quota") {
-      if (quota instanceof Error) throw quota;
-      return structuredClone(quota);
-    }
     throw new Error(`Unexpected fixture command: ${name}`);
   });
 });
 
 const page = () =>
   render(
-    <PiAccounts heading={<h1>账号</h1>} notify={notify} setError={setError} />,
+    <PiAccounts notify={notify} setError={setError} />,
   );
 const after = (change: (next: PiAuthState) => void) => {
   const next = structuredClone(state);
@@ -147,18 +121,12 @@ it("lists pi's logins under the provider each is of, and follows what the app re
   expect(anthropic.getAllByText("当前登录")).toHaveLength(1);
   expect(anthropic.getByText(STALE)).toBeInTheDocument();
   expect(anthropic.getByRole("button", { name: "切换到 个人账号" })).toBeEnabled();
-  // The tightest period of the login held.
-  const capsule = await anthropic.findByLabelText("Anthropic 额度");
-  expect(capsule).toHaveTextContent("剩余 18% · 7 天");
-  expect(capsule).toHaveAttribute("data-tone", "warn");
   expect(anthropic.queryByText("未登录")).toBeNull();
   const openrouter = within(screen.getByRole("region", { name: "OpenRouter" }));
   expect(openrouter.getByText("Fixture Key")).toBeInTheDocument();
   expect(openrouter.getByText("API Key")).toBeInTheDocument();
   expect(openrouter.getByText("未登录")).toBeInTheDocument();
-  expect(openrouter.queryByLabelText("OpenRouter 额度")).toBeNull();
   expect(screen.queryByRole("region", { name: "GitHub Copilot" })).toBeNull();
-  expect(screen.getByRole("heading", { name: "已保存账号 3" })).toBeInTheDocument();
 
   await user.type(screen.getByLabelText("搜索账号"), "openrouter");
   expect(screen.queryByRole("region", { name: "Anthropic" })).toBeNull();
@@ -215,7 +183,7 @@ it("tells, in the account's plain details, when pi renews a token and when a Goo
       .closest(".account-row") as HTMLElement,
   );
   const renewal = held.getByText(STALE);
-  expect(renewal.closest(".claude-account-meta")).not.toBeNull();
+  expect(renewal.closest(".account-details")).not.toBeNull();
   expect(renewal).not.toHaveClass("warning");
   expect(held.getByText("约 3 天后需在 pi 重新 /login")).toBeInTheDocument();
   expect(ultra.getByText("1 天内需在 pi 重新 /login")).toBeInTheDocument();
@@ -227,17 +195,6 @@ it("tells, in the account's plain details, when pi renews a token and when a Goo
   const anthropic = within(screen.getByRole("region", { name: "Anthropic" }));
   expect(anthropic.getByText(STALE)).toBeInTheDocument();
   expect(anthropic.queryByText(/重新 \/login/)).toBeNull();
-});
-
-it("shows no quota where none can be read", async () => {
-  quota = new Error("此实例不支持该操作");
-  page();
-  const anthropic = within(
-    await screen.findByRole("region", { name: "Anthropic" }),
-  );
-  await waitFor(() => expect(calls("get_pi_usage_quota")).toHaveLength(1));
-  expect(anthropic.queryByLabelText("Anthropic 额度")).toBeNull();
-  expect(setError).not.toHaveBeenCalled();
 });
 
 it("switches within a provider against the revision it was shown", async () => {
@@ -349,8 +306,10 @@ it("offers a copy to another instance only where there is one", async () => {
     // This machine alone has nowhere to copy to.
     expect(items("个人账号")).toEqual(["重命名", "不是同一个账号", "删除"]);
     act(() => setInstanceState(shown("m1")));
+    await screen.findByRole("region", { name: "Anthropic" });
     expect(items("工作账号")).toEqual(["重命名", "复制到其他实例", "删除"]);
     act(() => setInstanceState(shown("local")));
+    await screen.findByRole("region", { name: "Anthropic" });
     expect(items("个人账号")).toEqual([
       "重命名",
       "不是同一个账号",

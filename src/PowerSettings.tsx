@@ -1,6 +1,7 @@
 import { subscriptions } from "./subscriptions";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
+import SettingsGroup from "./SettingsGroup";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
 export type PowerState = {
@@ -64,13 +65,16 @@ export default function PowerSettings() {
   };
   if (state && !state.supported) return null;
   return (
-    <fieldset
-      className="startup-settings"
+    <SettingsGroup
+      title="电源"
       disabled={busy || !state || state.helper === "isolated"}
     >
-      <legend>电源助手</legend>
-      <div className="power-helper-actions">
-        <span role="status">
+      <div className="group-row">
+        <span className="row-copy">
+          <span>电源助手</span>
+          <small>“合盖不休眠”由它执行</small>
+        </span>
+        <span className="settings-value" role="status">
           {busy ? "正在处理…" : (labels[state?.helper ?? ""] ?? "正在读取…")}
         </span>
         <button
@@ -94,6 +98,6 @@ export default function PowerSettings() {
           {shownError}
         </p>
       )}
-    </fieldset>
+    </SettingsGroup>
   );
 }

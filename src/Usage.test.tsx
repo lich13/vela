@@ -22,6 +22,7 @@ import type {
 import { answer, calls, deferred, mock } from "./test-bridge";
 import {
   cancelDialog,
+  gatewayDemo,
   keepUsage,
   nextRevision,
   pricingView,
@@ -1607,6 +1608,8 @@ describe("usage navigation", () => {
       message: "",
     }));
     answer("get_provider_imports", () => []);
+    // The overview the window opens on shows each platform in full.
+    answer("get_gateway", () => gatewayDemo);
     answer("frontend_ready", () => undefined);
     answer("get_app_events", () => ({
       items: [],

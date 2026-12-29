@@ -66,6 +66,8 @@ function useInstanceSelect(confirm?: () => Promise<boolean>) {
         ? state.connection.status
         : ("local" as const),
     error: failure || (offline ? (state.connection.error ?? "") : ""),
+    /** What failed other than the connection itself, where that is told elsewhere. */
+    failure: offline && failure === state.connection.error ? "" : failure,
   };
 }
 const statusLabel = {
@@ -84,8 +86,11 @@ function InstanceMenu({
   pending,
   select,
   options,
+  connected = false,
   children,
 }: Pick<Select, "state" | "remote" | "pending" | "select" | "options"> & {
+  /** Marks the server shown as one that answers. */
+  connected?: boolean;
   /** What follows the instances in the menu. */
   children?: ReactNode;
 }) {
@@ -99,6 +104,7 @@ function InstanceMenu({
         <>
           {remote ? <Server size={15} /> : <Monitor size={15} />}
           <span>{current}</span>
+          {connected && <i className="dot" title={statusLabel.connected} />}
           <ChevronsUpDown size={13} />
         </>
       }
@@ -119,7 +125,10 @@ function InstanceMenu({
   );
 }
 
-/** Sidebar: which Vela the pages show, the connection to it and the machine list. */
+/**
+ * Sidebar: which Vela the pages show, the connection to it and the machine
+ * list. Why a server does not answer stands over the page, not here as well.
+ */
 export default function InstanceSwitch({
   confirm,
   onDirtyChange,
@@ -130,19 +139,24 @@ export default function InstanceSwitch({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const instances = useInstanceSelect(confirm);
-  const { state, select, status, error } = instances;
+  const { state, select, status, failure } = instances;
   const [managing, setManaging] = useState(false);
   return (
     <div className="instance-switch">
-      <InstanceMenu {...instances}>
+      <InstanceMenu {...instances} connected={status === "connected"}>
         <MenuItem icon={Settings2} onPick={() => setManaging(true)}>
           管理实例
         </MenuItem>
       </InstanceMenu>
-      {status !== "local" && (
+      {status === "connected" && (
+        <span className="sr-only" role="status">
+          {statusLabel.connected}
+        </span>
+      )}
+      {(status === "connecting" || status === "offline") && (
         <div className="instance-status">
           <span
-            className={`status-pill${status === "connected" ? " online" : ""}`}
+            className={`status-pill${status === "offline" ? " error" : ""}`}
             role="status"
           >
             <span className="dot" />
@@ -159,9 +173,9 @@ export default function InstanceSwitch({
           )}
         </div>
       )}
-      {error && (
+      {failure && (
         <p className="form-error" role="alert">
-          {error}
+          {failure}
         </p>
       )}
       {managing && (

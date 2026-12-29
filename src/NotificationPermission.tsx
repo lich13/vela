@@ -76,44 +76,40 @@ export default function NotificationPermission() {
       : "";
 
   return (
-    <div className="notification-controls">
-      <div className="setting-row">
+    <div className="group-row">
+      <span className="row-copy">
         <span>通知权限</span>
-        <div className="permission-value">
-          <span role="status">
-            {state?.error ??
-              `${permissionLabel}${deliveryLabel ? ` · ${deliveryLabel}` : ""}`}
-          </span>
-          {state?.permission === "prompt" && (
-            <button
-              type="button"
-              className="text-button"
-              disabled={busy}
-              onClick={() =>
-                void run("notification_permission", { request: true })
-              }
-            >
-              授权
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="usage-actions">
+        <small role="status">
+          {state?.error ??
+            `${permissionLabel}${deliveryLabel ? ` · ${deliveryLabel}` : ""}`}
+        </small>
+      </span>
+      {state?.permission === "prompt" && (
         <button
           type="button"
-          disabled={busy || state?.delivery === "pending"}
-          onClick={() => void run("test_notification")}
-        >
-          发送测试通知
-        </button>
-        <button
-          type="button"
+          className="secondary"
           disabled={busy}
-          onClick={() => void run("open_notification_settings")}
+          onClick={() => void run("notification_permission", { request: true })}
         >
-          系统通知设置
+          授权
         </button>
-      </div>
+      )}
+      <button
+        type="button"
+        className="secondary"
+        disabled={busy || state?.delivery === "pending"}
+        onClick={() => void run("test_notification")}
+      >
+        发送测试通知
+      </button>
+      <button
+        type="button"
+        className="secondary"
+        disabled={busy}
+        onClick={() => void run("open_notification_settings")}
+      >
+        系统通知设置
+      </button>
     </div>
   );
 }

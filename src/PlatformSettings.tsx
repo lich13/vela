@@ -3,6 +3,7 @@ import { command } from "./bridge";
 import { clientName, clients, quickClientName } from "./ClientSelection";
 import { hiddenClients, useQuickPreferences } from "./enabled-clients";
 import { useInstance } from "./instance";
+import SettingsGroup from "./SettingsGroup";
 import { errorOf, type ClientId } from "./types";
 import { useTransientError } from "./transient-error";
 
@@ -44,12 +45,8 @@ export default function PlatformSettings({
     }
   };
   return (
-    <fieldset
-      className="quick-platform-settings"
-      disabled={busy || prefs === null}
-    >
-      <legend>启用平台</legend>
-      <div>
+    <SettingsGroup title="启用平台" disabled={busy || prefs === null}>
+      <div className="platform-table">
         <span />
         {clients.map((id) => (
           <span key={id} className="platform-name" title={clientName(id)}>
@@ -77,10 +74,10 @@ export default function PlatformSettings({
         })}
       </div>
       {error && (
-        <div className="form-error" role="alert">
+        <p className="form-error" role="alert">
           {error}
-        </div>
+        </p>
       )}
-    </fieldset>
+    </SettingsGroup>
   );
 }

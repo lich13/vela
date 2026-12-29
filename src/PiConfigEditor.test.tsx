@@ -4,7 +4,11 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { PiFileKey, PiFileView } from "./bridge-contracts";
 import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
+vi.mock("./confirmation", () => ({
+  confirmAction: mock.confirm,
+  confirmSave: async (question: string) =>
+    (await mock.confirm(question)) ? "discard" : "cancel",
+}));
 vi.mock("./CodeMirrorSurface", () => ({
   default: ({
     value,
@@ -71,7 +75,7 @@ const openAccounts = vi.fn();
 
 beforeEach(() => {
   localStorage.clear();
-  localStorage.setItem("vela.config.client", "pi");
+  localStorage.setItem("vela.client", "pi");
   notify.mockReset();
   openAccounts.mockReset();
   previous = {};
@@ -171,7 +175,8 @@ it("switches among pi's three files, auth.json only as a summary with the way to
   expect(summary).toBeInTheDocument();
   expect(screen.getByText("已过期")).toBeInTheDocument();
   expect(screen.getByText("API Key")).toBeInTheDocument();
-  expect(screen.getByText("auth.json · 只读")).toBeInTheDocument();
+  expect(fileSelect()).toHaveValue("auth");
+  expect(screen.getByText("只读")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "可视化" })).toBeNull();
   expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
   expect(screen.queryByLabelText("pi 配置内容")).toBeNull();
@@ -248,19 +253,25 @@ it("leaves the gateway's node alone and edits the other providers of models.json
   expect(node.textContent).not.toContain("••••••••");
   expect(screen.queryByRole("button", { name: "删除 provider vela" })).toBeNull();
   // Nor can another node take its name.
-  await user.type(screen.getByLabelText("新 provider ID"), "vela");
-  expect(screen.getByRole("button", { name: "添加 provider" })).toBeDisabled();
-  await user.clear(screen.getByLabelText("新 provider ID"));
+  const fresh = screen.getByRole("textbox", { name: "添加 provider" });
+  await user.type(fresh, "vela");
+  expect(
+    screen.getByRole("button", { name: "确认添加 provider" }),
+  ).toBeDisabled();
+  await user.clear(fresh);
 
   await user.click(screen.getByRole("button", { name: "relay" }));
   expect(screen.getByLabelText("relay Key")).toHaveAttribute(
     "type",
     "password",
   );
+  expect(screen.getByLabelText("relay Key")).toHaveValue("fixture-relay-key");
+  expect(document.body.innerHTML).not.toContain("fixture-relay-key");
+  expect(document.body.innerHTML).not.toContain("fixture-header-value");
   const address = screen.getByLabelText("relay 地址");
   await user.clear(address);
   await user.type(address, "https://other.example.invalid/v1");
-  await user.type(screen.getByLabelText("新模型 ID"), "fixture-new{Enter}");
+  await user.type(screen.getByRole("textbox", { name: "添加模型" }), "fixture-new{Enter}");
   expect(screen.getByLabelText("模型 fixture-new ID")).toHaveValue(
     "fixture-new",
   );
@@ -294,7 +305,7 @@ it("says why a models.json save is refused, keeping the draft, and warns of bloc
   ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "JSON" }));
   const edited = files.models.text.replace(piHiddenKey, "fixture-other-token");
-  await user.clear(source());
+  await user.clear(await screen.findByLabelText("pi 配置内容"));
   await user.click(source());
   await user.paste(edited);
   mock.command.mockImplementationOnce(async () => {
@@ -389,8 +400,26 @@ it("reads the file again when pi's files change outside, and keeps a draft with 
   changed("pi");
   expect(
     await screen.findByText(
-      "配置文件已被其他程序修改，草稿已保留。请重新读取后合并。",
+      "配置文件已被其他操作修改（如网关接管），草稿已保留。请重新读取后合并。",
     ),
   ).toBeInTheDocument();
   expect(source()).toHaveValue(draft);
+});
+
+it("does not put the last version of one file into the draft of another", async () => {
+  const user = userEvent.setup();
+  files.settings.canRestore = true;
+  mount();
+  await screen.findByRole("navigation", { name: "pi 设置分组" });
+  let answerPrevious!: (view: PiFileView) => void;
+  mock.command.mockImplementationOnce(
+    () => new Promise((resolve) => (answerPrevious = resolve)),
+  );
+  await user.click(screen.getByRole("button", { name: "恢复上次配置" }));
+  await pickFile("models");
+  await screen.findByRole("navigation", { name: "provider" });
+  await act(async () => answerPrevious(view("settings", '{"theme":"old"}')));
+  expect(screen.queryByText(/未保存/)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "JSON" }));
+  expect(await screen.findByLabelText("pi 配置内容")).toHaveValue(MODELS);
 });

@@ -1,18 +1,15 @@
 import { Suspense, lazy, useRef } from "react";
+import ClientSelection from "./ClientSelection";
 import CodexAccounts from "./CodexAccounts";
 import { confirmAction } from "./confirmation";
+import PageBar from "./PageBar";
 import { usePreferredClient } from "./preferred-client";
+import Skeleton from "./Skeleton";
 import type { ViewState } from "./types";
 import "./styles/accounts.css";
 
 const CLIENTS = ["codex", "claude", "antigravity", "pi"] as const;
 type AccountClient = (typeof CLIENTS)[number];
-const NAMES: Record<AccountClient, string> = {
-  codex: "Codex",
-  claude: "Claude Code",
-  antigravity: "Antigravity",
-  pi: "pi",
-};
 const pages = {
   antigravity: lazy(() => import("./AntigravityAccounts")),
   claude: lazy(() => import("./ClaudeAccounts")),
@@ -53,44 +50,38 @@ export default function AccountsPage({
       return;
     select(next);
   };
-  const heading = (
-    <div className="inline">
-      <h1>账号</h1>
-      <div className="segmented" role="group" aria-label="账号客户端">
-        {CLIENTS.map((id) => (
-          <button
-            key={id}
-            type="button"
-            data-client={id}
-            aria-pressed={client === id}
-            onClick={() => void choose(id)}
-          >
-            {NAMES[id]}
-          </button>
-        ))}
-      </div>
-    </div>
+  const clients = (
+    <ClientSelection
+      client={client}
+      select={(next) => void choose(next)}
+      visibleClients={CLIENTS}
+    />
   );
-  const shared = { heading, notify, setError, onDirtyChange: changed };
-  const Page = client === "codex" ? null : pages[client];
+  const shared = { clients, notify, setError, onDirtyChange: changed };
+  if (client === "codex")
+    return (
+      <CodexAccounts
+        {...shared}
+        state={state}
+        setState={setState}
+        loadError={loadError}
+        retry={retry}
+      />
+    );
+  const Page = pages[client];
   return (
-    <section className="accounts-page">
-      {Page ? (
-        <Suspense
-          key={client}
-          fallback={<div className="page-heading">{heading}</div>}
-        >
-          <Page {...shared} />
-        </Suspense>
-      ) : (
-        <CodexAccounts
-          {...shared}
-          state={state}
-          setState={setState}
-          loadError={loadError}
-          retry={retry}
-        />
-      )}
-    </section>
+    <Suspense
+      key={client}
+      fallback={
+        <section className="page accounts-page">
+          <PageBar title="账号">{clients}</PageBar>
+          <div className="page-body">
+            <Skeleton rows={3} />
+          </div>
+        </section>
+      }
+    >
+      <Page {...shared} />
+    </Suspense>
   );
 }
