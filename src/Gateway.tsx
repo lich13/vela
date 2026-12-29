@@ -59,7 +59,7 @@ export type GatewayFocus = {
   /** A provider to show. */
   id?: string;
   /** What of it: its test, its connection, or which models it is sent. */
-  action?: ProviderAction | "overview";
+  action?: ProviderAction;
   /** A dialog of the platform's instead, as an import to go through. */
   dialog?: GatewayDialog;
 };
@@ -246,7 +246,7 @@ function GatewayContent({
     // Which models it is sent are set in the whitelist, or in the model
     // mapping for DSH, which has no whitelist.
     setTab(
-      focus.action === "testing" || focus.action === "overview"
+      !focus.action || focus.action === "testing"
         ? "overview"
         : focus.action === "edit"
           ? "connection"

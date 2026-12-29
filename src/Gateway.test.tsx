@@ -288,7 +288,9 @@ describe("gateway controls", () => {
         onFocusHandled={handled}
       />
     );
-    const { rerender } = render(page({ id, clientId: "codex", sequence: 9 }));
+    const { rerender } = render(
+      page({ id, clientId: "codex", action: "settings", sequence: 9 }),
+    );
     const pane = within(await screen.findByRole("region", { name }));
     expect(pane.getByRole("tab", { name: "白名单" })).toHaveAttribute(
       "aria-selected",
@@ -298,7 +300,7 @@ describe("gateway controls", () => {
     expect(handled).toHaveBeenCalledTimes(1);
     rerender(page(null));
     expect(pane.getByRole("group", { name: "模型规则" })).toBeInTheDocument();
-    rerender(page({ id, clientId: "codex", action: "overview", sequence: 10 }));
+    rerender(page({ id, clientId: "codex", sequence: 10 }));
     expect(pane.getByRole("tab", { name: "概况" })).toHaveAttribute(
       "aria-selected",
       "true",
