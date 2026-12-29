@@ -23,6 +23,8 @@ export type Edit<T> = {
   setError: (message: string) => void;
   change: (patch: (value: T) => T) => void;
   discard: () => void;
+  /** How often it was dropped: what was shown on request goes with it. */
+  dropped: number;
   /** Saves it, and tells whether that was done. */
   submit: () => Promise<boolean>;
 };
@@ -66,6 +68,7 @@ export function useEdit<T>({
   const [held, setHeld] = useState<Held<T> | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [dropped, setDropped] = useState(0);
   const [error, setError] = useTransientError();
   const dirty = !!held && !same(held.base, held.value);
   // Put back as it was, it gives way to what has been saved since.
@@ -90,6 +93,7 @@ export function useEdit<T>({
     setHeld(null);
     setFailed(false);
     setError("");
+    setDropped((n) => n + 1);
   }, [setError]);
   const pending = useRef(false);
   const submit = async () => {
@@ -140,6 +144,7 @@ export function useEdit<T>({
     setError,
     change,
     discard,
+    dropped,
     submit,
   };
 }
