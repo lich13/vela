@@ -849,7 +849,7 @@ impl Runtime {
         });
     }
 
-    fn gateways(&self) -> Vec<gateway::Gateway> {
+    pub(crate) fn gateways(&self) -> Vec<gateway::Gateway> {
         vec![
             self.gateway.clone(),
             self.claude.clone(),

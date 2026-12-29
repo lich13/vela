@@ -399,22 +399,37 @@ pub(crate) fn sync_window_on_show(app: &tauri::AppHandle, label: &str) {
     if let Ok(state) = r.state() {
         let _ = window.emit("switch-state", &state);
     }
-    for g in [&r.gateway, &r.claude, &r.agy, &r.grok, &r.dsh, &r.pi] {
-        if let Ok(view) = g.try_view() {
-            let _ = window.emit("gateway-state", &view);
-            let client_id = g.client_id();
-            for quota in view.providers.iter().filter_map(|p| p.quota.as_ref()) {
-                let _ = window.emit(
-                    "provider-quota",
-                    serde_json::json!({"clientId": client_id, "quota": quota}),
-                );
-            }
-        }
-    }
     if label == "main" {
         let _ = window.emit("usage-state", ());
         let _ = window.emit("pricing-state", ());
     }
+    tell_shown(r.gateways(), move |client_id, view| {
+        let _ = window.emit("gateway-state", view);
+        for quota in view.providers.iter().filter_map(|p| p.quota.as_ref()) {
+            let _ = window.emit(
+                "provider-quota",
+                serde_json::json!({"clientId": client_id, "quota": quota}),
+            );
+        }
+    });
+}
+
+/// Has `tell` tell a window just shown of each of `gateways`, in its turn
+/// among whoever tells of it. On a thread apart: who has the turn may be
+/// waiting for the windows' own, which this is called on.
+fn tell_shown(
+    gateways: Vec<gateway::Gateway>,
+    tell: impl Fn(gateway::ClientId, &gateway::View) + Send + 'static,
+) {
+    tauri::async_runtime::spawn_blocking(move || {
+        for gateway in gateways {
+            gateway.tell_view(|view| {
+                if let Ok(view) = view {
+                    tell(gateway.client_id(), &view);
+                }
+            });
+        }
+    });
 }
 
 pub(crate) const fn resolve_window_background_color(
@@ -1417,6 +1432,32 @@ mod tests {
             per_point: 2.,
         };
         assert_eq!(place(None, &[dense], 0.), (1160., 780., None));
+    }
+
+    #[test]
+    fn a_window_shown_is_told_of_a_gateway_after_what_is_being_told_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let gateway = gateway::Gateway::new(dir.path().join("data")).unwrap();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (done, was_told) = std::sync::mpsc::channel();
+        let older = gateway.revision();
+        gateway.tell_view(|view| {
+            let told_shown = told.clone();
+            tell_shown(vec![gateway.clone()], move |_, view| {
+                told_shown.lock().push(view.revision.clone());
+                done.send(()).unwrap();
+            });
+            // As long as the window could be told ahead of this.
+            let _ = was_told.recv_timeout(std::time::Duration::from_millis(100));
+            let added = gateway::form(serde_json::json!({
+                "baseUrl": "https://a.example.invalid", "token": "fixture-token",
+            }));
+            gateway.edit(added, &older, dir.path()).unwrap();
+            told.lock().push(view.unwrap().revision);
+        });
+        let _ = was_told.recv_timeout(std::time::Duration::from_secs(10));
+        assert_ne!(gateway.revision(), older);
+        assert_eq!(*told.lock(), [older, gateway.revision()]);
     }
 
     #[test]
