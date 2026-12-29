@@ -10,8 +10,10 @@
 //! nor restarted. A refresh token has one holder: the login switched away
 //! from is kept here and nowhere else.
 use crate::{
-    account_store::{self, clean_label, push_span, remember_observed, ActivationSpan},
-    claude_auth::Exchange,
+    account_store::{
+        self, clean_label, kept_while, push_span, remember_observed, ActivationSpan, Exchange,
+        POLL_LOCK_WAIT,
+    },
     errors::code,
     locks::{self, DirLock, Terms},
     runtime::{Event, PollFailure, Runtime},
@@ -920,7 +922,7 @@ fn put_back(
     beat: Duration,
     renew: &mut (dyn FnMut() -> bool + Send),
 ) -> bool {
-    let (now, held) = crate::claude_auth::kept_while(beat, renew, |_| file.read());
+    let (now, held) = kept_while(beat, renew, |_| file.read());
     let Ok(now) = now else {
         return false;
     };
@@ -935,7 +937,7 @@ fn put_back(
         return false;
     }
     let found = storage::revision(Some(&now));
-    crate::claude_auth::kept_while(beat, renew, |_| file.write(original, &found))
+    kept_while(beat, renew, |_| file.write(original, &found))
         .0
         .is_ok()
 }
@@ -984,7 +986,7 @@ fn switch_account_with(
         // Under pi's lock the login read is the one to save and to replace:
         // reading it saves it, so that what is switched away from is in the
         // vault as it is now before anything is written.
-        let (read, held) = crate::claude_auth::kept_while(waits.beat, &mut renew, |_| {
+        let (read, held) = kept_while(waits.beat, &mut renew, |_| {
             let raw = file.read()?;
             let seen = state_with(paths, raw.as_deref(), profiles)?;
             Ok::<_, AppError>((raw, seen))
@@ -1014,7 +1016,7 @@ fn switch_account_with(
         if !renew() {
             return Err(busy(LOCK_LOST));
         }
-        let (written, _) = crate::claude_auth::kept_while(waits.beat, &mut renew, |_| {
+        let (written, _) = kept_while(waits.beat, &mut renew, |_| {
             file.write(planned.as_bytes(), &read)
                 .and_then(|()| verify(file, &target))
         });
@@ -1404,7 +1406,7 @@ fn poll_state(
     profiles: &dyn Profiles,
     stamp: &mut Option<String>,
 ) -> Result<Option<PiAuthState>> {
-    let Some(_held) = AUTH_LOCK.try_lock_for(crate::claude_auth::POLL_LOCK_WAIT) else {
+    let Some(_held) = AUTH_LOCK.try_lock_for(POLL_LOCK_WAIT) else {
         return Ok(None);
     };
     let login = file.stamp()?;

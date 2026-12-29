@@ -5,7 +5,10 @@
 //! what is saved of it is a copy taken again before every switch and every
 //! export.
 use crate::{
-    account_store::{self, clean_label, push_span, remember_observed, ActivationSpan},
+    account_store::{
+        self, clean_label, kept_while, push_span, remember_observed, ActivationSpan, Exchange,
+        POLL_LOCK_WAIT,
+    },
     errors::code,
     locks::{self, DirLock, Terms},
     runtime::{Event, PollFailure},
@@ -13,10 +16,9 @@ use crate::{
     Runtime,
 };
 use parking_lot::Mutex;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
-    marker::PhantomData,
     path::Path,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
@@ -44,11 +46,6 @@ const STORAGE_STALE: Duration = Duration::from_secs(15);
 /// Held by everything that reads the vault to change it. A round of the
 /// poll waits a moment for it and is given up where it stays taken.
 static AUTH_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-/// How long a round of the poll waits for `AUTH_LOCK`. Tests share the lock
-/// across threads, and a switch in one of them may hold it for seconds on a
-/// slow runner: there a poll waits it out rather than look like one that
-/// found nothing.
-pub(crate) const POLL_LOCK_WAIT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 1 });
 fn err(c: &str, msg: &str) -> AppError {
     AppError::new(c, msg)
 }
@@ -616,46 +613,6 @@ fn busy(message: &str) -> AppError {
     err(code::BUSY, message)
 }
 const LOCK_LOST: &str = "Claude Code 的登录锁已被其他进程接管，已取消切换，请重试";
-/// Does `work`, which may wait as long as the keychain takes to answer, and
-/// has `renew` mark the locks every `beat` meanwhile, as their holder does
-/// while it works: left unmarked that long they are taken for abandoned.
-/// `work` is handed the same marking, for a step it must not take once the
-/// locks are someone else's: it marks them then and answers whether they
-/// are still this holder's. Answers what `work` gave and whether the locks
-/// were this holder's to the end. Once one is someone else's nothing is
-/// marked again. pi's switch holds its lock the same way.
-pub(crate) fn kept_while<T>(
-    beat: Duration,
-    renew: &mut (dyn FnMut() -> bool + Send),
-    work: impl FnOnce(&dyn Fn() -> bool) -> T,
-) -> (T, bool) {
-    use std::sync::mpsc::{channel, RecvTimeoutError};
-    // Emptied once a lock is someone else's.
-    let marker = Mutex::new(Some(renew));
-    let mark = || {
-        let mut renew = marker.lock();
-        let kept = renew.as_mut().is_some_and(|renew| renew());
-        if !kept {
-            *renew = None;
-        }
-        kept
-    };
-    std::thread::scope(|scope| {
-        // Dropped when `work` is over, which is what ends the marking.
-        let (over, wait) = channel::<()>();
-        let marking = scope.spawn(move || {
-            while matches!(wait.recv_timeout(beat), Err(RecvTimeoutError::Timeout)) {
-                if !mark() {
-                    return false;
-                }
-            }
-            mark()
-        });
-        let done = work(&mark);
-        drop(over);
-        (done, marking.join().unwrap_or(false))
-    })
-}
 /// The credential document that signs the saved login `payload` in: its
 /// account keys, and every other key of `document` as it is.
 fn planned_document(document: Value, payload: &str) -> Result<String> {
@@ -949,164 +906,6 @@ fn delete_account_at(
         }
         Ok(true)
     })
-}
-
-/// A file of one platform's exchanged accounts: its saved accounts as one
-/// document, logins included, that Vela reads back. The desktop app keeps it
-/// as a file; a server reads and writes no such file. Claude's, pi's and
-/// Antigravity's differ in what they keep of an account, in the schema they
-/// say they are of and in what is said of a document that is not one.
-pub(crate) struct Exchange<A> {
-    schema: &'static str,
-    unwritable: fn() -> AppError,
-    not_exported: fn() -> AppError,
-    accounts: PhantomData<fn() -> A>,
-}
-#[derive(Serialize, Deserialize)]
-struct ExchangeFile<A> {
-    schema: String,
-    version: u32,
-    accounts: Vec<A>,
-}
-impl<A> Exchange<A> {
-    pub(crate) const fn new(
-        schema: &'static str,
-        unwritable: fn() -> AppError,
-        not_exported: fn() -> AppError,
-    ) -> Self {
-        Self {
-            schema,
-            unwritable,
-            not_exported,
-            accounts: PhantomData,
-        }
-    }
-}
-impl<A: Serialize + DeserializeOwned> Exchange<A> {
-    /// The document of a file of `accounts`, in the order given.
-    pub(crate) fn document(&self, accounts: Vec<A>) -> Result<Value> {
-        let file = ExchangeFile {
-            schema: self.schema.to_owned(),
-            version: 1,
-            accounts,
-        };
-        serde_json::to_value(&file).map_err(|_| (self.unwritable)())
-    }
-    /// The accounts of `document`, which has to be such a file and not one
-    /// a later version wrote.
-    pub(crate) fn accounts(&self, document: Value) -> Result<Vec<A>> {
-        let file: ExchangeFile<A> =
-            serde_json::from_value(document).map_err(|_| (self.not_exported)())?;
-        if file.schema != self.schema || file.version == 0 {
-            return Err((self.not_exported)());
-        }
-        if file.version > 1 {
-            return Err(err(code::IMPORT, "账号文件版本较新，请更新 Vela"));
-        }
-        Ok(file.accounts)
-    }
-    /// Writes the document of an export as the file the user chose and
-    /// answers how many accounts it holds. Only the desktop app writes one.
-    #[cfg(any(feature = "desktop", test))]
-    pub(crate) fn write(&self, document: Value, target: &Path) -> Result<usize> {
-        // Written in Vela's own shape and order, whatever else was answered.
-        let file: ExchangeFile<A> =
-            serde_json::from_value(document).map_err(|_| (self.unwritable)())?;
-        let bytes = serde_json::to_vec_pretty(&file).map_err(|_| (self.unwritable)())?;
-        storage::atomic_write(target, &bytes, None)?;
-        Ok(file.accounts.len())
-    }
-    /// The document of the file the user picked for an import. Only the
-    /// desktop app reads one.
-    #[cfg(any(feature = "desktop", test))]
-    pub(crate) fn read(&self, source: &Path) -> Result<Value> {
-        let bytes = storage::read_optional(source)?.ok_or_else(self.not_exported)?;
-        serde_json::from_slice(&bytes).map_err(|_| (self.not_exported)())
-    }
-}
-#[cfg(feature = "desktop")]
-impl<A: Serialize + DeserializeOwned + 'static> Exchange<A> {
-    /// Writes the accounts `command` of `instance` gives for `args` to the
-    /// file the user chooses here, offered as `file_name`, and answers how
-    /// many it holds or `None` where the user chose none. The document with
-    /// their logins comes from that instance's Rust to this app's and
-    /// reaches no window. It is asked for once; after a failure the user
-    /// exports again.
-    pub(crate) async fn export(
-        &'static self,
-        app: tauri::AppHandle,
-        r: &Arc<Runtime>,
-        instances: &crate::instances::Service,
-        instance: &str,
-        args: Value,
-        (file_name, command): (&'static str, &'static str),
-    ) -> Result<Option<usize>> {
-        use tauri_plugin_dialog::DialogExt;
-        let failed = || err(code::EXPORT, "账号导出失败");
-        let path = tauri::async_runtime::spawn_blocking(move || {
-            let Some(file) = app
-                .dialog()
-                .file()
-                .set_file_name(file_name)
-                .add_filter("JSON", &["json"])
-                .blocking_save_file()
-            else {
-                return Ok(None);
-            };
-            file.into_path()
-                .map(Some)
-                .map_err(|_| err(code::PATH, "请选择本地路径"))
-        })
-        .await
-        .map_err(|_| failed())??;
-        let Some(path) = path else {
-            return Ok(None);
-        };
-        let document = crate::instances::on(instances, r, instance, command, args).await?;
-        tauri::async_runtime::spawn_blocking(move || self.write(document, &path).map(Some))
-            .await
-            .map_err(|_| failed())?
-    }
-    /// Has `command` of `instance` take in the accounts of the file the user
-    /// picks here, in a dialog titled `title`, and answers what it answered
-    /// or `None` where the user picked none. The document goes from this
-    /// app's Rust to that instance's, once: after a failure the user looks
-    /// at the accounts before importing again.
-    pub(crate) async fn import(
-        &'static self,
-        app: tauri::AppHandle,
-        r: &Arc<Runtime>,
-        instances: &crate::instances::Service,
-        instance: &str,
-        expected_revision: String,
-        (title, command): (&'static str, &'static str),
-    ) -> Result<Option<Value>> {
-        use tauri_plugin_dialog::DialogExt;
-        let picked = tauri::async_runtime::spawn_blocking(move || {
-            let Some(file) = app
-                .dialog()
-                .file()
-                .set_title(title)
-                .add_filter("JSON", &["json"])
-                .blocking_pick_file()
-            else {
-                return Ok(None);
-            };
-            let path = file
-                .into_path()
-                .map_err(|_| err(code::PATH, "请选择本地 JSON 文件"))?;
-            self.read(&path).map(Some)
-        })
-        .await
-        .map_err(|_| err(code::IMPORT, "账号导入失败"))??;
-        let Some(document) = picked else {
-            return Ok(None);
-        };
-        let args = json!({ "document": document, "expectedRevision": expected_revision });
-        crate::instances::on(instances, r, instance, command, args)
-            .await
-            .map(Some)
-    }
 }
 
 static EXCHANGE: Exchange<ExchangedAccount> =

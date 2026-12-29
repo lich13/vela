@@ -3,8 +3,7 @@ use crate::keychain::cached_keychain_read_with_ttl;
 #[cfg(target_os = "macos")]
 use crate::keychain::{keychain_fingerprint, KeychainCache};
 use crate::{
-    account_store::{self, clean_label, remember_observed},
-    claude_auth::Exchange,
+    account_store::{self, clean_label, remember_observed, Exchange},
     errors::code,
     storage::{self, AppError, Result},
     Runtime,
