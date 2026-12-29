@@ -446,10 +446,21 @@ fn first_turn_input(input: Option<&serde_json::Value>) -> bool {
         _ => false,
     }
 }
+/// A request as `Replay::rewritten` made it, and what it was made of.
+struct Rewritten {
+    model: Option<String>,
+    patches: Vec<Patch>,
+    vertex: Option<(String, String)>,
+    body: Bytes,
+    address: Option<String>,
+}
 pub struct Replay {
     payload: Payload,
     trailers: Option<HeaderMap>,
     pub length: u64,
+    /// The last one made, where it is small enough for memory: a provider
+    /// asked again is sent the same.
+    rewritten: parking_lot::Mutex<Option<Rewritten>>,
 }
 impl Replay {
     pub async fn capture_progress<B>(
@@ -549,6 +560,7 @@ impl Replay {
                 .unwrap_or_else(|| Payload::Memory(memory.freeze())),
             trailers,
             length,
+            rewritten: Default::default(),
         })
     }
     /// The bytes as they arrived, read from the start.
@@ -748,6 +760,29 @@ impl Replay {
     /// `vertex` is the provider's address and the request's path: the body
     /// is made Vertex AI's, and where it goes comes back with it.
     pub async fn rewritten(
+        &self,
+        encoding: &str,
+        model: Option<&str>,
+        patches: &[Patch],
+        vertex: Option<(&str, &str)>,
+    ) -> Result<(Bytes, Option<String>), BoxError> {
+        if let Some(last) = &*self.rewritten.lock() {
+            let last_vertex = last.vertex.as_ref().map(|(b, p)| (b.as_str(), p.as_str()));
+            if last.model.as_deref() == model && last.patches == patches && last_vertex == vertex {
+                return Ok((last.body.clone(), last.address.clone()));
+            }
+        }
+        let (body, address) = self.rewrite(encoding, model, patches, vertex).await?;
+        *self.rewritten.lock() = (body.len() <= MEMORY_LIMIT).then(|| Rewritten {
+            model: model.map(str::to_owned),
+            patches: patches.to_vec(),
+            vertex: vertex.map(|(base, path)| (base.to_owned(), path.to_owned())),
+            body: body.clone(),
+            address: address.clone(),
+        });
+        Ok((body, address))
+    }
+    async fn rewrite(
         &self,
         encoding: &str,
         model: Option<&str>,
@@ -1367,5 +1402,48 @@ mod patch_tests {
         sent.as_object_mut().unwrap().remove("anthropic_version");
         expected.as_object_mut().unwrap().remove("model");
         assert_eq!(sent, expected);
+    }
+
+    #[tokio::test]
+    async fn the_last_rewriting_is_kept_while_it_is_the_one_asked_for_and_small() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::new(dir.path().into());
+        let capture = |text: usize| {
+            let body = request(json!({"text": "x".repeat(text)})).to_string();
+            Replay::capture_progress(Full::new(Bytes::from(body)), &spool, None)
+        };
+        let vertex = Some((VERTEX, "/v1/messages"));
+        let patch = [Patch::Top {
+            member: "reasoning_effort",
+            text: "low".into(),
+        }];
+        let replay = capture(1).await.unwrap();
+        let made = async |replay: &Replay, model, patches: &[Patch], vertex| {
+            let (body, address) = replay
+                .rewritten("identity", Some(model), patches, vertex)
+                .await
+                .unwrap();
+            (body, address)
+        };
+        let (first, _) = made(&replay, "one", &[], None).await;
+        let (again, _) = made(&replay, "one", &[], None).await;
+        assert_eq!(first.as_ptr(), again.as_ptr());
+        // Any part of what it is made of makes it another.
+        let (other, _) = made(&replay, "two", &[], None).await;
+        assert_ne!(first, other);
+        let (patched, _) = made(&replay, "two", &patch, None).await;
+        assert_ne!(other, patched);
+        let (at_vertex, address) = made(&replay, "two", &patch, vertex).await;
+        assert_ne!(patched, at_vertex);
+        assert_eq!(
+            made(&replay, "two", &patch, vertex).await.1,
+            address,
+            "the address is kept with it"
+        );
+        assert_eq!(made(&replay, "one", &[], None).await.0, first);
+        let large = capture(MEMORY_LIMIT).await.unwrap();
+        let (sent, _) = made(&large, "one", &[], None).await;
+        assert!(large.rewritten.lock().is_none());
+        assert_eq!(made(&large, "one", &[], None).await.0, sent);
     }
 }

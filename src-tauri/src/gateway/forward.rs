@@ -1,21 +1,36 @@
 use super::{
-    admission::{Admission, Budget, CapacitySource, Rejected},
-    attempt::{DeliveryGuard, DownstreamEnd},
+    admission::{Admission, CapacitySource, Rejected},
+    attempt::{follows, Selection, Trail},
     circuit,
     connector::{self, BoxError},
     health_settlement::observe_protocol,
     model::{Delegated, RetryClass, Settings},
+    plan::{admission_budget, plan, Plan},
+    relay::{
+        delivered, ends_at_message_stop, relay, remember_response, stop_signal, ForwardFrame,
+        FrameSender, Relay,
+    },
     replay::{self, Replay, WireBody},
+    reply::{
+        answer, count_tokens_not_found, is_count_tokens_path, is_messages_path, quota_spent,
+        rejection,
+    },
     routing::{self, Requirement},
+    upstream::{upstream_request, Unbuilt},
     wait_budget::{Quiet, Silence},
     Active, Gateway, Route,
+};
+pub(super) use super::{
+    relay::{content_encoding, event_stream, stopping},
+    reply::{error, Said},
+    upstream::{clean_headers, target},
 };
 use crate::errors::code;
 use crate::events::{Action, Reason};
 use bytes::Bytes;
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::Body as _;
-use hyper::{body::Incoming, header, HeaderMap, Request, Response, StatusCode, Uri};
+use hyper::{body::Incoming, header, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use std::{
     convert::Infallible,
@@ -41,7 +56,7 @@ pub(super) struct EntryKeyId(pub(super) String);
 pub(super) struct Caller(pub(super) super::ClientId);
 /// The client whose request this is: the one `Caller` names, else the
 /// gateway's own.
-fn caller(gateway: &Gateway, extensions: &hyper::http::Extensions) -> super::ClientId {
+pub(super) fn caller(gateway: &Gateway, extensions: &hyper::http::Extensions) -> super::ClientId {
     extensions
         .get::<Caller>()
         .map_or_else(|| gateway.client_id(), |caller| caller.0)
@@ -127,1645 +142,6 @@ pub async fn serve(
             }
         }
     }
-}
-type ForwardFrame = (Result<hyper::body::Frame<Bytes>, BoxError>, bool, bool, u64);
-struct FrameSender {
-    tx: tokio::sync::mpsc::Sender<ForwardFrame>,
-    ack: watch::Receiver<u64>,
-    seq: u64,
-}
-impl FrameSender {
-    fn is_closed(&self) -> bool {
-        self.tx.is_closed()
-    }
-    async fn closed(&self) {
-        self.tx.closed().await
-    }
-}
-async fn usage_tail(
-    body: &mut WireBody,
-    protocol: &mut super::protocol::Protocol,
-    shutdown: &mut Option<watch::Receiver<bool>>,
-) {
-    protocol.begin_usage_tail(false);
-    let deadline = tokio::time::Instant::now() + super::model::USAGE_TAIL_DEADLINE;
-    let end = loop {
-        tokio::select! {
-            biased;
-            _ = stopping(shutdown) => break "gateway_stopping",
-            _ = tokio::time::sleep_until(deadline) => break "usage_tail_deadline",
-            next = body.frame() => match next {
-                Some(Ok(frame)) => if let Some(data) = frame.data_ref() { protocol.feed(data); },
-                None => break "upstream_eof",
-                Some(Err(_)) => break "upstream_read_failed",
-            }
-        }
-    };
-    protocol.finish_usage_tail(end);
-}
-async fn finish_delivery(
-    delivery: &super::protocol::Delivery,
-    protocol: &mut super::protocol::Protocol,
-    activity: &super::wire_progress::Activity,
-    shutdown: &mut Option<watch::Receiver<bool>>,
-    status: u16,
-    seconds: u64,
-) {
-    tokio::select! {
-        biased;
-        _ = stopping(shutdown) => { protocol.finish(Some(status), code::GATEWAY_STOPPED); }
-        result = super::wire_progress::writing(delivery.wait(), activity, seconds) => {
-            if result.is_err() {
-                DownstreamEnd::Timeout(seconds).record(delivery, protocol);
-            }
-            if delivery.error.load(std::sync::atomic::Ordering::Acquire) != 0 {
-                protocol.finish(Some(status), code::CLIENT_DISCONNECTED);
-            }
-        }
-    }
-}
-async fn send_frame(
-    sender: &mut FrameSender,
-    frame: Result<hyper::body::Frame<Bytes>, BoxError>,
-    terminal: bool,
-    complete: bool,
-    activity: &super::wire_progress::Activity,
-    seconds: u64,
-) -> Result<(), DownstreamEnd> {
-    sender.seq = sender.seq.saturating_add(1);
-    let seq = sender.seq;
-    super::wire_progress::writing(
-        async {
-            sender
-                .tx
-                .send((frame, terminal, complete, seq))
-                .await
-                .map_err(|_| DownstreamEnd::Closed)?;
-            sender
-                .ack
-                .wait_for(|done| *done >= seq)
-                .await
-                .map(|_| ())
-                .map_err(|_| DownstreamEnd::Closed)
-        },
-        activity,
-        seconds,
-    )
-    .await
-    .map_err(|_| DownstreamEnd::Timeout(seconds))?
-}
-
-/// An error frame has the same delivery deadline as data. Its failed handoff
-/// must settle delivery now, not start a second wait after discarding the error.
-async fn send_error_frame(
-    sender: &mut FrameSender,
-    protocol: &mut super::protocol::Protocol,
-    activity: &super::wire_progress::Activity,
-    shutdown: &mut Option<watch::Receiver<bool>>,
-    status: u16,
-    seconds: u64,
-) -> bool {
-    let delivery = protocol.delivery();
-    tokio::select! {
-        biased;
-        _ = stopping(shutdown) => {
-            delivery.event("gateway_stopping");
-            delivery.settle();
-            protocol.finish(Some(status), code::GATEWAY_STOPPED);
-            false
-        }
-        result = send_frame(sender, Err(std::io::Error::other("上游流中断").into()), false, false, activity, seconds) => {
-            if let Err(reason) = result {
-                reason.record(&delivery, protocol);
-                true
-            } else {
-                false
-            }
-        }
-    }
-}
-pub(super) fn error(status: StatusCode, error_code: &str, message: &str) -> Response<WireBody> {
-    let mut builder = Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "application/json")
-        .extension(Said {
-            code: error_code.into(),
-            message: message.into(),
-            quota: false,
-        });
-    if final_code(error_code) {
-        builder = builder.header("x-should-retry", "false");
-    }
-    builder
-        .body(replay::full(own_body(error_code, message)))
-        .unwrap()
-}
-/// Whether the gateway's error is the end of the request, which asking
-/// again would not change.
-fn final_code(error_code: &str) -> bool {
-    matches!(
-        error_code,
-        code::CANCELLED | code::RETRY_BUDGET_EXHAUSTED | code::STOPPED
-    )
-}
-fn own_body(error_code: &str, message: &str) -> Vec<u8> {
-    serde_json::to_vec(
-        &serde_json::json!({"error":{"type":"vela_gateway","code":error_code,"message":message}}),
-    )
-    .unwrap()
-}
-/// What the gateway answered of its own accord, kept beside the answer so
-/// that it can be told again in the words of the client's protocol.
-#[derive(Clone)]
-pub(super) struct Said {
-    code: String,
-    message: String,
-    /// The provider's quota was asked and found spent.
-    quota: bool,
-}
-/// pi's own words for what is final: pi retries or stops by what the
-/// message says and reads no header, and these are among the words it stops
-/// on (`out of budget`, pi-ai's `utils/retry.js`).
-const PI_FINAL: &str = "out of budget";
-/// pi's word for a spent quota, OpenAI's code, which it stops on too.
-const PI_QUOTA: &str = "insufficient_quota";
-impl Said {
-    /// The message as pi is told it: with the word it stops on where asking
-    /// again would change nothing.
-    pub(super) fn for_pi(&self) -> String {
-        if final_code(&self.code) {
-            format!("{PI_FINAL}: {}", self.message)
-        } else if self.quota {
-            format!("{PI_QUOTA}: {}", self.message)
-        } else {
-            self.message.clone()
-        }
-    }
-}
-/// The gateway's own error, told pi in the shape of the protocol it asked
-/// in: Anthropic's at the Messages paths, Google's at Gemini's, whose error
-/// pi sees no status of but the body's own code. The OpenAI paths keep the
-/// gateway's shape, which their SDK reads. What an upstream answered goes
-/// back as it came.
-fn told_pi(path: &str, mut response: Response<WireBody>) -> Response<WireBody> {
-    use super::held_stream::Call;
-    let Some(said) = response.extensions().get::<Said>().cloned() else {
-        return response;
-    };
-    let message = said.for_pi();
-    let path = path.trim_end_matches('/');
-    let shape = if path == "/v1/messages" || path.starts_with("/v1/messages/") {
-        Some(Call::Messages)
-    } else if super::provider_protocol::Protocol::GeminiNative.accepts_pi(path) {
-        Some(Call::Gemini)
-    } else {
-        None
-    };
-    let body = match shape {
-        Some(call) => {
-            serde_json::to_vec(&call.payload(response.status().as_u16(), None, &message).1).unwrap()
-        }
-        None => own_body(&said.code, &message),
-    };
-    response.headers_mut().remove(header::CONTENT_LENGTH);
-    *response.body_mut() = replay::full(body);
-    response
-}
-/// The answer that leaves the gateway for `client`, whose request it was.
-fn answer(client: super::ClientId, path: &str, response: Response<WireBody>) -> Response<WireBody> {
-    if client == super::ClientId::Pi {
-        told_pi(path, response)
-    } else {
-        response
-    }
-}
-/// A provider's quota was asked and found spent, and no other could serve.
-fn quota_spent() -> Response<WireBody> {
-    let mut response = error(
-        StatusCode::TOO_MANY_REQUESTS,
-        code::HTTP,
-        "本次额度查询确认耗尽，没有可用的替代供应商",
-    );
-    if let Some(said) = response.extensions_mut().get_mut::<Said>() {
-        said.quota = true;
-    }
-    response
-}
-fn is_messages_path(path: &str) -> bool {
-    path.trim_end_matches('/') == "/v1/messages"
-}
-fn is_chat_path(path: &str) -> bool {
-    matches!(
-        path.trim_end_matches('/'),
-        "/chat/completions" | "/v1/chat/completions"
-    )
-}
-fn is_count_tokens_path(path: &str) -> bool {
-    path.trim_end_matches('/') == "/v1/messages/count_tokens"
-}
-/// A request for a response, or for a conversation compacted.
-fn is_responses_path(path: &str) -> bool {
-    matches!(
-        path.trim_end_matches('/'),
-        "/responses" | "/v1/responses" | "/responses/compact" | "/v1/responses/compact"
-    )
-}
-fn count_tokens_not_found() -> Response<WireBody> {
-    Response::builder()
-        .status(StatusCode::NOT_FOUND)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(replay::full(Bytes::from_static(
-            br#"{"type":"error","error":{"type":"not_found_error","message":"Token counting is not supported by this provider"}}"#,
-        )))
-        .unwrap()
-}
-/// The answer to a request the same provider would not serve after all its
-/// retries. Claude Code is told in Anthropic's own terms; the others get the
-/// gateway's error with the status of the failure.
-fn rejection(
-    client: super::ClientId,
-    status: Option<u16>,
-    kind: &'static str,
-    details: &crate::events::Details,
-    model_unavailable: bool,
-) -> Response<WireBody> {
-    if client == super::ClientId::Claude {
-        return claude_rejection_response(status, kind, details, model_unavailable);
-    }
-    if kind == code::UPSTREAM_REJECTED {
-        return error(
-            StatusCode::BAD_GATEWAY,
-            kind,
-            "上游业务请求失败，已结束本次重试",
-        );
-    }
-    let mapped = match status.filter(|status| *status >= 400) {
-        Some(status) => StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-        None if kind.ends_with("TIMEOUT") => StatusCode::GATEWAY_TIMEOUT,
-        None => StatusCode::BAD_GATEWAY,
-    };
-    error(mapped, kind, rejection_message(kind))
-}
-/// What the client is told of a failure of this kind that says nothing itself.
-fn rejection_message(kind: &str) -> &'static str {
-    match kind {
-        code::FIRST_BYTE_TIMEOUT => "上游首字节超时",
-        code::STREAM_TIMEOUT => "上游流式响应超时",
-        code::STREAM_INTERRUPTED => "上游响应提前中断",
-        code::NETWORK => "连接上游供应商失败",
-        _ => "上游拒绝了请求",
-    }
-}
-fn claude_rejection_response(
-    status: Option<u16>,
-    kind: &'static str,
-    details: &crate::events::Details,
-    model_unavailable: bool,
-) -> Response<WireBody> {
-    use crate::events::ErrorBasis;
-    let upstream_type = details
-        .upstream_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let mapped_status = if let Some(s) = status.filter(|s| *s >= 400) {
-        StatusCode::from_u16(s).unwrap_or(StatusCode::BAD_GATEWAY)
-    } else if matches!(kind, code::FIRST_BYTE_TIMEOUT | code::STREAM_TIMEOUT) {
-        StatusCode::GATEWAY_TIMEOUT
-    } else {
-        let lower = upstream_type.map(str::to_ascii_lowercase);
-        match (details.error_basis, lower.as_deref(), model_unavailable) {
-            (_, _, true)
-            | (Some(ErrorBasis::ModelUnavailable), _, _)
-            | (_, Some("not_found_error" | "not_found"), _) => StatusCode::NOT_FOUND,
-            (
-                Some(
-                    ErrorBasis::InvalidRequest
-                    | ErrorBasis::RequestTooLarge
-                    | ErrorBasis::SafetyRejection,
-                ),
-                _,
-                _,
-            )
-            | (_, Some("invalid_request_error" | "invalid_request" | "request_too_large"), _) => {
-                StatusCode::BAD_REQUEST
-            }
-            (Some(ErrorBasis::Authentication), _, _) | (_, Some("authentication_error"), _) => {
-                StatusCode::UNAUTHORIZED
-            }
-            (Some(ErrorBasis::Permission), _, _) | (_, Some("permission_error"), _) => {
-                StatusCode::FORBIDDEN
-            }
-            (_, Some("rate_limit_error"), _) => StatusCode::TOO_MANY_REQUESTS,
-            _ => StatusCode::BAD_GATEWAY,
-        }
-    };
-    // "error" is the envelope's own type, not a kind Claude Code understands.
-    let err_type = upstream_type
-        .filter(|kind| !kind.eq_ignore_ascii_case("error"))
-        .unwrap_or_else(|| {
-            if details.error_basis == Some(ErrorBasis::Capacity) {
-                "overloaded_error"
-            } else {
-                super::held_stream::anthropic_error_type(mapped_status.as_u16())
-            }
-        });
-    let err_msg = details
-        .message
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(rejection_message(kind));
-    Response::builder()
-        .status(mapped_status)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header("x-should-retry", "false")
-        .body(replay::full(
-            serde_json::to_vec(&serde_json::json!({
-                "type": "error",
-                "error": {
-                    "type": err_type,
-                    "message": err_msg,
-                }
-            }))
-            .unwrap(),
-        ))
-        .unwrap()
-}
-pub(super) fn target(base: &str, incoming: &Uri) -> Result<Uri, BoxError> {
-    let mut base = url::Url::parse(base)?;
-    super::model::normalize_api_path(&mut base);
-    let path = incoming.path();
-    let suffix = path
-        .strip_prefix("/v1/")
-        .map(|s| format!("/{s}"))
-        .unwrap_or_else(|| {
-            if path == "/v1" {
-                String::new()
-            } else {
-                path.into()
-            }
-        });
-    format!(
-        "{}{}{}",
-        base.as_str().trim_end_matches('/'),
-        suffix,
-        incoming
-            .query()
-            .map(|q| format!("?{q}"))
-            .unwrap_or_default()
-    )
-    .parse()
-    .map_err(Into::into)
-}
-pub(super) fn clean_headers(headers: &mut HeaderMap, upgrade: bool) {
-    let nominated: Vec<_> = headers
-        .get_all(header::CONNECTION)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|s| s.split(',').map(str::trim).map(str::to_owned))
-        .collect();
-    for name in nominated {
-        if !(upgrade && name.eq_ignore_ascii_case("upgrade")) {
-            headers.remove(&name);
-        }
-    }
-    for name in [
-        "connection",
-        "proxy-connection",
-        "keep-alive",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "te",
-        "trailer",
-        "transfer-encoding",
-    ] {
-        headers.remove(name);
-    }
-    if upgrade {
-        headers.insert(
-            header::CONNECTION,
-            header::HeaderValue::from_static("upgrade"),
-        );
-    } else {
-        headers.remove(header::UPGRADE);
-    }
-}
-pub(super) fn capacity_delay(settings: &Settings, retry: Option<Duration>) -> Duration {
-    retry.unwrap_or(Duration::from_secs(settings.capacity_retry_seconds))
-}
-/// Everything the relay task owns once the response head has been accepted.
-struct Relay {
-    active: Active,
-    traffic: super::freeze::Ticket,
-    slot: super::admission::Slot,
-    protocol: super::protocol::Protocol,
-    g: Gateway,
-    route: Route,
-    model: Option<String>,
-    permits: super::health_settlement::Permits,
-    cfg: Settings,
-    status: StatusCode,
-    attempted: usize,
-    /// Frames read while inspecting the start of the response.
-    prefix: Vec<(hyper::body::Frame<Bytes>, bool, bool)>,
-    request_budget: super::wait_budget::WaitBudget,
-    sender: FrameSender,
-    activity: std::sync::Arc<super::wire_progress::Activity>,
-    shutdown: Option<watch::Receiver<bool>>,
-    ended: bool,
-    failed: bool,
-    delivery: std::sync::Arc<super::protocol::Delivery>,
-    /// A success makes this the provider the client is left with when the
-    /// gateway stops. Not so for a provider that only took the request
-    /// over.
-    lasting: bool,
-    body: WireBody,
-    inspected_bytes: u64,
-    neutral: bool,
-    /// The response may end at `message_stop` rather than the upstream's EOF.
-    end_at_stop: bool,
-    operation: crate::usage::model::Operation,
-    /// The search the response must show it ran, where it was not read
-    /// whole before the client had it.
-    search: Option<super::special::Expected>,
-}
-/// The headers say the body is a stream of server-sent events.
-pub(super) fn event_stream(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.split(';').next())
-        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
-}
-/// The content encoding the headers name, where they name one.
-pub(super) fn content_encoding(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::CONTENT_ENCODING)
-        .and_then(|h| h.to_str().ok())
-}
-/// Whether a response may be ended at `message_stop`: only an uncompressed
-/// event stream whose length was never promised can be cut short unnoticed.
-fn ends_at_message_stop(route: &Route, status: StatusCode, headers: &HeaderMap) -> bool {
-    route.provider.end_on_message_stop
-        && status.as_u16() < 400
-        && !headers.contains_key(header::CONTENT_LENGTH)
-        && event_stream(headers)
-        && headers.get(header::CONTENT_ENCODING).is_none_or(|h| {
-            let encoding = h.as_bytes().trim_ascii();
-            encoding.is_empty() || encoding.eq_ignore_ascii_case(b"identity")
-        })
-}
-/// Relays the inspected prefix and the rest of the upstream body to the
-/// client, settling usage, health and delivery when the stream ends.
-async fn relay(relay: Relay) {
-    let Relay {
-        active,
-        traffic,
-        slot,
-        mut protocol,
-        g,
-        route,
-        model,
-        mut permits,
-        cfg,
-        status,
-        attempted,
-        prefix,
-        request_budget,
-        mut sender,
-        activity,
-        mut shutdown,
-        ended,
-        failed,
-        delivery,
-        lasting,
-        mut body,
-        mut inspected_bytes,
-        neutral,
-        end_at_stop,
-        operation,
-        search,
-    } = relay;
-    let mut active = Some(active);
-    let traffic = traffic;
-    // The concurrency slot is held until the response has been relayed.
-    let _slot = slot;
-    remember(&protocol, &g, &route, model.as_deref());
-    observe_protocol(
-        &protocol,
-        &mut permits,
-        &cfg,
-        &g,
-        &route,
-        model.as_deref(),
-        Some(status.as_u16()),
-        attempted,
-    );
-    let mut disconnected = false;
-    let prefix_len = prefix.len();
-    for (index, (frame, terminal, business)) in prefix.into_iter().enumerate() {
-        tokio::select! {
-            biased;
-            _ = request_budget.cancelled() => { protocol.finish(Some(status.as_u16()), code::CANCELLED); permits.neutral(&cfg); let _ = send_error_frame(&mut sender, &mut protocol, &activity, &mut shutdown, status.as_u16(), cfg.idle_seconds).await; return; }
-            _ = stopping(&mut shutdown) => { protocol.finish(Some(status.as_u16()), code::GATEWAY_STOPPED); permits.neutral(&cfg); return; }
-            result = send_frame(&mut sender, Ok(frame), terminal, ended && !failed && index + 1 == prefix_len, &activity, cfg.idle_seconds) => { if let Err(reason) = result { reason.record(&delivery, &mut protocol); disconnected = true; break; } }
-        }
-        protocol.output_handed(business);
-    }
-    if ended {
-        if failed && !disconnected {
-            // Preserve the received prefix, then expose the transport failure.
-            // A clean EOF here would hide an incomplete generation.
-            disconnected = send_error_frame(
-                &mut sender,
-                &mut protocol,
-                &activity,
-                &mut shutdown,
-                status.as_u16(),
-                cfg.idle_seconds,
-            )
-            .await;
-        }
-        drop(sender);
-        if disconnected {
-            protocol.finish(Some(status.as_u16()), code::CLIENT_DISCONNECTED);
-        } else {
-            finish_delivery(
-                &delivery,
-                &mut protocol,
-                &activity,
-                &mut shutdown,
-                status.as_u16(),
-                cfg.idle_seconds,
-            )
-            .await;
-        }
-        if protocol.succeeded() && lasting {
-            g.persist_success(&route.provider).await;
-        }
-        return;
-    }
-    let mut remembered: Option<(String, Option<String>)> =
-        protocol.observation.response_id.as_ref().map(|id| {
-            (
-                id.clone(),
-                model
-                    .as_deref()
-                    .or(protocol.observation.model.as_deref())
-                    .map(str::to_owned),
-            )
-        });
-    loop {
-        if end_at_stop && !disconnected && inspected_bytes == 0 && protocol.message_stopped() {
-            // The client holds the whole message: bytes inspected ahead of
-            // the relay have all been sent. Some upstreams keep the
-            // connection open long after it; stop reading and release it.
-            protocol.finish_at_terminal(Some(status.as_u16()));
-            break;
-        }
-        if disconnected || sender.is_closed() {
-            disconnected = true;
-            DownstreamEnd::Closed.record(&delivery, &mut protocol);
-            active.take();
-            permits.neutral(&cfg);
-            usage_tail(&mut body, &mut protocol, &mut shutdown).await;
-            break;
-        }
-        // Backpressure is awaited separately. Only time spent polling the
-        // upstream measures its silence; completed events do not cut off tails.
-        let limit = tokio::time::Instant::now() + Duration::from_secs(cfg.idle_seconds);
-        // A compaction is given its own limit until the model writes, and none after.
-        let silence = if operation != crate::usage::model::Operation::Compaction {
-            if route.client_id == super::ClientId::Claude && protocol.output_started() {
-                Silence::Flowing(Duration::from_secs(cfg.stall_seconds))
-            } else {
-                Silence::Started
-            }
-        } else if protocol.observation.meter.first_token_ms.is_some()
-            || protocol.business_observed()
-        {
-            Silence::Compaction(None)
-        } else {
-            Silence::Compaction(Some(Duration::from_secs(cfg.compaction_seconds)))
-        };
-        let next = tokio::select! {
-            biased;
-            _ = request_budget.cancelled() => {
-                protocol.finish(Some(status.as_u16()), code::CANCELLED);
-                permits.neutral(&cfg);
-                disconnected = send_error_frame(&mut sender, &mut protocol, &activity, &mut shutdown, status.as_u16(), cfg.idle_seconds).await;
-                break;
-            }
-            _ = request_budget.wait() => {
-                protocol.timeout("retry_budget", cfg.retry_budget_seconds);
-                protocol.finish(Some(status.as_u16()), code::RETRY_BUDGET_EXHAUSTED);
-                disconnected = send_error_frame(&mut sender, &mut protocol, &activity, &mut shutdown, status.as_u16(), cfg.idle_seconds).await;
-                break;
-            }
-            _ = stopping(&mut shutdown) => { protocol.finish(Some(status.as_u16()), code::GATEWAY_STOPPED); permits.neutral(&cfg); break; }
-            _ = sender.closed(), if !disconnected => { disconnected = true; continue; }
-            frame = request_budget.response(limit, silence, body.frame()) => frame,
-        };
-        match next {
-            Ok(Some(Ok(frame))) => {
-                if let Some(data) = frame.data_ref() {
-                    let skipped = inspected_bytes.min(data.len() as u64) as usize;
-                    inspected_bytes -= skipped as u64;
-                    if skipped < data.len() {
-                        protocol.feed(&data[skipped..]);
-                    }
-                }
-                let complete = body.is_end_stream();
-                if complete {
-                    protocol.finish(
-                        Some(status.as_u16()),
-                        if neutral { code::HTTP } else { code::OK },
-                    );
-                }
-                if let Some(id) = protocol.observation.response_id.as_deref() {
-                    let effective_model =
-                        model.as_deref().or(protocol.observation.model.as_deref());
-                    let changed = remembered
-                        .as_ref()
-                        .is_none_or(|(rid, rm)| rid != id || rm.as_deref() != effective_model);
-                    if changed {
-                        remember(&protocol, &g, &route, model.as_deref());
-                        remembered = Some((id.to_owned(), effective_model.map(str::to_owned)));
-                    }
-                }
-                observe_protocol(
-                    &protocol,
-                    &mut permits,
-                    &cfg,
-                    &g,
-                    &route,
-                    model.as_deref(),
-                    Some(status.as_u16()),
-                    attempted,
-                );
-                if !disconnected {
-                    tokio::select! {
-                        biased;
-                        _ = request_budget.cancelled() => { protocol.finish(Some(status.as_u16()), code::CANCELLED); permits.neutral(&cfg); disconnected = send_error_frame(&mut sender, &mut protocol, &activity, &mut shutdown, status.as_u16(), cfg.idle_seconds).await; break; }
-                        _ = stopping(&mut shutdown) => { protocol.finish(Some(status.as_u16()), code::GATEWAY_STOPPED); permits.neutral(&cfg); break; }
-                        result = send_frame(&mut sender, Ok(frame), protocol.terminal_observed(), complete, &activity, cfg.idle_seconds) => { if let Err(reason) = result { reason.record(&delivery, &mut protocol); disconnected = true; } }
-                    }
-                    if !disconnected {
-                        protocol.output_handed(protocol.business_observed());
-                    }
-                }
-                if complete {
-                    break;
-                }
-            }
-            Ok(None) => {
-                protocol.finish(
-                    Some(status.as_u16()),
-                    if neutral { code::HTTP } else { code::OK },
-                );
-                // EOF may finish a JSON value or an SSE event without a
-                // trailing newline. All preceding body frames were acknowledged.
-                delivery.handed(0, protocol.terminal_observed());
-                protocol.output_handed(protocol.business_observed());
-                break;
-            }
-            result => {
-                let unwritten = matches!(silence, Silence::Compaction(Some(_)));
-                let category = if result.is_ok() {
-                    code::STREAM_INTERRUPTED
-                } else if unwritten {
-                    code::FIRST_BYTE_TIMEOUT
-                } else {
-                    code::STREAM_TIMEOUT
-                };
-                match result.as_ref().err() {
-                    Some(Quiet::Stalled) => protocol.timeout("stream_stall", cfg.stall_seconds),
-                    Some(Quiet::Held) => protocol.timeout("hold_idle", cfg.hold_idle_seconds),
-                    Some(Quiet::Deadline) if unwritten => {
-                        protocol.timeout("first_byte", cfg.compaction_seconds)
-                    }
-                    Some(Quiet::Deadline) => protocol.timeout("stream_idle", cfg.idle_seconds),
-                    None => {}
-                }
-                protocol.finish(Some(status.as_u16()), category);
-                if !disconnected && protocol.transport_failure() {
-                    disconnected = send_error_frame(
-                        &mut sender,
-                        &mut protocol,
-                        &activity,
-                        &mut shutdown,
-                        status.as_u16(),
-                        cfg.idle_seconds,
-                    )
-                    .await;
-                }
-                break;
-            }
-        }
-    }
-    if route.endless()
-        && route.client_id == super::ClientId::Claude
-        && !disconnected
-        && !delivery.is_settled()
-        && !protocol.terminal_observed()
-    {
-        disconnected = send_error_frame(
-            &mut sender,
-            &mut protocol,
-            &activity,
-            &mut shutdown,
-            status.as_u16(),
-            cfg.idle_seconds,
-        )
-        .await;
-    }
-    // Close the body channel before waiting: Hyper must see its end in
-    // order to flush the final chunk/trailers. Socket completion is local
-    // write evidence, never an acknowledgement by the client.
-    traffic.finishing();
-    drop(body);
-    drop(sender);
-    if disconnected {
-        protocol.finish(Some(status.as_u16()), code::CLIENT_DISCONNECTED);
-    } else {
-        finish_delivery(
-            &delivery,
-            &mut protocol,
-            &activity,
-            &mut shutdown,
-            status.as_u16(),
-            cfg.idle_seconds,
-        )
-        .await;
-    }
-    if disconnected {
-        return;
-    }
-    remember(&protocol, &g, &route, model.as_deref());
-    observe_protocol(
-        &protocol,
-        &mut permits,
-        &cfg,
-        &g,
-        &route,
-        model.as_deref(),
-        Some(status.as_u16()),
-        attempted,
-    );
-    // The client has the answer already: what it shows of the search is
-    // only learned from, where the search was the request's to have.
-    if let Some(expected) = search.filter(|_| protocol.succeeded()) {
-        if super::special::verdict(expected, &protocol) == super::special::Verdict::Skipped {
-            super::special::learn_skipped(&g, &route, expected);
-            super::health_settlement::publish(
-                &g,
-                super::special::skipped_event(
-                    &g,
-                    &route,
-                    expected,
-                    model.as_deref(),
-                    Action::Returned,
-                    status.as_u16(),
-                    attempted,
-                ),
-            );
-        }
-    }
-    if protocol.succeeded() && lasting {
-        g.persist_success(&route.provider).await;
-    }
-}
-/// The client-facing body: frames from the relay task, with delivery marked
-/// before each frame is yielded.
-fn delivered(
-    receiver: tokio::sync::mpsc::Receiver<ForwardFrame>,
-    ack: watch::Sender<u64>,
-    output_delivery: std::sync::Arc<super::protocol::Delivery>,
-    empty: bool,
-) -> WireBody {
-    let guard = DeliveryGuard {
-        delivery: output_delivery.clone(),
-        complete: empty,
-    };
-    let output = futures_util::stream::unfold(
-        (receiver, ack, output_delivery, guard),
-        |(mut receiver, ack, output_delivery, mut guard)| async move {
-            match receiver.recv().await {
-                Some((frame, terminal, complete, seq)) => {
-                    let bytes = frame
-                        .as_ref()
-                        .ok()
-                        .and_then(|f| f.data_ref())
-                        .map_or(0, Bytes::len);
-                    output_delivery.handed(bytes, terminal);
-                    if frame.is_err() {
-                        guard.complete = true;
-                        output_delivery.event("response_body_aborted_upstream");
-                        output_delivery.settle();
-                    } else if complete {
-                        guard.complete = true;
-                        output_delivery.body_complete();
-                    }
-                    let _ = ack.send(seq);
-                    Some((frame, (receiver, ack, output_delivery, guard)))
-                }
-                None => {
-                    guard.complete = true;
-                    drop(guard);
-                    output_delivery.body_complete();
-                    None
-                }
-            }
-        },
-    );
-    StreamBody::new(output).boxed_unsync()
-}
-/// Why no upstream request was built for a candidate.
-enum Unbuilt {
-    /// The provider cannot take this request; try the next candidate.
-    Skip,
-    Reject(Box<Response<WireBody>>),
-}
-/// How a request at `path` is made to run at the reasoning effort `level` a
-/// provider names. Anthropic keeps the effort among the output settings of a
-/// message, OpenAI among the reasoning settings of a response and at the top
-/// of a chat completion. `model::EFFORT_NONE` runs it without thinking: a
-/// message has thinking turned off where it is set and no effort beside it;
-/// a chat completion that sets `thinking`, which comes before its effort
-/// where both are read, has it turned off there as well, and one that sets
-/// none is given none, for the providers that know no such member.
-pub(super) fn effort_patches(path: &str, level: &str) -> Vec<replay::Patch> {
-    use replay::Patch;
-    let off = level == super::model::EFFORT_NONE;
-    let disabled = |added| Patch::Replace {
-        member: "thinking",
-        value: serde_json::json!({"type": "disabled"}),
-        added,
-    };
-    if is_messages_path(path) {
-        if off {
-            return vec![
-                disabled(true),
-                Patch::Remove {
-                    holder: "output_config",
-                    member: "effort",
-                },
-            ];
-        }
-        return vec![Patch::Within {
-            holder: "output_config",
-            member: "effort",
-            text: level.to_owned(),
-        }];
-    }
-    if is_chat_path(path) {
-        let effort = Patch::Top {
-            member: "reasoning_effort",
-            text: level.to_owned(),
-        };
-        return if off {
-            vec![effort, disabled(false)]
-        } else {
-            vec![effort]
-        };
-    }
-    vec![Patch::Within {
-        holder: "reasoning",
-        member: "effort",
-        text: level.to_owned(),
-    }]
-}
-/// The request sent to one provider: the replayed body, the provider's
-/// address and its credentials. `model` is what the request is routed as and
-/// `client_model` what the client wrote: the body is rewritten when the
-/// provider maps the model, or when the request was given another one. Also
-/// returns the model sent in the client's place, if any. `linked` is the
-/// client's identity pi's request through a link goes with.
-#[allow(clippy::too_many_arguments)]
-async fn upstream_request(
-    route: &mut Route,
-    parts: &hyper::http::request::Parts,
-    replay: &Replay,
-    model: Option<&str>,
-    client_model: Option<&str>,
-    effort: Option<&str>,
-    linked: Option<&super::testing::LinkedIdentity>,
-    operation: crate::usage::model::Operation,
-    request_budget: &super::wait_budget::WaitBudget,
-    websocket: bool,
-) -> Result<(Request<WireBody>, Option<String>), Unbuilt> {
-    let mut uri = match route.target(&parts.uri) {
-        Ok(uri) => uri,
-        Err(_) => return Err(Unbuilt::Skip),
-    };
-    let vertex = route.vertex();
-    let upstream_model = route
-        .dsh_models
-        .as_ref()
-        .and_then(|mapping| model.and_then(|m| mapping.resolve(m)))
-        .or_else(|| model.and_then(|m| super::model::mapped_model(&route.model_map, m)))
-        .or(model.filter(|_| model != client_model))
-        .map(str::to_owned);
-    let sent_model = upstream_model
-        .as_deref()
-        .filter(|upstream| Some(*upstream) != client_model);
-    // Codex's installation goes in a request for a response as well, where
-    // the body is held in memory: a larger one is sent on as it streams, and
-    // carries it in its headers alone.
-    let installation = linked.and_then(|linked| linked.installation()).filter(|_| {
-        parts.method == hyper::Method::POST
-            && is_responses_path(parts.uri.path())
-            && replay.length <= replay::MEMORY_LIMIT as u64
-    });
-    let within: Vec<_> = effort
-        .map(|level| effort_patches(parts.uri.path(), level))
-        .unwrap_or_default()
-        .into_iter()
-        .chain(installation.map(|id| replay::Patch::Within {
-            holder: "client_metadata",
-            member: "x-codex-installation-id",
-            text: id.to_owned(),
-        }))
-        .collect();
-    let encoding = content_encoding(&parts.headers).unwrap_or("identity");
-    let mapped = if route.client_id == super::ClientId::Agy {
-        // Antigravity labels every request for billing, which only Vertex AI
-        // takes: the Gemini API refuses a request that carries the field. The
-        // bytes of an uploaded file are no request of its.
-        if parts.method == hyper::Method::POST
-            && !super::gemini::vertex(&route.provider.base_url)
-            && !super::gemini::upload(parts.uri.path())
-        {
-            replay.without(encoding, "labels").await
-        } else {
-            None
-        }
-    } else if vertex {
-        // Vertex AI has the Messages API alone, and names the model and the
-        // method in an address of its own.
-        if parts.method != hyper::Method::POST {
-            return Err(Unbuilt::Skip);
-        }
-        let address = (route.provider.base_url.as_str(), parts.uri.path());
-        let built = replay
-            .rewritten(encoding, sent_model, &within, Some(address))
-            .await
-            .ok()
-            .and_then(|(body, address)| Some((body, address?.parse().ok()?)));
-        let Some((body, address)) = built else {
-            return Err(Unbuilt::Reject(Box::new(error(
-                StatusCode::BAD_REQUEST,
-                code::CONFIG,
-                "Vertex AI 只接受带有效模型 ID 的 Messages 请求",
-            ))));
-        };
-        uri = address;
-        Some(body)
-    } else if sent_model.is_some() || !within.is_empty() {
-        match replay.rewritten(encoding, sent_model, &within, None).await {
-            Ok((body, _)) => Some(body),
-            // The client's identity is no reason to refuse a request: one
-            // that cannot carry it goes as it came.
-            Err(_) if sent_model.is_none() && effort.is_none() => None,
-            Err(_) => {
-                return Err(Unbuilt::Reject(Box::new(error(
-                    StatusCode::BAD_REQUEST,
-                    code::CONFIG,
-                    "改写模型或思考强度需要有效的 JSON 请求",
-                ))))
-            }
-        }
-    } else {
-        None
-    };
-    let mapped_length = mapped.as_ref().map(|b| b.len());
-    let mut request_body = mapped.map(replay::full).unwrap_or_else(|| replay.body());
-    if operation == crate::usage::model::Operation::Compaction {
-        let budget = request_budget.clone();
-        let identity = budget.deadline();
-        let mut dispatched = false;
-        request_body = request_body
-            .map_frame(move |frame| {
-                // Hyper polls the upload only after acquiring a connection.
-                // Queueing and connection setup retain their original budget.
-                if !dispatched {
-                    dispatched = true;
-                    budget.compaction_execution(identity, true);
-                }
-                frame
-            })
-            .boxed_unsync();
-    }
-    let mut upstream = Request::new(request_body);
-    *upstream.method_mut() = parts.method.clone();
-    *upstream.uri_mut() = uri;
-    *upstream.headers_mut() = parts.headers.clone();
-    clean_headers(upstream.headers_mut(), websocket);
-    upstream.headers_mut().remove(header::HOST);
-    upstream.headers_mut().remove(header::AUTHORIZATION);
-    upstream.headers_mut().remove("x-api-key");
-    upstream.headers_mut().remove("x-goog-api-key");
-    // Before the credentials, as a test sends it: an account's login keeps
-    // the originator, and a provider's own headers still come over it.
-    if let Some(linked) = linked {
-        linked.apply(upstream.headers_mut());
-    }
-    // An account sends the login it stands signed in as now, and nothing
-    // else of a provider's.
-    if let Some(login) = route.login() {
-        let refused = |message: &str| {
-            Unbuilt::Reject(Box::new(error(
-                StatusCode::UNAUTHORIZED,
-                code::ACCOUNT,
-                message,
-            )))
-        };
-        let login = login.map_err(refused)?;
-        login
-            .authenticate(upstream.headers_mut())
-            .map_err(|()| refused("账号凭据格式无效"))?;
-        if let Some(account) = &mut route.account {
-            account.sent(&login);
-        }
-        return Ok((
-            finish_length(upstream, mapped_length, replay),
-            upstream_model,
-        ));
-    }
-    let Ok(auth) = header::HeaderValue::from_str(&format!("Bearer {}", route.provider.token))
-    else {
-        return Err(Unbuilt::Skip);
-    };
-    upstream.headers_mut().insert(header::AUTHORIZATION, auth);
-    if let Some(connection) = &route.grok {
-        if connection
-            .authenticate(upstream.headers_mut(), &route.provider.token)
-            .is_err()
-        {
-            return Err(Unbuilt::Reject(Box::new(error(
-                StatusCode::BAD_GATEWAY,
-                code::GROK_AUTH,
-                "供应商认证配置无效",
-            ))));
-        }
-    }
-    // Last: Google's key takes the place of whatever the connection set.
-    if vertex && super::vertex::headers(upstream.headers_mut(), &route.provider.token).is_none() {
-        return Err(Unbuilt::Skip);
-    }
-    Ok((
-        finish_length(upstream, mapped_length, replay),
-        upstream_model,
-    ))
-}
-/// Says how long the body sent upstream is, as it was rewritten or replayed.
-fn finish_length(
-    mut upstream: Request<WireBody>,
-    mapped_length: Option<usize>,
-    replay: &Replay,
-) -> Request<WireBody> {
-    if let Some(length) = mapped_length {
-        upstream.headers_mut().remove(header::CONTENT_ENCODING);
-        upstream.headers_mut().remove(header::TRAILER);
-        upstream
-            .headers_mut()
-            .insert(header::CONTENT_LENGTH, length.into());
-    } else if !replay.has_trailers() {
-        upstream.headers_mut().insert(
-            header::CONTENT_LENGTH,
-            header::HeaderValue::from(replay.length),
-        );
-    } else {
-        upstream.headers_mut().remove(header::CONTENT_LENGTH);
-    }
-    upstream
-}
-/// What is known about a request before the first attempt: what it asks for,
-/// which conversation it belongs to and which providers may serve it.
-struct Plan {
-    hints: Result<replay::RequestHints, BoxError>,
-    stream_hint: bool,
-    model: Option<String>,
-    /// The only provider allowed to serve this request, when one is fixed.
-    pinned: Option<String>,
-    /// Set when `previous_response_id` binds the request to a known owner.
-    cursor_pinned: Option<String>,
-    /// A continuation whose owner is unknown: try one provider, never move.
-    unknown_affinity: bool,
-    continuation: bool,
-    operation: crate::usage::model::Operation,
-    /// The web tool of DeepSeek Harness the request is a call of.
-    tool: Option<Delegated>,
-    /// The endpoint of DeepSeek's beside its models it calls otherwise.
-    app: Option<super::deepseek::App>,
-    /// The characters a request for speech is charged by, as its text was
-    /// read.
-    characters: Option<u64>,
-    requirement: Requirement,
-    /// The abilities the request needs of its provider; whatever it is
-    /// routed as, every provider it goes to has them (`super::ability`).
-    needs: super::ability::Needs,
-    /// Those of them it asks for itself: the endpoint it calls and the
-    /// hosted tools it declares, not what keeps the resources it names.
-    /// They are what an answer that the provider has no such endpoint is
-    /// evidence of.
-    requested: super::ability::Needs,
-    fixed_dsh: Option<String>,
-    responses: bool,
-    thread: Option<String>,
-    thread_identity: crate::usage::model::ThreadIdentity,
-    auxiliary: bool,
-    /// The client's conversations each stay with one provider.
-    threads: bool,
-    /// They do for Claude because a provider of its queue asks to be given
-    /// new or compacted conversations.
-    claude_threads: bool,
-    /// They do for pi because a provider of the request's protocol asks to
-    /// be given new ones, and the request names its session.
-    pi_threads: bool,
-    owned_search: bool,
-    ownership: Option<std::sync::Arc<super::compaction::Lease>>,
-    established_capacity_owner: Option<String>,
-    usage_trace: Option<crate::usage::Trace>,
-    /// The kind of request this is, when a provider may take it over. A
-    /// continuation stays where its conversation is.
-    delegated: Option<Delegated>,
-    /// The request is Codex's review of a command it is about to run, which
-    /// a provider may leave to the others (`Delegate::auxiliary_skips_review`).
-    review: bool,
-    /// What the request does with what a Gemini provider, or DeepSeek's,
-    /// keeps for the client.
-    keeping: Option<super::extra::Keeping>,
-    /// The client's identity pi's request through a link is sent with.
-    linked: Option<super::testing::LinkedIdentity>,
-}
-/// Inspects the request and narrows `ids` to the providers it may use.
-#[allow(clippy::too_many_arguments)]
-async fn plan(
-    gateway: &Gateway,
-    parts: &hyper::http::request::Parts,
-    replay: &Replay,
-    mode: &str,
-    websocket: bool,
-    eligible_ids: &[String],
-    ids: &mut Vec<String>,
-    routes: &std::collections::HashMap<String, Route>,
-) -> Result<Plan, Box<Response<WireBody>>> {
-    let content_type = parts
-        .headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("");
-    let tool = (!websocket)
-        .then(|| super::delegation::dsh_tool(gateway.client_id(), &parts.method, parts.uri.path()))
-        .flatten();
-    let encoding = content_encoding(&parts.headers).unwrap_or("identity");
-    // DeepSeek's files are DSH's, and so are its tools beside the models: an
-    // upload asked to parse its document is a call of one.
-    let files = (!websocket && gateway.client_id() == super::ClientId::Dsh)
-        .then(|| super::deepseek::files(parts.uri.path()))
-        .flatten();
-    let app = match (!websocket)
-        .then(|| super::deepseek::tool(gateway.client_id(), &parts.method, parts.uri.path()))
-        .flatten()
-    {
-        Some(app) => Some(app),
-        None if files == Some(None) && parts.method == hyper::Method::POST => {
-            let purpose = replay
-                .form_field(encoding, content_type, super::deepseek::PURPOSE)
-                .await;
-            super::deepseek::parses(purpose.as_deref())
-                .then_some(super::deepseek::App::DocumentParse)
-        }
-        None => None,
-    };
-    // Speech is charged by the characters of its text, counted as the body
-    // is read; the text is not kept.
-    let characters = if app == Some(super::deepseek::App::Tts) {
-        replay
-            .read::<super::deepseek::Speech>(encoding, super::deepseek::Speech::NEEDLES)
-            .await
-            .and_then(|speech| speech.characters())
-    } else {
-        None
-    };
-    let hints = if tool.is_some() || app.is_some() || files.is_some() {
-        // A call of a tool names no model and continues no conversation: what
-        // it holds is the provider's to read. So does a file's request.
-        Ok(replay::RequestHints::default())
-    } else if content_type.contains("json") || content_type.starts_with("multipart/form-data") {
-        replay.inspect(encoding, content_type).await
-    } else {
-        Ok(replay::RequestHints::default())
-    };
-    // A Gemini request says in its address what the others say in the body.
-    let gemini = if gateway.client_id() == super::ClientId::Pi {
-        super::provider_protocol::Protocol::GeminiNative.accepts_pi(parts.uri.path())
-    } else {
-        super::gemini::request(gateway.client_id(), parts.uri.path())
-    };
-    let stream_hint = websocket
-        || (gemini && super::gemini::streams(parts.uri.path()))
-        || hints.as_ref().is_ok_and(|h| h.stream)
-        || parts
-            .headers
-            .get(header::ACCEPT)
-            .is_some_and(|h| h.as_bytes().windows(17).any(|w| w == b"text/event-stream"));
-    let mut model = if gemini {
-        super::gemini::called(parts.uri.path())
-    } else {
-        hints.as_ref().ok().and_then(|h| h.model.clone())
-    };
-    let compaction_trigger = (gateway.client_id() != super::ClientId::Claude
-        && hints.as_ref().is_ok_and(|h| h.compaction_trigger))
-        || (gateway.client_id() == super::ClientId::Claude
-            && parts.method == hyper::Method::POST
-            && is_messages_path(parts.uri.path())
-            && parts
-                .headers
-                .get("x-claude-code-compaction")
-                .and_then(|h| h.to_str().ok())
-                .is_some_and(|v| !v.is_empty() && v != "0" && v != "false"));
-    let mut pinned = (mode == "manual").then(|| ids.first().cloned()).flatten();
-    let mut cursor_pinned = None;
-    let mut unknown_affinity = false;
-    let continuation = match &hints {
-        Ok(hints) if hints.previous_response_id.is_some() => {
-            let previous = hints.previous_response_id.as_ref().unwrap();
-            let owner = gateway.remembered_affinity(previous);
-            if let Some((owner, previous_model, _)) = owner {
-                if !eligible_ids.contains(&owner) {
-                    return Err(Box::new(error(
-                        StatusCode::CONFLICT,
-                        code::CONFLICT,
-                        "响应上下文所属供应商已移出队列或非当前所选供应商",
-                    )));
-                }
-                cursor_pinned = Some(owner.clone());
-                pinned = Some(owner.clone());
-                *ids = vec![owner];
-                if model.is_none() {
-                    model = previous_model;
-                }
-            } else {
-                ids.truncate(1);
-                unknown_affinity = true;
-            }
-            true
-        }
-        // The original bytes may contain an uninspectable continuation. Try only
-        // one eligible (unrestricted) route, without cutting off earlier filters.
-        Err(_) => {
-            unknown_affinity = true;
-            true
-        }
-        _ => false,
-    };
-    let operation = match (tool, app) {
-        (Some(Delegated::WebFetch), _) => crate::usage::model::Operation::WebFetch,
-        (Some(_), _) => crate::usage::model::Operation::WebSearch,
-        (None, Some(app)) => app.operation(),
-        (None, None) if compaction_trigger => crate::usage::model::Operation::Compaction,
-        (None, None) => super::extra::operation(gateway.client_id(), parts.uri.path())
-            .unwrap_or_else(|| crate::usage::model::Operation::for_path(parts.uri.path())),
-    };
-    let keeping = match super::extra::keeping(gateway, parts, replay).await {
-        Ok(keeping) => keeping,
-        Err(e) => {
-            return Err(Box::new(error(
-                StatusCode::BAD_REQUEST,
-                &e.code,
-                &e.message,
-            )))
-        }
-    };
-    let requested = super::extra::needs(
-        gateway.client_id(),
-        parts.uri.path(),
-        super::special::needs(tool, operation, hints.as_ref().ok()),
-        None,
-    );
-    let needs = super::extra::needs(
-        gateway.client_id(),
-        parts.uri.path(),
-        requested,
-        keeping.as_ref(),
-    );
-    if !needs.is_empty() {
-        // A provider that does not serve what the request needs is none of
-        // its candidates, the one a DSH request is fixed to included.
-        ids.retain(|id| {
-            routes
-                .get(id)
-                .is_none_or(|route| gateway.admits(route, needs))
-        });
-    }
-    if let Some(owner) = keeping.as_ref().and_then(|k| k.owner.as_ref()) {
-        // What the request names is kept by one provider, and goes nowhere
-        // else: no other has it.
-        if !ids.contains(&owner.provider) {
-            return Err(Box::new(error(
-                StatusCode::BAD_REQUEST,
-                code::RESOURCE_UNAVAILABLE,
-                super::resources::UNAVAILABLE,
-            )));
-        }
-        pinned = Some(owner.provider.clone());
-        *ids = vec![owner.provider.clone()];
-    }
-    let requirement = if let Some(tool) = tool {
-        Requirement::Tool(tool)
-    } else if let Some(app) = app {
-        Requirement::App(app)
-    } else if super::extra::endpoint(operation) {
-        // The model is kept as it was asked for; no list of chat models
-        // stands in its way.
-        model
-            .clone()
-            .map_or(Requirement::Resource, Requirement::Endpoint)
-    } else if super::special::alpha(tool, operation) && model.is_some() {
-        // Codex's search names the model it runs on: a provider's list of
-        // models holds it to them as it does a conversation.
-        Requirement::model(model.as_deref())
-    } else if operation == crate::usage::model::Operation::WebSearch
-        || (!websocket && routing::resource(&parts.method, parts.uri.path()))
-    {
-        Requirement::Resource
-    } else {
-        Requirement::model(model.as_deref())
-    };
-    let fixed_dsh = if gateway.client_id() == super::ClientId::Dsh {
-        let mut eligible = ids.iter().filter(|id| {
-            routes
-                .get(*id)
-                .is_some_and(|route| requirement.allows(route.provider.allowed_models.as_deref()))
-        });
-        let first = eligible.next().cloned();
-        if eligible.next().is_none() {
-            first
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let responses = is_responses_path(parts.uri.path());
-    // pi's request through another's gateway is kept as pi's own are: its
-    // conversations by the session pi names, and none taken over after a
-    // compaction, which pi's requests do not tell of.
-    let pi = caller(gateway, &parts.extensions) == super::ClientId::Pi;
-    // It goes upstream as that platform's client does, as a test of a
-    // provider does, where the client's identity was recorded. pi speaks
-    // HTTP alone: a tunnel opened with its key goes as it came.
-    let linked = (pi && !websocket && gateway.client_id() != super::ClientId::Pi)
-        .then(|| gateway.linked_identity())
-        .flatten();
-    // Claude's conversations have no owner until a provider of the queue
-    // asks for new or compacted ones; until then every request starts at the
-    // head of the queue, as it always has.
-    let claude_threads = !pi
-        && gateway.client_id() == super::ClientId::Claude
-        && mode == "auto"
-        && parts.method == hyper::Method::POST
-        && is_messages_path(parts.uri.path())
-        && ids.iter().filter_map(|id| routes.get(id)).any(|route| {
-            route.provider.take_new_threads || route.provider.handoff_after_compaction
-        });
-    // pi's likewise, in each protocol apart, once a provider of the protocol
-    // asks for new ones. Only a request that names its session has one: a
-    // summary, a call of a Gemini model, or a conversation kept out of the
-    // prompt cache names none, and starts at the head of the queue.
-    let pi_identity = (pi && parts.method == hyper::Method::POST && !websocket)
-        .then(|| pi_conversing(&parts.uri))
-        .flatten()
-        .map(|protocol| super::compaction::pi_identity(&parts.headers, protocol.name()));
-    let pi_threads = mode == "auto"
-        && pi_identity
-            .as_ref()
-            .is_some_and(|(session, _)| session.is_some())
-        && ids
-            .iter()
-            .filter_map(|id| routes.get(id))
-            .any(|route| route.provider.take_new_threads);
-    let codex = !pi && gateway.client_id() == super::ClientId::Codex;
-    let threads = codex || claude_threads || pi_threads;
-    let (thread, thread_identity) = if let Some(identity) = pi_identity {
-        identity
-    } else if codex && operation == crate::usage::model::Operation::WebSearch && !websocket {
-        super::compaction::search_identity(&parts.headers)
-    } else if claude_threads {
-        super::compaction::claude_identity(&parts.headers)
-    } else {
-        super::compaction::identity(&parts.headers)
-    };
-    let auxiliary = hints.as_ref().is_ok_and(|h| h.auxiliary)
-        || (claude_threads && super::delegation::claude_auxiliary(&parts.headers));
-    let mut hints = hints;
-    if let (true, Ok(hints), Some(session)) = (claude_threads, &mut hints, &thread) {
-        hints.auxiliary |= auxiliary;
-        // A Messages request does not carry the window it was compacted to:
-        // the conversation's first request after its compaction, an errand
-        // aside, is taken to be the one in it.
-        if !auxiliary && operation == crate::usage::model::Operation::Model {
-            if let Some(window) = gateway.0.compaction.fresh_window(session) {
-                hints.compacted_window = Some(window);
-                hints.first_turn = false;
-                hints.turn = replay::TurnEvidence::History;
-            }
-        }
-    }
-    if (auxiliary || hints.is_err()) && threads && mode == "auto" {
-        if let Some(owner) = thread
-            .as_deref()
-            .and_then(|s| gateway.0.compaction.owner(s))
-            .filter(|id| ids.contains(id))
-        {
-            *ids = vec![owner.clone()];
-            if hints.is_err() {
-                // Metadata failure cannot move a conversation we already know.
-                pinned = Some(owner);
-            }
-        }
-    }
-    let owned_search = codex
-        && mode == "auto"
-        && !websocket
-        && operation == crate::usage::model::Operation::WebSearch
-        && !unknown_affinity
-        && pinned.is_none();
-    let ownership = if owned_search {
-        match thread
-            .clone()
-            .map(|session| gateway.0.compaction.prepare_search(session))
-            .transpose()
-        {
-            Ok(lease) => lease.flatten().filter(|lease| {
-                lease
-                    .owner
-                    .as_ref()
-                    .is_some_and(|owner| eligible_ids.contains(owner))
-            }),
-            Err(e) => {
-                return Err(Box::new(error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    &e.code,
-                    &e.message,
-                )))
-            }
-        }
-    } else if mode == "auto"
-        && ((codex && responses) || claude_threads || pi_threads)
-        && !unknown_affinity
-        && !auxiliary
-    {
-        let mut queued = super::compaction::queued(gateway);
-        if pi_threads {
-            // A pi conversation is kept among the providers of its protocol.
-            queued.retain(|provider| routes.contains_key(&provider.id));
-        }
-        if let Some(session) = thread.clone().filter(|_| {
-            queued
-                .iter()
-                .any(|p| requirement.allows(p.allowed_models.as_deref()))
-        }) {
-            let lease = gateway.0.compaction.prepare_request(
-                session,
-                hints.as_ref().ok(),
-                !continuation && operation == crate::usage::model::Operation::Model,
-                &queued,
-                &requirement,
-                pinned.as_deref(),
-            );
-            if lease.is_none() {
-                return Err(Box::new(error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    code::CONVERSATION_OWNERSHIP,
-                    "线程归属记录暂不可用，请检查网关状态",
-                )));
-            }
-            lease
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let established_capacity_owner =
-        routing::capacity_owner(gateway.client_id(), mode == "manual", ownership.as_deref());
-    let entry_key = parts
-        .extensions
-        .get::<EntryKeyId>()
-        .map(|key| key.0.as_str());
-    // A count of tokens in Gemini's protocol is no usage of the client's own.
-    // Asked with a handed-out key it is a request its holder made of a
-    // provider, and is kept as one that used no tokens. A question of what a
-    // key has left to spend is no usage with either key.
-    let usage_trace = if (matches!(requirement, Requirement::Resource)
-        && operation != crate::usage::model::Operation::WebSearch
-        && !super::extra::endpoint(operation))
-        || (gemini && super::gemini::counts(parts.uri.path()) && entry_key.is_none())
-        || (!websocket && routing::balance_query(&parts.method, parts.uri.path()))
-    {
-        None
-    } else {
-        gateway.usage_operation(model.as_deref(), operation, entry_key)
-    };
-    let resource_pinned = keeping.as_ref().is_some_and(|k| k.owner.is_some());
-    let review = gateway.client_id() == super::ClientId::Codex
-        && super::delegation::codex_review(&parts.headers);
-    let delegated = (!websocket && !continuation && !resource_pinned)
-        .then(|| {
-            // Only the providers a request may be handed to as the mode
-            // stands take requests over: those that take nothing else, and
-            // those ordinary requests go to.
-            let takers = gateway.taker_ids();
-            let taken = |kind| {
-                takers.iter().any(|id| {
-                    routes.get(id).is_some_and(|route| {
-                        route.delegate.takes(kind).is_some()
-                            && gateway.admits(route, needs)
-                            && !super::delegation::leaves(&route.delegate, kind, review)
-                    })
-                })
-            };
-            super::delegation::class(
-                gateway.client_id(),
-                caller(gateway, &parts.extensions),
-                parts,
-                operation,
-                hints.as_ref().ok(),
-                taken,
-            )
-        })
-        .flatten();
-    Ok(Plan {
-        hints,
-        stream_hint,
-        model,
-        pinned,
-        cursor_pinned,
-        unknown_affinity,
-        continuation,
-        operation,
-        tool,
-        app,
-        characters,
-        requirement,
-        needs,
-        requested,
-        fixed_dsh,
-        responses,
-        thread,
-        thread_identity,
-        auxiliary,
-        threads,
-        claude_threads,
-        pi_threads,
-        owned_search,
-        ownership,
-        established_capacity_owner,
-        usage_trace,
-        delegated,
-        review,
-        keeping,
-        linked,
-    })
-}
-/// The protocol of a pi call that names its session: one of the three whose
-/// requests carry it. Gemini's carry none.
-fn pi_conversing(uri: &Uri) -> Option<super::provider_protocol::Protocol> {
-    use super::{held_stream::Call, provider_protocol::Protocol};
-    match Call::of(uri)? {
-        Call::Messages => Some(Protocol::Messages),
-        Call::Responses => Some(Protocol::Responses),
-        Call::Chat => Some(Protocol::ChatCompletions),
-        Call::Gemini => None,
-    }
-}
-impl Plan {
-    /// Whether the request's route is decided and recorded by its
-    /// conversation: a Codex, Claude or pi model call, or a search that
-    /// follows its conversation's owner.
-    fn tracked(&self, mode: &str) -> bool {
-        mode == "auto"
-            && self.threads
-            && (self.responses
-                || self.claude_threads
-                || self.pi_threads
-                || (self.owned_search && self.ownership.is_some()))
-    }
-}
-/// A fresh queue wait for the request as it is planned.
-fn admission_budget(settings: &Settings, traffic: &super::freeze::Ticket, plan: &Plan) -> Budget {
-    let mut budget = Budget::new(settings.queue_seconds);
-    budget.traffic = Some(traffic.clone());
-    budget.set_needs(plan.needs);
-    budget.follow(plan.ownership.as_deref());
-    if plan.pinned.is_some() || plan.unknown_affinity {
-        budget.pin_provider();
-    }
-    budget
 }
 /// How a request comes to a provider of the queue for its kind.
 #[derive(Clone, Copy, PartialEq)]
@@ -1876,26 +252,12 @@ struct Exchange<'a> {
     traffic: super::freeze::Ticket,
     downstream_upgrade: Option<hyper::upgrade::OnUpgrade>,
     plan: Plan,
-    ids: Vec<String>,
-    routes: std::collections::HashMap<String, Route>,
-    failover: super::failover::Tracker,
-    wait_budget: Budget,
+    trail: Trail,
     last: Option<Response<WireBody>>,
-    last_error: Option<super::health_settlement::Reported>,
     last_category: &'static str,
-    attempted: usize,
+    /// The attempts made in every queue it was in.
     total_attempted: usize,
-    ordinary_attempts: usize,
-    capacity_protected: bool,
-    previous_provider: Option<String>,
-    capacity_pending: bool,
-    capacity_wait_owner: Option<String>,
-    hard_denied: std::collections::HashSet<(String, String)>,
-    capacity_retry_after: Option<Duration>,
     rpm_retry_after: Option<Duration>,
-    capacity_sources: Vec<CapacitySource>,
-    transient_retries: u8,
-    retry_owner: Option<String>,
     claude_owner: Option<String>,
     /// What endless mode set aside when it fixed the request to a provider:
     /// the providers not yet tried and the attempts counted until then.
@@ -1963,6 +325,10 @@ impl Exchange<'_> {
             _ => self.gateway.routing_ids(self.plan.pinned.as_deref()),
         }
     }
+    fn requeue(&mut self) {
+        self.trail
+            .requeue(self.gateway, self.live_ids(), self.parts.uri.path());
+    }
     /// The answer that showed none of the search, where one was kept: the
     /// client has it now.
     fn unsearched_answer(&mut self) -> Option<Response<WireBody>> {
@@ -1973,7 +339,7 @@ impl Exchange<'_> {
     fn ensure_routes(&mut self, ids: &[String]) {
         let target = match &mut self.ordinary {
             Some(o) => &mut o.routes,
-            None => &mut self.routes,
+            None => &mut self.trail.routes,
         };
         let missing: Vec<_> = ids
             .iter()
@@ -2002,8 +368,8 @@ impl Exchange<'_> {
         let (_, routes, model, requirement) = match &self.ordinary {
             Some(o) => (&o.ids, &o.routes, o.model.as_deref(), &o.requirement),
             None => (
-                &self.ids,
-                &self.routes,
+                &self.trail.ids,
+                &self.trail.routes,
                 self.plan.model.as_deref(),
                 &self.plan.requirement,
             ),
@@ -2100,7 +466,7 @@ impl Exchange<'_> {
         }
         let routes = match &self.ordinary {
             Some(o) => &o.routes,
-            None => &self.routes,
+            None => &self.trail.routes,
         };
         let Some(route) = routes.get(&taker.id).cloned() else {
             return false;
@@ -2136,14 +502,14 @@ impl Exchange<'_> {
             pinned: self.plan.pinned.replace(id.clone()),
             ownership: self.plan.ownership.take(),
             established_capacity_owner: self.plan.established_capacity_owner.take(),
-            ids: std::mem::replace(&mut self.ids, vec![id.clone()]),
-            routes: std::mem::replace(&mut self.routes, [(id.clone(), route)].into()),
+            ids: std::mem::replace(&mut self.trail.ids, vec![id.clone()]),
+            routes: std::mem::replace(&mut self.trail.routes, [(id.clone(), route)].into()),
         });
-        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
+        self.trail.budget = admission_budget(self.settings, &self.traffic, &self.plan);
         if waits {
             // A queue wait, which ends before the request's own waiting
             // budget does.
-            self.wait_budget.restart(
+            self.trail.budget.restart(
                 self.settings
                     .queue_seconds
                     .min(self.settings.retry_budget_seconds.saturating_sub(1)),
@@ -2160,8 +526,8 @@ impl Exchange<'_> {
         self.plan.pinned = ordinary.pinned;
         self.plan.ownership = ordinary.ownership;
         self.plan.established_capacity_owner = ordinary.established_capacity_owner;
-        self.ids = ordinary.ids;
-        self.routes = ordinary.routes;
+        self.trail.ids = ordinary.ids;
+        self.trail.routes = ordinary.routes;
     }
     /// The provider that took the request over did not serve it: the request
     /// goes on to the next provider of that queue, as though it had just
@@ -2182,14 +548,8 @@ impl Exchange<'_> {
         self.unfix();
         self.request_budget.begin_again();
         self.request_budget.attach_traffic(&self.traffic);
-        self.attempted = 0;
-        self.ordinary_attempts = 0;
-        self.transient_retries = 0;
-        // What that provider refused says nothing about the next.
-        self.hard_denied.clear();
-        self.capacity_protected = false;
+        self.trail.arrive();
         self.rpm_retry_after = None;
-        self.end_capacity_wait();
         true
     }
     /// No provider of the kind's queue served the request, or none is left
@@ -2207,15 +567,10 @@ impl Exchange<'_> {
         self.unfix();
         self.request_budget.begin_again();
         self.request_budget.attach_traffic(&self.traffic);
-        self.attempted = 0;
-        self.ordinary_attempts = 0;
-        self.transient_retries = 0;
+        self.trail.arrive();
         self.taken_attempts = self.total_attempted;
-        self.hard_denied.clear();
-        self.capacity_protected = false;
         self.rpm_retry_after = None;
-        self.end_capacity_wait();
-        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
+        self.trail.budget = admission_budget(self.settings, &self.traffic, &self.plan);
         self.request_budget.describe(
             self.plan.pinned.as_deref(),
             self.plan.model.as_deref(),
@@ -2233,8 +588,8 @@ impl Exchange<'_> {
         let (ids, routes, requirement, pinned, ownership) = match &self.ordinary {
             Some(o) => (&o.ids, &o.routes, &o.requirement, &o.pinned, &o.ownership),
             None => (
-                &self.ids,
-                &self.routes,
+                &self.trail.ids,
+                &self.trail.routes,
                 &self.plan.requirement,
                 &self.plan.pinned,
                 &self.plan.ownership,
@@ -2295,16 +650,9 @@ impl Exchange<'_> {
     /// retry returns to.
     fn unfix(&mut self) {
         self.claude_owner = None;
-        self.retry_owner = None;
+        self.trail.retry_owner = None;
         self.unpinned = None;
         self.set_unbounded(false);
-    }
-    /// No capacity cooldown is left for the request to wait out.
-    fn end_capacity_wait(&mut self) {
-        self.capacity_pending = false;
-        self.capacity_wait_owner = None;
-        self.capacity_retry_after = None;
-        self.capacity_sources.clear();
     }
     /// A provider that took the request over has it. The request is that
     /// provider's while it is sent anything at all, where any other request
@@ -2326,7 +674,7 @@ impl Exchange<'_> {
                 self.plan.pinned.as_deref(),
                 self.plan.ownership.as_deref(),
                 self.plan.fixed_dsh.as_deref(),
-                self.ordinary_attempts,
+                self.trail.ordinary_attempts,
                 self.settings,
             )
     }
@@ -2353,8 +701,8 @@ impl Exchange<'_> {
         super::attempt::retained_fallback(
             self.gateway,
             provider,
-            &self.ids,
-            &self.routes,
+            &self.trail.ids,
+            &self.trail.routes,
             &self.plan.requirement,
             self.plan.needs,
             self.parts.uri.path(),
@@ -2364,7 +712,7 @@ impl Exchange<'_> {
                 self.mode == "manual",
                 self.plan.pinned.as_deref(),
                 self.plan.unknown_affinity,
-                self.ordinary_attempts,
+                self.trail.ordinary_attempts,
                 self.settings.max_retries,
             ),
         )
@@ -2418,7 +766,7 @@ impl Exchange<'_> {
         if self.unbounded != unbounded {
             self.unbounded = unbounded;
             self.request_budget.set_endless(unbounded);
-            self.wait_budget.set_endless(unbounded);
+            self.trail.budget.set_endless(unbounded);
         }
     }
     /// The provider endless mode fixed the request to cannot serve it, which
@@ -2432,7 +780,7 @@ impl Exchange<'_> {
         }
         let (mut ids, attempts) = self.unpinned.clone().unwrap_or_default();
         ids.retain(|id| {
-            self.routes.get(id).is_some_and(|r| {
+            self.trail.routes.get(id).is_some_and(|r| {
                 self.plan
                     .requirement
                     .allows(r.provider.allowed_models.as_deref())
@@ -2442,9 +790,9 @@ impl Exchange<'_> {
             return false;
         }
         self.unfix();
-        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
-        self.ids = ids;
-        self.ordinary_attempts = attempts;
+        self.trail.budget = admission_budget(self.settings, &self.traffic, &self.plan);
+        self.trail.ids = ids;
+        self.trail.ordinary_attempts = attempts;
         true
     }
     /// Manual selection, when the request began or now, keeps a request that
@@ -2472,7 +820,7 @@ impl Exchange<'_> {
             return false;
         }
         if self.ordinary.is_some() {
-            if self.previous_provider.as_deref() != Some(id) {
+            if self.trail.previous_provider.as_deref() != Some(id) {
                 self.asked.retain(|asked| asked != id);
             }
             self.busy.retain(|busy| busy != id);
@@ -2480,8 +828,8 @@ impl Exchange<'_> {
         }
         if !self.reselects() {
             self.unfix();
-            self.end_capacity_wait();
-            self.ids.clear();
+            self.trail.capacity.clear();
+            self.trail.ids.clear();
             if self.plan.cursor_pinned.is_some()
                 || (self.plan.unknown_affinity && self.total_attempted > 0)
             {
@@ -2494,7 +842,7 @@ impl Exchange<'_> {
             return false;
         }
         if let Some((_, attempts)) = self.unpinned.take() {
-            self.ordinary_attempts = attempts;
+            self.trail.ordinary_attempts = attempts;
         }
         if self.unbounded {
             // The time endless mode held the request is no more counted
@@ -2509,25 +857,20 @@ impl Exchange<'_> {
             .then(|| self.gateway.routing_ids(None).into_iter().next())
             .flatten();
         self.unfix();
-        self.end_capacity_wait();
-        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
-        (self.ids, self.routes) = super::attempt::queue(
-            self.gateway,
-            self.live_ids(),
-            &self.hard_denied,
-            self.parts.uri.path(),
-        );
+        self.trail.capacity.clear();
+        self.trail.budget = admission_budget(self.settings, &self.traffic, &self.plan);
+        self.requeue();
         if self.plan.unknown_affinity {
-            self.ids.truncate(1);
+            self.trail.ids.truncate(1);
         }
         true
     }
     /// Applies the providers' current endless settings to this request, so an
     /// edit reaches a request already in flight on its next attempt.
     fn refresh_endless(&mut self) {
-        self.gateway.refresh_endless(&mut self.routes);
+        self.gateway.refresh_endless(&mut self.trail.routes);
         if let Some(owner) = &self.claude_owner {
-            if !self.routes.get(owner).is_some_and(|r| r.endless()) {
+            if !self.trail.routes.get(owner).is_some_and(|r| r.endless()) {
                 // Endless mode was switched off: the ordinary limits apply again.
                 self.claude_owner = None;
                 self.set_unbounded(false);
@@ -2544,45 +887,46 @@ impl Exchange<'_> {
         if self.unbounded {
             self.request_budget.set_endless(true);
         }
-        (self.attempted, self.ordinary_attempts, self.ids) = before;
+        (
+            self.trail.attempted,
+            self.trail.ordinary_attempts,
+            self.trail.ids,
+        ) = before;
         if let Some(owner) = self.claude_owner.clone() {
             if !self.release(&owner) {
-                self.ids = vec![owner.clone()];
-                self.retry_owner = Some(owner);
+                self.trail.ids = vec![owner.clone()];
+                self.trail.retry_owner = Some(owner);
             }
         } else {
-            if self.ids.is_empty() && self.capacity_pending {
+            if self.trail.ids.is_empty() && self.trail.capacity.pending {
                 // Interrupted while waiting out a capacity cooldown: the
                 // queue is rebuilt now instead of after the wait.
-                (self.ids, self.routes) = super::attempt::queue(
-                    self.gateway,
-                    self.live_ids(),
-                    &self.hard_denied,
-                    self.parts.uri.path(),
-                );
-                self.end_capacity_wait();
+                self.requeue();
+                self.trail.capacity.clear();
             }
             if let Some(position) = self
+                .trail
                 .previous_provider
                 .as_ref()
-                .and_then(|id| self.ids.iter().position(|other| other == id))
+                .and_then(|id| self.trail.ids.iter().position(|other| other == id))
             {
                 // The provider it was interrupted at is still among those it
                 // may go to, so it is not one that already failed this
                 // request. Taken out of the queue meanwhile, it leaves the
                 // request to the queue as it is now.
-                let id = self.ids.remove(position);
+                let id = self.trail.ids.remove(position);
                 if !self.release(&id) {
                     let ready = self.live_ids().contains(&id)
                         && self
+                            .trail
                             .routes
                             .get(&id)
                             .is_some_and(|r| r.health_for(&self.plan.requirement).available);
-                    self.ids.insert(0, id.clone());
-                    self.retry_owner = ready.then_some(id);
+                    self.trail.ids.insert(0, id.clone());
+                    self.trail.retry_owner = ready.then_some(id);
                 }
-            } else if self.previous_provider.is_none() {
-                if let Some(first) = self.ids.first().cloned() {
+            } else if self.trail.previous_provider.is_none() {
+                if let Some(first) = self.trail.ids.first().cloned() {
                     self.release(&first);
                 }
             }
@@ -2593,9 +937,10 @@ impl Exchange<'_> {
         // A cooldown without end is over when it is reset by hand, and no
         // wait covers it.
         let cooling = self
+            .trail
             .ids
             .iter()
-            .filter_map(|id| self.routes.get(id))
+            .filter_map(|id| self.trail.routes.get(id))
             .filter_map(|route| {
                 let health = route.health_for(&self.plan.requirement);
                 if health.available {
@@ -2606,7 +951,8 @@ impl Exchange<'_> {
             })
             .min()
             .unwrap_or(0);
-        self.wait_budget
+        self.trail
+            .budget
             .restart(self.settings.queue_seconds.saturating_add(cooling));
         self.request_budget.describe(
             self.claude_owner.as_deref().or(self.plan.pinned.as_deref()),
@@ -2651,7 +997,7 @@ impl Exchange<'_> {
     ) -> End {
         let route = attempt.route.clone();
         let infinite = route.endless();
-        let can_retry = infinite || self.ordinary_attempts <= self.settings.max_retries;
+        let can_retry = infinite || self.trail.ordinary_attempts <= self.settings.max_retries;
         let source = CapacitySource {
             provider_id: route.provider.id.clone(),
             reset_generation: attempt.reset_generation,
@@ -2703,7 +1049,7 @@ impl Exchange<'_> {
             details.counted_failure =
                 Some(!rate_limited && (details.error_basis.is_none() || policy.counted_failure));
         }
-        self.failover.failure(if rate_limited {
+        self.trail.failover.failure(if rate_limited {
             super::failover::Failure::RateLimit
         } else {
             super::failover::Failure::Transport
@@ -2726,7 +1072,7 @@ impl Exchange<'_> {
                 self.after(Action::Returned)
             },
             status,
-            self.attempted,
+            self.trail.attempted,
             details.clone(),
         );
         event.details.wait_seconds = can_retry.then_some(wait_seconds);
@@ -2754,9 +1100,8 @@ impl Exchange<'_> {
                 .permits
                 .policy(self.settings, status, &details, retry_after);
         }
-        self.last_error = Some(self.failover.report_failure(Some(&attempt.protocol), || {
-            super::health_settlement::publish(self.gateway, event)
-        }));
+        self.trail
+            .report(self.gateway, &attempt.protocol, event, None);
         self.last_category = kind;
         drop(attempt);
         // Where the request stops here the failure answers it, unless an
@@ -2794,7 +1139,7 @@ impl Exchange<'_> {
             };
         }
         let restored = verdict == super::connectivity::Verdict::Restored;
-        self.failover.wait(
+        self.trail.failover.wait(
             super::failover::WaitKind::TransientRetry,
             Some(if restored { 0 } else { wait_seconds }),
         );
@@ -2832,8 +1177,8 @@ impl Exchange<'_> {
                         End::Stop
                     };
                 }
-                self.ids = vec![route.provider.id.clone()];
-                self.retry_owner = Some(route.provider.id.clone());
+                self.trail.ids = vec![route.provider.id.clone()];
+                self.trail.retry_owner = Some(route.provider.id.clone());
                 End::Again
             }
             Err(Rejected::Stopped) => End::reply(stopped()),
@@ -2843,280 +1188,143 @@ impl Exchange<'_> {
     /// The queue is empty: waits out a pending capacity cooldown and rebuilds
     /// the queue, or stops.
     async fn await_capacity(&mut self) -> End {
-        if self.capacity_pending && self.ordinary_attempts <= self.settings.max_retries {
-            let delay = capacity_delay(self.settings, self.capacity_retry_after);
-            self.failover.wait(
-                if self.capacity_retry_after.is_some() {
-                    super::failover::WaitKind::RetryAfter
-                } else {
-                    super::failover::WaitKind::CapacityRetry
-                },
-                Some(delay.as_secs()),
-            );
-            let owner_route = self
-                .capacity_wait_owner
-                .as_deref()
-                .or_else(|| {
-                    self.last_error
-                        .as_ref()
-                        .and_then(|e| e.provider_id.as_deref())
-                })
-                .and_then(|id| self.routes.get(id));
-            self.request_budget
-                .describe(None, self.plan.model.as_deref(), "capacity");
-            let waited = self
-                .gateway
-                .wait_capacity_checked(
-                    &self.capacity_sources,
-                    delay,
-                    self.max_waiting(),
-                    self.capacity_wait_owner.is_some(),
-                    owner_route,
-                    self.last_error.as_deref(),
-                )
-                .await;
-            match waited {
-                Ok(true) => {
-                    if let Some(route) = owner_route {
-                        self.hard_denied
-                            .insert((route.provider.id.clone(), route.provider.version.clone()));
-                    }
-                    self.capacity_wait_owner = None;
-                    self.failover
-                        .failure(super::failover::Failure::AccountRejected);
-                }
-                Ok(false) => {}
-                Err(Rejected::Stopped) => {
-                    self.failover.finish(super::failover::Exit::Stopped);
-                    return End::reply(stopped());
-                }
-                Err(_) => return End::Stop,
-            }
-
-            if self.plan.cursor_pinned.is_some()
-                || (self.plan.unknown_affinity && self.total_attempted > 0)
-            {
-                if let Some(bound) = self
-                    .plan
-                    .cursor_pinned
-                    .clone()
-                    .or_else(|| self.previous_provider.clone())
-                {
-                    if !self.gateway.is_mode_eligible(&bound) {
-                        self.release(&bound);
-                        return End::Stop;
-                    }
-                }
-            } else if self.reselects() {
-                let next_mode = self.gateway.request_state().store.mode.clone();
-                let next_pinned = (next_mode == "manual")
-                    .then(|| self.gateway.routing_ids(None).into_iter().next())
-                    .flatten();
-                if self.mode != next_mode || self.plan.pinned != next_pinned {
-                    self.mode = next_mode;
-                    self.plan.pinned = next_pinned;
-                    self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
-                    if self.capacity_protected {
-                        self.wait_budget.protect_capacity();
-                    }
-                }
-            } else if self
-                .plan
-                .pinned
-                .as_deref()
-                .is_some_and(|id| !self.eligible(id))
-            {
-                return End::Stop;
-            }
-            (self.ids, self.routes) = super::attempt::queue(
-                self.gateway,
-                self.live_ids(),
-                &self.hard_denied,
-                self.parts.uri.path(),
-            );
-            if self.plan.unknown_affinity && self.attempted == 0 {
-                self.ids.truncate(1);
-            }
-            if self.ids.is_empty() {
-                return End::Stop;
-            }
-            self.retry_owner = self
-                .capacity_wait_owner
-                .take()
-                .filter(|owner| self.ids.contains(owner));
-            self.end_capacity_wait();
-            return End::Again;
+        if !self.trail.capacity.pending || self.trail.ordinary_attempts > self.settings.max_retries
+        {
+            return End::Stop;
         }
-        End::Stop
+        let wait = self.trail.await_capacity(self.settings);
+        self.request_budget
+            .describe(None, self.plan.model.as_deref(), "capacity");
+        match wait.run(self.gateway, self.max_waiting()).await {
+            Ok(true) => self.trail.spent(&wait),
+            Ok(false) => {}
+            Err(Rejected::Stopped) => {
+                self.trail.failover.finish(super::failover::Exit::Stopped);
+                return End::reply(stopped());
+            }
+            Err(_) => return End::Stop,
+        }
+
+        if self.plan.cursor_pinned.is_some()
+            || (self.plan.unknown_affinity && self.total_attempted > 0)
+        {
+            if let Some(bound) = self
+                .plan
+                .cursor_pinned
+                .clone()
+                .or_else(|| self.trail.previous_provider.clone())
+            {
+                if !self.gateway.is_mode_eligible(&bound) {
+                    self.release(&bound);
+                    return End::Stop;
+                }
+            }
+        } else if self.reselects() {
+            let next_mode = self.gateway.request_state().store.mode.clone();
+            let next_pinned = (next_mode == "manual")
+                .then(|| self.gateway.routing_ids(None).into_iter().next())
+                .flatten();
+            if self.mode != next_mode || self.plan.pinned != next_pinned {
+                self.mode = next_mode;
+                self.plan.pinned = next_pinned;
+                self.trail.budget = admission_budget(self.settings, &self.traffic, &self.plan);
+                if self.trail.capacity.protected {
+                    self.trail.budget.protect_capacity();
+                }
+            }
+        } else if self
+            .plan
+            .pinned
+            .as_deref()
+            .is_some_and(|id| !self.eligible(id))
+        {
+            return End::Stop;
+        }
+        self.requeue();
+        if self.plan.unknown_affinity && self.trail.attempted == 0 {
+            self.trail.ids.truncate(1);
+        }
+        if self.trail.ids.is_empty() {
+            return End::Stop;
+        }
+        self.trail.resume();
+        End::Again
     }
-    /// The providers this attempt may be admitted to, and whether a provider
-    /// that takes new threads was passed over for not serving the model.
-    async fn candidates(&mut self) -> Result<(Vec<Route>, bool), End> {
-        let mut candidates: Vec<_> = self
-            .ids
-            .iter()
-            .filter_map(|id| self.routes.get(id).cloned())
-            .filter(|route| {
-                !self.unsupported.contains(&route.provider.id)
-                    && self.gateway.admits(route, self.plan.needs)
-            })
-            .collect();
-        let mut observed_candidates = candidates.clone();
+    /// The providers this attempt may be admitted to.
+    async fn candidates(&mut self) -> Result<Selection, End> {
+        let unidentified = self.unidentified(&self.plan.pinned);
+        let terms = self.plan.terms(self.parts.uri.path(), unidentified);
+        let mut able = self.trail.able(self.gateway, &terms);
+        able.retain(|route| !self.unsupported.contains(&route.provider.id));
         let live_ids = self.live_ids();
         let live_snapshot = self.gateway.routes_snapshot(Some(&live_ids));
-        observed_candidates.extend(
-            live_ids
-                .iter()
-                .filter_map(|id| live_snapshot.get(id))
-                .filter(|r| !r.accepts_protocol(self.parts.uri.path()))
-                .cloned(),
-        );
-        let (matches_model, new_thread_model_denied) = super::attempt::serving_model(
-            &mut candidates,
-            &self.plan.requirement,
-            self.plan.ownership.as_deref(),
-        );
-        self.wait_budget.capacity_owner = None;
-        if let Some(owner) = self.retry_owner.take() {
-            candidates.retain(|route| route.provider.id == owner);
-        } else if let Some(lease) = self
-            .plan
-            .ownership
-            .as_ref()
-            .filter(|_| self.plan.pinned.is_none())
-        {
-            candidates = if self.attempted > 0 || !self.hard_denied.is_empty() {
-                lease.candidates_after_failure(candidates, &self.plan.requirement)
-            } else {
-                lease.candidates_for_admission(
-                    candidates,
-                    &self.plan.requirement,
-                    &mut self.wait_budget,
-                )
-            };
-        } else if self.unidentified(&self.plan.pinned) {
-            candidates = super::compaction::unidentified_candidates(candidates);
-        }
+        let observed: Vec<_> = able
+            .iter()
+            .chain(
+                live_ids
+                    .iter()
+                    .filter_map(|id| live_snapshot.get(id))
+                    .filter(|r| !r.accepts_protocol(terms.path)),
+            )
+            .cloned()
+            .collect();
+        let selection = self.trail.select(able, &terms);
+        let candidates = &selection.candidates;
         let unbounded = self.claude_owner.is_some()
             || (!candidates.is_empty() && candidates.iter().all(|r| r.endless()));
         self.set_unbounded(unbounded);
-        // A second request entering during its owner's capacity cooldown must
-        // wait as well. Read the reset generation before the health snapshot.
-        if self.attempted == 0 && candidates.len() == 1 {
-            let owner = &candidates[0];
-            let source = self.gateway.0.admission.capacity_source(&owner.provider.id);
-            let health = owner.health_for(&self.plan.requirement);
-            if let Some(seconds) = routing::owner_wait(
-                self.plan.established_capacity_owner.as_deref(),
-                &owner.provider.id,
-                &health,
-            ) {
-                self.wait_budget.protect_capacity();
-                self.failover
-                    .wait(super::failover::WaitKind::CapacityRetry, Some(seconds));
-                let cause = self.gateway.capacity_cause(
-                    &owner.provider.id,
-                    self.plan.model.as_deref(),
-                    &health,
-                );
-                match self
-                    .gateway
-                    .wait_capacity_checked(
-                        &[source],
-                        Duration::from_secs(seconds),
-                        self.max_waiting(),
-                        true,
-                        Some(owner),
-                        cause.as_ref(),
-                    )
-                    .await
-                {
-                    Ok(true) => {
-                        self.hard_denied
-                            .insert((owner.provider.id.clone(), owner.provider.version.clone()));
-                        self.failover
-                            .failure(super::failover::Failure::AccountRejected);
-                        self.last = Some(quota_spent());
-                        self.last_category = code::HTTP;
-                        self.last_error = cause.map(Into::into);
-                    }
-                    Ok(false) => {}
-                    Err(Rejected::Stopped) => return Err(End::reply(stopped())),
-                    Err(_) => {
-                        return Err(End::reply(error(
-                            StatusCode::TOO_MANY_REQUESTS,
-                            code::CAPACITY,
-                            "等待队列已满",
-                        )))
-                    }
+        if let Some(wait) = self.trail.await_owner(
+            self.gateway,
+            candidates,
+            self.plan.established_capacity_owner.as_deref(),
+            &self.plan.requirement,
+            self.plan.model.as_deref(),
+        ) {
+            match wait.run(self.gateway, self.max_waiting()).await {
+                Ok(true) => {
+                    self.trail.spent(&wait);
+                    self.last = Some(quota_spent());
+                    self.last_category = code::HTTP;
+                    self.trail.last_error = wait.cause.map(Into::into);
                 }
-                (self.ids, self.routes) = super::attempt::queue(
-                    self.gateway,
-                    self.live_ids(),
-                    &self.hard_denied,
-                    self.parts.uri.path(),
-                );
-                return Err(End::Again);
+                Ok(false) => {}
+                Err(Rejected::Stopped) => return Err(End::reply(stopped())),
+                Err(_) => {
+                    return Err(End::reply(error(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        code::CAPACITY,
+                        "等待队列已满",
+                    )))
+                }
             }
+            self.requeue();
+            return Err(End::Again);
         }
+        let terms = self.plan.terms(self.parts.uri.path(), unidentified);
         let stage = if self.ordinary.is_some() {
             super::failover::Stage::Delegated
-        } else if self.plan.unknown_affinity {
-            super::failover::Stage::UnknownOwner
-        } else if self.plan.pinned.is_some() {
-            super::failover::Stage::CursorPinned
-        } else if self.attempted > 0 || !self.hard_denied.is_empty() {
-            super::failover::Stage::FailureFallback
-        } else if self.plan.ownership.as_ref().is_some_and(|l| l.handoff) {
-            super::failover::Stage::ProactiveHandoff
         } else {
-            super::failover::Stage::Initial
+            self.trail.stage(&terms)
         };
-        self.failover.candidates(
+        self.trail.failover.candidates(
             self.gateway,
             stage,
-            &observed_candidates,
-            &candidates,
-            &self.plan.requirement,
-            self.parts.uri.path(),
+            &observed,
+            candidates,
+            terms.requirement,
+            terms.path,
         );
-        if matches_model
-            && !candidates.iter().any(|r| {
-                self.plan
-                    .requirement
-                    .allows(r.provider.allowed_models.as_deref())
-            })
-        {
-            if self.attempted > 0 {
+        if selection.refused(&terms) {
+            if self.trail.attempted > 0 {
                 return Err(self.unadmitted());
             }
-            self.failover
+            self.trail
+                .failover
                 .finish(super::failover::Exit::NoEligibleProvider);
             return Err(self.policy_rejection());
         }
-        if self.plan.threads
-            && self.mode == "auto"
-            && self.plan.pinned.is_none()
-            && !self.plan.auxiliary
-            && (!self.plan.owned_search
-                || self.plan.thread.is_none()
-                || self.plan.ownership.is_some())
-        {
-            let (intake, owner) = self
-                .plan
-                .ownership
-                .as_ref()
-                .map_or((super::compaction::Intake::Ordinary, None), |lease| {
-                    lease.admission_policy()
-                });
-            self.wait_budget.set_intake(intake, owner);
-        }
-        if self.attempted > 0 || !self.hard_denied.is_empty() {
-            // Admission rechecks policy atomically. Its proactive priority gate
-            // must also yield to the failure queue, without dropping the claim.
-            self.wait_budget.handoff_owner = None;
-        }
-        Ok((candidates, new_thread_model_denied))
+        self.trail.hold_to_policy(&terms);
+        Ok(selection)
     }
     /// Takes a slot at one of the candidates.
     async fn admit(&mut self, candidates: &[Route]) -> Result<Admission, End> {
@@ -3127,7 +1335,7 @@ impl Exchange<'_> {
         // A provider endless mode has fixed the request to is waited for.
         let offered =
             self.ordinary.as_ref().is_some_and(|o| !o.waits) && self.claude_owner.is_none();
-        self.wait_budget.set_taken(taken);
+        self.trail.budget.set_taken(taken);
         let admission = self
             .gateway
             .0
@@ -3135,9 +1343,9 @@ impl Exchange<'_> {
             .acquire_live(
                 candidates,
                 self.max_waiting(),
-                &mut self.wait_budget,
+                &mut self.trail.budget,
                 &self.plan.requirement,
-                self.capacity_pending || offered,
+                self.trail.capacity.pending || offered,
             )
             .await;
         // No candidate has a slot to wait for any more, and one of them was
@@ -3150,11 +1358,11 @@ impl Exchange<'_> {
         }
         let admission = admission.inspect_err(|reason| {
             if !taken {
-                self.failover.rejected(reason)
+                self.trail.failover.rejected(reason)
             }
         });
         if offered
-            && self.attempted == 0
+            && self.trail.attempted == 0
             && matches!(
                 admission,
                 Err(Rejected::Full | Rejected::Timeout | Rejected::RateLimited(_))
@@ -3166,7 +1374,7 @@ impl Exchange<'_> {
         let admission = match admission {
             Ok(value) => value,
             Err(Rejected::Full | Rejected::Timeout) => {
-                if self.attempted > 0 {
+                if self.trail.attempted > 0 {
                     return Err(self.unadmitted());
                 }
                 let mut response = error(
@@ -3180,7 +1388,7 @@ impl Exchange<'_> {
                 return Err(End::reply(response));
             }
             Err(Rejected::Cooling(seconds)) => {
-                if self.attempted > 0 {
+                if self.trail.attempted > 0 {
                     return Err(self.unadmitted());
                 }
                 let mut response = error(
@@ -3195,7 +1403,7 @@ impl Exchange<'_> {
             }
             Err(Rejected::RateLimited(seconds)) => {
                 self.rpm_retry_after = Some(Duration::from_secs(seconds.max(1)));
-                if self.attempted > 0 {
+                if self.trail.attempted > 0 {
                     self.last_category = code::RPM_LIMIT;
                     return Err(End::Stop);
                 }
@@ -3213,7 +1421,7 @@ impl Exchange<'_> {
                 return Err(End::reply(stopped()));
             }
             Err(Rejected::Model) => {
-                if self.attempted > 0 {
+                if self.trail.attempted > 0 {
                     return Err(self.unadmitted());
                 }
                 return Err(End::reply(error(
@@ -3227,14 +1435,14 @@ impl Exchange<'_> {
                 )));
             }
             Err(Rejected::Policy) => {
-                if self.attempted > 0 {
+                if self.trail.attempted > 0 {
                     return Err(self.unadmitted());
                 }
                 return Err(self.policy_rejection());
             }
             Err(reason @ (Rejected::Unavailable | Rejected::Reconnect)) => {
                 if reason == Rejected::Unavailable && self.unbounded && self.reroute(candidates) {
-                    self.retry_owner = self.claude_owner.clone();
+                    self.trail.retry_owner = self.claude_owner.clone();
                     return Err(End::Again);
                 }
                 return Err(self.unadmitted());
@@ -3246,8 +1454,8 @@ impl Exchange<'_> {
     /// cooldown pending the queue is emptied, for the request to wait it out;
     /// otherwise the request is over, answered from what the attempts left.
     fn unadmitted(&mut self) -> End {
-        if self.capacity_pending {
-            self.ids.clear();
+        if self.trail.capacity.pending {
+            self.trail.ids.clear();
             End::Again
         } else {
             End::Stop
@@ -3282,7 +1490,7 @@ impl Exchange<'_> {
                 && new.endless()
                 && new.accepts_protocol(self.parts.uri.path())
             {
-                self.routes.insert(new.provider.id.clone(), new);
+                self.trail.routes.insert(new.provider.id.clone(), new);
                 replaced = true;
             }
         }
@@ -3319,7 +1527,8 @@ impl Exchange<'_> {
         let route = match route {
             Ok(route) => route,
             Err((status, reason)) => {
-                self.failover
+                self.trail
+                    .failover
                     .finish(super::failover::Exit::AdmissionRejected);
                 admission.permits.neutral(self.settings);
                 return Err(End::reply(error(status, &reason.code, &reason.message)));
@@ -3362,9 +1571,9 @@ impl Exchange<'_> {
         }
         if self.plan.unknown_affinity {
             self.plan.pinned = Some(route.provider.id.clone());
-            self.wait_budget.pin_provider();
+            self.trail.budget.pin_provider();
         }
-        self.ids.retain(|id| id != &route.provider.id);
+        self.trail.ids.retain(|id| id != &route.provider.id);
         Ok(route)
     }
     /// Counts the attempt and prepares the protocol observer for it.
@@ -3377,14 +1586,8 @@ impl Exchange<'_> {
     ) -> Attempt {
         let reset_generation = admission.reset_generation;
         admission.commit_rpm();
-        self.attempted = self.attempted.saturating_add(1);
         self.total_attempted = self.total_attempted.saturating_add(1);
-        self.ordinary_attempts = self.ordinary_attempts.saturating_add(1);
-        let rerouted = self
-            .previous_provider
-            .as_deref()
-            .is_some_and(|id| id != admission.route.provider.id);
-        self.previous_provider = Some(admission.route.provider.id.clone());
+        let rerouted = self.trail.attempt(&admission.route.provider.id);
         let started = Instant::now();
         let mut protocol = super::protocol::Protocol::new(self.plan.stream_hint);
         protocol.attach_wait_budget(self.request_budget);
@@ -3422,7 +1625,7 @@ impl Exchange<'_> {
             ),
             None => protocol.attach_ownership(self.plan.ownership.clone(), &route.provider.id),
         }
-        protocol.attach_routing_log(self.failover.routing());
+        protocol.attach_routing_log(self.trail.failover.routing());
         protocol.request_headers(&self.parts.headers);
         // Whatever uses a handed-out key says nothing of the client itself,
         // and neither does a call of one of its tools.
@@ -3539,7 +1742,9 @@ impl Exchange<'_> {
             reset_generation,
             ..
         } = attempt;
-        self.failover.failure(super::failover::Failure::Transport);
+        self.trail
+            .failover
+            .failure(super::failover::Failure::Transport);
         self.last_category = code::NETWORK;
         // Use the same owner and budget as 5xx for connection failures,
         // including a peer closing before response headers arrive.
@@ -3549,7 +1754,7 @@ impl Exchange<'_> {
         // Endless mode counts no failure against its provider, also for a
         // request it does not ask for again.
         let counted = replayable || !route.endless();
-        let mut event = admission.permits.prepare_report(
+        let event = admission.permits.prepare_report(
             self.gateway,
             &route,
             self.plan.model.as_deref(),
@@ -3560,7 +1765,7 @@ impl Exchange<'_> {
                 Action::Returned
             },
             None,
-            self.attempted,
+            self.trail.attempted,
             crate::events::Details {
                 phase: Some(crate::events::Phase::Connect),
                 local_code: Some(connector::diagnostic_code(e).into()),
@@ -3576,25 +1781,22 @@ impl Exchange<'_> {
         let retry_delay = super::attempt::same_provider_delay(
             retry_same,
             &route.health_for(&self.plan.requirement),
-            &mut self.transient_retries,
+            &mut self.trail.transient_retries,
             None,
         );
         // With nowhere else to go, a request whose network is down is held
         // rather than answered with the failure.
         let stranded = event.action == Action::Returned;
-        if let Some(delay) = retry_delay {
-            event.action = Action::RetryingSame;
-            event.details.wait_seconds = Some(delay.as_secs());
-        }
-        self.last_error = Some(self.failover.report_failure(Some(&protocol), || {
-            super::health_settlement::publish(self.gateway, event)
-        }));
+        self.trail
+            .report(self.gateway, &protocol, event, retry_delay);
         let mut retry_delay = retry_delay;
         drop(admission);
         if !replayable {
             // The provider may be reading the pages, or making the file,
             // already: the client has the failure, wherever the request is.
-            self.failover.finish(super::failover::Exit::ReplayUnsafe);
+            self.trail
+                .failover
+                .finish(super::failover::Exit::ReplayUnsafe);
             return End::Final(Box::new(error(
                 StatusCode::BAD_GATEWAY,
                 code::NETWORK,
@@ -3621,8 +1823,8 @@ impl Exchange<'_> {
                     self.release(&route.provider.id);
                 }
                 super::connectivity::Verdict::Restored => {
-                    self.ordinary_attempts = self.ordinary_attempts.saturating_sub(1);
-                    self.transient_retries = 0;
+                    self.trail.ordinary_attempts = self.trail.ordinary_attempts.saturating_sub(1);
+                    self.trail.transient_retries = 0;
                     retry_delay = Some(Duration::ZERO);
                 }
             }
@@ -3643,7 +1845,7 @@ impl Exchange<'_> {
         reset_generation: u64,
         delay: Duration,
     ) -> Result<(), End> {
-        self.failover.wait(
+        self.trail.failover.wait(
             super::failover::WaitKind::TransientRetry,
             Some(delay.as_secs()),
         );
@@ -3668,8 +1870,8 @@ impl Exchange<'_> {
                 if self.live_ids().contains(id)
                     && route.health_for(&self.plan.requirement).available
                 {
-                    self.ids.insert(0, id.clone());
-                    self.retry_owner = Some(id.clone());
+                    self.trail.ids.insert(0, id.clone());
+                    self.trail.retry_owner = Some(id.clone());
                 } else {
                     // Taken out of the queue meanwhile: the queue as it is now.
                     self.release(id);
@@ -3677,7 +1879,7 @@ impl Exchange<'_> {
                 Ok(())
             }
             Err(Rejected::Stopped) => {
-                self.failover.finish(super::failover::Exit::Stopped);
+                self.trail.failover.finish(super::failover::Exit::Stopped);
                 Err(End::reply(stopped()))
             }
             Err(_) => Err(End::Stop),
@@ -3708,7 +1910,9 @@ impl Exchange<'_> {
             mut protocol,
             ..
         } = attempt;
-        self.failover.failure(super::failover::Failure::Transport);
+        self.trail
+            .failover
+            .failure(super::failover::Failure::Transport);
         // DSH's requests go on to the next provider, those that may arrive
         // twice without harm.
         let retry_dsh = route.client_id == super::ClientId::Dsh
@@ -3719,7 +1923,7 @@ impl Exchange<'_> {
         // Endless mode counts no failure against its provider, also for a
         // request it does not ask for again.
         let counted = !route.endless();
-        self.last_error = Some(self.failover.report_failure(Some(&protocol), || {
+        self.trail.last_error = Some(self.trail.failover.report_failure(Some(&protocol), || {
             admission.permits.report(
                 self.gateway,
                 &route,
@@ -3731,7 +1935,7 @@ impl Exchange<'_> {
                     Action::Returned
                 }),
                 None,
-                self.attempted,
+                self.trail.attempted,
                 crate::events::Details {
                     phase: Some(crate::events::Phase::Headers),
                     local_code: Some(code::FIRST_BYTE_TIMEOUT.into()),
@@ -3749,7 +1953,9 @@ impl Exchange<'_> {
             self.last_category = code::FIRST_BYTE_TIMEOUT;
             return End::Again;
         }
-        self.failover.finish(super::failover::Exit::ReplayUnsafe);
+        self.trail
+            .failover
+            .finish(super::failover::Exit::ReplayUnsafe);
         // The HTTP client already owns the request. Not seeing headers
         // cannot establish that its body never reached the provider.
         End::reply(error(
@@ -3769,7 +1975,7 @@ impl Exchange<'_> {
         } = attempt;
         let status = response.status();
         let (active, traffic) = (self.active, self.traffic);
-        self.failover.finish(super::failover::Exit::Forwarded);
+        self.trail.failover.finish(super::failover::Exit::Forwarded);
         admission.permits.success(self.settings);
         let Admission { permits, slot, .. } = admission;
         let upstream_upgrade = hyper::upgrade::on(&mut response);
@@ -3820,7 +2026,7 @@ impl Exchange<'_> {
                 Reason::Failover,
                 Action::Routed,
                 Some(status.as_u16()),
-                Some(self.attempted.min(u32::MAX as usize) as u32),
+                Some(self.trail.attempted.min(u32::MAX as usize) as u32),
             );
         }
         Response::from_parts(response_parts, replay::empty())
@@ -3849,13 +2055,14 @@ impl Exchange<'_> {
         }
         self.unsupported.insert(route.provider.id.clone());
         if !self.unpin(false) {
-            self.ordinary_attempts = self.ordinary_attempts.saturating_sub(1);
+            self.trail.ordinary_attempts = self.trail.ordinary_attempts.saturating_sub(1);
         }
-        self.retry_owner = None;
-        self.ids.retain(|id| id != &route.provider.id);
-        let next = self.ids.iter().any(|id| {
+        self.trail.retry_owner = None;
+        self.trail.ids.retain(|id| id != &route.provider.id);
+        let next = self.trail.ids.iter().any(|id| {
             !self.unsupported.contains(id)
                 && self
+                    .trail
                     .routes
                     .get(id)
                     .is_some_and(|r| self.gateway.admits(r, self.plan.needs))
@@ -3877,14 +2084,14 @@ impl Exchange<'_> {
                 Action::Returned
             }),
             Some(status.as_u16()),
-            self.attempted,
+            self.trail.attempted,
             details,
         );
         admission.permits.neutral(self.settings);
-        self.failover.failure(super::failover::Failure::Protocol);
-        self.last_error = Some(self.failover.report_failure(Some(protocol), || {
-            super::health_settlement::publish(self.gateway, event)
-        }));
+        self.trail
+            .failover
+            .failure(super::failover::Failure::Protocol);
+        self.trail.report(self.gateway, protocol, event, None);
         self.last = Some(error(
             StatusCode::SERVICE_UNAVAILABLE,
             code::NO_PROVIDER,
@@ -3935,12 +2142,13 @@ impl Exchange<'_> {
             None => {
                 let rest = match (&self.claude_owner, &self.unpinned) {
                     (Some(_), Some((rest, _))) => rest,
-                    _ => &self.ids,
+                    _ => &self.trail.ids,
                 };
                 rest.iter().any(|other| {
                     other != &id
                         && !self.unsupported.contains(other)
                         && self
+                            .trail
                             .routes
                             .get(other)
                             .is_some_and(|r| self.gateway.admits(r, self.plan.needs))
@@ -3959,22 +2167,23 @@ impl Exchange<'_> {
                 Action::Returned
             }),
             status,
-            self.attempted,
+            self.trail.attempted,
         );
         if !next {
             super::health_settlement::publish(self.gateway, event);
             return Ok((attempt, opening));
         }
         attempt.admission.permits.neutral(self.settings);
-        self.failover.failure(super::failover::Failure::Protocol);
-        self.last_error = Some(self.failover.report_failure(Some(&attempt.protocol), || {
-            super::health_settlement::publish(self.gateway, event)
-        }));
+        self.trail
+            .failover
+            .failure(super::failover::Failure::Protocol);
+        self.trail
+            .report(self.gateway, &attempt.protocol, event, None);
         if !self.unpin(false) {
-            self.ordinary_attempts = self.ordinary_attempts.saturating_sub(1);
+            self.trail.ordinary_attempts = self.trail.ordinary_attempts.saturating_sub(1);
         }
-        self.retry_owner = None;
-        self.ids.retain(|other| other != &id);
+        self.trail.retry_owner = None;
+        self.trail.ids.retain(|other| other != &id);
         let Opening {
             parts,
             body,
@@ -4080,22 +2289,14 @@ impl Exchange<'_> {
             &decoded,
             &self.settings.custom_failure_rules,
         );
-        let mut cooldown = cooldown
+        let cooldown = cooldown
             .max(server_retry)
             .max(protocol.observation.retry_after);
         let compact_error = self.plan.ownership.as_ref().is_some_and(|lease| {
             lease.handoff && lease.owner.as_deref() != Some(&route.provider.id)
         }) && protocol.observation.compaction_incompatible;
         if compact_error {
-            if let Some(owner) = self
-                .plan
-                .ownership
-                .as_ref()
-                .and_then(|lease| lease.owner.as_ref())
-                .filter(|owner| self.ids.contains(owner))
-            {
-                self.retry_owner = Some(owner.clone());
-            }
+            self.trail.return_to_owner(self.plan.ownership.as_deref());
         }
         let model_error = protocol.observation.terminal
             == Some(super::protocol::Terminal::ModelUnavailable)
@@ -4177,29 +2378,26 @@ impl Exchange<'_> {
                 policy.reason,
                 self.after(Action::Returned),
                 Some(status.as_u16()),
-                self.attempted,
+                self.trail.attempted,
                 details.clone(),
             );
             admission
                 .permits
                 .policy(self.settings, Some(status.as_u16()), &details, cooldown);
-            self.failover.report_failure(Some(&protocol), || {
+            self.trail.failover.report_failure(Some(&protocol), || {
                 super::health_settlement::publish(self.gateway, event)
             });
             return End::reply(reply);
         }
         let hard_rejection = policy.hard;
         if hard_rejection {
-            self.hard_denied
-                .insert((route.provider.id.clone(), route.provider.version.clone()));
+            self.trail.turned_away(&route.provider);
         }
         let capacity = !model_error && !hard_rejection && policy.temporary;
         let wait_same =
             capacity && self.plan.established_capacity_owner.as_deref() == Some(&route.provider.id);
         if capacity && !self.websocket {
-            self.ordinary_attempts = self.ordinary_attempts.saturating_sub(1);
-            self.capacity_protected = true;
-            self.wait_budget.protect_capacity();
+            self.trail.uncount();
         }
         let retryable = compact_error || model_error || hard_rejection || policy.retryable;
         let retry_same = circuit::is_server_error(status.as_u16())
@@ -4208,7 +2406,7 @@ impl Exchange<'_> {
             && !capacity
             && !hard_rejection
             && self.stays(&route);
-        self.failover.failure(if hard_rejection {
+        self.trail.failover.failure(if hard_rejection {
             super::failover::Failure::AccountRejected
         } else if model_error {
             super::failover::Failure::ModelUnavailable
@@ -4236,7 +2434,7 @@ impl Exchange<'_> {
                 Err(e) => unread(e, code::STREAM_INTERRUPTED),
             },
         );
-        let mut event = admission.permits.prepare_report(
+        let event = admission.permits.prepare_report(
             self.gateway,
             &route,
             self.plan.model.as_deref(),
@@ -4244,18 +2442,10 @@ impl Exchange<'_> {
             if request_fault {
                 Action::Returned
             } else {
-                self.after(if wait_same {
-                    Action::RetryingSame
-                } else if will_retry {
-                    Action::TryingNext
-                } else if capacity {
-                    Action::Waiting
-                } else {
-                    Action::Returned
-                })
+                self.after(follows(wait_same, will_retry, capacity))
             },
             Some(status.as_u16()),
-            self.attempted,
+            self.trail.attempted,
             details,
         );
         if model_error || compact_error {
@@ -4274,30 +2464,21 @@ impl Exchange<'_> {
         let retry_delay = super::attempt::same_provider_delay(
             retry_same,
             &route.health_for(&self.plan.requirement),
-            &mut self.transient_retries,
+            &mut self.trail.transient_retries,
             cooldown,
         );
-        if let Some(delay) = retry_delay {
-            event.action = Action::RetryingSame;
-            event.details.wait_seconds = Some(delay.as_secs());
-        }
-        self.last_error = Some(self.failover.report_failure(Some(&protocol), || {
-            super::health_settlement::publish(self.gateway, event)
-        }));
-        if capacity {
-            cooldown = cooldown.max(Some(Duration::from_secs(
-                route.health_for(&self.plan.requirement).retry_in,
-            )));
-        }
+        self.trail
+            .report(self.gateway, &protocol, event, retry_delay);
         if !retryable {
-            self.ids.clear();
+            self.trail.ids.clear();
         }
         if let Ok(body) = captured {
             self.last = Some(Response::from_parts(response_parts, body.body()));
         }
         self.last_category = code::HTTP;
         if !retryable {
-            self.failover
+            self.trail
+                .failover
                 .finish(super::failover::Exit::PermanentRejection);
             let reply = self.last.take().unwrap_or_else(|| {
                 error(
@@ -4320,16 +2501,13 @@ impl Exchange<'_> {
             }
         }
         if capacity {
-            if wait_same {
-                self.capacity_wait_owner = Some(route.provider.id.clone());
-                self.ids.clear();
-            }
-            self.capacity_pending = true;
-            self.capacity_sources.push(CapacitySource {
-                provider_id: route.provider.id.clone(),
+            self.trail.wait_for(
+                &route,
                 reset_generation,
-            });
-            self.capacity_retry_after = self.capacity_retry_after.max(cooldown);
+                &self.plan.requirement,
+                cooldown,
+                wait_same,
+            );
         }
         End::Again
     }
@@ -4725,7 +2903,7 @@ impl Exchange<'_> {
             Reason::RequestInterrupted,
             self.after(Action::Returned),
             Some(status.as_u16()),
-            self.attempted,
+            self.trail.attempted,
             crate::events::Details {
                 phase: Some(crate::events::Phase::Response),
                 health_scope: Some(crate::events::HealthScope::Request),
@@ -4736,9 +2914,7 @@ impl Exchange<'_> {
             },
         );
         admission.permits.neutral(self.settings);
-        self.last_error = Some(self.failover.report_failure(Some(&protocol), || {
-            super::health_settlement::publish(self.gateway, event)
-        }));
+        self.trail.report(self.gateway, &protocol, event, None);
         self.last_category = code::STORE;
         End::reply(error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -4777,7 +2953,9 @@ impl Exchange<'_> {
             reset_generation,
             ..
         } = attempt;
-        self.failover.failure(super::failover::Failure::Transport);
+        self.trail
+            .failover
+            .failure(super::failover::Failure::Transport);
         let counted = !route.endless();
         // A page DSH asked to be read, or a document to be parsed, may be
         // under way at the provider still: it is charged there, and is not
@@ -4787,14 +2965,14 @@ impl Exchange<'_> {
         } else {
             self.fallback(&route.provider.id, true)
         };
-        let mut event = admission.permits.prepare_report(
+        let event = admission.permits.prepare_report(
             self.gateway,
             &route,
             self.plan.model.as_deref(),
             Reason::Network,
             self.after(fallback),
             Some(status.as_u16()),
-            self.attempted,
+            self.trail.attempted,
             crate::events::Details {
                 phase: Some(crate::events::Phase::Response),
                 local_code: Some(failure_kind.into()),
@@ -4811,20 +2989,15 @@ impl Exchange<'_> {
             && self.repeatable()
             && self.plan.fixed_dsh.as_deref() == Some(&route.provider.id)
             && !self.plan.unknown_affinity
-            && self.ordinary_attempts <= self.settings.max_retries
+            && self.trail.ordinary_attempts <= self.settings.max_retries
             && route.health_for(&self.plan.requirement).available
         {
-            routing::transient_delay(&mut self.transient_retries, None)
+            routing::transient_delay(&mut self.trail.transient_retries, None)
         } else {
             None
         };
-        if let Some(delay) = retry_delay {
-            event.action = Action::RetryingSame;
-            event.details.wait_seconds = Some(delay.as_secs());
-        }
-        self.last_error = Some(self.failover.report_failure(Some(&protocol), || {
-            super::health_settlement::publish(self.gateway, event)
-        }));
+        self.trail
+            .report(self.gateway, &protocol, event, retry_delay);
         self.last_category = failure_kind;
         if let Some(delay) = retry_delay {
             drop(admission);
@@ -4832,7 +3005,9 @@ impl Exchange<'_> {
                 return end;
             }
         } else if route.client_id == super::ClientId::Dsh && fallback != Action::TryingNext {
-            self.failover.finish(super::failover::Exit::ReplayUnsafe);
+            self.trail
+                .failover
+                .finish(super::failover::Exit::ReplayUnsafe);
             return End::reply(error(
                 if failure_kind.ends_with("TIMEOUT") {
                     StatusCode::GATEWAY_TIMEOUT
@@ -4911,7 +3086,7 @@ impl Exchange<'_> {
                 &attempt.route,
                 self.plan.model.as_deref(),
                 Some(opening.status.as_u16()),
-                self.attempted,
+                self.trail.attempted,
             );
             // Answered here: the general path below would rebuild the queue
             // and leave the provider endless mode fixed.
@@ -4966,22 +3141,13 @@ impl Exchange<'_> {
                 lease.handoff && lease.owner.as_deref() != Some(&route.provider.id)
             });
         if initial_compact_error {
-            if let Some(owner) = self
-                .plan
-                .ownership
-                .as_ref()
-                .and_then(|lease| lease.owner.as_ref())
-                .filter(|owner| self.ids.contains(owner))
-            {
-                self.retry_owner = Some(owner.clone());
-            }
+            self.trail.return_to_owner(self.plan.ownership.as_deref());
         }
         let policy =
             super::failure_policy::decision(Some(status.as_u16()), &protocol.observation.error);
         let initial_hard_rejection = before_output && policy.hard;
         if initial_hard_rejection {
-            self.hard_denied
-                .insert((route.provider.id.clone(), route.provider.version.clone()));
+            self.trail.turned_away(&route.provider);
         }
         let initial_capacity = before_output
             && !initial_hard_rejection
@@ -5004,7 +3170,7 @@ impl Exchange<'_> {
             || initial_service_error
             || initial_other_error
         {
-            self.failover.failure(if initial_hard_rejection {
+            self.trail.failover.failure(if initial_hard_rejection {
                 super::failover::Failure::AccountRejected
             } else if initial_capacity {
                 super::failover::Failure::RateLimit
@@ -5015,7 +3181,7 @@ impl Exchange<'_> {
             } else {
                 super::failover::Failure::Protocol
             });
-            let mut cooldown = opening
+            let cooldown = opening
                 .parts
                 .headers
                 .get(header::RETRY_AFTER)
@@ -5023,20 +3189,7 @@ impl Exchange<'_> {
                 .and_then(circuit::retry_after)
                 .max(protocol.observation.retry_after);
             if initial_capacity {
-                if wait_same {
-                    self.capacity_wait_owner = Some(route.provider.id.clone());
-                    self.ids.clear();
-                }
-                self.ordinary_attempts = self.ordinary_attempts.saturating_sub(1);
-                self.capacity_protected = true;
-                self.wait_budget.protect_capacity();
-
-                self.capacity_pending = true;
-                self.capacity_sources.push(CapacitySource {
-                    provider_id: route.provider.id.clone(),
-                    reset_generation,
-                });
-                self.capacity_retry_after = self.capacity_retry_after.max(cooldown);
+                self.trail.uncount();
             }
             protocol.finish(Some(status.as_u16()), code::HTTP);
             let retry_same = initial_service_error && self.stays(&route);
@@ -5047,7 +3200,7 @@ impl Exchange<'_> {
             details.counted_failure = Some(!initial_compact_error && policy.counted_failure);
             details.wait_seconds =
                 cooldown.map(|d| d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0)));
-            let mut event = admission.permits.prepare_report(
+            let event = admission.permits.prepare_report(
                 self.gateway,
                 &route,
                 self.plan.model.as_deref(),
@@ -5056,17 +3209,9 @@ impl Exchange<'_> {
                 } else {
                     policy.reason
                 },
-                self.after(if wait_same {
-                    Action::RetryingSame
-                } else if will_retry {
-                    Action::TryingNext
-                } else if initial_capacity {
-                    Action::Waiting
-                } else {
-                    Action::Returned
-                }),
+                self.after(follows(wait_same, will_retry, initial_capacity)),
                 Some(status.as_u16()),
-                self.attempted,
+                self.trail.attempted,
                 details,
             );
             if initial_capacity {
@@ -5079,21 +3224,19 @@ impl Exchange<'_> {
             let retry_delay = super::attempt::same_provider_delay(
                 retry_same,
                 &route.health_for(&self.plan.requirement),
-                &mut self.transient_retries,
+                &mut self.trail.transient_retries,
                 cooldown,
             );
-            if let Some(delay) = retry_delay {
-                event.action = Action::RetryingSame;
-                event.details.wait_seconds = Some(delay.as_secs());
-            }
-            self.last_error = Some(self.failover.report_failure(Some(&protocol), || {
-                super::health_settlement::publish(self.gateway, event)
-            }));
+            self.trail
+                .report(self.gateway, &protocol, event, retry_delay);
             if initial_capacity {
-                cooldown = cooldown.max(Some(Duration::from_secs(
-                    route.health_for(&self.plan.requirement).retry_in,
-                )));
-                self.capacity_retry_after = self.capacity_retry_after.max(cooldown);
+                self.trail.wait_for(
+                    &route,
+                    reset_generation,
+                    &self.plan.requirement,
+                    cooldown,
+                    wait_same,
+                );
             }
             // Rejected initialization frames are never a successful client response.
             // The upstream payload remains available in the error log.
@@ -5103,7 +3246,8 @@ impl Exchange<'_> {
                 "上游业务请求失败，已结束本次重试",
             ));
             if !policy.retryable && !initial_compact_error {
-                self.failover
+                self.trail
+                    .failover
                     .finish(super::failover::Exit::PermanentRejection);
                 return Err(End::reply(self.last.take().unwrap()));
             }
@@ -5114,7 +3258,7 @@ impl Exchange<'_> {
                 self.transient_retry(&route, reset_generation, delay)
                     .await?;
             } else if !will_retry && !initial_capacity {
-                self.ids.clear();
+                self.trail.ids.clear();
             }
             self.last_category = if initial_hard_rejection || initial_service_error {
                 code::UPSTREAM_REJECTED
@@ -5147,6 +3291,7 @@ impl Exchange<'_> {
         // or the one endless mode fixed. Taken out of the queue while the
         // request waited, it no longer has the request.
         if let Some(id) = self
+            .trail
             .retry_owner
             .clone()
             .or_else(|| self.claude_owner.clone())
@@ -5157,20 +3302,24 @@ impl Exchange<'_> {
         // preserve the existing one-attempt rule instead of silently
         // repeating the request on an arbitrary provider.
         if self.claude_owner.is_none()
-            && ((self.plan.unknown_affinity && !self.capacity_protected)
+            && ((self.plan.unknown_affinity && !self.trail.capacity.protected)
                 || (self.gateway.client_id() == super::ClientId::Claude && self.plan.continuation))
             && self.total_attempted > 0
         {
             return Err(End::Stop);
         }
-        if self.ids.is_empty() {
+        if self.trail.ids.is_empty() {
             if self.ordinary.is_some() {
                 // The provider that took the request over has had its turn.
                 return Err(End::Stop);
             }
             return Err(self.await_capacity().await);
         }
-        let (candidates, new_thread_model_denied) = self.candidates().await?;
+        let Selection {
+            candidates,
+            new_thread_denied,
+            ..
+        } = self.candidates().await?;
         if self.parts.method == hyper::Method::POST
             && is_count_tokens_path(self.parts.uri.path())
             && !candidates.is_empty()
@@ -5197,13 +3346,13 @@ impl Exchange<'_> {
             }
         }
         if route.endless() {
-            let rest = std::mem::take(&mut self.ids);
+            let rest = std::mem::take(&mut self.trail.ids);
             if self.claude_owner.as_deref() != Some(&route.provider.id) {
-                self.unpinned = Some((rest, self.ordinary_attempts));
+                self.unpinned = Some((rest, self.trail.ordinary_attempts));
             }
             self.claude_owner = Some(route.provider.id.clone());
             self.set_unbounded(true);
-            self.wait_budget.pin_provider();
+            self.trail.budget.pin_provider();
         }
         let (upstream, upstream_model) = match upstream_request(
             &mut route,
@@ -5236,7 +3385,7 @@ impl Exchange<'_> {
             }
             return Err(End::Stop);
         }
-        let mut attempt = self.begin(admission, route, upstream_model, new_thread_model_denied);
+        let mut attempt = self.begin(admission, route, upstream_model, new_thread_denied);
         let deadline =
             tokio::time::Instant::now() + Duration::from_secs(self.settings.first_byte_seconds);
         let response = self
@@ -5342,10 +3491,12 @@ impl Exchange<'_> {
         );
         let replay_unsafe = failed && failure_kind == code::FIRST_BYTE_TIMEOUT;
         if replay_unsafe {
-            self.failover.failure(super::failover::Failure::Transport);
-            protocol.associate_failure(self.failover.failure_generation());
+            self.trail
+                .failover
+                .failure(super::failover::Failure::Transport);
+            protocol.associate_failure(self.trail.failover.failure_generation());
         }
-        self.failover.finish(if replay_unsafe {
+        self.trail.failover.finish(if replay_unsafe {
             super::failover::Exit::ReplayUnsafe
         } else {
             super::failover::Exit::Forwarded
@@ -5362,7 +3513,7 @@ impl Exchange<'_> {
                 Reason::Failover,
                 Action::Routed,
                 Some(status.as_u16()),
-                Some(self.attempted.min(u32::MAX as usize) as u32),
+                Some(self.trail.attempted.min(u32::MAX as usize) as u32),
             );
         }
         let delivery = protocol.delivery();
@@ -5396,7 +3547,7 @@ impl Exchange<'_> {
             permits,
             cfg,
             status,
-            attempted: self.attempted,
+            attempted: self.trail.attempted,
             prefix,
             request_budget: self.request_budget.clone(),
             sender,
@@ -5422,16 +3573,17 @@ impl Exchange<'_> {
     }
     /// No attempt produced a response to relay.
     fn exhausted(mut self) -> Response<WireBody> {
-        self.failover
-            .finish(if self.ordinary_attempts > self.settings.max_retries {
+        self.trail.failover.finish(
+            if self.trail.ordinary_attempts > self.settings.max_retries {
                 super::failover::Exit::AttemptsExhausted
             } else {
                 super::failover::Exit::NoEligibleProvider
-            });
+            },
+        );
         self.gateway.record_final(
-            self.last_error.as_ref(),
-            self.failover.failure_reported(),
-            self.previous_provider.as_deref(),
+            self.trail.last_error.as_ref(),
+            self.trail.failover.failure_reported(),
+            self.trail.previous_provider.as_deref(),
             self.plan.model.as_deref(),
             self.last.as_ref().map(|r| r.status().as_u16()),
             self.total_attempted,
@@ -5748,26 +3900,11 @@ async fn forward_inner(
             traffic,
             downstream_upgrade,
             plan,
-            ids,
-            routes,
-            failover,
-            wait_budget,
+            trail: Trail::new(ids, routes, wait_budget, failover),
             last: None,
-            last_error: None,
             last_category: code::NO_PROVIDER,
-            attempted: 0,
             total_attempted: 0,
-            ordinary_attempts: 0,
-            capacity_protected: false,
-            previous_provider: None,
-            capacity_pending: false,
-            capacity_wait_owner: None,
-            hard_denied: std::collections::HashSet::new(),
-            capacity_retry_after: None,
             rpm_retry_after: None,
-            capacity_sources: Vec::new(),
-            transient_retries: 0,
-            retry_owner: None,
             claude_owner: None,
             unpinned: None,
             unbounded: false,
@@ -5785,13 +3922,17 @@ async fn forward_inner(
         }
         loop {
             cx.refresh_endless();
-            if cx.claude_owner.is_none() && cx.ordinary_attempts > cx.settings.max_retries {
+            if cx.claude_owner.is_none() && cx.trail.ordinary_attempts > cx.settings.max_retries {
                 if cx.hand_back(None) {
                     continue;
                 }
                 break;
             }
-            let before = (cx.attempted, cx.ordinary_attempts, cx.ids.clone());
+            let before = (
+                cx.trail.attempted,
+                cx.trail.ordinary_attempts,
+                cx.trail.ids.clone(),
+            );
             // A manual interruption drops the round in progress, with its
             // upstream request and slot, and the request is sent again.
             // Boxed: the round's state is too large to keep on the stack
@@ -5841,42 +3982,4 @@ async fn forward_inner(
         _ = request_budget.wait() => error(StatusCode::GATEWAY_TIMEOUT, code::RETRY_BUDGET_EXHAUSTED, "排队与重试等待预算已耗尽"),
         response = forwarding => response,
     }
-}
-/// Told when the gateway stops, for as long as it runs.
-fn stop_signal(gateway: &Gateway) -> Option<watch::Receiver<bool>> {
-    gateway
-        .request_state()
-        .shutdown
-        .as_ref()
-        .map(watch::Sender::subscribe)
-}
-pub(super) async fn stopping(stop: &mut Option<watch::Receiver<bool>>) {
-    if let Some(stop) = stop {
-        if !*stop.borrow() {
-            let _ = stop.changed().await;
-        }
-    } else {
-        std::future::pending::<()>().await;
-    }
-}
-fn remember(protocol: &super::protocol::Protocol, g: &Gateway, route: &Route, model: Option<&str>) {
-    if let Some(id) = &protocol.observation.response_id {
-        remember_response(
-            g,
-            &route.provider,
-            id,
-            model.or(protocol.observation.model.as_deref()),
-        );
-    }
-}
-/// The response `id` is `provider`'s, made on `model`: a request that
-/// follows it goes there, to the endpoint that made it.
-fn remember_response(
-    g: &Gateway,
-    provider: &super::model::Provider,
-    id: &str,
-    model: Option<&str>,
-) {
-    g.0.endpoints.remember(provider, id);
-    g.remember_model(id, &provider.id, model);
 }
