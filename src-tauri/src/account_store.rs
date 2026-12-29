@@ -5,9 +5,17 @@ use crate::{
     errors::code,
     storage::{self, AppError, Result},
 };
+use parking_lot::Mutex;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
+use std::{path::Path, time::Duration};
+
+mod exchange;
+mod vault;
+mod watch;
+pub(crate) use exchange::{unusable, Exchange};
+pub(crate) use vault::{change, outlasts, Vault};
+pub(crate) use watch::{interrupted, poll, tell, Watch, Watched};
 
 /// From when an account was the one signed in, as Claude Code's accounts and
 /// pi's have it. Antigravity's file has the account under another name.
@@ -71,4 +79,49 @@ pub(crate) fn load<V: DeserializeOwned>(file: &Path, app: &str, version: u32) ->
         return Err(AppError::new(code::STORE, &message));
     }
     Ok(vault)
+}
+/// How long a round of the poll waits for whoever changes the vault. Tests
+/// share the lock around it across threads, and a switch in one of them may
+/// hold it for seconds on a slow runner: there a poll waits it out rather
+/// than look like one that found nothing.
+pub(crate) const POLL_LOCK_WAIT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 1 });
+/// Does `work`, which may wait as long as the keychain takes to answer, and
+/// has `renew` mark the locks every `beat` meanwhile, as their holder does
+/// while it works: left unmarked that long they are taken for abandoned.
+/// `work` is handed the same marking, for a step it must not take once the
+/// locks are someone else's: it marks them then and answers whether they
+/// are still this holder's. Answers what `work` gave and whether the locks
+/// were this holder's to the end. Once one is someone else's nothing is
+/// marked again.
+pub(crate) fn kept_while<T>(
+    beat: Duration,
+    renew: &mut (dyn FnMut() -> bool + Send),
+    work: impl FnOnce(&dyn Fn() -> bool) -> T,
+) -> (T, bool) {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    // Emptied once a lock is someone else's.
+    let marker = Mutex::new(Some(renew));
+    let mark = || {
+        let mut renew = marker.lock();
+        let kept = renew.as_mut().is_some_and(|renew| renew());
+        if !kept {
+            *renew = None;
+        }
+        kept
+    };
+    std::thread::scope(|scope| {
+        // Dropped when `work` is over, which is what ends the marking.
+        let (over, wait) = channel::<()>();
+        let marking = scope.spawn(move || {
+            while matches!(wait.recv_timeout(beat), Err(RecvTimeoutError::Timeout)) {
+                if !mark() {
+                    return false;
+                }
+            }
+            mark()
+        });
+        let done = work(&mark);
+        drop(over);
+        (done, marking.join().unwrap_or(false))
+    })
 }
