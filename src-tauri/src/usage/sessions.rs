@@ -5,6 +5,7 @@
 //! read-only: only counters, hashed ids and cursors survive the reading.
 use super::{model::*, pricing::Pricing};
 use crate::storage::{self, Result};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -232,6 +233,10 @@ pub trait Repository {
     }
     fn save_antigravity_models(&mut self, _models: &str) -> Result<()> {
         Ok(())
+    }
+    /// The cursors of Antigravity's files, where they are remembered.
+    fn antigravity_cursors(&self) -> Option<&Mutex<super::antigravity::Cursors>> {
+        None
     }
     fn data_dir(&self) -> Option<&Path> {
         None

@@ -2222,6 +2222,95 @@ async fn credential_switch_reuses_incremental_cursors_before_and_after() {
 }
 
 #[tokio::test]
+async fn a_cursor_is_read_once_and_again_only_for_a_repair() {
+    let fixture = fixture(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    // The app no longer lists the conversation; it told of its step 3 before.
+    let path = home
+        .join("antigravity")
+        .join("brain")
+        .join("unlisted")
+        .join("transcript.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let line = |step: u64| {
+        format!("{{\"type\":\"PLANNER_RESPONSE\",\"step_index\":{step},\"model\":\"fixture-model\",\"created_at\":\"2026-01-01T00:00:00Z\",\"input_tokens\":3}}\n")
+    };
+    std::fs::write(&path, line(3) + &line(4)).unwrap();
+    let settle = |path: &Path| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+    };
+    settle(&path);
+    let service = crate::usage::Service::new(&dir.path().join("data"));
+    let [listed, unlisted, file] = [
+        "antigravity:rpc:z-good".to_owned(),
+        "antigravity:rpc:unlisted".to_owned(),
+        format!("antigravity:file:{}", path.to_string_lossy()),
+    ]
+    .map(|key| safe_id(&key));
+    let told = json!({"covered": [3]}).to_string();
+    service
+        .query(|store| store.write_batch(&[], Some((&unlisted, &told))))
+        .unwrap();
+    tokio::task::spawn_blocking(move || {
+        TEST_ENDPOINT.with(|endpoint| {
+            *endpoint.borrow_mut() = Some((
+                fixture.api.endpoints[0].origin.clone(),
+                fixture.api.endpoints[0].token.clone(),
+            ))
+        });
+        let sync = |rebuild| {
+            let state = service
+                .sync_roots(vec![("antigravity".into(), Ok(home.clone()))], rebuild)
+                .unwrap();
+            let report = &state.reports["antigravity"];
+            (report.imported, report.errors)
+        };
+        // Which cursors nobody can read: one that was not read stays so.
+        let damaged = || {
+            service
+                .query(|store| {
+                    Ok([&listed, &unlisted, &file].map(|key| store.cursor(key).unwrap().is_none()))
+                })
+                .unwrap()
+        };
+        assert_eq!(sync(None), (3, 0));
+        assert_eq!(damaged(), [false; 3]);
+        service
+            .query(|store| {
+                let sql = "UPDATE cursors SET body=x'00'";
+                Ok(store.connection.execute(sql, []).unwrap())
+            })
+            .unwrap();
+        assert_eq!(sync(None), (0, 0));
+        assert_eq!(damaged(), [true; 3]);
+        // Once the file goes on, so does its reading.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, line(5).as_bytes()).unwrap();
+        drop(file);
+        assert_eq!(sync(None), (1, 0));
+        assert_eq!(damaged(), [true, true, false]);
+        settle(&path);
+        // A repair takes the cursors as the database has them: of the step
+        // the app told of, nothing is known there any more.
+        let (imported, errors) = sync(Some("antigravity"));
+        assert_eq!((imported, errors), (5, 0));
+        assert_eq!(damaged(), [false, true, false]);
+        TEST_ENDPOINT.with(|endpoint| *endpoint.borrow_mut() = None);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn session_title_changes_only_cursor_metadata_and_survives_app_closure() {
     let fixture = fixture(false).await;
     let dir = tempfile::tempdir().unwrap();

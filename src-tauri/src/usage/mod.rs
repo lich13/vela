@@ -117,6 +117,7 @@ struct Inner {
     sessions_read: Mutex<std::collections::BTreeMap<String, i64>>,
     /// What the last reading of each client's sessions knew of their files.
     known_files: Mutex<std::collections::BTreeMap<String, sessions::Memory>>,
+    antigravity_cursors: Mutex<antigravity::Cursors>,
     events: broadcast::Sender<()>,
     antigravity_quota: OneAtATime<Result<QuotaRound>>,
     /// Told whenever an Antigravity account's quota is saved or refreshed (`true` when periods changed).
@@ -396,6 +397,7 @@ impl Service {
             report: Mutex::new(Default::default()),
             sessions_read: Mutex::new(Default::default()),
             known_files: Mutex::new(Default::default()),
+            antigravity_cursors: Mutex::new(Default::default()),
             events,
             antigravity_quota: Default::default(),
             antigravity_quota_events,
@@ -929,6 +931,9 @@ impl sessions::Repository for SessionStore {
     }
     fn save_antigravity_models(&mut self, models: &str) -> Result<()> {
         self.service.query(|db| db.save_antigravity_models(models))
+    }
+    fn antigravity_cursors(&self) -> Option<&Mutex<antigravity::Cursors>> {
+        Some(&self.service.0.antigravity_cursors)
     }
     fn data_dir(&self) -> Option<&Path> {
         Some(&self.service.0.data_dir)
