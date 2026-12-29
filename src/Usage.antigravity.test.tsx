@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
+import { refreshPage } from "./page-refresh";
 import { answer, calls, mock } from "./test-bridge";
 import {
   instanceState,
@@ -880,6 +881,26 @@ describe("Usage Antigravity statistics tab", () => {
       expect(within(periods()).queryByRole("alert")).not.toBeInTheDocument(),
     );
   });
+
+  it.each([
+    ["Claude Code", "get_claude_usage_stats", "get_claude_usage_quota"],
+    ["Antigravity", statsCommand, quotaCommand],
+    ["pi", "get_pi_usage_stats", "get_pi_usage_quota"],
+  ] as const)(
+    "has ⌘R read %s's page again and ask no account for its quota",
+    async (tab, stats, quota) => {
+      const user = userEvent.setup();
+      render(<Usage />);
+      await user.click(screen.getByRole("tab", { name: tab }));
+      await waitFor(() => expect(calls(quota)).toHaveLength(1));
+      await settle();
+      expect(calls(stats)).toHaveLength(1);
+      act(() => refreshPage());
+      await settle();
+      expect(calls(stats)).toHaveLength(2);
+      expect(calls(quota)).toHaveLength(1);
+    },
+  );
 
   it("reads the periods again when someone else saved them, and still hears its own answer", async () => {
     const answer = asking();

@@ -7,7 +7,8 @@ import type { ClientId } from "./types";
 export type Named = Page | "settings";
 /**
  * Where the window is sent: a page, a platform's gateway with what is to be
- * done there, or an event of the log. The settings lie over the page shown.
+ * done there, the usage of a platform or of one of its providers, or an event
+ * of the log. The settings lie over the page shown.
  */
 export type Destination =
   | { page: Named }
@@ -18,6 +19,10 @@ export type Destination =
       dialog?: GatewayDialog;
       /** A provider of the platform, and which of its dialogs. */
       provider?: { id: string; action?: ProviderAction };
+    }
+  | {
+      page: "usage";
+      of: { clientId: ClientId; providerId: string | null };
     }
   | {
       page: "logs";

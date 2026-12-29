@@ -80,3 +80,38 @@ it("begins anew for another instance", async () => {
   expect(screen.getByLabelText("用量客户端")).toHaveValue("");
   expect(rows()).toHaveLength(1);
 });
+
+it("lists the requests of the provider it is asked for, whatever it was left at", async () => {
+  const user = userEvent.setup();
+  const first = await renderUsage();
+  await user.selectOptions(screen.getByLabelText("用量客户端"), "codex");
+  await user.selectOptions(screen.getByLabelText("请求类型"), "compaction");
+  await user.click(screen.getByRole("tab", { name: "模型" }));
+  first.unmount();
+  const reads = calls("get_usage_logs").length;
+
+  const consumed = vi.fn();
+  render(
+    <Usage
+      focus={{ clientId: "agy", providerId: "fixture-provider", sequence: 1 }}
+      consumed={consumed}
+    />,
+  );
+  await waitFor(() =>
+    expect(calls("get_usage_logs").length).toBeGreaterThan(reads),
+  );
+  // Nothing is read for what the page was left at.
+  for (const [, { filter }] of calls("get_usage_logs").slice(reads)) {
+    expect(filter).toMatchObject({
+      client: "antigravity",
+      provider: "fixture-provider",
+      page: 1,
+    });
+    expect(filter.operation).toBeUndefined();
+  }
+  expect(screen.getByRole("tab", { name: "请求日志" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(consumed).toHaveBeenCalledOnce();
+});

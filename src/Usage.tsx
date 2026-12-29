@@ -38,7 +38,8 @@ import { command } from "./bridge";
 import PageBar from "./PageBar";
 import Skeleton from "./Skeleton";
 import { useKept, useKeptScroll } from "./page-memory";
-import { errorOf } from "./types";
+import { usePageRefresh } from "./page-refresh";
+import { errorOf, type ClientId } from "./types";
 import { useTransientError } from "./transient-error";
 import { claudeCycles, findCycle, isCycle } from "./usage-cycles";
 import { confirmAction } from "./confirmation";
@@ -82,8 +83,18 @@ function UsageAntigravityWithSpeed({
 
 export default function Usage({
   onDirtyChange,
+  focus,
+  consumed,
 }: {
   onDirtyChange?: (dirty: boolean) => void;
+  /** Whose requests to list, where the page was asked for with a word on it. */
+  focus?: {
+    clientId: ClientId;
+    /** Without one, the platform's. */
+    providerId: string | null;
+    sequence: number;
+  } | null;
+  consumed?: () => void;
 }) {
   const { remote } = useInstance();
   const [billOpen, setBillOpen] = useState(false);
@@ -99,6 +110,23 @@ export default function Usage({
       page: 1,
       rankings: firstPages(now.rankings),
     }));
+  // Before anything is read for what the page was narrowed to until now.
+  const [focused, setFocused] = useState(0);
+  if (focus && focus.sequence !== focused) {
+    setFocused(focus.sequence);
+    narrow({
+      tab: "requests",
+      client: focus.clientId === "agy" ? "antigravity" : focus.clientId,
+      provider: focus.providerId ?? "",
+      operation: "",
+      entryKey: "",
+      status: "",
+      curvePick: "",
+    });
+  }
+  useEffect(() => {
+    if (focus) consumed?.();
+  }, [focus?.sequence]);
   const { tab, client, provider, operation, entryKey, status, page } = view;
   const { range, from, to, live } = view;
   const [selected, setSelected] = useState<UsageRecord | null>(null),
@@ -287,6 +315,13 @@ export default function Usage({
     if (activeTab === "pi") void piQuota.askAnew("");
     void state.refresh();
   };
+  usePageRefresh(() => {
+    // What the page itself counts. No account is asked for its quota.
+    if (activeTab === "antigravity") void antigravity.readAgain();
+    else load();
+    void state.refresh();
+    void names.refresh();
+  });
   const out = useRef(new Set<string>());
   /** One that has yet to answer the turn before is left to. */
   const inTurn = (name: string, again: () => Promise<void>) => {

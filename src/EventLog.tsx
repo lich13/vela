@@ -35,6 +35,7 @@ import { command } from "./bridge";
 import { confirmAction } from "./confirmation";
 import { readGatewayDirectory } from "./gateway-directory";
 import { currentInstance, useInstance } from "./instance";
+import type { Go } from "./destination";
 import { errorOf, type ClientId, type GatewayState } from "./types";
 import { useTransientError } from "./transient-error";
 import Tabs, { type Tab } from "./Tabs";
@@ -329,7 +330,10 @@ const EventRow = memo(function EventRow({
 export default function EventLog({
   focus,
   consumed,
+  go,
 }: {
+  /** Where the details send the window: to the event's provider, its usage. */
+  go?: Go;
   focus?: {
     /** Without one, the log of the provider or the platform. */
     id: string | null;
