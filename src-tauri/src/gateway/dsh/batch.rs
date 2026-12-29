@@ -9,60 +9,6 @@ pub struct ProfileResult {
     pub error: Option<String>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn a_conflict_after_preflight_keeps_success_and_marks_remaining_profiles() {
-        let (home, _parent, gateway) = super::super::shared_profile_tests::fixture();
-        let profiles: Vec<Options> = ["desktop", "headless", "web"]
-            .into_iter()
-            .map(|profile| Options {
-                profile: profile.into(),
-                ..super::super::shared_profile_tests::options()
-            })
-            .collect();
-        let inputs = profiles
-            .iter()
-            .map(|p| {
-                let input = Input::read(home.path(), &p.profile).unwrap();
-                (input.dir.join(PATCH), input.patch.before, input.layers)
-            })
-            .collect();
-        std::fs::write(
-            home.path().join("profiles/headless").join(PATCH),
-            "# external edit\n[]\n",
-        )
-        .unwrap();
-        let result = gateway
-            .apply_dsh_profiles(
-                home.path(),
-                &gateway.try_view().unwrap().revision,
-                None,
-                profiles,
-                inputs,
-                Import::Found,
-                false,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            result.results.iter().map(|r| r.status).collect::<Vec<_>>(),
-            ["success", "failed", "pending"]
-        );
-        assert!(
-            std::fs::read_to_string(home.path().join("profiles/desktop").join(PATCH))
-                .unwrap()
-                .contains(ROUTE)
-        );
-        assert!(
-            !std::fs::read_to_string(home.path().join("profiles/web").join(PATCH))
-                .unwrap()
-                .contains(ROUTE)
-        );
-        gateway.stop_dsh(false).await.unwrap();
-    }
-}
 #[derive(Serialize)]
 pub struct Batch {
     pub state: View,
@@ -319,5 +265,60 @@ impl Gateway {
             state: self.try_view()?,
             results,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn a_conflict_after_preflight_keeps_success_and_marks_remaining_profiles() {
+        let (home, _parent, gateway) = super::super::shared_profile_tests::fixture();
+        let profiles: Vec<Options> = ["desktop", "headless", "web"]
+            .into_iter()
+            .map(|profile| Options {
+                profile: profile.into(),
+                ..super::super::shared_profile_tests::options()
+            })
+            .collect();
+        let inputs = profiles
+            .iter()
+            .map(|p| {
+                let input = Input::read(home.path(), &p.profile).unwrap();
+                (input.dir.join(PATCH), input.patch.before, input.layers)
+            })
+            .collect();
+        std::fs::write(
+            home.path().join("profiles/headless").join(PATCH),
+            "# external edit\n[]\n",
+        )
+        .unwrap();
+        let result = gateway
+            .apply_dsh_profiles(
+                home.path(),
+                &gateway.try_view().unwrap().revision,
+                None,
+                profiles,
+                inputs,
+                Import::Found,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.results.iter().map(|r| r.status).collect::<Vec<_>>(),
+            ["success", "failed", "pending"]
+        );
+        assert!(
+            std::fs::read_to_string(home.path().join("profiles/desktop").join(PATCH))
+                .unwrap()
+                .contains(ROUTE)
+        );
+        assert!(
+            !std::fs::read_to_string(home.path().join("profiles/web").join(PATCH))
+                .unwrap()
+                .contains(ROUTE)
+        );
+        gateway.stop_dsh(false).await.unwrap();
     }
 }
