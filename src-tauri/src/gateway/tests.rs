@@ -2,7 +2,7 @@
 #[path = "failover_diagnostics_tests.rs"]
 mod failover_diagnostics_tests;
 use super::*;
-use crate::gateway::test_support::form;
+use crate::gateway::{queries::host, test_support::form};
 fn capacity_message(status: hyper::StatusCode, body: &[u8]) -> bool {
     failure_policy::decision(
         Some(status.as_u16()),
