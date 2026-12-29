@@ -169,11 +169,6 @@ pub(in crate::gateway) struct PiLinkNode {
     pub models: Vec<PiNodeModel>,
 }
 
-/// Whether this Vela links pi to `client`: a server has no Antigravity.
-fn listed(client: ClientId) -> bool {
-    cfg!(feature = "desktop") || client != ClientId::Agy
-}
-
 fn stopped() -> AppError {
     AppError::new(code::GATEWAY_STOPPED, "请先启用 pi 网关")
 }
@@ -361,7 +356,7 @@ impl Gateway {
         if self.0.client != ClientId::Pi {
             return Err(AppError::new(code::CLIENT, "只有 pi 网关可以接入其他平台"));
         }
-        if !PI_LINKABLE.contains(&client) || !listed(client) {
+        if !client.linkable() {
             return Err(AppError::new(code::CLIENT, "不能把 pi 接入该平台"));
         }
         let _listener = self.0.registry.lifecycle.lock().await;
@@ -498,7 +493,7 @@ impl Gateway {
     ) -> Vec<PiLinkInfo> {
         PI_LINKABLE
             .into_iter()
-            .filter(|client| listed(*client))
+            .filter(|client| client.linkable())
             .map(|client| {
                 let link = links.get(client);
                 let (target_running, held, identity_missing) = self

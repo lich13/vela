@@ -111,6 +111,8 @@ impl Registry {
                 keys: tokens(keys),
                 shared: Arc::downgrade(shared),
             });
+            // Whichever was opened first, they are gone through in one order.
+            entries.sort_by_key(|entry| entry.client as u8);
         });
     }
     /// Publish only after the private store transaction has committed or reloaded.

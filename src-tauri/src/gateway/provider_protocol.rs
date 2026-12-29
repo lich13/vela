@@ -66,7 +66,7 @@ pub enum MessagesAuth {
     Bearer,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Connection {
     pub protocol: Protocol,

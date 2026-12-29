@@ -25,9 +25,7 @@ impl Gateway {
     /// it stops, and pi's link stays.
     pub async fn set_pi_only(&self, enabled: bool, expected: &str, home: &Path) -> Result<View> {
         let client = self.0.client;
-        // A server has no Antigravity gateway to link pi to.
-        if !PI_LINKABLE.contains(&client) || (!cfg!(feature = "desktop") && client == ClientId::Agy)
-        {
+        if !client.linkable() {
             return Err(AppError::new(code::CLIENT, "该平台不能仅为 pi 开启"));
         }
         let (running, pi_only) = {

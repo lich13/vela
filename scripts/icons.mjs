@@ -63,7 +63,10 @@ for (const [type, size] of [
   ["ic09", 512],
   ["ic10", 1024],
 ]) {
-  const data = icons.get(size),
+  // 256 colours, dithered: a third of the bytes and nothing to see of it.
+  const data = await sharp(icons.get(size))
+      .png({ palette: true, effort: 10 })
+      .toBuffer(),
     h = Buffer.alloc(8);
   h.write(type);
   h.writeUInt32BE(data.length + 8, 4);

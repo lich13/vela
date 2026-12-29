@@ -1,3 +1,4 @@
+use super::model::Delegated;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -154,6 +155,42 @@ impl ClientId {
         ]
         .into_iter()
         .any(|protocol| self.accepts_protocol(protocol))
+    }
+    /// Whether each of the client's providers keeps a connection of its own,
+    /// with the protocol it speaks. The others' all speak their client's.
+    pub(super) fn keeps_connections(self) -> bool {
+        matches!(self, Self::Agy | Self::Grok | Self::Dsh | Self::Pi)
+    }
+    /// Whether a file of the client's names the one address and token it
+    /// connects with, which the gateway takes over and gives back. Every
+    /// other client is brought to the gateway in a way of its own.
+    pub(super) fn connects_by_file(self) -> bool {
+        matches!(self, Self::Codex | Self::Claude | Self::Grok)
+    }
+    /// Whether one of the client's providers may take its requests of `kind`
+    /// over from the others.
+    pub(super) fn delegates(self, kind: Delegated) -> bool {
+        match kind {
+            Delegated::Compaction | Delegated::Auxiliary => {
+                matches!(self, Self::Codex | Self::Claude)
+            }
+            Delegated::WebSearch => self != Self::Pi,
+            Delegated::WebFetch => self == Self::Dsh,
+        }
+    }
+    /// Whether a provider may take over the client's conversations once they
+    /// are compacted. pi's summaries name no conversation.
+    pub(super) fn hands_over_compacted(self) -> bool {
+        matches!(self, Self::Codex | Self::Claude)
+    }
+    /// Whether a provider may take over the client's new conversations.
+    pub(super) fn hands_over_new(self) -> bool {
+        self.hands_over_compacted() || self == Self::Pi
+    }
+    /// Whether this Vela links pi to the client's gateway: a server has no
+    /// Antigravity.
+    pub(super) fn linkable(self) -> bool {
+        PI_LINKABLE.contains(&self) && (cfg!(feature = "desktop") || self != Self::Agy)
     }
 }
 

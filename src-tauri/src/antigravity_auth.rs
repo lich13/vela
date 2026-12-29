@@ -1399,12 +1399,6 @@ pub fn provider_timeline(data_dir: &Path, gemini_home: Option<&Path>) -> Provide
     }
     ProviderTimeline { spans, open_start }
 }
-pub fn poll_state(
-    paths: &Paths,
-    last_stamp: &mut Option<String>,
-) -> Result<Option<AntigravityAuthState>> {
-    poll_state_attentive(paths, last_stamp, true)
-}
 fn oauth_file_stamp(paths: &Paths) -> Result<String> {
     let mut stamp = String::from("oauth;");
     for path in paths.watched_files() {
