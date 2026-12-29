@@ -1032,6 +1032,7 @@ describe("usage records", () => {
 
     expect(mock.listeners.has("app-visibility")).toBe(true);
     act(() => mock.listeners.get("app-visibility")!(false));
+    await flush();
     const nativeHidden = calls("get_usage_logs").length;
     const hiddenStateReads = calls("get_usage_state").length;
     await act(async () => mock.listeners.get("usage-state")?.(undefined));
@@ -1643,9 +1644,12 @@ describe("usage navigation", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     const confirmations = mock.confirm.mock.calls.length;
     await user.click(within(navigation).getByRole("button", { name: "用量" }));
-    expect(
-      await screen.findByRole("tab", { name: "请求日志" }),
-    ).toHaveAttribute("aria-selected", "true");
+    // The page is found as it was left, without the draft.
+    expect(await screen.findByRole("tab", { name: "定价" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(mock.confirm).toHaveBeenCalledTimes(confirmations);
   });
 });

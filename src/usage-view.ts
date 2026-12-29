@@ -1,0 +1,57 @@
+import { localSecond } from "./usage-format";
+import { initialRanking, type RankingView } from "./UsageRanking";
+
+/** What the usage page is narrowed to and shows, kept while it is away. */
+export type UsageView = {
+  tab: string;
+  client: string;
+  provider: string;
+  operation: string;
+  entryKey: string;
+  status: string;
+  page: number;
+  range: string;
+  from: string;
+  to: string;
+  /** A custom range ends now, and goes on ending now. */
+  live: boolean;
+  /**
+   * The row chosen among the curves. The providers of a host together are no
+   * provider the page can be narrowed to, so it is kept beside the filter and
+   * let go wherever the filter is set from outside the curves.
+   */
+  curvePick: string;
+  /** The saved Claude account whose quota is asked for; none is the one signed in. */
+  claudeAccount: string;
+  rankings: Record<string, RankingView>;
+};
+
+const local = (n: number) => localSecond(n).slice(0, 16);
+export const initialView = (): UsageView => ({
+  tab: "requests",
+  client: "",
+  provider: "",
+  operation: "",
+  entryKey: "",
+  status: "",
+  page: 1,
+  range: "today",
+  from: local(Date.now() - 86_400_000),
+  to: local(Date.now()),
+  live: true,
+  curvePick: "",
+  claudeAccount: "",
+  rankings: {
+    providers: initialRanking,
+    models: initialRanking,
+    keys: initialRanking,
+  },
+});
+
+export const firstPages = (rankings: UsageView["rankings"]) =>
+  Object.fromEntries(
+    Object.entries(rankings).map(([id, ranking]) => [
+      id,
+      { ...ranking, page: 1 },
+    ]),
+  );

@@ -1,0 +1,82 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setInstanceState } from "./instance";
+import { answer, calls, deferred } from "./test-bridge";
+import {
+  instanceState,
+  serveUsage,
+  tokyo,
+  usageDashboard,
+  usageRecord,
+} from "./test-fixtures";
+import { renderUsage } from "./test-usage";
+import type { UsagePage } from "./usage-types";
+
+vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
+
+import Usage from "./Usage";
+
+const shown = (active: "local" | "m1") =>
+  act(() =>
+    setInstanceState({ ...instanceState(active, []), machines: [tokyo] }),
+  );
+const rows = () => within(screen.getByRole("table")).getAllByRole("row");
+
+beforeEach(() =>
+  serveUsage(
+    () => [usageRecord({ id: "fixture-kept" })],
+    () => usageDashboard(1),
+  ),
+);
+afterEach(() => shown("local"));
+
+it("is found as it was left, with what it last read there while that is read again", async () => {
+  const user = userEvent.setup();
+  const first = await renderUsage();
+  await user.selectOptions(screen.getByLabelText("用量客户端"), "codex");
+  await user.selectOptions(screen.getByLabelText("请求类型"), "compaction");
+  await waitFor(() =>
+    expect(calls("get_usage_logs").at(-1)![1].filter).toMatchObject({
+      client: "codex",
+      operation: "compaction",
+    }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled(),
+  );
+  first.unmount();
+
+  const slow = deferred<UsagePage>();
+  answer("get_usage_logs", () => slow.promise);
+  const reads = calls("get_usage_logs").length;
+  render(<Usage />);
+  // Before anything is answered.
+  expect(rows()).toHaveLength(2);
+  expect(screen.getByLabelText("用量客户端")).toHaveValue("codex");
+  expect(screen.getByLabelText("请求类型")).toHaveValue("compaction");
+  await waitFor(() =>
+    expect(calls("get_usage_logs")).toHaveLength(reads + 1),
+  );
+  await act(async () =>
+    slow.resolve({ rows: [], page: 1, total: 0, detailSince: 0 }),
+  );
+  expect(rows()).toHaveLength(1);
+});
+
+it("begins anew for another instance", async () => {
+  const user = userEvent.setup();
+  const first = await renderUsage();
+  await user.selectOptions(screen.getByLabelText("用量客户端"), "codex");
+  await user.click(screen.getByRole("tab", { name: "模型" }));
+  first.unmount();
+  shown("m1");
+  answer("get_usage_logs", () => new Promise(() => {}));
+  render(<Usage />);
+  expect(screen.getByRole("tab", { name: "请求日志" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(screen.getByLabelText("用量客户端")).toHaveValue("");
+  expect(rows()).toHaveLength(1);
+});
