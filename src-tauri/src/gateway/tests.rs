@@ -1002,7 +1002,8 @@ async fn a_body_this_machine_cannot_keep_is_no_fault_of_the_request() {
     // What memory holds makes no directory.
     assert_eq!(send(16).await.status(), 200);
     assert_eq!(spool_dir(&g.0.data), None);
-    const LONG: usize = 3 * 1024 * 1024;
+    // Refused at its last byte, so that its sender has none left to write.
+    const LONG: usize = replay::MEMORY_LIMIT + 1;
     assert_eq!(send(LONG).await.status(), 200);
 
     // The directory is gone, as after a disk was cleaned or filled.
