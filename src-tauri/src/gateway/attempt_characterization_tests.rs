@@ -80,10 +80,14 @@ impl Upstream {
 
 /// An upstream that takes `steps` one by one and repeats the last.
 async fn upstream(steps: impl IntoIterator<Item = Step>) -> Upstream {
+    upstream_at(0, steps).await
+}
+/// One at the port another left, or at any for 0.
+async fn upstream_at(port: u16, steps: impl IntoIterator<Item = Step>) -> Upstream {
     let steps = Arc::new(Mutex::new(steps.into_iter().collect::<VecDeque<_>>()));
     let hits = Arc::new(AtomicUsize::new(0));
     let seen = hits.clone();
-    let server = loopback::server(move |request| {
+    let server = loopback::server_at(port, move |request| {
         let steps = steps.clone();
         let seen = seen.clone();
         async move {
@@ -703,46 +707,126 @@ async fn an_event_of_a_retry_in_passing_tells_its_wait_over_http_and_not_over_a_
     }
 }
 
-#[tokio::test]
-async fn a_dead_network_is_waited_out_without_a_slot_over_http_and_with_it_over_a_socket() {
-    for wire in WIRES {
+/// A thread at a provider that cannot be reached, with nowhere else to go.
+struct Cut {
+    rig: Rig,
+    port: u16,
+    backup: Upstream,
+}
+impl Cut {
+    async fn new() -> Self {
         let owner = upstream([Step::Serve]).await;
         let backup = upstream([Step::Serve]).await;
         let rig = Rig::new(&[&owner, &backup], |s| {
             s.network_probe = true;
             s.network_probe_attempts = 1;
             s.connect_seconds = 1;
+            s.queue_seconds = 10;
         })
         .await;
         rig.owned().await;
-        // Manual mode leaves the request nowhere else to go.
-        rig.edit(Edit::Mode {
-            mode: "manual".into(),
-        });
+        rig.queue(1, false);
+        let port = owner.server.port;
         owner.server.stop().await;
-        let pending = rig.asking(wire, followup());
+        Self { rig, port, backup }
+    }
+    /// Waits until a request is held for the network, and without a slot.
+    async fn held(&self) {
+        let held = |request: &super::wait_budget::PendingRequest| {
+            request.phase == "held" && request.remaining_seconds.is_none()
+        };
         tokio::time::timeout(Duration::from_secs(10), async {
-            while !rig
-                .gateway
-                .view()
-                .pending_requests
-                .iter()
-                .any(|request| request.phase == "held" && request.remaining_seconds.is_none())
-            {
+            while !self.rig.gateway.view().pending_requests.iter().any(held) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
         .expect("the request was not held");
-        assert_eq!(
-            rig.gateway.view().providers[0].active_requests,
-            usize::from(wire == Wire::Socket),
-            "{wire:?}"
-        );
-        assert_eq!(backup.hits(), 0);
-        pending.abort();
-        let _ = pending.await;
+        assert_eq!(self.rig.gateway.view().providers[0].active_requests, 0);
     }
+    /// The network is back.
+    async fn mended(&self) -> Upstream {
+        upstream_at(self.port, [Step::Serve]).await
+    }
+}
+
+#[tokio::test]
+async fn a_dead_network_is_waited_out_without_a_slot() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Meanwhile {
+        Nothing,
+        /// Another request takes the provider's only slot.
+        Taken,
+        /// The provider is reset by hand.
+        Reset,
+        /// The provider leaves the queue, and another one enters it.
+        Replaced,
+    }
+    use Meanwhile::{Nothing, Replaced, Reset, Taken};
+    let run = async |wire: Wire, meanwhile: Meanwhile| {
+        let cut = Cut::new().await;
+        let pending = cut.rig.asking(wire, followup());
+        cut.held().await;
+        let slot = match meanwhile {
+            Nothing => None,
+            Taken => Some(cut.rig.occupy(0).await),
+            Reset => {
+                cut.rig.edit(Edit::Reset { id: cut.rig.id(0) });
+                None
+            }
+            Replaced => {
+                cut.rig.queue(1, true);
+                cut.rig.queue(0, false);
+                assert!(pending.await.unwrap().served(), "{wire:?}");
+                assert_eq!(cut.backup.hits(), 1, "{wire:?}");
+                return;
+            }
+        };
+        let owner = cut.mended().await;
+        if slot.is_some() {
+            // It takes a slot again, as any request does, before it is sent.
+            until(|| cut.rig.gateway.view().waiting_requests == 1).await;
+            assert_eq!(owner.hits(), 0, "{wire:?}");
+            drop(slot);
+        }
+        let answer = pending.await.unwrap();
+        assert!(answer.served(), "{wire:?} {meanwhile:?}: {answer:?}");
+        assert_eq!(
+            (owner.hits(), cut.backup.hits()),
+            (1, 0),
+            "{wire:?} {meanwhile:?}"
+        );
+    };
+    futures_util::future::join_all(
+        WIRES.into_iter().flat_map(|wire| {
+            [Nothing, Taken, Reset, Replaced].map(|meanwhile| run(wire, meanwhile))
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_turn_held_for_the_network_is_cancelled_and_the_next_one_served() {
+    let cut = Cut::new().await;
+    let mut socket = ws_client(&cut.rig.gateway, THREAD).await;
+    let mut body = followup();
+    body["type"] = "response.create".into();
+    for frame in [body, json!({"type": "response.cancel"})] {
+        let cancelling = frame["type"] == "response.cancel";
+        if cancelling {
+            cut.held().await;
+        }
+        socket
+            .send(yawc::Frame::text(frame.to_string()))
+            .await
+            .unwrap();
+    }
+    let told = next_data_frame(&mut socket, Duration::from_secs(5)).await;
+    assert_eq!(told.as_str(), r#"{"type":"response.cancelled"}"#);
+    until(|| cut.rig.gateway.0.links.is_empty()).await;
+    let owner = cut.mended().await;
+    assert!(turn(&mut socket, followup()).await.served());
+    assert_eq!((owner.hits(), cut.backup.hits()), (1, 0));
 }
 
 #[tokio::test]

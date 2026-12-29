@@ -1478,6 +1478,10 @@ async fn connect(
                 }
                 last_model_payload = None;
                 settle_failure(&mut admission.permits, cfg, &failure);
+                // The slot is another's from here on: a wait may be a long one.
+                let route = admission.route.clone();
+                let reset_generation = admission.reset_generation;
+                drop(admission);
                 if !retryable {
                     trail
                         .failover
@@ -1490,7 +1494,6 @@ async fn connect(
                 if super::connectivity::connection_failure(failure.details.local_code.as_deref())
                     && (retry_delay.is_some() || !fallback)
                 {
-                    let route = admission.route.clone();
                     match while_connecting(
                         client,
                         super::connectivity::settle(
@@ -1533,12 +1536,11 @@ async fn connect(
                         super::failover::WaitKind::TransientRetry,
                         Some(delay.as_secs()),
                     );
+                    let provider_id = route.provider.id.clone();
                     let source = CapacitySource {
-                        provider_id: admission.route.provider.id.clone(),
-                        reset_generation: admission.reset_generation,
+                        provider_id: provider_id.clone(),
+                        reset_generation,
                     };
-                    let provider_id = source.provider_id.clone();
-                    drop(admission);
                     while_connecting(
                         client,
                         g.0.admission.wait_transient(source, delay, cfg.max_waiting),
@@ -1565,8 +1567,8 @@ async fn connect(
                 }
                 if failure.capacity {
                     trail.wait_for(
-                        &admission.route,
-                        admission.reset_generation,
+                        &route,
+                        reset_generation,
                         requirement,
                         failure.retry,
                         wait_same,
