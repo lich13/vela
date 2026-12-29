@@ -22,7 +22,8 @@ export type Destination =
     }
   | {
       page: "usage";
-      of: { clientId: ClientId; providerId: string | null };
+      /** With `at`, in seconds, the usage of that day. */
+      of: { clientId: ClientId; providerId: string | null; at?: number };
     }
   | {
       page: "logs";

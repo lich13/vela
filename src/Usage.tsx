@@ -21,7 +21,7 @@ import {
   useReading,
 } from "./usage-readings";
 import { useUsageSpeed } from "./usage-speed";
-import { firstPages, initialView, type UsageView } from "./usage-view";
+import { dayOf, firstPages, initialView, type UsageView } from "./usage-view";
 import {
   Suspense,
   lazy,
@@ -92,6 +92,8 @@ export default function Usage({
     clientId: ClientId;
     /** Without one, the platform's. */
     providerId: string | null;
+    /** A time, in seconds, on the day to show. */
+    at?: number;
     sequence: number;
   } | null;
   consumed?: () => void;
@@ -122,6 +124,7 @@ export default function Usage({
       entryKey: "",
       status: "",
       curvePick: "",
+      ...(focus.at === undefined ? {} : dayOf(focus.at)),
     });
   }
   useEffect(() => {

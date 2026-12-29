@@ -115,3 +115,19 @@ it("lists the requests of the provider it is asked for, whatever it was left at"
   );
   expect(consumed).toHaveBeenCalledOnce();
 });
+
+it("shows the day of what it was asked for about", async () => {
+  const at = Math.floor(new Date(2026, 0, 5, 9, 30).getTime() / 1000);
+  render(
+    <Usage
+      focus={{ clientId: "codex", providerId: null, at, sequence: 1 }}
+      consumed={() => {}}
+    />,
+  );
+  await waitFor(() => expect(calls("get_usage_logs")).not.toHaveLength(0));
+  for (const [, { filter }] of calls("get_usage_logs")) {
+    const day = [filter.start!, filter.end!].map((at) => new Date(at));
+    expect(day[0]).toEqual(new Date(2026, 0, 5));
+    expect(day[1].getDate()).toBe(5);
+  }
+});

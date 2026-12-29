@@ -227,6 +227,7 @@ function Shell({
   const [focusUsage, setFocusUsage] = useState<{
     clientId: ClientId;
     providerId: string | null;
+    at?: number;
     sequence: number;
   } | null>(null);
   const [jumping, setJumping] = useState(false);

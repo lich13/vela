@@ -111,7 +111,7 @@ export default function EventDetail({
                 onClick={() =>
                   go({
                     page: "usage",
-                    of: { clientId, providerId: r.providerId },
+                    of: { clientId, providerId: r.providerId, at: r.lastAt },
                   })
                 }
               >
