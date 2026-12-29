@@ -1053,3 +1053,83 @@ let demoEvents: EventRecord[] = [
     },
   },
 ];
+// Enough of them for a page to be left at, each platform's among them.
+if (densePreview) {
+  const at = Math.floor(Date.now() / 1000);
+  const failures: Partial<EventRecord>[] = [
+    {
+      clientId: "codex",
+      providerId: "primary",
+      model: "gpt-example",
+      reason: "rate_limit",
+      action: "trying_next",
+      status: 429,
+      errorCode: "RATE_LIMIT",
+      details: {
+        upstreamCode: "rate_limit_exceeded",
+        message: "Rate limit reached for fixture requests per minute",
+        countedFailure: false,
+        waitSeconds: 60,
+      },
+    },
+    {
+      clientId: "claude",
+      providerId: "primary",
+      model: "claude-example",
+      reason: "capacity",
+      action: "retrying_same",
+      status: 529,
+      errorCode: "CAPACITY",
+      level: "error",
+      details: {
+        upstreamType: "overloaded_error",
+        message: "Overloaded",
+        countedFailure: false,
+        waitSeconds: 8,
+      },
+    },
+    {
+      clientId: "agy",
+      providerId: "removed-since",
+      reason: "network",
+      action: "trying_next",
+      status: null,
+      errorCode: "NETWORK_ERROR",
+      details: { message: "建立连接超时", countedFailure: true },
+    },
+    {
+      clientId: "dsh",
+      providerId: "deepseek",
+      reason: "authentication",
+      action: "returned",
+      status: 401,
+      errorCode: "AUTHENTICATION",
+      level: "error",
+      details: {
+        upstreamCode: "invalid_api_key",
+        message: "Authentication Fails, the fixture key is invalid",
+        countedFailure: false,
+      },
+    },
+  ];
+  demoEvents.push(
+    ...Array.from({ length: 118 }, (_, i): EventRecord => ({
+      id: `fixture-dense-${i}`,
+      firstAt: at - 900 * (i + 2),
+      lastAt: at - 900 * (i + 1),
+      count: i % 5 ? 1 : 3 + i,
+      clientId: "codex",
+      providerId: null,
+      model: null,
+      reason: "network",
+      action: "stopped",
+      level: "warning",
+      status: null,
+      errorCode: "NETWORK_ERROR",
+      origin: "upstream",
+      category: "ordinary_error",
+      attempt: 1,
+      ...failures[i % failures.length],
+    })),
+  );
+}

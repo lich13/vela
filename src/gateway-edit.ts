@@ -6,6 +6,13 @@ import type { ClientId, GatewayState } from "./types";
 // Background events never advance an open form's original editing baseline.
 export type EditRevision = string | null;
 
+/** Writes an edit of a provider's, and says so once it is done. */
+export type SaveProvider = (
+  edit: GatewayEdit,
+  revision: EditRevision,
+  done?: string,
+) => Promise<GatewayState | undefined>;
+
 /** Writes one edit; what comes back holds the revision the next is written against. */
 export async function saveGatewayEdit(
   clientId: ClientId,

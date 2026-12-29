@@ -3,11 +3,12 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 const drawn = vi.hoisted(() => ({ rows: 0 }));
-// Every row draws one, and nothing else on the page does.
-vi.mock("./ConnectionTestIcon", () => ({
-  default: () => {
+// Every row asks it once, and nothing else on the page does.
+vi.mock("./gateway-routing", async (original) => ({
+  ...(await original<typeof import("./gateway-routing")>()),
+  idleTakeover: () => {
     drawn.rows++;
-    return null;
+    return "";
   },
 }));
 import Gateway from "./Gateway";
@@ -25,7 +26,7 @@ beforeEach(() => {
 it("draws a row again only where what it shows has changed", async () => {
   render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
   const [first] = gatewayDemo.providers;
-  await screen.findByText(first.name, { selector: ".provider-title" });
+  await screen.findByRole("button", { name: first.name });
   expect(drawn.rows).toBeGreaterThanOrEqual(gatewayDemo.providers.length);
   const tell = (change: (state: typeof gatewayDemo) => void) => {
     const state = structuredClone(gatewayDemo);

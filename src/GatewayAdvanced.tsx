@@ -1,5 +1,6 @@
 import { command } from "./bridge";
 import { Pencil, Plus, Trash2 } from "lucide-react";
+import EditBar from "./EditBar";
 import FailureRuleDialog from "./FailureRuleDialog";
 import { failureCategories, type FailureRule } from "./failure-policy-types";
 import { useId, useRef, useState, type ReactNode } from "react";
@@ -10,7 +11,7 @@ import {
   type GatewayListener,
 } from "./types";
 import { useTransientError } from "./transient-error";
-import { useDirtyReport } from "./draft-report";
+import { useDraft } from "./drafts";
 import type { EditRevision } from "./gateway-edit";
 
 type NumberField = Exclude<
@@ -28,9 +29,12 @@ function sameScalarSettings(a: GatewaySettings, b: GatewaySettings): boolean {
   return true;
 }
 
+/**
+ * How a failure is answered, and the little that is set of the gateway
+ * itself. One draft over both: it is saved from the section it was made in.
+ */
 export default function Advanced({
   clientId,
-  onDirtyChange,
   settings,
   listener,
   revision,
@@ -38,9 +42,9 @@ export default function Advanced({
   save,
   children,
 }: {
+  /** What else is set of the gateway, among its own settings. */
   children?: ReactNode;
   clientId: ClientId;
-  onDirtyChange?: (dirty: boolean) => void;
   settings: GatewaySettings;
   listener: GatewayListener;
   revision: string;
@@ -52,7 +56,6 @@ export default function Advanced({
     [retrySave, setRetrySave] = useState(false),
     [error, setError] = useTransientError();
   const editing = localDraft !== null || Object.keys(rawValues).length > 0;
-  useDirtyReport(editing, onDirtyChange);
   const draft = localDraft ?? settings;
   // The revision the draft was begun from.
   const baseRevision = useRef(revision);
@@ -70,12 +73,10 @@ export default function Advanced({
   ];
   const groups: {
     name: string;
-    tone: "rate" | "quota" | "service";
     fields: [NumberField, string][];
   }[] = [
     {
       name: "限流与容量",
-      tone: "rate",
       fields: [
         ["rateLimitSeconds", "限流基础等待 / 秒"],
         ["capacityRetrySeconds", "容量错误等待 / 秒"],
@@ -83,12 +84,10 @@ export default function Advanced({
     },
     {
       name: "额度与认证",
-      tone: "quota",
       fields: [["hardFailureCooldownSeconds", "额度／认证冷却 / 秒"]],
     },
     {
       name: "服务与网络故障",
-      tone: "service",
       fields: [
         ["failureThreshold", "连续失败阈值"],
         ["transientFailureThreshold", "5xx 连续失败阈值"],
@@ -114,7 +113,6 @@ export default function Advanced({
   ];
   const differs = ([key]: [NumberField, string]) =>
     key in rawValues || draft[key] !== settings[key];
-  // One draft over both sections: it is saved from the one it was made in.
   const basicEdited = editing && basic.some(differs);
   const policyEdited =
     editing &&
@@ -157,6 +155,34 @@ export default function Advanced({
       updateDraft({}, nextRaw);
     }
   };
+  const discard = () => {
+    setLocalDraft(null);
+    setRawValues({});
+    setRetrySave(false);
+    setError("");
+  };
+  const form = useRef<HTMLFormElement>(null);
+  const submit = async () => {
+    if (Object.keys(rawValues).length > 0) {
+      setError("请填写有效整数参数");
+      return false;
+    }
+    if (!form.current?.reportValidity()) return false;
+    setError("");
+    try {
+      await save(
+        { ...draft, customFailureRules: settings.customFailureRules },
+        retrySave ? null : baseRevision.current,
+      );
+      discard();
+      return true;
+    } catch (e) {
+      setRetrySave(true);
+      setError(errorOf(e).message);
+      return false;
+    }
+  };
+  useDraft({ dirty: () => editing, save: submit, discard });
   const field = ([key, label]: [NumberField, string]) => (
     <label key={key} className="policy-parameter">
       <span>{label.split(" / ")[0]}</span>
@@ -234,82 +260,64 @@ export default function Advanced({
     </>
   );
   const saveRow = (
-    <div className="gateway-save">
-      {error && (
-        <div role="alert" className="form-error">
-          {error}
-        </div>
-      )}
-      <button form={formId} disabled={busy} className="primary">
-        {retrySave ? "重试" : "保存参数"}
-      </button>
-    </div>
+    <EditBar
+      edit={{ dirty: editing, busy, failed: retrySave, error, discard }}
+      form={formId}
+    />
   );
   const rules = settings.customFailureRules;
   return (
-    <section className="gateway-settings">
+    <>
       <form
         id={formId}
+        ref={form}
         onSubmit={(e) => {
           e.preventDefault();
-          if (Object.keys(rawValues).length > 0) {
-            setError("请填写有效整数参数");
-            return;
-          }
-          setError("");
-          void save(
-            { ...draft, customFailureRules: settings.customFailureRules },
-            retrySave ? null : baseRevision.current,
-          )
-            .then(() => {
-              setLocalDraft(null);
-              setRawValues({});
-              setRetrySave(false);
-            })
-            .catch((e) => {
-              setRetrySave(true);
-              setError(errorOf(e).message);
-            });
+          void submit();
         }}
       />
-      <details className="advanced">
-        <summary>故障策略</summary>
-        {fields(main, networkProbe)}
-        <details className="failure-all">
-          <summary>
-            全部参数
-            {rules.length > 0 && (
-              <span className="muted">{`自定义规则 ${rules.length} 条`}</span>
-            )}
-          </summary>
-          <FailureRules
-            clientId={clientId}
-            rules={rules}
-            revision={revision}
-            moved={(from, to) => {
-              if (baseRevision.current === from) baseRevision.current = to;
-            }}
-          />
-          {groups.map((group) => (
-            <section
-              className="failure-policy-group"
-              data-policy-group={group.tone}
-              key={group.name}
-            >
-              <h3>{group.name}</h3>
-              {fields(group.fields)}
-            </section>
-          ))}
-        </details>
+      <section className="gateway-section" aria-label="故障策略">
+        <div className="group-heading">
+          <h3>故障策略</h3>
+        </div>
+        <div className="group">
+          {fields(main, networkProbe)}
+          <details className="failure-all">
+            <summary>
+              全部参数
+              {rules.length > 0 && (
+                <span className="muted">{`自定义规则 ${rules.length} 条`}</span>
+              )}
+            </summary>
+            <FailureRules
+              clientId={clientId}
+              rules={rules}
+              revision={revision}
+              moved={(from, to) => {
+                if (baseRevision.current === from) baseRevision.current = to;
+              }}
+            />
+            {groups.map((group) => (
+              <section className="failure-policy-group" key={group.name}>
+                <h4>{group.name}</h4>
+                {fields(group.fields)}
+              </section>
+            ))}
+          </details>
+        </div>
         {policyEdited && saveRow}
-      </details>
-      <details className="advanced">
-        <summary>高级设置</summary>
-        {children}
-        {fields(basic)}
+      </section>
+      <section className="gateway-section" aria-label="高级设置">
+        <div className="group-heading">
+          <h3>高级设置</h3>
+        </div>
+        <div className="group">
+          {fields(basic)}
+          {children}
+        </div>
         {basicEdited && saveRow}
-      </details>
-    </section>
+      </section>
+    </>
   );
 }
 
@@ -338,7 +346,7 @@ function FailureRules({
           {error}
         </div>
       )}
-      <h3>自定义规则</h3>
+      <h4>自定义规则</h4>
       {rules.map((rule) => (
         <div className="custom-failure-rule" key={rule.id}>
           <span>{rule.matchKind === "code" ? "错误码" : "关键词"}</span>

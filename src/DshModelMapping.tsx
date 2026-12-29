@@ -1,78 +1,89 @@
-import { useRef, useState } from "react";
-import { useBusyReport, useDirtyReport } from "./draft-report";
-import type { GatewayEdit } from "./bridge-contracts";
-import type { EditRevision } from "./gateway-edit";
-import { errorOf, type Provider } from "./types";
-import { useTransientError } from "./transient-error";
-import { confirmAction } from "./confirmation";
+import { useMemo } from "react";
 import { useDshCatalog } from "./dsh-catalog";
+import EditBar from "./EditBar";
+import type { SaveProvider } from "./gateway-edit";
 import { useProviderModels } from "./provider-models";
+import type { Provider } from "./types";
+import { useEdit } from "./use-edit";
 
 const MANUAL = "__manual_model__";
+type Mapping = {
+  models: Record<string, string | null>;
+  /** The slots whose model is typed rather than picked. */
+  manual: string[];
+};
+const same = (a: Mapping, b: Mapping) =>
+  JSON.stringify(a.models) === JSON.stringify(b.models);
+
+/** Which upstream model each of DSH's own is sent as, or that it is not taken. */
 export default function DshModelMapping({
   provider,
   revision,
+  disabled,
   save,
-  close,
-  onDirtyChange,
-  onBusyChange,
 }: {
   provider: Provider;
   revision: string;
-  save: (edit: GatewayEdit, revision: EditRevision) => Promise<void>;
-  close: () => void;
-  onDirtyChange?: (dirty: boolean) => void;
-  onBusyChange?: (busy: boolean) => void;
+  disabled?: boolean;
+  save: SaveProvider;
 }) {
   const catalog = useDshCatalog();
-  const [mapping, setMapping] = useState<Record<string, string | null>>({
-    ...provider.dshModels,
+  const saved = useMemo(
+    (): Mapping => ({ models: { ...provider.dshModels }, manual: [] }),
+    [provider.dshModels],
+  );
+  const edit = useEdit({
+    saved,
+    revision,
+    same,
+    save: ({ value, revision }) =>
+      save(
+        {
+          op: "dshModelsProvider",
+          id: provider.id,
+          mapping: Object.fromEntries(
+            Object.entries(value.models).map(([id, model]) => [
+              id,
+              model?.trim() || null,
+            ]),
+          ),
+        },
+        revision,
+        "模型映射已保存",
+      ),
   });
-  const [manual, setManual] = useState<Set<string>>(new Set());
+  const { models: mapping, manual } = edit.value;
+  const { busy } = edit;
   const {
     models,
     loading,
     error: listError,
     load,
   } = useProviderModels("dsh", provider.id);
-  const [error, setError] = useTransientError();
-  const [busy, setBusy] = useState(false);
-  const baseline = useRef<EditRevision>(revision);
-  const initial = useRef(JSON.stringify(mapping));
-  const dirty = JSON.stringify(mapping) !== initial.current;
-  useDirtyReport(dirty, onDirtyChange);
-  useBusyReport(busy, onBusyChange);
-  const leave = async () => {
-    if (!dirty || (await confirmAction("放弃未保存的模型映射？"))) close();
-  };
   const rows = [...catalog.models];
   for (const id of Object.keys(mapping))
     if (!rows.some((m) => m.id === id)) rows.push({ id, name: id });
   const update = (id: string, value: string) =>
-    setMapping((old) => ({ ...old, [id]: value || null }));
+    edit.change((old) => ({
+      ...old,
+      models: { ...old.models, [id]: value || null },
+    }));
+  const pick = (id: string, value: string) => {
+    const typed = value === MANUAL;
+    edit.change((old) => ({
+      ...old,
+      manual: typed
+        ? [...old.manual, id]
+        : old.manual.filter((other) => other !== id),
+    }));
+    if (!typed) update(id, value);
+  };
   return (
     <form
-      className="gateway-form dsh-model-mapping"
+      className="gateway-form"
       onSubmit={(e) => {
         e.preventDefault();
-        setBusy(true);
-        setError("");
-        const next = Object.fromEntries(
-          Object.entries(mapping).map(([id, value]) => [
-            id,
-            value?.trim() || null,
-          ]),
-        );
-        void save(
-          { op: "dshModelsProvider", id: provider.id, mapping: next },
-          baseline.current,
-        )
-          .then(close)
-          .catch((e) => {
-            baseline.current = null;
-            setError(errorOf(e).message);
-          })
-          .finally(() => setBusy(false));
+        void edit.submit();
       }}
     >
       {rows.map(({ id, name }) => {
@@ -86,17 +97,8 @@ export default function DshModelMapping({
               <select
                 aria-label={`${name || id} 上游模型`}
                 disabled={busy}
-                value={manual.has(id) ? MANUAL : value}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  setManual((old) => {
-                    const next = new Set(old);
-                    if (value === MANUAL) next.add(id);
-                    else next.delete(id);
-                    return next;
-                  });
-                  if (value !== MANUAL) update(id, value);
-                }}
+                value={manual.includes(id) ? MANUAL : value}
+                onChange={(e) => pick(id, e.target.value)}
               >
                 <option value="">不承接</option>
                 {options.map((model) => (
@@ -107,7 +109,7 @@ export default function DshModelMapping({
                 <option value={MANUAL}>手动填写…</option>
               </select>
             </label>
-            {manual.has(id) && (
+            {manual.includes(id) && (
               <input
                 aria-label={`${name || id} 自定义模型 ID`}
                 value={value}
@@ -143,24 +145,12 @@ export default function DshModelMapping({
           刷新供应商模型
         </button>
       </div>
-      {(catalog.error || listError || error) && (
+      {(catalog.error || listError) && (
         <p className="form-error" role="alert">
-          {[catalog.error, listError, error].filter(Boolean).join("；")}
+          {[catalog.error, listError].filter(Boolean).join("；")}
         </p>
       )}
-      <footer className="modal-actions">
-        <button
-          type="button"
-          className="secondary"
-          disabled={busy}
-          onClick={() => void leave()}
-        >
-          取消
-        </button>
-        <button className="primary" disabled={busy || !dirty}>
-          保存
-        </button>
-      </footer>
+      <EditBar edit={edit} disabled={disabled} />
     </form>
   );
 }

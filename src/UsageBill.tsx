@@ -1,3 +1,4 @@
+import "./styles/usage-forms.css";
 import { useState } from "react";
 import Modal from "./Modal";
 import { command } from "./bridge";

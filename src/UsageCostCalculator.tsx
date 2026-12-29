@@ -1,3 +1,4 @@
+import "./styles/usage-forms.css";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import { Drawer } from "./Drawer";
@@ -339,7 +340,7 @@ export default function UsageCostCalculator({
               {error}
             </div>
           )}
-          <div className="usage-form-actions">
+          <div className="form-actions">
             <button className="primary" type="submit">
               计算
             </button>

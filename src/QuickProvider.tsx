@@ -95,7 +95,7 @@ export default function QuickProvider({
           <QuotaInfo
             compact
             terse
-            clientId={clientId}
+            named={false}
             provider={p}
             quota={quota}
             refresh={refreshQuota}

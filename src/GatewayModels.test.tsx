@@ -4,7 +4,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
@@ -107,9 +106,8 @@ it("keeps source-qualified search results separate and edits only on explicit ac
     source: "relay/fixture-model",
   });
   await user.click(screen.getByRole("button", { name: "移除" }));
-  expect(
-    within(screen.getByRole("table")).queryByText("manual-model"),
-  ).not.toBeInTheDocument();
+  await screen.findByText("0 个模型 · 1 家在队供应商");
+  expect(screen.queryByText("manual-model")).not.toBeInTheDocument();
 });
 
 it("debounces searches for 250ms, cancels older queries and distinguishes an unavailable index", async () => {

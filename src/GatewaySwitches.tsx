@@ -32,7 +32,7 @@ export default function GatewaySwitches({
         </button>
       ) : (
         <div
-          className="segmented gateway-run"
+          className="segmented"
           role="group"
           aria-label={label("运行状态")}
         >

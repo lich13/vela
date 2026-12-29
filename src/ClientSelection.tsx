@@ -16,11 +16,12 @@ export const quickClientName = (client: ConfigClientId) =>
     pi: "pi",
     antigravity: "Antigravity",
   } satisfies Record<ConfigClientId, string>)[client];
-export function useClientSelection(surface: "main" | "quick") {
-  const key = `vela.${surface}.client`;
+const KEY = "vela.quick.client";
+/** The platform the quick panel is on, which keeps its own. */
+export function useClientSelection() {
   const [client, setClient] = useState<ClientId>(() => {
     try {
-      const stored = localStorage.getItem(key);
+      const stored = localStorage.getItem(KEY);
       return clients.find((id) => id === stored) ?? "codex";
     } catch {
       return "codex";
@@ -36,14 +37,14 @@ export function useClientSelection(surface: "main" | "quick") {
       )
         return false;
       try {
-        localStorage.setItem(key, next);
+        localStorage.setItem(KEY, next);
       } catch {
         /* Selection remains usable without storage. */
       }
       setClient(next);
       return true;
     },
-    [client, key],
+    [client],
   );
   return [client, select] as const;
 }

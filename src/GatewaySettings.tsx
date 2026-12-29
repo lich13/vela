@@ -1,0 +1,310 @@
+import { ChevronLeft } from "lucide-react";
+import { lazy, Suspense, useState, type RefObject } from "react";
+import { command } from "./bridge";
+import type { GatewayEdit } from "./bridge-contracts";
+import { clientName } from "./ClientSelection";
+import DshRoutes from "./DshRoutes";
+import Advanced from "./GatewayAdvanced";
+import type { EditRevision } from "./gateway-edit";
+import GatewayKeys from "./GatewayKeys";
+import { useInstance } from "./instance";
+import { piDefaultNotice, piReloadHint, piWebNotice } from "./pi-gateway";
+import PiLinks, { type PiDefault, type PiWebModels } from "./PiLinks";
+import QuotaRefreshSettings from "./QuotaRefreshSettings";
+import Switch from "./Switch";
+import type { ClientId, GatewaySettings, GatewayState } from "./types";
+
+const GatewayModels = lazy(() => import("./GatewayModels"));
+
+type Run = (fn: () => Promise<unknown>) => void;
+type Write = (
+  edit: GatewayEdit,
+  revision?: EditRevision,
+) => Promise<GatewayState | undefined>;
+
+/** pi's side of the gateway: the platforms it is linked to and what it starts on. */
+function PiSettings({
+  state,
+  busy,
+  run,
+  edit,
+  update,
+  notify,
+}: {
+  state: GatewayState;
+  busy: boolean;
+  run: Run;
+  edit: Write;
+  update: (state: GatewayState) => void;
+  notify: (text: string) => void;
+}) {
+  const { takeover } = useInstance();
+  if (!state.pi) return null;
+  // pi's link to another platform's gateway, made or taken back.
+  const link = (target: Exclude<ClientId, "pi">, enabled: boolean) =>
+    run(async () => {
+      let next: GatewayState;
+      try {
+        next = await command("set_pi_link", {
+          clientId: target,
+          enabled,
+          expectedRevision: state.revision,
+        });
+      } catch (e) {
+        await command("get_gateway", { clientId: "pi" })
+          .then(update)
+          .catch(() => {});
+        throw e;
+      }
+      update(next);
+      const name = clientName(target);
+      // The link's provider goes into, or out of, pi's web search with it.
+      const searched =
+        next.running && target !== "claude" && !!next.pi?.web?.enabled;
+      const done = !enabled
+        ? `已断开 ${name}`
+        : next.running
+          ? `已接入 ${name}，在 pi 的 /model 选择 vela-${target} 模型`
+          : `已接入 ${name}，pi 网关启用后写入节点`;
+      notify(searched ? `${done}；网络搜索设置${piReloadHint}` : done);
+    });
+  // pi's web search sent through the linked gateways, or back.
+  const search = (enabled: boolean, models: PiWebModels, model = false) =>
+    run(async () => {
+      await edit({ op: "setPiWeb", enabled, models });
+      notify(piWebNotice(enabled, state.running, model));
+    });
+  const setDefault = (choice: PiDefault | null, name: string | null) =>
+    run(async () => {
+      await edit({
+        op: "setPiDefault",
+        model: choice?.model ?? null,
+        provider: choice?.provider ?? null,
+      });
+      notify(piDefaultNotice(name));
+    });
+  return (
+    <PiLinks
+      pi={state.pi}
+      links={state.pi.links.filter((l) => takeover(l.clientId))}
+      busy={busy}
+      link={link}
+      setDefault={setDefault}
+      running={state.running}
+      search={search}
+    />
+  );
+}
+
+/** Whether Codex and Grok list the gateway's models, and where Codex's come from. */
+function ModelCatalog({
+  clientId,
+  state,
+  busy,
+  run,
+  edit,
+  update,
+  notify,
+}: {
+  clientId: "codex" | "grok";
+  state: GatewayState;
+  busy: boolean;
+  run: Run;
+  edit: Write;
+  update: (state: GatewayState) => void;
+  notify: (text: string) => void;
+}) {
+  const codex = clientId === "codex";
+  const official = state.modelCatalogOfficialStatus;
+  return (
+    <>
+      <div className="group-row">
+        <span className="row-copy">
+          接管模型列表
+          {state.modelCatalog && state.modelCatalogError && (
+            <small className="error" role="alert">
+              {state.modelCatalogError}
+            </small>
+          )}
+        </span>
+        <Switch
+          label="接管模型列表"
+          checked={state.modelCatalog}
+          disabled={busy}
+          onChange={(enabled) =>
+            run(async () => {
+              await edit({ op: "modelCatalog", enabled });
+              notify(
+                !enabled
+                  ? "已停止接管模型列表"
+                  : codex
+                    ? "已接管模型列表，重启 Codex 后生效"
+                    : "已接管模型列表",
+              );
+            })
+          }
+        />
+      </div>
+      {codex && state.modelCatalog && (
+        <div className="group-row">
+          <span className="row-copy">
+            列表来源
+            {state.modelCatalogOfficial && (
+              <small>
+                {official
+                  ? `${official.models} 个模型 · 版本 ${official.version} · 最近更新 ${new Date(official.updatedAt).toLocaleString()}`
+                  : "尚未下载"}
+                {state.modelCatalogOfficialError &&
+                  ` · ${state.modelCatalogOfficialError}`}
+              </small>
+            )}
+          </span>
+          {state.modelCatalogOfficial && (
+            <button
+              type="button"
+              className="secondary compact"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  const next = await command("update_codex_catalog");
+                  update(next);
+                  notify(
+                    next.modelCatalogOfficialStatus?.version ===
+                      official?.version
+                      ? "官方列表已是最新"
+                      : "官方列表已更新，重启 Codex 后生效",
+                  );
+                })
+              }
+            >
+              立即更新
+            </button>
+          )}
+          <select
+            aria-label="列表来源"
+            value={state.modelCatalogOfficial ? "official" : "queue"}
+            disabled={busy}
+            onChange={(e) => {
+              const official = e.target.value === "official";
+              run(async () => {
+                await edit({ op: "modelCatalogSource", official });
+                notify(
+                  official
+                    ? "已改用官方最新列表，重启 Codex 后生效"
+                    : "已改用队列模型，重启 Codex 后生效",
+                );
+              });
+            }}
+          >
+            <option value="queue">队列模型</option>
+            <option value="official">官方最新列表</option>
+          </select>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** What is set of a platform's gateway rather than of one of its providers. */
+export default function GatewaySettingsPane({
+  clientId,
+  state,
+  busy,
+  quotaRefreshSeconds,
+  run,
+  edit,
+  saveSettings,
+  update,
+  notify,
+  heading,
+  back,
+}: {
+  clientId: ClientId;
+  state: GatewayState;
+  busy: boolean;
+  quotaRefreshSeconds: number;
+  run: Run;
+  edit: Write;
+  saveSettings: (
+    settings: GatewaySettings,
+    revision: EditRevision,
+  ) => Promise<void>;
+  update: (state: GatewayState) => void;
+  notify: (text: string) => void;
+  heading: RefObject<HTMLHeadingElement | null>;
+  /** Goes back to the list, where that has made way for this. */
+  back: () => void;
+}) {
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const common = { state, busy, run, edit, update, notify };
+  return (
+    <section className="provider-pane" aria-label="网关设置">
+      <header className="provider-head">
+        <button
+          type="button"
+          className="icon-button pane-back"
+          aria-label="返回供应商列表"
+          onClick={back}
+        >
+          <ChevronLeft size={18} />
+        </button>
+        <h2 ref={heading} tabIndex={-1}>
+          网关设置
+        </h2>
+      </header>
+      <div className="pane-body">
+        {clientId === "pi" && <PiSettings {...common} />}
+        {clientId === "dsh" && <DshRoutes routes={state.dshRoutes} section />}
+        <GatewayKeys
+          clientId={clientId}
+          keys={state.entryKeys}
+          revision={state.revision}
+          busy={busy}
+          save={edit}
+          run={run}
+          notify={notify}
+        />
+        <Advanced
+          clientId={clientId}
+          settings={state.settings}
+          listener={state.listener}
+          revision={state.revision}
+          busy={busy}
+          save={saveSettings}
+        >
+          <div className="group-row">
+            <span className="row-copy">
+              <code>{state.address}</code>
+              <small>
+                {state.running
+                  ? "运行中"
+                  : state.piOnly
+                    ? "仅为 pi 运行"
+                    : "已关闭"}
+              </small>
+            </span>
+            <span className="muted">活动连接 {state.activeConnections}</span>
+          </div>
+          {(clientId === "codex" || clientId === "grok") && (
+            <ModelCatalog clientId={clientId} {...common} />
+          )}
+          <QuotaRefreshSettings seconds={quotaRefreshSeconds} />
+        </Advanced>
+        {clientId !== "dsh" && (
+          <details
+            className="gateway-section model-list"
+            open={modelsOpen}
+            onToggle={(e) => setModelsOpen(e.currentTarget.open)}
+          >
+            <summary>模型列表</summary>
+            {modelsOpen && (
+              <Suspense fallback={null}>
+                <GatewayModels clientId={clientId} />
+              </Suspense>
+            )}
+          </details>
+        )}
+      </div>
+    </section>
+  );
+}

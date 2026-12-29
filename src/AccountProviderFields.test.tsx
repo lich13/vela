@@ -1,9 +1,9 @@
-import { render, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import GatewayProviderDialog from "./GatewayProviderDialog";
 import { accountSummary } from "./AccountProviderFields";
 import { gatewayDemo } from "./test-fixtures";
+import { openProvider } from "./test-provider";
 import type { AccountStatus, ClientId, GatewayAccounts, Provider } from "./types";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
@@ -47,19 +47,7 @@ function open(
   item?: Provider,
 ) {
   const save = vi.fn().mockResolvedValue(undefined);
-  render(
-    <GatewayProviderDialog
-      update={() => {}}
-      notify={() => {}}
-      clientId={clientId}
-      connectionMode="bearer"
-      dialog={{ kind: "provider", item }}
-      accounts={accounts}
-      revision="fixture-revision"
-      close={() => {}}
-      save={save}
-    />,
-  );
+  openProvider({ clientId, item, accounts, save });
   return save;
 }
 const kindSelect = () => screen.getByRole("combobox", { name: "类型" });
@@ -122,9 +110,10 @@ describe("account providers", () => {
     expect(screen.getByRole("tab", { name: "白名单" })).toBeTruthy();
     const account = screen.getByRole("combobox", { name: /绑定账号/ });
     expect(account).toHaveValue("gone");
+    // Under the field, and where the provider's address would be told.
     expect(
-      screen.getByText("绑定的 ChatGPT 账号已不在账号列表中，请重新选择"),
-    ).toBeTruthy();
+      screen.getAllByText("绑定的 ChatGPT 账号已不在账号列表中，请重新选择"),
+    ).toHaveLength(2);
     await user.selectOptions(account, "first");
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(

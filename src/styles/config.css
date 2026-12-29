@@ -468,19 +468,4 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-
-/* --- The models of DSH's mapping, a pair of fields each (DshModelMapping). */
-.dsh-mapping-row {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-}
-
-.dsh-mapping-row label {
-  min-width: 0;
-}
-
-.dsh-mapping-row :is(select, input) {
-  width: 100%;
-}
 }

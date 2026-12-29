@@ -8,7 +8,9 @@ import { pick } from "./test-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 
 import Gateway from "./Gateway";
+import { hasDrafts } from "./drafts";
 import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
+import { openPane, openSettings, touch } from "./test-provider";
 
 let codexState: GatewayState;
 let claudeState: GatewayState;
@@ -50,11 +52,6 @@ beforeEach(() => {
   );
 });
 
-async function openAdvanced(user: ReturnType<typeof userEvent.setup>) {
-  await screen.findByText("添加");
-  await user.click(screen.getByText("高级设置", { selector: "summary" }));
-}
-
 async function openProviderEditor(
   user: ReturnType<typeof userEvent.setup>,
   action: "add" | "edit",
@@ -63,13 +60,9 @@ async function openProviderEditor(
     await pick(user, "添加", "手动填写");
     return screen.getByRole("dialog", { name: "添加供应商" });
   }
-  const provider = codexState.providers[0];
-  await user.click(
-    within(screen.getByLabelText(`${provider.name} 操作`)).getByRole("button", {
-      name: `${provider.name} 编辑`,
-    }),
-  );
-  return screen.getByRole("dialog", { name: /^编辑供应商/ });
+  const { name } = codexState.providers[0];
+  await openPane(name, "连接");
+  return screen.getByRole("region", { name });
 }
 
 describe("Codex API login gateway controls", () => {
@@ -89,6 +82,7 @@ describe("Codex API login gateway controls", () => {
         await user.type(token, "fixture-account-access");
       if (action === "clear")
         await user.click(within(dialog).getByRole("button", { name: "清除" }));
+      if (action === "preserve") touch();
       await user.click(within(dialog).getByRole("button", { name: "保存" }));
       await waitFor(() =>
         expect(mock.command).toHaveBeenCalledWith(
@@ -111,9 +105,8 @@ describe("Codex API login gateway controls", () => {
     "preserves hidden %s connection settings",
     async (connectionMode) => {
       codexState.connectionMode = connectionMode;
-      const user = userEvent.setup();
       render(<Gateway notify={() => {}} />);
-      await openAdvanced(user);
+      await openSettings();
       expect(
         screen.queryByRole("combobox", { name: "Codex 连接方式" }),
       ).not.toBeInTheDocument();
@@ -124,10 +117,8 @@ describe("Codex API login gateway controls", () => {
 
   it("hides Codex connection mode from Claude", async () => {
     localStorage.setItem("vela.main.client", "claude");
-    const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await screen.findByText("添加");
-    await user.click(screen.getByText("高级设置", { selector: "summary" }));
+    await openSettings();
 
     expect(
       screen.queryByRole("combobox", { name: "Codex 连接方式" }),
@@ -289,14 +280,14 @@ describe("Codex API login gateway controls", () => {
   });
 });
 
-it("edits search policy only inside the edit dialog and discards a cancelled draft", async () => {
+it("edits search policy only beside the list and discards a cancelled draft", async () => {
   const user = userEvent.setup();
   render(<Gateway notify={() => {}} />);
   await screen.findByText("添加");
   expect(
     screen.queryByRole("button", { name: /网络搜索/ }),
   ).not.toBeInTheDocument();
-  let dialog = await openProviderEditor(user, "edit");
+  const dialog = await openProviderEditor(user, "edit");
   const show = (tab: string) =>
     user.click(within(dialog).getByRole("tab", { name: tab }));
   await show("用途");
@@ -311,11 +302,7 @@ it("edits search policy only inside the edit dialog and discards a cancelled dra
       { name: "放弃修改" },
     ),
   );
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-  );
-  dialog = await openProviderEditor(user, "edit");
-  await show("用途");
+  await waitFor(() => expect(hasDrafts()).toBe(false));
   expect(
     within(dialog).getByRole("checkbox", { name: "网络搜索" }),
   ).not.toBeChecked();
@@ -329,9 +316,7 @@ it("edits search policy only inside the edit dialog and discards a cancelled dra
     "https://changed.example.invalid/v1",
   );
   await user.click(within(dialog).getByRole("button", { name: "保存" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-  );
+  await waitFor(() => expect(hasDrafts()).toBe(false));
   const writes = calls("update_gateway");
   expect(writes).toHaveLength(1);
   expect(writes[0][1]).toMatchObject({
@@ -374,9 +359,7 @@ it("retains the search policy draft through a save conflict and retries with the
   ).toBeChecked();
   expect(codexState.providers[0].takeWebSearch).not.toBe(true);
   await user.click(within(dialog).getByRole("button", { name: "重试" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-  );
+  await waitFor(() => expect(hasDrafts()).toBe(false));
   const writes = calls("update_gateway");
   expect(writes[0][1]).toMatchObject({
     expectedRevision: initialRevision,

@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Gauge } from "lucide-react";
+import { CAP_NAMES, capEdit, capOf, capProblem, type Cap } from "./cap-edit";
 import { errorOf, type Provider, type ClientId } from "./types";
 import { useTransientError } from "./transient-error";
 import type { ProviderCommit } from "./SortableProviders";
@@ -23,7 +24,7 @@ function ProviderControls({
   report: (message: string) => void;
 }) {
   const [draft, setDraft] = useState<{
-    kind: "concurrency" | "rpm";
+    kind: Cap;
     value: string;
     revision: string | null;
   } | null>(null);
@@ -32,7 +33,7 @@ function ProviderControls({
   const pending = useRef(false);
   const composing = useRef(false);
   const compositionEndedAt = useRef(-Infinity);
-  const focusOnClose = useRef<"concurrency" | "rpm" | null>(null);
+  const focusOnClose = useRef<Cap | null>(null);
   const concurrencyRef = useRef<HTMLButtonElement>(null),
     rpmRef = useRef<HTMLButtonElement>(null),
     popover = useRef<HTMLDivElement>(null),
@@ -113,8 +114,10 @@ function ProviderControls({
   }, [draft?.kind]);
   const saveCap = async () => {
     if (pending.current || disabled) return;
-    if (!draft || !/^\d+$/.test(draft.value) || Number(draft.value) > 100000) {
-      setError("请输入 0–100000 的整数");
+    if (!draft) return;
+    const wrong = capProblem(draft.value);
+    if (wrong) {
+      setError(wrong);
       return;
     }
     pending.current = true;
@@ -122,13 +125,7 @@ function ProviderControls({
     setError("");
     try {
       await commit(
-        draft.kind === "rpm"
-          ? { op: "rpmProvider", id: provider.id, maxRpm: Number(draft.value) }
-          : {
-              op: "concurrencyProvider",
-              id: provider.id,
-              maxConcurrency: Number(draft.value),
-            },
+        capEdit(provider.id, draft.kind, draft.value),
         draft.revision,
       );
       close();
@@ -219,7 +216,7 @@ function ProviderControls({
               ? null
               : {
                   kind: "concurrency",
-                  value: String(provider.maxConcurrency),
+                  value: capOf(provider, "concurrency"),
                   revision,
                 },
           );
@@ -241,7 +238,7 @@ function ProviderControls({
           setDraft((prev) =>
             prev?.kind === "rpm"
               ? null
-              : { kind: "rpm", value: String(provider.maxRpm), revision },
+              : { kind: "rpm", value: capOf(provider, "rpm"), revision },
           );
         }}
       >
@@ -253,7 +250,7 @@ function ProviderControls({
             ref={popover}
             role="dialog"
             data-provider-draft
-            aria-label={`${provider.name} ${draft.kind === "rpm" ? "RPM 上限" : "并发上限"}`}
+            aria-label={`${provider.name} ${CAP_NAMES[draft.kind]}`}
             className="concurrency-popover"
             style={position}
             onCompositionStart={() => {

@@ -64,7 +64,7 @@ function QuickShell({
   instances: Select;
   ready: () => void;
 }) {
-  const [clientId, select] = useClientSelection("quick");
+  const [clientId, select] = useClientSelection();
   const { state: instance, remote } = useInstance();
   const [accounts, setAccounts] = useState<ViewState | null>(null);
   const [prefs, setPrefs] = useState<Preferences>({

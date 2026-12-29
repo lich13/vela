@@ -1,0 +1,243 @@
+import { useEffect, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { useDialogFocus } from "./Modal";
+import { useTransientError } from "./transient-error";
+import {
+  currentCycle,
+  cycleDays,
+  cycleExact,
+  cycleSpan,
+  type ClaudeCycle,
+  type ClaudeCycles,
+} from "./usage-cycles";
+
+export const ranges = [
+  ["today", "今日"],
+  ["1", "最近 24 小时"],
+  ["7", "7 天"],
+  ["14", "14 天"],
+  ["30", "30 天"],
+  ["all", "全部"],
+  ["custom", "自定义"],
+];
+
+export default function UsageTimeRange({
+  range,
+  from,
+  to,
+  live,
+  cycles,
+  chosen,
+  anchor,
+  close,
+  apply,
+}: {
+  range: string;
+  from: string;
+  to: string;
+  live: boolean;
+  /** Claude Code's cycles, on its own page. */
+  cycles?: ClaudeCycles;
+  /** The cycle in force, the one a page that offers none still lists. */
+  chosen?: ClaudeCycle | null;
+  anchor: HTMLButtonElement | null;
+  close: () => void;
+  apply: (value: {
+    range: string;
+    from: string;
+    to: string;
+    live: boolean;
+  }) => void;
+}) {
+  const [draft, setDraft] = useState({ range, from, to, live }),
+    // The months before this one open on the one in force.
+    [pastOpen, setPastOpen] = useState(range.startsWith(`${currentCycle}:`)),
+    [error, setError] = useTransientError();
+  const { ref, dialog, backdrop } = useDialogFocus({ onClose: close });
+  const customExpanded = draft.range === "custom";
+  // A cycle is listed with its bounds beside its name.
+  const wide = customExpanded || cycles != null || chosen != null;
+  const listed = pastOpen ? (cycles?.past.length ?? 0) : 0;
+  useEffect(() => {
+    const placed = ref.current;
+    if (placed && anchor) {
+      const rect = anchor.getBoundingClientRect();
+      const width = wide ? 316 : 196;
+      placed.style.left = `${Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))}px`;
+      placed.style.top = `${Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - placed.offsetHeight - 12))}px`;
+    }
+    // Placed again as it grows taller, to stay within the window.
+  }, [anchor, wide, customExpanded, listed, ref]);
+  useEffect(() => {
+    return () => {
+      if (anchor?.isConnected) anchor.focus({ preventScroll: true });
+    };
+  }, [anchor]);
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      !Number.isFinite(new Date(draft.from).getTime()) ||
+      !Number.isFinite(new Date(draft.to).getTime()) ||
+      new Date(draft.from).getTime() >
+        (draft.live ? Date.now() : new Date(draft.to).getTime())
+    ) {
+      setError("请选择有效时间范围");
+      return;
+    }
+    apply({ ...draft, range: "custom" });
+  };
+  const preset = ([v, n]: string[]) => {
+    const active = draft.range === v;
+    return (
+      <button
+        type="button"
+        key={v}
+        className={`usage-range-option${active ? " active" : ""}`}
+        aria-pressed={active}
+        onClick={() => {
+          setError("");
+          if (v === "custom") {
+            setDraft((prev) => ({ ...prev, range: "custom" }));
+            return;
+          }
+          apply({ range: v, from, to, live: true });
+        }}
+      >
+        <span>{n}</span>
+      </button>
+    );
+  };
+  /** A cycle to choose by `name`, or why there is none to choose. */
+  const cycleOption = (
+    name: string,
+    cycle: ClaudeCycle | null,
+    bounds: string | null,
+    missing?: string | null,
+  ) => {
+    const active = cycle != null && draft.range === cycle.id;
+    return (
+      <button
+        type="button"
+        key={cycle?.id ?? name}
+        className={`usage-range-option${active ? " active" : ""}`}
+        aria-label={name}
+        aria-pressed={active}
+        disabled={!cycle}
+        title={cycle ? cycleExact(cycle) : (missing ?? undefined)}
+        onClick={() => {
+          if (cycle) apply({ range: cycle.id, from, to, live: true });
+        }}
+      >
+        <span>{name}</span>
+        {bounds && <small>{bounds}</small>}
+      </button>
+    );
+  };
+  return (
+    <dialog
+      {...dialog}
+      {...backdrop}
+      className={`usage-range-dialog${wide ? " custom-open" : ""}`}
+      aria-label="选择时间范围"
+    >
+      <div className="usage-range-menu" role="group" aria-label="时间范围选项">
+        {ranges.filter(([v]) => v !== "custom").map(preset)}
+        {cycles ? (
+          <div
+            className="usage-range-cycles"
+            role="group"
+            aria-label="Claude 周期"
+          >
+            {cycleOption(
+              cycles.week?.label ?? "当前 7d 周期",
+              cycles.week,
+              cycles.week && cycleSpan(cycles.week),
+              cycles.missing.week,
+            )}
+            {cycleOption(
+              "当前订阅周期",
+              cycles.current,
+              cycles.current && cycleSpan(cycles.current),
+              cycles.missing.current,
+            )}
+            <button
+              type="button"
+              className="usage-range-option"
+              aria-label="过往订阅周期"
+              aria-expanded={listed > 0}
+              disabled={!cycles.past.length}
+              title={cycles.missing.past ?? undefined}
+              onClick={() => setPastOpen((open) => !open)}
+            >
+              <span>过往订阅周期</span>
+              <ChevronDown size={13} />
+            </button>
+            {listed > 0 && (
+              <div
+                className="usage-range-past"
+                role="group"
+                aria-label="过往订阅周期"
+              >
+                {cycles.past.map((cycle) =>
+                  cycleOption(cycleDays(cycle), cycle, null),
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          // Only Claude Code's own page offers its cycles; one chosen there
+          // stays a choice wherever it is in force.
+          chosen &&
+          cycleOption(
+            chosen.label,
+            chosen,
+            chosen.live ? cycleSpan(chosen) : null,
+          )
+        )}
+        {ranges.filter(([v]) => v === "custom").map(preset)}
+      </div>
+      {customExpanded && (
+        <form className="usage-range-custom" onSubmit={submit}>
+          <div className="usage-range-fields">
+            <label className="usage-field">
+              开始时间
+              <input
+                type="datetime-local"
+                value={draft.from}
+                onChange={(e) => setDraft({ ...draft, from: e.target.value })}
+              />
+            </label>
+            <label className="usage-field">
+              结束时间
+              <input
+                type="datetime-local"
+                value={draft.to}
+                disabled={draft.live}
+                onChange={(e) => setDraft({ ...draft, to: e.target.value })}
+              />
+            </label>
+            <label className="usage-range-live">
+              <input
+                type="checkbox"
+                checked={draft.live}
+                onChange={(e) => setDraft({ ...draft, live: e.target.checked })}
+              />
+              跟随当前
+            </label>
+          </div>
+          {error && (
+            <p role="alert" className="form-error">
+              {error}
+            </p>
+          )}
+          <div className="form-actions">
+            <button type="button" className="secondary compact" onClick={close}>
+              取消
+            </button>
+            <button className="primary compact">确定</button>
+          </div>
+        </form>
+      )}
+    </dialog>
+  );
+}

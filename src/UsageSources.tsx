@@ -1,3 +1,4 @@
+import "./styles/usage-forms.css";
 import { useState } from "react";
 import { Drawer } from "./Drawer";
 import { command } from "./bridge";
@@ -52,7 +53,7 @@ export default function Sources({
   };
   return (
     <Drawer title="数据来源" onClose={() => void close()}>
-      <div className="usage-source-list">
+      <div className="group usage-source-list">
         {["proxy", "codex", "claude", "grok", "antigravity", "pi"].map((id) => (
           <div key={id}>
             <b>{id === "proxy" ? "网关" : clientName(id)}</b>
@@ -86,12 +87,14 @@ export default function Sources({
       </div>
       <div className="usage-actions usage-source-actions">
         <button
+          className="secondary compact"
           disabled={busy || state.syncing}
           onClick={() => void run("sync_usage")}
         >
           同步会话
         </button>
         <button
+          className="secondary compact"
           disabled={busy || state.syncing}
           onClick={() =>
             void confirmAction("重建 Codex 会话用量？网关记录和会话文件已清理的记录会保留。", "重建").then(
@@ -104,6 +107,7 @@ export default function Sources({
           重建 Codex 用量
         </button>
         <button
+          className="secondary compact"
           disabled={busy || state.syncing}
           onClick={() =>
             void confirmAction(
@@ -117,6 +121,7 @@ export default function Sources({
           重建 Claude 用量
         </button>
         <button
+          className="secondary compact"
           disabled={busy || state.syncing}
           onClick={() =>
             void confirmAction(
@@ -130,6 +135,7 @@ export default function Sources({
           重建 Grok 用量
         </button>
         <button
+          className="secondary compact"
           disabled={busy || state.syncing}
           onClick={() =>
             void confirmAction("重建 pi 会话用量？网关记录和会话文件已清理的记录会保留。", "重建").then(
@@ -142,6 +148,7 @@ export default function Sources({
           重建 pi 用量
         </button>
         <button
+          className="secondary compact"
           disabled={busy || state.syncing}
           onClick={() => void run("sync_usage", { rebuild: "antigravity" })}
         >
@@ -154,31 +161,38 @@ export default function Sources({
           void run("set_usage_settings");
         }}
       >
-        <label className="usage-setting">
-          记录网关用量
-          <input
-            type="checkbox"
-            checked={draft.recording}
-            onChange={(e) =>
-              setDraft({ ...draft, recording: e.target.checked })
-            }
-          />
-        </label>
-        <label className="usage-setting">
-          自动同步会话
-          <input
-            type="checkbox"
-            checked={draft.autoSync}
-            onChange={(e) => setDraft({ ...draft, autoSync: e.target.checked })}
-          />
-        </label>
+        <div className="group">
+          <label className="group-row">
+            <span className="row-copy">记录网关用量</span>
+            <input
+              type="checkbox"
+              checked={draft.recording}
+              onChange={(e) =>
+                setDraft({ ...draft, recording: e.target.checked })
+              }
+            />
+          </label>
+          <label className="group-row">
+            <span className="row-copy">自动同步会话</span>
+            <input
+              type="checkbox"
+              checked={draft.autoSync}
+              onChange={(e) => setDraft({ ...draft, autoSync: e.target.checked })}
+            />
+          </label>
+        </div>
         {error && (
           <p role="alert" className="form-error">
             {error}
           </p>
         )}
-        <div className="usage-form-actions">
-          <button type="button" disabled={busy} onClick={() => void close()}>
+        <div className="form-actions">
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => void close()}
+          >
             关闭
           </button>
           <button className="primary" disabled={busy}>

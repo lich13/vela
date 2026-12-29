@@ -6,6 +6,7 @@ import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: vi.fn(async () => true) }));
 import DshModelMapping from "./DshModelMapping";
+import { hasDrafts } from "./drafts";
 let official: { id: string; name: string }[];
 let catalogError: string | null;
 beforeEach(() => {
@@ -28,8 +29,7 @@ function mount(
     "deepseek-v4-pro": null,
   },
 ) {
-  const save = vi.fn(async () => {}),
-    close = vi.fn();
+  const save = vi.fn().mockResolvedValue(undefined);
   render(
     <DshModelMapping
       provider={{
@@ -39,13 +39,12 @@ function mount(
       }}
       revision="fixture-revision"
       save={save}
-      close={close}
     />,
   );
-  return { save, close, user: userEvent.setup() };
+  return { save, user: userEvent.setup() };
 }
 it("uses dropdowns, keeps saved values absent from discovery, and saves only this provider", async () => {
-  const { save, close, user } = mount();
+  const { save, user } = mount();
   const select = await screen.findByRole("combobox", {
     name: "Flash 上游模型",
   });
@@ -63,8 +62,9 @@ it("uses dropdowns, keeps saved values absent from discovery, and saves only thi
       },
     },
     "fixture-revision",
+    "模型映射已保存",
   );
-  expect(close).toHaveBeenCalledOnce();
+  expect(hasDrafts()).toBe(false);
 });
 it("automatically refreshes the official catalog and keeps new IDs unassigned", async () => {
   official.push({ id: "deepseek-future", name: "Future" });
@@ -102,5 +102,6 @@ it("keeps a manual draft and explicit empty mapping after a failed refresh", asy
       },
     }),
     "fixture-revision",
+    "模型映射已保存",
   );
 });

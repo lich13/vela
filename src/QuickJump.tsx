@@ -60,7 +60,7 @@ export default function QuickJump({
               to: {
                 page: "gateway",
                 clientId,
-                provider: { id: p.id, action: "edit" },
+                provider: { id: p.id },
               },
             })),
           ),

@@ -118,6 +118,210 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
       setCustom(null);
       return next;
     });
+  // Each is shown where it was asked for: under its model, or over the list.
+  const parameters = custom && (
+    <form
+      className="model-picker"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void saveCustom(
+          customContext,
+          customEfforts.length ? customEfforts : null,
+          customOutput,
+          customImages,
+        );
+      }}
+    >
+      <div className="model-picker-heading">
+        <strong>编辑参数 · {custom.id}</strong>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="关闭参数编辑"
+          onClick={() => setCustom(null)}
+        >
+          <X size={16} />
+        </button>
+      </div>
+      <div className="model-input-row">
+        <label>
+          上下文 / Token
+          <input
+            inputMode="numeric"
+            value={custom.context}
+            onChange={(e) =>
+              setCustom({
+                ...custom,
+                context: e.target.value.replace(/\D/g, ""),
+              })
+            }
+            maxLength={10}
+            placeholder="例如 1050000"
+          />
+        </label>
+        <label>
+          推理档位
+          <input
+            value={custom.efforts}
+            onChange={(e) =>
+              setCustom({ ...custom, efforts: e.target.value })
+            }
+            maxLength={200}
+            placeholder="空格分隔，例如 low medium high xhigh max"
+          />
+        </label>
+        {pi && (
+          <label>
+            输出上限
+            <input
+              inputMode="numeric"
+              value={custom.output}
+              onChange={(e) =>
+                setCustom({
+                  ...custom,
+                  output: e.target.value.replace(/\D/g, ""),
+                })
+              }
+              maxLength={10}
+              placeholder="例如 32000"
+            />
+          </label>
+        )}
+        {pi && (
+          <label>
+            图片输入
+            <select
+              value={custom.images}
+              onChange={(e) =>
+                setCustom({
+                  ...custom,
+                  images: e.target.value as "" | "yes" | "no",
+                })
+              }
+            >
+              <option value="">默认</option>
+              <option value="yes">支持</option>
+              <option value="no">不支持</option>
+            </select>
+          </label>
+        )}
+        <button
+          disabled={
+            busy ||
+            (customContext == null &&
+              !customEfforts.length &&
+              customOutput == null &&
+              customImages == null) ||
+            customContext === 0 ||
+            customOutput === 0
+          }
+        >
+          保存
+        </button>
+        <button
+          type="button"
+          disabled={
+            busy || !view?.models.find((m) => m.id === custom.id)?.custom
+          }
+          onClick={() => void saveCustom(null, null)}
+        >
+          恢复默认
+        </button>
+      </div>
+    </form>
+  );
+  const searcher = (
+    <div className="model-picker">
+      <div className="model-picker-heading">
+        <strong>{picker ? `指定来源 · ${picker}` : "添加模型"}</strong>
+        <button
+          className="icon-button"
+          aria-label="关闭模型搜索"
+          onClick={() => {
+            setAdding(false);
+            setPicker(null);
+          }}
+        >
+          <X size={16} />
+        </button>
+      </div>
+      {!picker && (
+        <form
+          className="model-input-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void edit("add", manual.trim());
+          }}
+        >
+          <label>
+            模型 ID
+            <input
+              value={manual}
+              onChange={(e) => setManual(e.target.value)}
+              maxLength={256}
+              placeholder="直接输入模型 ID"
+            />
+          </label>
+          <button disabled={busy || !manual.trim()}>添加 ID</button>
+        </form>
+      )}
+      <label className="search">
+        <Search size={16} />
+        <input
+          aria-label="搜索 models.dev"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="搜索模型 ID 或名称"
+        />
+      </label>
+      {hits?.error && (
+        <p role="alert" className="form-error">
+          {hits.error}
+        </p>
+      )}
+      {searching ? (
+        <p role="status">搜索中…</p>
+      ) : hits && !hits.error && !hits.hits.length ? (
+        <p>没有匹配模型</p>
+      ) : (
+        <ul className="model-search-results">
+          {hits?.hits.map((hit) => (
+            <li key={hit.source}>
+              <div>
+                <strong title={hit.model}>{hit.model}</strong>
+                <span title={hit.source}>
+                  {hit.providerName || hit.provider} · {hit.name} ·{" "}
+                  {compact(hit.context)}
+                </span>
+              </div>
+              <button
+                disabled={
+                  busy ||
+                  (!picker &&
+                    view?.models.some(
+                      (m) => m.id === hit.model && m.manual,
+                    ))
+                }
+                onClick={() =>
+                  void edit(
+                    picker ? "pin" : "add",
+                    picker ?? hit.model,
+                    hit.source,
+                  )
+                }
+              >
+                {picker
+                  ? "使用此来源"
+                  : view?.models.some((m) => m.id === hit.model && m.manual)
+                    ? "已添加"
+                    : "添加"}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
   return (
     <section className="gateway-models" aria-label="网关模型列表">
       <div className="model-panel-heading">
@@ -178,164 +382,136 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
               : " · 尚无索引"}
             {view.modelsDev.error && ` · ${view.modelsDev.error}`}
           </p>
-          <div className="model-table-scroll">
-            <table className="model-table">
-              <thead>
-                <tr>
-                  <th>模型 ID / 显示名</th>
-                  <th>来源</th>
-                  <th>上下文</th>
-                  <th>推理档位</th>
-                  <th>输入 $/1M</th>
-                  <th>输出 $/1M</th>
-                  <th>缓存读 $/1M</th>
-                  <th>价源</th>
-                  <th>
-                    <span className="sr-only">操作</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {view.models.map((model) => (
-                  <tr key={model.id}>
-                    <td>
-                      <strong title={model.id}>{model.id}</strong>
-                      <span
-                        className="muted"
-                        title={model.metadata?.name ?? undefined}
-                      >
-                        {model.metadata?.name ?? "—"}
-                      </span>
-                    </td>
-                    <td>
-                      <div
-                        className="model-sources"
-                        title={[
-                          ...model.providers.map((p) => p.name),
-                          model.source,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      >
-                        {model.providers.map((p) => (
-                          <span key={p.id} className="model-source">
-                            {p.name}
-                          </span>
-                        ))}
-                        {model.manual && (
-                          <span className="model-source manual">手动</span>
+          {adding && searcher}
+          {view.models.length ? (
+            <ul className="group model-rows">
+              {view.models.map((model) => (
+                <li key={model.id}>
+                  <div className="model-row">
+                    <div className="row-copy">
+                      <strong title={model.id}>
+                        {model.id}
+                        {model.metadata?.name && (
+                          <span className="muted">{model.metadata.name}</span>
                         )}
-                      </div>
-                      {model.source && (
-                        <span className="model-source-ref" title={model.source}>
-                          {model.source}
+                      </strong>
+                      <span className="muted">
+                        <span title="上下文">
+                          {compact(model.metadata?.context)}
                         </span>
-                      )}
-                      {model.manual && !model.providers.length && (
-                        <span
-                          className="muted"
-                          title="供应商尚未声明支持此模型，路由仍按原规则判断"
-                        >
-                          未声明支持
+                        <span title="推理档位">
+                          {efforts(model.metadata).join(" · ") || "—"}
                         </span>
-                      )}
-                    </td>
-                    <td>{compact(model.metadata?.context)}</td>
-                    <td title={efforts(model.metadata).join(" · ")}>
-                      {efforts(model.metadata).join(" · ") || "—"}
-                    </td>
-                    <td>{price(model.price?.inputPerM)}</td>
-                    <td>{price(model.price?.outputPerM)}</td>
-                    <td>{price(model.price?.cacheReadPerM)}</td>
-                    <td>
-                      <span
-                        className={
-                          model.price?.deviation ? "model-deviation" : "muted"
-                        }
-                      >
-                        {model.price ? priceSource(model.price.source) : "未知"}
-                        {model.price?.deviation && " · 偏差≥25%"}
+                        {model.price && (
+                          <span
+                            className={
+                              model.price.deviation ? "warning" : undefined
+                            }
+                          >
+                            每百万 Token：输入 ${price(model.price.inputPerM)}
+                            ，输出 ${price(model.price.outputPerM)}，缓存读 $
+                            {price(model.price.cacheReadPerM)}（
+                            {priceSource(model.price.source)}
+                            {model.price.deviation && "，偏差≥25%"}）
+                          </span>
+                        )}
                       </span>
-                    </td>
-                    <td>
-                      <div className="model-row-actions">
+                      <span className="muted">
+                        {model.providers.map((p) => (
+                          <span key={p.id}>{p.name}</span>
+                        ))}
+                        {model.manual && <span>手动</span>}
+                        {model.manual && !model.providers.length && (
+                          <span title="供应商尚未声明支持此模型，路由仍按原规则判断">
+                            未声明支持
+                          </span>
+                        )}
+                        {model.source && <span>{model.source}</span>}
+                      </span>
+                    </div>
+                    <div className="model-row-actions">
+                      <button
+                        className="text-button"
+                        disabled={busy}
+                        title={
+                          model.custom
+                            ? "已手动设置上下文或推理档位"
+                            : undefined
+                        }
+                        onClick={() => {
+                          setCustom({
+                            id: model.id,
+                            context: String(model.metadata?.context ?? ""),
+                            efforts: efforts(model.metadata).join(" "),
+                            output: String(model.metadata?.output ?? ""),
+                            images:
+                              model.custom?.images == null
+                                ? ""
+                                : model.custom.images
+                                  ? "yes"
+                                  : "no",
+                          });
+                          setPicker(null);
+                          setAdding(false);
+                        }}
+                      >
+                        {model.custom ? "已改参数" : "编辑参数"}
+                      </button>
+                      {clientId === "agy" && (
                         <button
+                          className="text-button"
                           disabled={busy}
-                          title={
-                            model.custom
-                              ? "已手动设置上下文或推理档位"
-                              : undefined
-                          }
+                          aria-pressed={!!model.first}
+                          title="agy 启动时使用列表中的第一个模型"
+                          onClick={() => void edit("first", model.id)}
+                        >
+                          {model.first ? "取消默认" : "设为默认"}
+                        </button>
+                      )}
+                      {!view.passthrough && (
+                        <button
+                          className="text-button"
+                          disabled={busy}
                           onClick={() => {
-                            setCustom({
-                              id: model.id,
-                              context: String(model.metadata?.context ?? ""),
-                              efforts: efforts(model.metadata).join(" "),
-                              output: String(model.metadata?.output ?? ""),
-                              images:
-                                model.custom?.images == null
-                                  ? ""
-                                  : model.custom.images
-                                    ? "yes"
-                                    : "no",
-                            });
-                            setPicker(null);
+                            setPicker(model.id);
                             setAdding(false);
+                            setCustom(null);
+                            setSearch(model.id);
                           }}
                         >
-                          {model.custom ? "已改参数" : "编辑参数"}
+                          指定来源
                         </button>
-                        {clientId === "agy" && (
-                          <button
-                            disabled={busy}
-                            aria-pressed={!!model.first}
-                            title="agy 启动时使用列表中的第一个模型"
-                            onClick={() => void edit("first", model.id)}
-                          >
-                            {model.first ? "取消默认" : "设为默认"}
-                          </button>
-                        )}
-                        {!view.passthrough && (
-                          <button
-                            disabled={busy}
-                            onClick={() => {
-                              setPicker(model.id);
-                              setAdding(false);
-                              setCustom(null);
-                              setSearch(model.id);
-                            }}
-                          >
-                            指定来源
-                          </button>
-                        )}
-                        {!view.passthrough && model.pinned && (
-                          <button
-                            disabled={busy}
-                            onClick={() => void edit("unpin", model.id)}
-                          >
-                            取消指定
-                          </button>
-                        )}
-                        {!view.passthrough && model.manual && (
-                          <button
-                            disabled={busy}
-                            onClick={() => void edit("remove", model.id)}
-                          >
-                            移除
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {!view.models.length && (
-              <p className="model-empty">
-                尚无模型。刷新供应商，或添加明确的模型 ID。
-              </p>
-            )}
-          </div>
+                      )}
+                      {!view.passthrough && model.pinned && (
+                        <button
+                          className="text-button"
+                          disabled={busy}
+                          onClick={() => void edit("unpin", model.id)}
+                        >
+                          取消指定
+                        </button>
+                      )}
+                      {!view.passthrough && model.manual && (
+                        <button
+                          className="text-button"
+                          disabled={busy}
+                          onClick={() => void edit("remove", model.id)}
+                        >
+                          移除
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {custom?.id === model.id && parameters}
+                  {picker === model.id && searcher}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="group model-empty">
+              尚无模型。刷新供应商，或添加明确的模型 ID。
+            </p>
+          )}
           <div className="model-provider-status">
             {view.providers.map((p) => (
               <button
@@ -367,209 +543,6 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
             ))}
           </div>
         </>
-      )}
-      {custom && (
-        <form
-          className="model-picker"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void saveCustom(
-              customContext,
-              customEfforts.length ? customEfforts : null,
-              customOutput,
-              customImages,
-            );
-          }}
-        >
-          <div className="model-picker-heading">
-            <strong>编辑参数 · {custom.id}</strong>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="关闭参数编辑"
-              onClick={() => setCustom(null)}
-            >
-              <X size={16} />
-            </button>
-          </div>
-          <div className="model-input-row">
-            <label>
-              上下文 / Token
-              <input
-                inputMode="numeric"
-                value={custom.context}
-                onChange={(e) =>
-                  setCustom({
-                    ...custom,
-                    context: e.target.value.replace(/\D/g, ""),
-                  })
-                }
-                maxLength={10}
-                placeholder="例如 1050000"
-              />
-            </label>
-            <label>
-              推理档位
-              <input
-                value={custom.efforts}
-                onChange={(e) =>
-                  setCustom({ ...custom, efforts: e.target.value })
-                }
-                maxLength={200}
-                placeholder="空格分隔，例如 low medium high xhigh max"
-              />
-            </label>
-            {pi && (
-              <label>
-                输出上限
-                <input
-                  inputMode="numeric"
-                  value={custom.output}
-                  onChange={(e) =>
-                    setCustom({
-                      ...custom,
-                      output: e.target.value.replace(/\D/g, ""),
-                    })
-                  }
-                  maxLength={10}
-                  placeholder="例如 32000"
-                />
-              </label>
-            )}
-            {pi && (
-              <label>
-                图片输入
-                <select
-                  value={custom.images}
-                  onChange={(e) =>
-                    setCustom({
-                      ...custom,
-                      images: e.target.value as "" | "yes" | "no",
-                    })
-                  }
-                >
-                  <option value="">默认</option>
-                  <option value="yes">支持</option>
-                  <option value="no">不支持</option>
-                </select>
-              </label>
-            )}
-            <button
-              disabled={
-                busy ||
-                (customContext == null &&
-                  !customEfforts.length &&
-                  customOutput == null &&
-                  customImages == null) ||
-                customContext === 0 ||
-                customOutput === 0
-              }
-            >
-              保存
-            </button>
-            <button
-              type="button"
-              disabled={
-                busy || !view?.models.find((m) => m.id === custom.id)?.custom
-              }
-              onClick={() => void saveCustom(null, null)}
-            >
-              恢复默认
-            </button>
-          </div>
-        </form>
-      )}
-      {(adding || picker) && (
-        <div className="model-picker">
-          <div className="model-picker-heading">
-            <strong>{picker ? `指定来源 · ${picker}` : "添加模型"}</strong>
-            <button
-              className="icon-button"
-              aria-label="关闭模型搜索"
-              onClick={() => {
-                setAdding(false);
-                setPicker(null);
-              }}
-            >
-              <X size={16} />
-            </button>
-          </div>
-          {!picker && (
-            <form
-              className="model-input-row"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void edit("add", manual.trim());
-              }}
-            >
-              <label>
-                模型 ID
-                <input
-                  value={manual}
-                  onChange={(e) => setManual(e.target.value)}
-                  maxLength={256}
-                  placeholder="直接输入模型 ID"
-                />
-              </label>
-              <button disabled={busy || !manual.trim()}>添加 ID</button>
-            </form>
-          )}
-          <label className="search">
-            <Search size={16} />
-            <input
-              aria-label="搜索 models.dev"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索模型 ID 或名称"
-            />
-          </label>
-          {hits?.error && (
-            <p role="alert" className="form-error">
-              {hits.error}
-            </p>
-          )}
-          {searching ? (
-            <p role="status">搜索中…</p>
-          ) : hits && !hits.error && !hits.hits.length ? (
-            <p>没有匹配模型</p>
-          ) : (
-            <ul className="model-search-results">
-              {hits?.hits.map((hit) => (
-                <li key={hit.source}>
-                  <div>
-                    <strong title={hit.model}>{hit.model}</strong>
-                    <span title={hit.source}>
-                      {hit.providerName || hit.provider} · {hit.name} ·{" "}
-                      {compact(hit.context)}
-                    </span>
-                  </div>
-                  <button
-                    disabled={
-                      busy ||
-                      (!picker &&
-                        view?.models.some(
-                          (m) => m.id === hit.model && m.manual,
-                        ))
-                    }
-                    onClick={() =>
-                      void edit(
-                        picker ? "pin" : "add",
-                        picker ?? hit.model,
-                        hit.source,
-                      )
-                    }
-                  >
-                    {picker
-                      ? "使用此来源"
-                      : view?.models.some((m) => m.id === hit.model && m.manual)
-                        ? "已添加"
-                        : "添加"}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
       )}
     </section>
   );

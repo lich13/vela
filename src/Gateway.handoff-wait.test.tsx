@@ -8,6 +8,7 @@ vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 
 import Gateway from "./Gateway";
 import { gatewayDemo } from "./test-fixtures";
+import { openSettings } from "./test-provider";
 
 let state: GatewayState;
 
@@ -50,7 +51,7 @@ it("renders handoff waiting as neutral, non-clickable provider state", async () 
   ];
   const user = userEvent.setup();
   render(<Gateway notify={() => {}} />);
-  await screen.findByText(first.name, { selector: ".provider-title" });
+  await screen.findByRole("button", { name: first.name });
 
   const cases = [
     [first, "待压缩后接管"],
@@ -59,7 +60,7 @@ it("renders handoff waiting as neutral, non-clickable provider state", async () 
   ] as const;
   for (const [provider, label] of cases) {
     const row = screen
-      .getByText(provider.name, { selector: ".provider-title" })
+      .getByRole("button", { name: provider.name })
       .closest("[data-provider-id]");
     expect(row).not.toBeNull();
     const item = row as HTMLElement;
@@ -82,9 +83,7 @@ it("uses the waiting budget label and preserves explicitly saved timeout values"
   };
   const user = userEvent.setup();
   render(<Gateway notify={() => {}} />);
-  await screen.findByText("添加");
-  await user.click(screen.getByText("高级设置", { selector: "summary" }));
-  await user.click(screen.getByText("故障策略", { selector: "summary" }));
+  await openSettings();
 
   expect(screen.getByRole("spinbutton", { name: "首字节 / 秒" })).toHaveValue(
     600,
@@ -101,7 +100,7 @@ it("uses the waiting budget label and preserves explicitly saved timeout values"
   });
   await user.clear(budget);
   await user.type(budget, "42");
-  await user.click(screen.getByRole("button", { name: "保存参数" }));
+  await user.click(screen.getByRole("button", { name: "保存" }));
   await vi.waitFor(() =>
     expect(mock.command).toHaveBeenCalledWith(
       "update_gateway",

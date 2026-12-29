@@ -6,6 +6,7 @@ import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: vi.fn(async () => true) }));
 import ClaudeModelMapping from "./ClaudeModelMapping";
+import { hasDrafts } from "./drafts";
 let catalog: { models: string[]; error: string | null; stale: boolean };
 let asked: { model: string; count: number; family: string | null }[];
 beforeEach(() => {
@@ -29,8 +30,7 @@ beforeEach(() => {
   );
 });
 function mount(modelMap: Record<string, string> = {}) {
-  const save = vi.fn(async () => {}),
-    close = vi.fn();
+  const save = vi.fn().mockResolvedValue(undefined);
   render(
     <ClaudeModelMapping
       provider={{
@@ -40,10 +40,9 @@ function mount(modelMap: Record<string, string> = {}) {
       }}
       revision="fixture-revision"
       save={save}
-      close={close}
     />,
   );
-  return { save, close, user: userEvent.setup() };
+  return { save, user: userEvent.setup() };
 }
 const upstream = (row: number) =>
   screen.getByRole("combobox", { name: `映射 ${row} 上游模型` });
@@ -112,7 +111,8 @@ it("maps whole families, shows what each was asked for, and restores a saved map
   );
   expect(screen.getByTestId("asked-fable")).toHaveTextContent("近 7 天未请求");
   expect(screen.getByTestId("asked-sonnet")).toHaveTextContent("近 7 天未请求");
-  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  // With nothing changed there is nothing to save.
+  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
 
   await user.selectOptions(family("Sonnet"), "upstream-sonnet");
   await user.selectOptions(family("Opus"), "不映射");
@@ -134,6 +134,7 @@ it("maps whole families, shows what each was asked for, and restores a saved map
       },
     },
     "fixture-revision",
+    "模型映射已保存",
   );
 });
 
@@ -160,7 +161,7 @@ it("keeps the per-model section folded until it is asked for", async () => {
 });
 
 it("picks upstream models from the provider's list and saves the whole mapping", async () => {
-  const { save, close, user } = mount({ "claude-opus": "retired-upstream" });
+  const { save, user } = mount({ "claude-opus": "retired-upstream" });
   await waitFor(() =>
     expect(
       within(upstream(1)).getByRole("option", { name: "upstream-opus" }),
@@ -191,7 +192,8 @@ it("picks upstream models from the provider's list and saves the whole mapping",
     "upstream-opus",
     "upstream-sonnet",
   ]);
-  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  // With nothing changed there is nothing to save.
+  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
 
   await user.selectOptions(upstream(1), "upstream-opus");
   await user.click(screen.getByRole("button", { name: "添加映射" }));
@@ -208,8 +210,9 @@ it("picks upstream models from the provider's list and saves the whole mapping",
       },
     },
     "fixture-revision",
+    "模型映射已保存",
   );
-  await waitFor(() => expect(close).toHaveBeenCalled());
+  await waitFor(() => expect(hasDrafts()).toBe(false));
 });
 
 it("accepts a typed upstream model and clears the mapping when every row is removed", async () => {
@@ -227,6 +230,7 @@ it("accepts a typed upstream model and clears the mapping when every row is remo
   expect(save).toHaveBeenLastCalledWith(
     expect.objectContaining({ mapping: { "claude-opus": "typed-upstream" } }),
     "fixture-revision",
+    "模型映射已保存",
   );
 
   await user.click(screen.getByRole("button", { name: "删除映射 1" }));
@@ -235,6 +239,7 @@ it("accepts a typed upstream model and clears the mapping when every row is remo
   expect(save).toHaveBeenLastCalledWith(
     expect.objectContaining({ op: "modelMapProvider", mapping: {} }),
     "fixture-revision",
+    "模型映射已保存",
   );
 });
 

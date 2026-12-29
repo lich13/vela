@@ -1,6 +1,7 @@
 import { type ComponentProps, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useDialogFocus } from "./Modal";
+import "./styles/drawer.css";
 
 /**
  * A modal dialog docked to the right edge. Escape or a click on the backdrop
@@ -49,7 +50,7 @@ export function Drawer({
 }) {
   return (
     <DrawerShell
-      className="usage-drawer"
+      className="drawer"
       aria-label={title}
       busy={busy}
       onClose={onClose}
@@ -67,7 +68,7 @@ export function Drawer({
           <X size={18} />
         </button>
       </header>
-      <div className="usage-drawer-body">{children}</div>
+      <div className="drawer-body">{children}</div>
     </DrawerShell>
   );
 }

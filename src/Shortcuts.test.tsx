@@ -168,7 +168,9 @@ it("jumps to a page, or to a provider of the platform it is of", async () => {
   expect(current()).toBe("日志");
   await user.keyboard("{Enter}");
   await waitFor(() => expect(current()).toBe("网关"));
-  expect(await screen.findByDisplayValue("Relay 甲")).toBeInTheDocument();
+  expect(
+    await screen.findByRole("heading", { name: "Relay 甲" }),
+  ).toBeInTheDocument();
   expect(
     await screen.findByRole("button", { name: "Claude Code", pressed: true }),
   ).toBeInTheDocument();

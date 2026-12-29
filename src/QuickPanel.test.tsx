@@ -146,7 +146,6 @@ it("omits the provider/account tab row, hides wallet placeholder badges, and com
     name: "87,495 USD",
   });
   expect(valueButton).toHaveAttribute("title", "剩余 87,495.917 USD");
-  expect(quota).toHaveAttribute("data-client", "codex");
 });
 
 it("refreshes the waiting budget once on freeze and thaw", async () => {
@@ -311,7 +310,8 @@ it("keeps the provider quota beside the name in the quick panel", async () => {
   expect(
     name.compareDocumentPosition(quota) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
-  expect(within(quota).getByText("Pro")).toHaveClass("quota-subscription");
+  // The plan's name is told with the rest of the quota.
+  expect(within(quota).queryByText("Pro")).toBeNull();
 });
 
 it("quick concurrency editing keeps drafts during events and consumes Escape before the panel", async () => {

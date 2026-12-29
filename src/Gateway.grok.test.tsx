@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ClientId, GatewayState } from "./types";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 import { pick } from "./test-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 
@@ -11,6 +11,7 @@ vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
 import Gateway from "./Gateway";
 import { gatewayDemo, grokGatewayDemo } from "./test-fixtures";
+import { openSettings } from "./test-provider";
 
 let codex: GatewayState;
 let grok: GatewayState;
@@ -67,7 +68,7 @@ it("switches to Grok and saves a provider with the selected upstream protocol", 
       clientId: "grok",
     }),
   );
-  expect(localStorage.getItem("vela.main.client")).toBe("grok");
+  expect(localStorage.getItem("vela.client")).toBe("grok");
 
   await pick(user, "添加", "手动填写");
   const dialog = await screen.findByRole("dialog", { name: "添加供应商" });
@@ -111,8 +112,7 @@ it("offers the model list switch to Codex and Grok and saves it as an edit", asy
   grok.modelCatalogError = "fixture catalog error";
   render(<Gateway notify={() => {}} />);
 
-  await screen.findByText("添加");
-  await user.click(screen.getByText("高级设置", { selector: "summary" }));
+  await openSettings();
   const toggle = screen.getByRole("switch", { name: "接管模型列表" });
   expect(toggle).not.toBeChecked();
   expect(screen.queryByRole("combobox", { name: "列表来源" })).toBeNull();
@@ -170,8 +170,10 @@ it("offers the model list switch to Codex and Grok and saves it as an edit", asy
     ),
   );
   await waitFor(() =>
-    expect(screen.getByRole("switch", { name: "接管模型列表" })).toBeChecked(),
+    expect(calls("get_gateway").at(-1)![1]).toEqual({ clientId: "grok" }),
   );
+  await openSettings();
+  expect(screen.getByRole("switch", { name: "接管模型列表" })).toBeChecked();
   expect(screen.getByText("fixture catalog error")).toBeInTheDocument();
   expect(screen.queryByRole("combobox", { name: "列表来源" })).toBeNull();
 });

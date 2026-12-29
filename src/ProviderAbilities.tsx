@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo } from "react";
 import type {
   AbilityMode,
   ClientId,
@@ -42,7 +42,7 @@ const LISTED: Record<Exclude<ClientId, "pi">, Listed> = {
 
 const listedAbilities = (
   clientId: ClientId,
-  protocol: GrokProtocol | null | undefined,
+  protocol: GrokProtocol,
 ): Listed =>
   clientId === "pi"
     ? protocol === "chat_completions"
@@ -62,79 +62,39 @@ const clock = (at: number) => {
   return `${two(d.getHours())}:${two(d.getMinutes())}`;
 };
 
-/** How the provider form sets what a provider serves beyond conversations.
- *  `element` is the folded “特殊接口” block, absent for a new
- *  provider and where the client asks for none; `payload` goes with the
- *  saved form, every ability included, those not listed as they were. */
-export function useProviderAbilities(
-  clientId: ClientId,
-  protocol: GrokProtocol | null | undefined,
-  item: Provider | undefined,
-  busy: boolean,
-): {
-  element: ReactNode;
-  payload: { abilities?: Partial<Record<ProviderAbility, AbilityMode>> };
-  snapshot: string;
-} {
-  const saved = item?.abilities;
-  const [modes, setModes] = useState<
-    Partial<Record<ProviderAbility, AbilityMode>>
-  >(() =>
-    Object.fromEntries(
-      Object.entries(saved ?? {}).map(([ability, state]) => [
-        ability,
-        state?.mode ?? "auto",
-      ]),
-    ),
-  );
-  const listed = listedAbilities(clientId, protocol);
-  // Read once: the hint says when a retry was due as the form opened.
-  const now = useMemo(() => Date.now(), []);
-  const payload = saved
-    ? {
-        abilities: Object.fromEntries(
-          Object.entries(modes).filter(([, mode]) => mode && mode !== "auto"),
-        ) as Partial<Record<ProviderAbility, AbilityMode>>,
-      }
-    : {};
-  const element =
-    saved && listed.length ? (
-      <ProviderAbilities
-        listed={listed}
-        modes={modes}
-        learned={(ability) => {
-          const until = saved[ability]?.learnedUnsupportedUntil;
-          return saved[ability]?.mode === "auto" &&
-            (modes[ability] ?? "auto") === "auto" &&
-            until &&
-            until > now
-            ? until
-            : null;
-        }}
-        busy={busy}
-        set={(ability, mode) =>
-          setModes((old) => ({ ...old, [ability]: mode }))
-        }
-      />
-    ) : null;
-  return { element, payload, snapshot: JSON.stringify(payload) };
-}
-
-/** A row per listed ability: its name, the three modes, and below them, when
- *  an automatic provider was seen not to serve it, until when that holds. */
+/** The folded “特殊接口” block: a row per ability the client asks for, with its
+ *  name, the three modes, and below them, when an automatic provider was seen
+ *  not to serve it, until when that holds. Nothing where the client asks for
+ *  none. */
 export default function ProviderAbilities({
-  listed,
+  clientId,
+  protocol,
+  saved,
   modes,
-  learned,
   busy,
   set,
 }: {
-  listed: Listed;
+  clientId: ClientId;
+  protocol: GrokProtocol;
+  saved: NonNullable<Provider["abilities"]>;
   modes: Partial<Record<ProviderAbility, AbilityMode>>;
-  learned: (ability: ProviderAbility) => number | null;
   busy: boolean;
   set: (ability: ProviderAbility, mode: AbilityMode) => void;
 }) {
+  // Read once: the hint says when a retry was due as the form opened.
+  const now = useMemo(() => Date.now(), []);
+  const listed = listedAbilities(clientId, protocol);
+  if (!listed.length) return null;
+  const learned = (ability: ProviderAbility) => {
+    const state = saved[ability];
+    const until = state?.learnedUnsupportedUntil;
+    return state?.mode === "auto" &&
+      (modes[ability] ?? "auto") === "auto" &&
+      until &&
+      until > now
+      ? until
+      : null;
+  };
   return (
     <details className="provider-abilities">
       <summary>特殊接口</summary>

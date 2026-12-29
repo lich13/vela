@@ -1,10 +1,12 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import GatewayProviderDialog, { type ProviderTab } from "./GatewayProviderDialog";
+import { hasDrafts } from "./drafts";
+import type { ProviderTab } from "./GatewayProviderPane";
 import { command } from "./bridge";
 import type { GatewayEdit } from "./bridge-contracts";
 import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
+import { openProvider, touch } from "./test-provider";
 import type {
   AccountStatus,
   ClientId,
@@ -30,31 +32,18 @@ describe("Claude provider message_stop setting", () => {
     async (initial) => {
       const user = userEvent.setup();
       const save = vi.fn().mockResolvedValue(undefined);
-      const dirty = vi.fn();
       const provider = {
         ...claudeGatewayDemo.providers[0],
         endOnMessageStop: initial,
       };
-      render(
-        <GatewayProviderDialog
-          update={() => {}}
-          notify={() => {}}
-          clientId="claude"
-          connectionMode="bearer"
-          dialog={{ kind: "provider", item: provider }}
-          revision="fixture-revision"
-          close={() => {}}
-          save={save}
-          onDirtyChange={dirty}
-        />,
-      );
+      openProvider({ clientId: "claude", item: provider, save });
       await go(user, "可靠性");
       const control = screen.getByRole("checkbox", {
         name: "收到 message_stop 后立即结束响应",
       });
       expect(control).toHaveProperty("checked", initial);
       await user.click(control);
-      expect(dirty).toHaveBeenLastCalledWith(true);
+      expect(hasDrafts()).toBe(true);
       await user.click(screen.getByRole("button", { name: "保存" }));
       expect(save).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -72,18 +61,7 @@ describe("Claude provider message_stop setting", () => {
 describe("saving a changed name", () => {
   const item = claudeGatewayDemo.providers[0];
   const open = (save: ReturnType<typeof vi.fn>) =>
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="claude"
-        connectionMode="bearer"
-        dialog={{ kind: "provider", item }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save as never}
-      />,
-    );
+    openProvider({ clientId: "claude", item, save: save as never });
   const rename = async (user: ReturnType<typeof userEvent.setup>) => {
     await user.clear(screen.getByLabelText("名称"));
     await user.type(screen.getByLabelText("名称"), " 新名称 ");
@@ -135,25 +113,12 @@ describe("saving a changed name", () => {
 describe("Claude reliability controls", () => {
   it("tracks drafts, persists independent controls and retains values after a failed save", async () => {
     const user = userEvent.setup();
-    const dirty = vi.fn();
     const save = vi
       .fn()
       .mockRejectedValueOnce(new Error("fixture save failed"))
       .mockResolvedValueOnce(undefined);
     const item = { ...claudeGatewayDemo.providers[0], upstreamRetrySeconds: 5 };
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="claude"
-        connectionMode="bearer"
-        dialog={{ kind: "provider", item }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-        onDirtyChange={dirty}
-      />,
-    );
+    openProvider({ clientId: "claude", item, save });
     await go(user, "可靠性");
     expect(
       screen.queryByRole("spinbutton", { name: "风控重试 秒" }),
@@ -169,7 +134,7 @@ describe("Claude reliability controls", () => {
     expect(normal).toHaveValue(3);
     await user.clear(normal);
     await user.type(normal, "4");
-    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(hasDrafts()).toBe(true);
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "fixture save failed",
@@ -194,25 +159,15 @@ describe("endless mode retry settings", () => {
     clientId: "codex" | "claude" | "grok" | "dsh" | "agy" | "pi",
     save = vi.fn().mockResolvedValue(undefined),
   ) => {
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId={clientId}
-        connectionMode="bearer"
-        dialog={{
-          kind: "provider",
-          tab: "reliability",
-          item: {
-            ...claudeGatewayDemo.providers[0],
-            riskCodes: clientId === "claude" ? [520] : [],
-          },
-        }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-      />,
-    );
+    openProvider({
+      clientId,
+      tab: "reliability",
+      item: {
+        ...claudeGatewayDemo.providers[0],
+        riskCodes: clientId === "claude" ? [520] : [],
+      },
+      save,
+    });
     return save;
   };
 
@@ -319,6 +274,7 @@ describe("endless mode retry settings", () => {
   it("keeps the saved retry settings while endless mode stays off", async () => {
     const user = userEvent.setup();
     const save = open("claude");
+    touch();
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -363,23 +319,13 @@ describe("request takeover", () => {
     accounts?: GatewayAccounts,
   ) => {
     const save = vi.fn().mockResolvedValue(undefined);
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId={clientId}
-        connectionMode="bearer"
-        dialog={{
-          kind: "provider",
-          tab: "uses",
-          item: item && { ...claudeGatewayDemo.providers[0], ...item },
-        }}
-        accounts={accounts}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-      />,
-    );
+    openProvider({
+      clientId,
+      tab: "uses",
+      item: item && { ...claudeGatewayDemo.providers[0], ...item },
+      accounts,
+      save,
+    });
     return save;
   };
 
@@ -588,6 +534,7 @@ describe("request takeover", () => {
       // Both have web searches to hand over, and a saved provider's stay as
       // they are.
       expect(screen.getByRole("checkbox", { name: search })).not.toBeChecked();
+      touch();
       await user.click(screen.getByRole("button", { name: "保存" }));
       expect(save).toHaveBeenCalledTimes(1);
       for (const field of fields)
@@ -737,39 +684,27 @@ describe("request takeover", () => {
   it("loads a saved DSH provider's two tool takeovers, reads no model list and saves each on its own", async () => {
     const user = userEvent.setup();
     const save = vi.fn().mockResolvedValue(undefined);
-    const dirty = vi.fn();
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="dsh"
-        connectionMode="bearer"
-        dialog={{
-          kind: "provider",
-          tab: "uses",
-          item: {
-            ...claudeGatewayDemo.providers[0],
-            takeWebSearch: true,
-            takeWebFetch: false,
-            // Not DSH's to use: neither is shown, and neither is sent.
-            webSearchModel: "fixture-search",
-            webSearchEffort: "low",
-          },
-        }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-        onDirtyChange={dirty}
-      />,
-    );
+    openProvider({
+      clientId: "dsh",
+      tab: "uses",
+      item: {
+        ...claudeGatewayDemo.providers[0],
+        takeWebSearch: true,
+        takeWebFetch: false,
+        // Not DSH's to use: neither is shown, and neither is sent.
+        webSearchModel: "fixture-search",
+        webSearchEffort: "low",
+      },
+      save,
+    });
     expect(screen.getByRole("checkbox", { name: search })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: fetch })).not.toBeChecked();
     expect(screen.queryByLabelText("搜索模型")).toBeNull();
     expect(screen.queryByLabelText("搜索思考强度")).toBeNull();
-    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(hasDrafts()).toBe(false);
 
     await user.click(screen.getByRole("checkbox", { name: fetch }));
-    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(hasDrafts()).toBe(true);
     await user.click(screen.getByRole("checkbox", { name: search }));
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
@@ -794,6 +729,7 @@ describe("request takeover", () => {
         screen.getByRole("checkbox", { name: search }),
       ).toBeInTheDocument();
       expect(screen.queryByRole("checkbox", { name: fetch })).toBeNull();
+      touch();
       await user.click(screen.getByRole("button", { name: "保存" }));
       expect(save.mock.calls[0][0]).not.toHaveProperty("takeWebFetch");
     },
@@ -910,6 +846,7 @@ describe("request takeover", () => {
     });
     const review = () => screen.getByRole("checkbox", { name: "不含命令审批" });
     expect(review()).toBeChecked();
+    touch();
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save.mock.calls[0][0]).not.toHaveProperty("auxiliarySkipsReview");
 
@@ -935,18 +872,11 @@ describe("request takeover", () => {
   });
 
   it("has a new Codex provider take the command reviews with the rest, and offers Claude no such choice", async () => {
-    const { unmount } = render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="codex"
-        connectionMode="bearer"
-        dialog={{ kind: "provider", tab: "uses" }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={vi.fn()}
-      />,
-    );
+    const { unmount } = openProvider({
+      clientId: "codex",
+      tab: "uses",
+      save: vi.fn(),
+    });
     expect(
       screen.getByRole("checkbox", { name: "不含命令审批" }),
     ).not.toBeChecked();
@@ -1051,23 +981,13 @@ describe("ordinary requests and quota queries", () => {
     tab?: ProviderTab,
   ) => {
     const save = vi.fn().mockResolvedValue(undefined);
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId={clientId}
-        connectionMode="bearer"
-        dialog={{
-          kind: "provider",
-          tab,
-          item: item && { ...claudeGatewayDemo.providers[0], ...item },
-        }}
-        accounts={accounts}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-      />,
-    );
+    openProvider({
+      clientId,
+      tab,
+      item: item && { ...claudeGatewayDemo.providers[0], ...item },
+      accounts,
+      save,
+    });
     return save;
   };
   const box = (name: string) => screen.getByRole("checkbox", { name });
@@ -1096,6 +1016,7 @@ describe("ordinary requests and quota queries", () => {
         box(ordinary).compareDocumentPosition(box("网络搜索")) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
+      touch();
       await press(user);
       expect(save.mock.calls[0][0]).not.toHaveProperty("specialOnly");
 
@@ -1117,6 +1038,7 @@ describe("ordinary requests and quota queries", () => {
       "uses",
     );
     expect(box(ordinary)).not.toBeChecked();
+    touch();
     await press(user);
     expect(save.mock.calls[0][0]).not.toHaveProperty("specialOnly");
     await user.click(box(ordinary));
@@ -1163,29 +1085,18 @@ describe("ordinary requests and quota queries", () => {
     "asks for a %s provider's quota until told not to, and then neither shows nor sends the access token",
     async (clientId, op) => {
       const user = userEvent.setup();
-      const dirty = vi.fn();
       const save = vi.fn().mockResolvedValue(undefined);
-      render(
-        <GatewayProviderDialog
-          update={() => {}}
-          notify={() => {}}
-          clientId={clientId}
-          connectionMode="bearer"
-          dialog={{
-            kind: "provider",
-            item: {
-              ...claudeGatewayDemo.providers[0],
-              quotaOff: false,
-              hasQuotaAccessToken: true,
-            },
-          }}
-          revision="fixture-revision"
-          close={() => {}}
-          save={save}
-          onDirtyChange={dirty}
-        />,
-      );
+      openProvider({
+        clientId,
+        item: {
+          ...claudeGatewayDemo.providers[0],
+          quotaOff: false,
+          hasQuotaAccessToken: true,
+        },
+        save,
+      });
       expect(box(quota)).toBeChecked();
+      touch();
       await press(user);
       expect(save.mock.calls[0][0]).not.toHaveProperty("quotaOff");
 
@@ -1195,7 +1106,7 @@ describe("ordinary requests and quota queries", () => {
         "fixture-access",
       );
       await user.click(box(quota));
-      expect(dirty).toHaveBeenLastCalledWith(true);
+      expect(hasDrafts()).toBe(true);
       expect(screen.queryByText(accessToken)).toBeNull();
       await press(user);
       expect(save).toHaveBeenLastCalledWith(
@@ -1260,7 +1171,6 @@ describe("risk codes met on the same host", () => {
   it("ticks the met statuses and keeps the listed and typed ones", async () => {
     const user = userEvent.setup();
     const save = vi.fn().mockResolvedValue(undefined);
-    const dirty = vi.fn();
     vi.mocked(command).mockImplementation((async (name: string) =>
       name === "get_provider_seen_statuses"
         ? [
@@ -1273,19 +1183,7 @@ describe("risk codes met on the same host", () => {
       endlessMode: true,
       riskCodes: [520],
     };
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="claude"
-        connectionMode="bearer"
-        dialog={{ kind: "provider", item, tab: "reliability" }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-        onDirtyChange={dirty}
-      />,
-    );
+    openProvider({ clientId: "claude", item, tab: "reliability", save });
     await user.click(screen.getByText("风控代码与其他等待"));
     const met = await screen.findByRole("checkbox", {
       name: "429 · 12 次 · 上游 RPM 限制",
@@ -1301,7 +1199,7 @@ describe("risk codes met on the same host", () => {
     const other = screen.getByRole("textbox", { name: "其他代码" });
     expect(other).toHaveValue("");
     // Moving the listed code into the list is not an edit.
-    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(hasDrafts()).toBe(false);
 
     await user.click(met);
     await user.click(screen.getByRole("checkbox", { name: "503 · 3 次" }));
@@ -1316,26 +1214,16 @@ describe("risk codes met on the same host", () => {
 
   it("leaves the typed field alone when nothing was met", async () => {
     vi.mocked(command).mockResolvedValue([] as never);
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="claude"
-        connectionMode="bearer"
-        dialog={{
-          kind: "provider",
-          tab: "reliability",
-          item: {
-            ...claudeGatewayDemo.providers[0],
-            endlessMode: true,
-            riskCodes: [520],
-          },
-        }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={vi.fn()}
-      />,
-    );
+    openProvider({
+      clientId: "claude",
+      tab: "reliability",
+      item: {
+        ...claudeGatewayDemo.providers[0],
+        endlessMode: true,
+        riskCodes: [520],
+      },
+      save: vi.fn(),
+    });
     await userEvent.click(screen.getByText("风控代码与其他等待"));
     expect(screen.getByText("暂无已遇到的报错")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "风控代码" })).toHaveValue(
@@ -1348,32 +1236,21 @@ describe("Claude provider address", () => {
   it("shows a saved address as Claude Code is given it and sends it back so", async () => {
     const user = userEvent.setup();
     const save = vi.fn().mockResolvedValue(undefined);
-    const dirty = vi.fn();
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="claude"
-        connectionMode="bearer"
-        dialog={{
-          kind: "provider",
-          item: {
-            ...claudeGatewayDemo.providers[0],
-            baseUrl: "https://fixture.example.invalid/v1",
-            directBaseUrl: "https://fixture.example.invalid",
-          },
-        }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-        onDirtyChange={dirty}
-      />,
-    );
+    openProvider({
+      clientId: "claude",
+      item: {
+        ...claudeGatewayDemo.providers[0],
+        baseUrl: "https://fixture.example.invalid/v1",
+        directBaseUrl: "https://fixture.example.invalid",
+      },
+      save,
+    });
     expect(screen.getByLabelText("ANTHROPIC_BASE_URL")).toHaveValue(
       "https://fixture.example.invalid",
     );
     // Showing it the other way is not an edit.
-    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(hasDrafts()).toBe(false);
+    touch();
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1388,18 +1265,7 @@ describe("Claude provider address", () => {
 describe("Vertex AI access", () => {
   const open = (clientId: "claude" | "agy", item?: Provider) => {
     const save = vi.fn().mockResolvedValue(undefined);
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId={clientId}
-        connectionMode="bearer"
-        dialog={{ kind: "provider", item }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-      />,
-    );
+    openProvider({ clientId, item, save });
     return save;
   };
 
@@ -1461,21 +1327,11 @@ describe("pi provider", () => {
   /** Opens the form on a saved pi provider, or on a new one without `item`. */
   const open = (item?: Partial<Provider>) => {
     const save = vi.fn().mockResolvedValue(undefined);
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="pi"
-        connectionMode="bearer"
-        dialog={{
-          kind: "provider",
-          item: item && { ...claudeGatewayDemo.providers[0], ...item },
-        }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-      />,
-    );
+    openProvider({
+      clientId: "pi",
+      item: item && { ...claudeGatewayDemo.providers[0], ...item },
+      save,
+    });
     return save;
   };
 
@@ -1556,24 +1412,12 @@ describe("pi provider", () => {
 
   it("asks a Messages provider how it is sent its key", async () => {
     const user = userEvent.setup();
-    const dirty = vi.fn();
     const save = vi.fn().mockResolvedValue(undefined);
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="pi"
-        connectionMode="bearer"
-        dialog={{
-          kind: "provider",
-          item: { ...claudeGatewayDemo.providers[0], protocol: "messages" },
-        }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-        onDirtyChange={dirty}
-      />,
-    );
+    openProvider({
+      clientId: "pi",
+      item: { ...claudeGatewayDemo.providers[0], protocol: "messages" },
+      save,
+    });
     const auth = screen.getByRole("group", { name: "认证方式" });
     const apiKey = within(auth).getByRole("button", { name: "x-api-key" });
     const bearer = within(auth).getByRole("button", {
@@ -1582,7 +1426,7 @@ describe("pi provider", () => {
     expect(apiKey).toHaveAttribute("aria-pressed", "true");
     expect(bearer).toHaveAttribute("aria-pressed", "false");
     await user.click(bearer);
-    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(hasDrafts()).toBe(true);
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1634,21 +1478,11 @@ describe("pi provider", () => {
   it("leaves the other clients' forms without pi's choices", async () => {
     const user = userEvent.setup();
     for (const clientId of ["codex", "claude", "agy", "grok", "dsh"] as const) {
-      const { unmount } = render(
-        <GatewayProviderDialog
-          update={() => {}}
-          notify={() => {}}
-          clientId={clientId}
-          connectionMode="bearer"
-          dialog={{
-            kind: "provider",
-            item: { ...claudeGatewayDemo.providers[0], protocol: "messages" },
-          }}
-          revision="fixture-revision"
-          close={() => {}}
-          save={vi.fn()}
-        />,
-      );
+      const { unmount } = openProvider({
+        clientId,
+        item: { ...claudeGatewayDemo.providers[0], protocol: "messages" },
+        save: vi.fn(),
+      });
       expect(screen.queryByRole("group", { name: "认证方式" })).toBeNull();
       // Codex and Claude tell a conversation handed off from the rest too.
       await go(user, "用途");
@@ -1683,22 +1517,12 @@ describe("Antigravity search takeover", () => {
   it("offers the switch, with no model or effort of its own", async () => {
     const user = userEvent.setup();
     const save = vi.fn().mockResolvedValue(undefined);
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="agy"
-        connectionMode="bearer"
-        dialog={{
-          kind: "provider",
-          tab: "uses",
-          item: { ...claudeGatewayDemo.providers[0], takeWebSearch: false },
-        }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-      />,
-    );
+    openProvider({
+      clientId: "agy",
+      tab: "uses",
+      item: { ...claudeGatewayDemo.providers[0], takeWebSearch: false },
+      save,
+    });
     const search = screen.getByRole("checkbox", { name: "网络搜索" });
     expect(search).not.toBeChecked();
     await user.click(search);
@@ -1717,18 +1541,7 @@ describe("Antigravity search takeover", () => {
   it("has a new provider take the searches over", async () => {
     const user = userEvent.setup();
     const save = vi.fn().mockResolvedValue(undefined);
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="agy"
-        connectionMode="bearer"
-        dialog={{ kind: "provider", tab: "uses" }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-      />,
-    );
+    openProvider({ clientId: "agy", tab: "uses", save });
     expect(
       screen.getByRole("checkbox", { name: "网络搜索" }),
     ).toBeChecked();
@@ -1772,31 +1585,21 @@ describe("one draft over the form's tabs", () => {
     item?: Provider,
     tab?: ProviderTab,
   ) => {
-    const close = vi.fn();
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="codex"
-        connectionMode="bearer"
-        dialog={{ kind: "provider", item, tab }}
-        revision="opened"
-        close={close}
-        save={save}
-      />,
-    );
-    return close;
+    const added = vi.fn();
+    openProvider({
+      clientId: "codex",
+      item,
+      tab,
+      revision: "opened",
+      save: save as never,
+      added,
+    });
+    return added;
   };
   const press = (user: ReturnType<typeof userEvent.setup>, name = "保存") =>
     user.click(screen.getByRole("button", { name }));
-  const type = async (
-    user: ReturnType<typeof userEvent.setup>,
-    name: string,
-    value: string,
-  ) => {
-    await user.clear(screen.getByRole("spinbutton", { name }));
-    await user.type(screen.getByRole("spinbutton", { name }), value);
-  };
+  const receive = (user: ReturnType<typeof userEvent.setup>, what: string) =>
+    user.selectOptions(screen.getByRole("combobox", { name: "接收" }), what);
   const sent = (save: ReturnType<typeof answering>) =>
     save.mock.calls.map((call) => {
       const [edit, revision] = call as unknown as [GatewayEdit, string | null];
@@ -1807,18 +1610,14 @@ describe("one draft over the form's tabs", () => {
   it("keeps what was typed from tab to tab without asking, and writes what changed in turn, each against the revision the last left", async () => {
     const user = userEvent.setup();
     const save = answering(item);
-    const close = open(save, item);
+    open(save, item);
     await user.type(screen.getByLabelText("名称"), "二");
     await go(user, "用途");
     expect(screen.queryByRole("dialog", { name: "确认操作" })).toBeNull();
     expect(screen.getByText("接收范围只在自动模式生效")).toBeInTheDocument();
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "接收" }),
-      "新对话与压缩后的对话",
-    );
+    await receive(user, "新对话与压缩后的对话");
     await go(user, "可靠性");
-    await type(user, "并发上限 0 不限", "2");
-    await type(user, "RPM 上限 0 不限", "60");
+    await user.click(screen.getByRole("checkbox", { name: "完整响应后发送" }));
     await go(user, "连接");
     expect(screen.getByLabelText("名称")).toHaveValue(`${item.name}二`);
     await press(user);
@@ -1828,6 +1627,7 @@ describe("one draft over the form's tabs", () => {
           op: "saveProvider",
           id: item.id,
           name: `${item.name}二`,
+          bufferCompleteResponse: true,
         }),
         "opened",
       ],
@@ -1840,59 +1640,56 @@ describe("one draft over the form's tabs", () => {
         },
         "revision-1",
       ],
-      [
-        { op: "concurrencyProvider", id: item.id, maxConcurrency: 2 },
-        "revision-2",
-      ],
-      [{ op: "rpmProvider", id: item.id, maxRpm: 60 }, "revision-3"],
     ]);
-    expect(close).toHaveBeenCalledOnce();
+    expect(hasDrafts()).toBe(false);
   });
 
-  it("sends the caps and the conversations it takes only where they changed", async () => {
+  it("sends the conversations it takes, or the rest of it, only where that changed", async () => {
     const user = userEvent.setup();
     const save = answering(item);
-    open(save, item, "reliability");
+    open(save, item, "uses");
+    touch();
     await press(user);
     expect(sent(save)).toEqual([["saveProvider", "opened"]]);
+    save.mockClear();
+    await receive(user, "只接新对话");
+    await press(user);
+    expect(sent(save)).toEqual([["takeoverProvider", "opened"]]);
   });
 
   it("keeps the draft where a later write fails, says which, and sends the rest alone on a retry", async () => {
     const user = userEvent.setup();
     const save = answering(item);
-    const close = open(save, item, "reliability");
-    await type(user, "并发上限 0 不限", "2");
-    await type(user, "RPM 上限 0 不限", "60");
+    open(save, item, "uses");
+    touch();
+    await receive(user, "只接新对话");
     const usual = save.getMockImplementation()!;
     save.mockImplementation(async (edit) => {
-      if (edit.op === "concurrencyProvider")
+      if (edit.op === "takeoverProvider")
         throw { code: "CONFLICT", message: "配置已变化" };
       return usual(edit);
     });
     await press(user);
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "并发上限未保存，其余设置已保存：配置已变化",
+      "接收范围未保存，其余设置已保存：配置已变化",
     );
-    expect(close).not.toHaveBeenCalled();
-    expect(
-      screen.getByRole("spinbutton", { name: "并发上限 0 不限" }),
-    ).toHaveValue(2);
+    expect(hasDrafts()).toBe(true);
+    expect(screen.getByRole("combobox", { name: "接收" })).toHaveDisplayValue(
+      "只接新对话",
+    );
 
     save.mockImplementation(usual);
     save.mockClear();
     await press(user, "重试");
     // The form is not written over what another window saved meanwhile.
-    expect(sent(save)).toEqual([
-      ["concurrencyProvider", null],
-      ["rpmProvider", "revision-2"],
-    ]);
-    expect(close).toHaveBeenCalledOnce();
+    expect(sent(save)).toEqual([["takeoverProvider", null]]);
+    expect(hasDrafts()).toBe(false);
   });
 
   it("goes on with the provider it added where setting the conversations it takes fails, and adds no second", async () => {
     const user = userEvent.setup();
     const save = answering();
-    const close = open(save);
+    const added = open(save);
     await user.type(
       screen.getByLabelText("base_url"),
       "https://fixture.example.invalid/v1",
@@ -1916,9 +1713,7 @@ describe("one draft over the form's tabs", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "接收范围未保存，其余设置已保存：写入失败",
     );
-    expect(
-      screen.getByRole("dialog", { name: "编辑供应商 · added" }),
-    ).toBeInTheDocument();
+    expect(added).not.toHaveBeenCalled();
     save.mockImplementation(usual);
     await press(user, "重试");
     expect(save.mock.lastCall).toEqual([
@@ -1931,7 +1726,7 @@ describe("one draft over the form's tabs", () => {
       "revision-1",
     ]);
     expect(sent(save).filter(([op]) => op === "saveProvider")).toHaveLength(1);
-    expect(close).toHaveBeenCalledOnce();
+    expect(added).toHaveBeenCalledExactlyOnceWith("added");
   });
 
   it("shows the tab of a field the browser finds wrong", async () => {
@@ -1975,26 +1770,16 @@ describe("a provider that follows DSH's key", () => {
   });
   const open = (account: AccountStatus) => {
     const save = vi.fn().mockResolvedValue(undefined);
-    render(
-      <GatewayProviderDialog
-        update={() => {}}
-        notify={() => {}}
-        clientId="claude"
-        connectionMode="bearer"
-        dialog={{
-          kind: "provider",
-          item: {
-            ...claudeGatewayDemo.providers[0],
-            baseUrl: "https://api.deepseek.com/anthropic",
-            keyFrom: "dsh",
-            account,
-          },
-        }}
-        revision="fixture-revision"
-        close={() => {}}
-        save={save}
-      />,
-    );
+    openProvider({
+      clientId: "claude",
+      item: {
+        ...claudeGatewayDemo.providers[0],
+        baseUrl: "https://api.deepseek.com/anthropic",
+        keyFrom: "dsh",
+        account,
+      },
+      save,
+    });
     return save;
   };
 
@@ -2009,6 +1794,7 @@ describe("a provider that follows DSH's key", () => {
     expect(screen.getByLabelText("ANTHROPIC_BASE_URL")).toHaveAttribute(
       "readonly",
     );
+    touch();
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({

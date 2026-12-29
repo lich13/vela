@@ -6,6 +6,7 @@ import type { GatewayState, Provider } from "./types";
 import { deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
+import { hasDrafts } from "./drafts";
 import ProviderEndpoints from "./ProviderEndpoints";
 import { gatewayDemo } from "./test-fixtures";
 
@@ -25,12 +26,10 @@ function fixtureProvider(overrides: Partial<Provider> = {}): Provider {
 function props(provider: Provider) {
   return {
     provider,
-    runtime: provider,
     clientId: "codex" as const,
     revision: "fixture-revision",
     save: vi.fn().mockResolvedValue(undefined),
     update: vi.fn(),
-    close: vi.fn(),
   };
 }
 
@@ -51,7 +50,7 @@ it("saves an added auxiliary URL with the provider edit payload", async () => {
   );
   await user.click(screen.getByRole("button", { name: "保存" }));
 
-  await waitFor(() => expect(harness.close).toHaveBeenCalledOnce());
+  await waitFor(() => expect(hasDrafts()).toBe(false));
   expect(harness.save).toHaveBeenCalledExactlyOnceWith(
     {
       op: "endpointsProvider",
@@ -59,6 +58,7 @@ it("saves an added auxiliary URL with the provider edit payload", async () => {
       baseUrls: ["https://auxiliary.fixture.invalid/v1"],
     },
     "fixture-revision",
+    "端点已保存",
   );
 });
 
@@ -79,8 +79,8 @@ it("submits a one-click swap and reflects the returned runtime endpoints", async
       baseUrl: "https://secondary.fixture.invalid/v1",
     },
     "fixture-revision",
+    "主副端点已互换",
   );
-  expect(await screen.findByRole("status")).toHaveTextContent("主副端点已互换");
 
   const swapped = fixtureProvider({
     baseUrl: "https://secondary.fixture.invalid/v1",
@@ -89,7 +89,7 @@ it("submits a one-click swap and reflects the returned runtime endpoints", async
   rerender(
     <ProviderEndpoints
       {...harness}
-      runtime={swapped}
+      provider={swapped}
       revision="fixture-after-swap"
     />,
   );
@@ -102,7 +102,7 @@ it("submits a one-click swap and reflects the returned runtime endpoints", async
   ).toHaveValue("https://primary.fixture.invalid/v1");
 });
 
-it("forgets a failed swap once its error has gone, so saving does not replay it", async () => {
+it("offers a failed swap again while its error is told, and no longer once that has gone", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
@@ -112,28 +112,26 @@ it("forgets a failed swap once its error has gone, so saving does not replay it"
       .mockRejectedValueOnce({ code: "CONFLICT", message: "网关设置已变化" })
       .mockResolvedValue(undefined);
     const harness = { ...props(provider), save };
-    const { rerender } = render(<ProviderEndpoints {...harness} />);
+    render(<ProviderEndpoints {...harness} />);
+    const swap = () =>
+      user.click(screen.getByRole("button", { name: "辅助端点 1 设为主端点" }));
 
-    await user.click(
-      screen.getByRole("button", { name: "辅助端点 1 设为主端点" }),
-    );
+    await swap();
     expect(await screen.findByRole("alert")).toHaveTextContent("网关设置已变化");
     act(() => vi.advanceTimersByTime(8000));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    // Any later state event redraws the form.
-    rerender(<ProviderEndpoints {...harness} />);
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(harness.close).toHaveBeenCalledOnce());
-    expect(save).toHaveBeenCalledTimes(2);
-    expect(save).toHaveBeenLastCalledWith(
-      {
-        op: "endpointsProvider",
-        id: provider.id,
-        baseUrls: ["https://secondary.fixture.invalid/v1"],
-      },
-      "fixture-revision",
-    );
+    save.mockRejectedValueOnce({ code: "CONFLICT", message: "网关设置已变化" });
+    await swap();
+    await user.click(await screen.findByRole("button", { name: "重试" }));
+    // Told of the conflict, it is asked for over what is saved by then.
+    expect(save.mock.calls.map(([edit, revision]) => [edit.op, revision])).toEqual([
+      ["swapEndpoint", "fixture-revision"],
+      ["swapEndpoint", "fixture-revision"],
+      ["swapEndpoint", null],
+    ]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     vi.useRealTimers();
   }
@@ -162,9 +160,10 @@ it("keeps the endpoint draft after a conflict and retries with a null baseline",
       baseUrls: [draft],
     },
     "fixture-revision",
+    "端点已保存",
   );
   expect(input).toHaveValue(draft);
-  expect(harness.close).not.toHaveBeenCalled();
+  expect(hasDrafts()).toBe(true);
 
   const authoritative = fixtureProvider({
     extraBaseUrls: ["https://authoritative.fixture.invalid/v1"],
@@ -172,14 +171,14 @@ it("keeps the endpoint draft after a conflict and retries with a null baseline",
   rerender(
     <ProviderEndpoints
       {...harness}
-      runtime={authoritative}
+      provider={authoritative}
       revision="fixture-external-revision"
     />,
   );
   expect(screen.getByRole("textbox", { name: "辅助 base_url 1" })).toHaveValue(draft);
 
   await user.click(screen.getByRole("button", { name: "重试" }));
-  await waitFor(() => expect(harness.close).toHaveBeenCalledOnce());
+  await waitFor(() => expect(hasDrafts()).toBe(false));
   expect(harness.save).toHaveBeenLastCalledWith(
     {
       op: "endpointsProvider",
@@ -187,6 +186,7 @@ it("keeps the endpoint draft after a conflict and retries with a null baseline",
       baseUrls: [draft],
     },
     null,
+    "端点已保存",
   );
 });
 
@@ -228,7 +228,7 @@ it("keeps unsaved endpoint input through a probe update and scopes probe argumen
   rerender(
     <ProviderEndpoints
       {...harness}
-      runtime={probedProvider}
+      provider={probedProvider}
       revision="fixture-probed-revision"
     />,
   );

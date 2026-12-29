@@ -1,116 +1,102 @@
-import Advanced from "./GatewayAdvanced";
-import GatewayControls, { DEEPSEEK_CLIENTS } from "./GatewayControls";
-import GatewayNotes from "./GatewayNotes";
-import { piDefaultNotice, piReloadHint, piWebNotice } from "./pi-gateway";
-import PiLinks, { type PiDefault, type PiWebModels } from "./PiLinks";
-import DshRoutes from "./DshRoutes";
-import GatewayKeys from "./GatewayKeys";
-import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
-import type { ProviderAction } from "./bridge-contracts";
-import QuotaRefreshSettings from "./QuotaRefreshSettings";
-import { otherInstances, useInstance } from "./instance";
-import ClientSelection, {
-  useClientSelection,
-  clientName,
-} from "./ClientSelection";
-import { GATEWAY_CLIENTS, type ClientId } from "./types";
+import { ChevronRight, Network, Plus, SlidersHorizontal } from "lucide-react";
 import {
-  gatewayActions,
-  useGateway,
-  type GatewayDialog as GatewayAsk,
-} from "./gateway-actions";
-import { confirmAction } from "./confirmation";
-import ProviderRow, { type RowAction } from "./GatewayProviderRow";
-import SortableProviders, { type ProviderCommit } from "./SortableProviders";
-import LoadFailure from "./LoadFailure";
-import Switch from "./Switch";
-import Modal from "./Modal";
-import {
-  providerRuntimeStatus,
-  providerHandoffStatus,
-  providerFault,
-} from "./provider-status";
-import { QuotaInfo, useProviderQuota } from "./Quota";
-import {
-  Suspense,
-  lazy,
   useCallback,
   useEffect,
-  useMemo,
+  useEffectEvent,
   useRef,
   useState,
 } from "react";
-import { Network } from "lucide-react";
 import { command } from "./bridge";
-import { errorOf, type GatewayState, type Provider } from "./types";
-import { useWindowDialog } from "./window-dialogs";
+import type { ProviderAction } from "./bridge-contracts";
+import ClientSelection, { quickClientName } from "./ClientSelection";
+import { confirmAction } from "./confirmation";
+import { hasDrafts, settleDrafts } from "./drafts";
+import {
+  gatewayActions,
+  gateways,
+  useGateway,
+  type GatewayDialog,
+} from "./gateway-actions";
+import type { EditRevision } from "./gateway-edit";
+import GatewayControls from "./GatewayControls";
+import GatewayDialogs, { type Dialog } from "./GatewayDialogs";
+import GatewayNotes from "./GatewayNotes";
+import ProviderPane, {
+  type ProviderAct,
+  type ProviderTab,
+} from "./GatewayProviderPane";
+import ProviderRow from "./GatewayProviderRow";
+import GatewaySettingsPane from "./GatewaySettings";
+import { otherInstances, useInstance } from "./instance";
+import LoadFailure from "./LoadFailure";
+import { useKept } from "./page-memory";
+import { usePageRefresh } from "./page-refresh";
+import PageBar from "./PageBar";
+import { usePreferredClient } from "./preferred-client";
+import {
+  providerFault,
+  providerHandoffStatus,
+  providerRuntimeStatus,
+} from "./provider-status";
+import { useProviderQuota } from "./Quota";
+import Skeleton from "./Skeleton";
+import SortableProviders, { type ProviderCommit } from "./SortableProviders";
+import {
+  errorOf,
+  GATEWAY_CLIENTS,
+  type ClientId,
+  type GatewaySettings,
+  type GatewayState,
+  type Provider,
+} from "./types";
 import "./styles/gateway.css";
 
-const ProviderTesting = lazy(() => import("./ProviderTesting"));
-const DshProfile = lazy(() => import("./DshProfile"));
-const GrokImport = lazy(() => import("./GrokImport"));
-const DeepSeekKey = lazy(() => import("./DeepSeekKey"));
-const PiImport = lazy(() => import("./PiImport"));
-const GatewayModels = lazy(() => import("./GatewayModels"));
-
-type Dialog =
-  | {
-      kind: "testing";
-      item: Provider;
-    }
-  | { kind: "grokImport" }
-  | { kind: "piImport" }
-  | { kind: "deepseek" }
-  | { kind: "dsh" }
-  | { kind: "provider"; item?: Provider; tab?: ProviderTab }
-  | { kind: "quota"; item: Provider }
-  | { kind: "copy"; item: Provider }
-  | null;
+/** What the page is asked to show, from the quick panel or another page. */
+export type GatewayFocus = {
+  /** Tells one time of asking from the next. */
+  sequence: number;
+  clientId: ClientId;
+  /** A provider to show. */
+  id?: string;
+  /** What of it: its test, its connection, or which models it is sent. */
+  action?: ProviderAction;
+  /** A dialog of the platform's instead, as an import to go through. */
+  dialog?: GatewayDialog;
+};
 type GatewayProps = {
   quotaRefreshSeconds?: number;
-  notify: (s: string) => void;
+  notify: (text: string) => void;
+  /** A dialog of the page holds an edit. What its panes hold is in `drafts`. */
   onDirtyChange?: (dirty: boolean) => void;
   onFocusHandled?: () => void;
-  /** What to show here: a dialog of the platform's, or a provider and one of its own. */
-  focusProvider?: {
-    sequence: number;
-    clientId: ClientId;
-    id?: string;
-    action?: ProviderAction;
-    dialog?: GatewayAsk;
-  } | null;
-  /** The platforms the instance shown has on; every one where it is not said. */
-  enabledClients?: readonly ClientId[];
+  focusProvider?: GatewayFocus | null;
 };
+
+/** The gateway of a platform: its providers in a list, one of them beside it. */
 export default function Gateway({
   enabledClients = GATEWAY_CLIENTS,
+  focusProvider: focus,
   ...props
-}: GatewayProps) {
-  const [stored, select] = useClientSelection("main");
-  // A choice the instance has off gives way to the first it has on, and is
-  // kept: another instance may still show it.
-  const clientId = enabledClients.includes(stored) ? stored : enabledClients[0];
-  const dirty = useRef(false);
-  const changed = useCallback(
-    (value: boolean) => {
-      dirty.current = value;
-      props.onDirtyChange?.(value);
-    },
-    [props.onDirtyChange],
-  );
+}: GatewayProps & {
+  /** The platforms the instance shown has on; every one where it is not said. */
+  enabledClients?: readonly ClientId[];
+}) {
+  const [clientId, prefer] = usePreferredClient(enabledClients);
   useEffect(() => {
-    if (!props.focusProvider) return;
-    // App has already confirmed discarding drafts for explicit navigation.
-    if (enabledClients.includes(props.focusProvider.clientId))
-      select(props.focusProvider.clientId);
+    if (!focus) return;
+    // What was edited here was settled before the page was asked for this.
+    if (enabledClients.includes(focus.clientId)) prefer(focus.clientId);
     // A platform the instance has off has no page to show the provider on.
     else props.onFocusHandled?.();
-  }, [props.focusProvider?.sequence]);
+  }, [focus?.sequence]);
   if (!clientId)
     return (
-      <div className="empty">
-        当前实例未启用任何平台，请在设置的“启用平台”中勾选
-      </div>
+      <section className="page">
+        <PageBar title="网关" />
+        <div className="empty">
+          当前实例未启用任何平台，请在设置的“启用平台”中勾选
+        </div>
+      </section>
     );
   return (
     <GatewayContent
@@ -118,19 +104,30 @@ export default function Gateway({
       {...props}
       clientId={clientId}
       visibleClients={enabledClients}
-      focusProvider={
-        props.focusProvider && props.focusProvider.clientId === clientId
-          ? props.focusProvider
-          : null
-      }
-      onClientChange={(id) => {
-        // The one shown may not be the one stored: choosing it changes nothing.
-        if (id !== clientId) select(id, dirty.current);
+      focusProvider={focus?.clientId === clientId ? focus : null}
+      onClientChange={async (id) => {
+        if (
+          id !== clientId &&
+          (await settleDrafts("有未保存的修改，切换前要保存吗？"))
+        )
+          prefer(id);
       }}
-      onDirtyChange={changed}
     />
   );
 }
+
+/** What lies beside the list: a provider, by its id, or the gateway's own settings. */
+const SETTINGS = "settings";
+type Shown = { provider: string } | typeof SETTINGS;
+
+/** The provider a platform's page opens on: the one it sends to. */
+const firstShown = (state: GatewayState): Shown | null => {
+  const id =
+    state.mode === "manual" ? state.selected : (state.lastSuccessful ?? null);
+  const p = state.providers.find((p) => p.id === id) ?? state.providers[0];
+  return p ? { provider: p.id } : null;
+};
+
 function GatewayContent({
   quotaRefreshSeconds = 60,
   clientId,
@@ -140,40 +137,21 @@ function GatewayContent({
   onDirtyChange,
   onFocusHandled,
   focusProvider,
-}: {
-  quotaRefreshSeconds?: number;
+}: GatewayProps & {
   clientId: ClientId;
   visibleClients: readonly ClientId[];
-  onClientChange: (id: ClientId) => void;
-  notify: (s: string) => void;
-  onDirtyChange?: (dirty: boolean) => void;
-  onFocusHandled?: () => void;
-  focusProvider?: GatewayProps["focusProvider"];
+  onClientChange: (id: ClientId) => Promise<void>;
 }) {
   const at = useInstance();
-  const { takeover, state: instance } = at;
   // Where else a copy of a provider can go. A server never takes over agy,
   // so its providers stay on the machine they are on.
   const elsewhere =
-    clientId === "agy" ? [] : otherInstances(instance, instance.active);
-  const [modelsOpen, setModelsOpen] = useState(false);
-  const dirtyParts = useRef({ quota: false, advanced: false, dialog: false });
-  // Each part of the page that holds a draft reports its own.
-  const [markQuota, markAdvanced, markDialog] = useMemo(
-    () =>
-      (["quota", "advanced", "dialog"] as const).map(
-        (part) => (value: boolean) => {
-          dirtyParts.current[part] = value;
-          onDirtyChange?.(Object.values(dirtyParts.current).some(Boolean));
-        },
-      ),
-    [onDirtyChange],
-  );
+    clientId === "agy" ? [] : otherInstances(at.state, at.state.active);
   const {
     state,
     readError,
     refresh,
-    update: setState,
+    update,
     busy,
     error,
     setError,
@@ -181,13 +159,9 @@ function GatewayContent({
     run,
     edit,
   } = useGateway(clientId);
-  const [dialog, setDialog] = useState<Dialog>(null);
-  // The dialogs that are components of their own see to this themselves.
-  useWindowDialog(() =>
-    setDialog((shown) =>
-      shown?.kind === "copy" || shown?.kind === "quota" ? null : shown,
-    ),
-  );
+  usePageRefresh(refresh);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const closeDialog = useCallback(() => setDialog(null), []);
   const quota = useProviderQuota(
     state?.providers ?? [],
     true,
@@ -196,535 +170,419 @@ function GatewayContent({
     quotaRefreshSeconds,
     setError,
   );
-  const focusHandled = useRef<number | null>(null);
-  const [dialogVersion, setDialogVersion] = useState(0);
+
+  // Coming back to the page finds open what was open as it was left.
+  const [shown, show] = useKept<Shown | null>(
+    `gateway-shown:${clientId}`,
+    () => null,
+  );
+  const [tab, setTab] = useState<ProviderTab>("overview");
+  // Whether the pane stands in the list's place, where there is room for one.
+  const [opened, setOpened] = useState(false);
+  // Coming back to a pane is a new look at it: what was shown on request in
+  // it, as a token, is not shown still.
+  const [visit, setVisit] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+
+  // The provider shown as it was last known: one deleted elsewhere stays for
+  // as long as something of it is being edited.
+  const kept = useRef<Provider | null>(null);
+  const id = shown && shown !== SETTINGS ? shown.provider : null;
+  const current = state?.providers.find((p) => p.id === id);
+  if (current) kept.current = current;
+  const provider = current ?? (kept.current?.id === id ? kept.current : null);
+  const gone = !!state && !!id && !current;
+  useEffect(() => {
+    if (!state) return;
+    if (gone && provider && hasDrafts()) return;
+    // The one it opens on stays, whichever is sent to from then on.
+    if (!shown || gone) {
+      show(firstShown(state));
+      if (gone) setOpened(false);
+    }
+  }, [state, shown, gone, show]);
+
+  /** Shows something else beside the list, once what is edited there is settled. */
+  const go = async (next: Shown, at?: ProviderTab) => {
+    const other =
+      next === SETTINGS || shown === SETTINGS || next.provider !== id;
+    if (
+      (other || (at && at !== tab)) &&
+      !(await settleDrafts("有未保存的修改，切换前要保存吗？"))
+    )
+      return;
+    show(next);
+    if (at) setTab(at);
+    setOpened(true);
+    // Where the pane took the list's place, what was pressed is gone.
+    requestAnimationFrame(() => {
+      if (list.current && getComputedStyle(list.current).display === "none")
+        heading.current?.focus({ preventScroll: true });
+    });
+  };
+  const back = useCallback(async () => {
+    if (!(await settleDrafts("有未保存的修改，返回前要保存吗？"))) return;
+    setOpened(false);
+    setVisit((n) => n + 1);
+    // With no list to go back to, it is to how one is begun.
+    if (!gateways.entry(clientId).get()?.providers.length) show(null);
+    requestAnimationFrame(() =>
+      list.current
+        ?.querySelector<HTMLElement>("[aria-current]")
+        ?.focus({ preventScroll: true }),
+    );
+  }, [clientId, show]);
+
+  const handled = useRef<number | null>(null);
+  const focusOn = useEffectEvent((focus: GatewayFocus, state: GatewayState) => {
+    // App has settled what was being edited here.
+    if (focus.dialog) return setDialog(focus.dialog);
+    if (!focus.id) return;
+    const p = state.providers.find((p) => p.id === focus.id);
+    if (!p) return setError("该供应商已不存在，请刷新后重试");
+    show({ provider: p.id });
+    setOpened(true);
+    // Which models it is sent are set in the whitelist, or in the model
+    // mapping for DSH, which has no whitelist.
+    setTab(
+      !focus.action || focus.action === "testing"
+        ? "overview"
+        : focus.action === "edit"
+          ? "connection"
+          : clientId === "dsh"
+            ? "modelMap"
+            : "whitelist",
+    );
+    setDialog(focus.action === "testing" ? { kind: "testing", item: p } : null);
+  });
   useEffect(() => {
     if (
-      focusProvider &&
-      state &&
-      focusHandled.current !== focusProvider.sequence
-    ) {
-      const p = state.providers.find((p) => p.id === focusProvider.id);
-      focusHandled.current = focusProvider.sequence;
-      if (focusProvider.dialog) setDialog(focusProvider.dialog);
-      else if (p) {
-        setDialogVersion(focusProvider.sequence);
-        // The model rules live in the edit dialog: the whitelist tab, or the
-        // model mapping for DSH, which has no whitelist.
-        setDialog(
-          focusProvider.action === "testing"
-            ? { kind: "testing", item: p }
-            : {
-                kind: "provider",
-                item: p,
-                tab:
-                  focusProvider.action === "edit"
-                    ? "connection"
-                    : clientId === "dsh"
-                      ? "modelMap"
-                      : "whitelist",
-              },
-        );
-      } else if (focusProvider.id) {
-        setError("该供应商已不存在，请刷新后重试");
-      }
-      onFocusHandled?.();
-    }
+      !focusProvider ||
+      !state ||
+      handled.current === focusProvider.sequence
+    )
+      return;
+    handled.current = focusProvider.sequence;
+    focusOn(focusProvider, state);
+    onFocusHandled?.();
   }, [focusProvider, onFocusHandled, state]);
-  const stateRef = useRef(state);
-  stateRef.current = state;
-  // What the rows ask for, by a name that stays: a row is drawn again only
-  // where what it shows has changed.
-  const rowAction = useRef<(action: RowAction, id: string) => void>(() => {});
-  const act = useCallback(
-    (action: RowAction, id: string) => rowAction.current(action, id),
-    [],
-  );
-  // pi's link to another platform's gateway, made or taken back.
-  const link = (target: Exclude<ClientId, "pi">, enabled: boolean) =>
-    run(async () => {
-      const current = stateRef.current;
-      if (!current) return;
-      let next: GatewayState;
-      try {
-        next = await command("set_pi_link", {
-          clientId: target,
-          enabled,
-          expectedRevision: current.revision,
-        });
-      } catch (e) {
-        await command("get_gateway", { clientId }).then(setState).catch(() => {});
-        throw e;
-      }
-      setState(next);
-      const name = clientName(target);
-      // The link's provider goes into, or out of, pi's web search with it.
-      const searched =
-        next.running && target !== "claude" && !!next.pi?.web?.enabled;
-      const done = !enabled
-        ? `已断开 ${name}`
-        : next.running
-          ? `已接入 ${name}，在 pi 的 /model 选择 vela-${target} 模型`
-          : `已接入 ${name}，pi 网关启用后写入节点`;
-      notify(searched ? `${done}；网络搜索设置${piReloadHint}` : done);
-    });
-  // pi's web search sent through the linked gateways, or back.
-  const search = (enabled: boolean, models: PiWebModels, model = false) =>
-    run(async () => {
-      const running = !!stateRef.current?.running;
-      await edit({ op: "setPiWeb", enabled, models });
-      notify(piWebNotice(enabled, running, model));
-    });
-  const setPiDefault = (choice: PiDefault | null, name: string | null) =>
-    run(async () => {
-      await edit({
-        op: "setPiDefault",
-        model: choice?.model ?? null,
-        provider: choice?.provider ?? null,
-      });
-      notify(piDefaultNotice(name));
-    });
-  const providerEdit: ProviderCommit = useCallback(
-    (payload, expected) =>
-      action(() => edit(payload, expected), false),
+
+  const commit: ProviderCommit = useCallback(
+    (payload, expected) => action(() => edit(payload, expected), false),
     [action, edit],
   );
-  if (!state)
-    return readError ? (
-      <LoadFailure
-        message={readError}
-        retry={() => void refresh()}
-      />
-    ) : (
-      <div className="empty" role="status">
-        {error || "正在读取网关…"}
-      </div>
-    );
-  const actions = gatewayActions({
-    clientId,
-    state,
-    instance: at,
-    visibleClients,
-    run,
-    edit,
-    update: setState,
-    open: setDialog,
-    notify,
-  });
-  const resetProvider = (p: Provider) =>
-    run(async () => {
-      await edit({ op: "reset", id: p.id });
-      notify("已重置熔断");
+  const save = useCallback(
+    async (
+      payload: Parameters<typeof edit>[0],
+      revision: EditRevision,
+      done?: string,
+    ) => {
+      const next = await edit(payload, revision);
+      if (done) notify(done);
+      return next;
+    },
+    [edit, notify],
+  );
+  const saveSettings = useCallback(
+    async (settings: GatewaySettings, revision: EditRevision) => {
+      await action(() => edit({ op: "settings", settings }, revision), false);
+      notify("网关参数已保存");
+    },
+    [action, edit, notify],
+  );
+  const actions =
+    state &&
+    gatewayActions({
+      clientId,
+      state,
+      instance: at,
+      visibleClients,
+      run,
+      edit,
+      update,
+      open: setDialog,
+      notify,
     });
-  const duplicateProvider = (p: Provider) =>
+  const duplicate = (p: Provider) =>
     run(async () => {
       await edit({ op: "duplicateProvider", id: p.id });
       notify("已创建副本");
     });
-  const copyProvider = (p: Provider, target: { id: string; name: string }) =>
-    run(async () => {
-      await command("copy_provider", {
-        clientId,
-        providerId: p.id,
-        instance: instance.active,
-        target: target.id,
-      });
-      notify(`已在「${target.name}」创建副本`);
-    });
-  const deleteProvider = async (p: Provider) => {
+  const remove = async (p: Provider) => {
     if (await confirmAction(`删除供应商“${p.name}”？`, "删除"))
-      run(() => edit({ op: "deleteProvider", id: p.id }));
+      run(async () => {
+        await edit({ op: "deleteProvider", id: p.id });
+        // What was being edited of it goes with it.
+        if (id === p.id) {
+          show(null);
+          setOpened(false);
+        }
+      });
   };
-  rowAction.current = (action, id) => {
-    const p = state.providers.find((p) => p.id === id);
+  // What the rows and the pane ask for, by names that stay: each is drawn
+  // again only where what it shows has changed.
+  const asked = useRef<(action: ProviderAct, id: string) => void>(() => {});
+  asked.current = (action, id) => {
+    const p = state?.providers.find((p) => p.id === id);
     if (!p) return;
     switch (action) {
+      case "open":
+        return void go({ provider: id });
       case "choose":
-        return actions.choose(p);
+        return actions?.choose(p);
       case "queue":
-        return run(() =>
-          edit({ op: "queueProvider", id, queued: !p.queued }),
-        );
+        return run(() => edit({ op: "queueProvider", id, queued: !p.queued }));
       case "reset":
-        return resetProvider(p);
+        return run(async () => {
+          await edit({ op: "reset", id });
+          notify("已重置熔断");
+        });
       case "testing":
         return setDialog({ kind: "testing", item: p });
-      case "edit":
-        return setDialog({ kind: "provider", item: p });
-      case "uses":
-        return setDialog({ kind: "provider", item: p, tab: "uses" });
       case "duplicate":
         return elsewhere.length
-          ? setDialog({ kind: "copy", item: p })
-          : duplicateProvider(p);
+          ? setDialog({ kind: "copy", item: p, elsewhere })
+          : duplicate(p);
       case "delete":
-        return void deleteProvider(p);
-      case "quota":
-        return setDialog({ kind: "quota", item: p });
+        return void remove(p);
       case "refreshQuota":
         return void quota.refresh(id);
-      case "log": {
-        const fault = providerFault(p);
-        void command("open_main", {
-          page: "logs",
-          eventId: fault?.eventId ?? null,
-          providerId: fault ? id : null,
-          clientId,
-        }).catch((e) => setError(errorOf(e).message));
-      }
     }
   };
-  return (
-    <section className="gateway-page">
-      <div className="gateway-navigation">
-        <ClientSelection
-          client={clientId}
-          select={onClientChange}
-          disabled={busy}
-          visibleClients={visibleClients}
-        />
-      </div>
-      <GatewayControls
-        clientId={clientId}
-        state={state}
-        actions={actions}
-        busy={busy}
-        run={run}
-        edit={edit}
-        open={setDialog}
-        notify={notify}
+  const act = useCallback(
+    (action: ProviderAct, id: string) => asked.current(action, id),
+    [],
+  );
+  /** Opens the log on one event of a provider's, or on what holds it back. */
+  const openLog = useCallback(
+    (id: string, eventId?: string) => {
+      const p = gateways
+        .entry(clientId)
+        .get()
+        ?.providers.find((p) => p.id === id);
+      void command("open_main", {
+        page: "logs",
+        eventId: eventId ?? (p && providerFault(p)?.eventId) ?? null,
+        providerId: id,
+        clientId,
+      }).catch((e) => setError(errorOf(e).message));
+    },
+    [clientId, setError],
+  );
+  const dismiss = useCallback(async () => {
+    if (!(await settleDrafts("放弃未保存的修改？"))) return;
+    show(null);
+    setOpened(false);
+  }, [show]);
+
+  const bar = (
+    <PageBar
+      title="网关"
+      end={
+        state &&
+        actions && (
+          <GatewayControls
+            clientId={clientId}
+            state={state}
+            actions={actions}
+            busy={busy}
+            run={run}
+            edit={edit}
+            open={setDialog}
+            notify={notify}
+          />
+        )
+      }
+    >
+      <ClientSelection
+        client={clientId}
+        select={(id) => void onClientChange(id)}
+        disabled={busy}
+        visibleClients={visibleClients}
       />
-      <GatewayNotes clientId={clientId} state={state} />
-      {clientId === "dsh" && <DshRoutes routes={state.dshRoutes} folded />}
-      {clientId === "pi" && state.running && state.modelCatalogError && (
-        <div className="inline-error" role="alert">
-          {state.modelCatalogError}
-        </div>
-      )}
-      {state.configWarning && (
-        <div className="inline-error" role="status">
-          {state.configWarning}
-        </div>
-      )}
-      {(error || readError || state.error || state.configError) && (
-        <div className="banner error" role="alert">
-          {error || readError || state.error || state.configError}
-        </div>
-      )}
-      {/* What stopped the client coming back has a bar of its own: another
-          error of the page neither hides it nor ends it. */}
-      {state.resumeError && (
-        <div className="banner error" role="alert">
-          {state.resumeError}
-        </div>
-      )}
-      <>
-        {state.waitingRequests > 0 && (
-          <div className="gateway-waiting">等待 {state.waitingRequests}</div>
+    </PageBar>
+  );
+  if (!state)
+    return (
+      <section className="page gateway-page">
+        {bar}
+        {readError ? (
+          <LoadFailure message={readError} retry={() => void refresh()} />
+        ) : (
+          <div className="page-body">
+            <Skeleton rows={3} label="正在读取网关…" />
+          </div>
         )}
-        <div className="provider-list">
-          {!state.providers.length && (
+      </section>
+    );
+  const auto = state.mode === "auto";
+  const errors = [
+    clientId === "pi" && state.running && state.modelCatalogError,
+    error || readError || state.error || state.configError,
+    // What stopped the client coming back has a bar of its own: another
+    // error of the page neither hides it nor ends it.
+    state.resumeError,
+  ];
+  return (
+    <section className="page gateway-page">
+      {bar}
+      <div className="gateway-notices">
+        {errors.map(
+          (text, i) =>
+            text && (
+              <div key={i} className="banner error" role="alert">
+                {text}
+              </div>
+            ),
+        )}
+        {state.configWarning && (
+          <div className="banner warning" role="status">
+            {state.configWarning}
+          </div>
+        )}
+        <GatewayNotes clientId={clientId} state={state} />
+      </div>
+      <div
+        className="gateway-columns"
+        data-view={
+          opened ? "detail" : state.providers.length ? "list" : "none"
+        }
+      >
+        <div className="gateway-list" ref={list}>
+          <div className="group-heading">
+            <h2>供应商</h2>
+            {state.waitingRequests > 0 && (
+              <span className="status-pill warning">
+                等待 {state.waitingRequests}
+              </span>
+            )}
+          </div>
+          <div className="gateway-rows">
+            {state.providers.length ? (
+              <SortableProviders
+                providers={state.providers}
+                revision={state.revision}
+                disabled={busy}
+                commit={commit}
+                report={setError}
+                rowClass={(p) => `provider-row${p.id === id ? " shown" : ""}`}
+              >
+                {(p, priority, handle, rowBusy) => (
+                  <>
+                    {handle}
+                    <ProviderRow
+                      clientId={clientId}
+                      provider={p}
+                      // The queue is what the order counts for.
+                      priority={auto ? priority : null}
+                      mode={state.mode}
+                      selected={state.selected}
+                      shown={p.id === id}
+                      configured={state.configProvider === p.id}
+                      lastUsed={auto && state.lastSuccessful === p.id}
+                      status={providerRuntimeStatus(p, state)}
+                      handoff={providerHandoffStatus(p, state)}
+                      quota={quota.quotaFor(p)}
+                      disabled={rowBusy}
+                      act={act}
+                      openLog={openLog}
+                    />
+                  </>
+                )}
+              </SortableProviders>
+            ) : (
+              <p className="gateway-none muted">尚未添加供应商</p>
+            )}
+          </div>
+          <button
+            type="button"
+            className="gateway-settings-open"
+            aria-current={shown === SETTINGS || undefined}
+            onClick={() => void go(SETTINGS)}
+          >
+            <SlidersHorizontal size={15} />
+            网关设置
+            <ChevronRight size={14} />
+          </button>
+        </div>
+        <div className="gateway-detail">
+          {shown === SETTINGS ? (
+            <GatewaySettingsPane
+              clientId={clientId}
+              state={state}
+              busy={busy}
+              quotaRefreshSeconds={quotaRefreshSeconds}
+              run={run}
+              edit={edit}
+              saveSettings={saveSettings}
+              update={update}
+              notify={notify}
+              heading={heading}
+              back={back}
+            />
+          ) : provider ? (
+            <ProviderPane
+              key={`${provider.id}:${visit}`}
+              clientId={clientId}
+              provider={provider}
+              mode={state.mode}
+              chosen={!auto && state.selected === provider.id}
+              connectionMode={state.connectionMode}
+              accounts={state.accounts}
+              revision={state.revision}
+              status={gone ? "" : providerRuntimeStatus(provider, state)}
+              quota={quota.quotaFor(provider)}
+              gone={gone}
+              disabled={busy}
+              tab={tab}
+              onTab={setTab}
+              heading={heading}
+              back={back}
+              dismiss={dismiss}
+              act={act}
+              save={save}
+              update={update}
+              openLog={openLog}
+            />
+          ) : (
             <div className="empty">
               <Network size={24} />
-              <strong>尚未添加供应商</strong>
-            </div>
-          )}
-          <SortableProviders
-            providers={state.providers}
-            revision={state.revision}
-            disabled={busy}
-            commit={providerEdit}
-            report={setError}
-            rowClass={(p) =>
-              `provider-row ${state.mode === "manual" && state.selected === p.id ? "selected" : ""}`
-            }
-          >
-            {(p, priority, handle, rowBusy) => (
-              <>
-                {handle}
-                <ProviderRow
-                  shown={{
-                    clientId,
-                    provider: p,
-                    // The queue is what the order counts for.
-                    priority: state.mode === "auto" ? priority : null,
-                    mode: state.mode,
-                    selected: state.selected,
-                    configured: state.configProvider === p.id,
-                    lastUsed:
-                      state.mode === "auto" && state.lastSuccessful === p.id,
-                    status: providerRuntimeStatus(p, state),
-                    handoff: providerHandoffStatus(p, state),
-                    quota: quota.quotaFor(p),
-                    disabled: rowBusy,
-                  }}
-                  act={act}
-                />
-              </>
-            )}
-          </SortableProviders>
-        </div>
-        {clientId === "pi" && state.pi && (
-          <PiLinks
-            pi={state.pi}
-            links={state.pi.links.filter((l) => takeover(l.clientId))}
-            busy={busy}
-            link={link}
-            setDefault={setPiDefault}
-            running={state.running}
-            search={search}
-          />
-        )}
-        <GatewayKeys
-          clientId={clientId}
-          keys={state.entryKeys}
-          revision={state.revision}
-          busy={busy}
-          save={edit}
-          run={run}
-          notify={notify}
-        />
-        <Advanced
-          clientId={clientId}
-          onDirtyChange={markAdvanced}
-          settings={state.settings}
-          listener={state.listener}
-          revision={state.revision}
-          busy={busy}
-          save={async (settings, revision) => {
-            await action(() => edit({ op: "settings", settings }, revision));
-            notify("网关参数已保存");
-          }}
-        >
-          <div className="gateway-diagnostics">
-            <code>{state.address}</code>
-            <span>
-              {state.running
-                ? "运行中"
-                : state.piOnly
-                  ? "仅为 pi 运行"
-                  : "已关闭"}
-            </span>
-            <span>活动连接 {state.activeConnections}</span>
-          </div>
-          {(clientId === "codex" || clientId === "grok") && (
-            <div className="model-catalog-setting">
-              <Switch
-                checked={state.modelCatalog}
+              <strong>添加第一家供应商</strong>
+              <p>
+                {`${quickClientName(clientId)} 的请求发给手动选中的一家，或按顺序自动切换`}
+              </p>
+              <button
+                type="button"
+                className="primary"
                 disabled={busy}
-                onChange={(enabled) =>
-                  run(async () => {
-                    await edit({ op: "modelCatalog", enabled });
-                    notify(
-                      !enabled
-                        ? "已停止接管模型列表"
-                        : clientId === "codex"
-                          ? "已接管模型列表，重启 Codex 后生效"
-                          : "已接管模型列表",
-                    );
-                  })
-                }
+                onClick={() => setDialog({ kind: "provider" })}
               >
-                接管模型列表
-              </Switch>
-              {clientId === "codex" && state.modelCatalog && (
-                <label className="model-catalog-source">
-                  <span>列表来源</span>
-                  <select
-                    value={state.modelCatalogOfficial ? "official" : "queue"}
-                    disabled={busy}
-                    onChange={(e) => {
-                      const official = e.target.value === "official";
-                      run(async () => {
-                        await edit({ op: "modelCatalogSource", official });
-                        notify(
-                          official
-                            ? "已改用官方最新列表，重启 Codex 后生效"
-                            : "已改用队列模型，重启 Codex 后生效",
-                        );
-                      });
-                    }}
-                  >
-                    <option value="queue">队列模型</option>
-                    <option value="official">官方最新列表</option>
-                  </select>
-                </label>
-              )}
-              {clientId === "codex" &&
-                state.modelCatalog &&
-                state.modelCatalogOfficial && (
-                  <p className="model-catalog-official">
-                    <span className="muted">
-                      {state.modelCatalogOfficialStatus
-                        ? `${state.modelCatalogOfficialStatus.models} 个模型 · 版本 ${state.modelCatalogOfficialStatus.version} · 最近更新 ${new Date(state.modelCatalogOfficialStatus.updatedAt).toLocaleString()}`
-                        : "尚未下载"}
-                      {state.modelCatalogOfficialError &&
-                        ` · ${state.modelCatalogOfficialError}`}
-                    </span>
-                    <button
-                      type="button"
-                      className="secondary compact"
-                      disabled={busy}
-                      onClick={() => {
-                        const before =
-                          state.modelCatalogOfficialStatus?.version;
-                        run(async () => {
-                          const next = await command("update_codex_catalog");
-                          setState(next);
-                          notify(
-                            next.modelCatalogOfficialStatus?.version === before
-                              ? "官方列表已是最新"
-                              : "官方列表已更新，重启 Codex 后生效",
-                          );
-                        });
-                      }}
-                    >
-                      立即更新
-                    </button>
-                  </p>
-                )}
-              {state.modelCatalog && state.modelCatalogError && (
-                <p className="form-error" role="alert">
-                  {state.modelCatalogError}
-                </p>
-              )}
+                <Plus size={15} />
+                添加供应商
+              </button>
             </div>
           )}
-          {clientId !== "dsh" && (
-            <details
-              className="model-list-details"
-              id="gateway-model-list"
-              open={modelsOpen}
-              onToggle={(e) => setModelsOpen(e.currentTarget.open)}
-            >
-              <summary>模型列表</summary>
-              {modelsOpen && (
-                <Suspense fallback={null}>
-                  <GatewayModels key={clientId} clientId={clientId} />
-                </Suspense>
-              )}
-            </details>
-          )}
-          <QuotaRefreshSettings
-            seconds={quotaRefreshSeconds}
-            onDirtyChange={markQuota}
-          />
-        </Advanced>
-      </>
-      {dialog?.kind === "copy" && (
-        <Modal title="创建副本" close={() => setDialog(null)} compact>
-          <p className="confirmation-message">
-            把「{dialog.item.name}」连同令牌和设置复制到：
-          </p>
-          <div className="copy-targets">
-            {[{ id: instance.active, name: "此实例" }, ...elsewhere].map(
-              (target) => (
-                <button
-                  key={target.id}
-                  type="button"
-                  className="secondary"
-                  onClick={() => {
-                    const item = dialog.item;
-                    setDialog(null);
-                    if (target.id === instance.active) duplicateProvider(item);
-                    else copyProvider(item, target);
-                  }}
-                >
-                  {target.name}
-                </button>
-              ),
-            )}
-          </div>
-        </Modal>
-      )}
-      {dialog?.kind === "dsh" && (
-        <Suspense fallback={null}>
-          <DshProfile
-            state={state}
-            close={() => setDialog(null)}
-            update={setState}
-            notify={notify}
-          />
-        </Suspense>
-      )}
-      {dialog?.kind === "grokImport" && (
-        <Suspense fallback={null}>
-          <GrokImport
-            close={() => setDialog(null)}
-            update={setState}
-            notify={notify}
-          />
-        </Suspense>
-      )}
-      {dialog?.kind === "piImport" && (
-        <Suspense fallback={null}>
-          <PiImport close={() => setDialog(null)} update={setState} />
-        </Suspense>
-      )}
-      {dialog?.kind === "deepseek" && (
-        <Suspense fallback={null}>
-          <DeepSeekKey
-            // Only the platforms the instance shows are offered.
-            clients={DEEPSEEK_CLIENTS.filter((id) =>
-              visibleClients.includes(id),
-            )}
-            close={() => setDialog(null)}
-            notify={notify}
-            refresh={() => void refresh()}
-          />
-        </Suspense>
-      )}
-      {dialog?.kind === "testing" && (
-        <Suspense fallback={null}>
-          <ProviderTesting
-            key={`${clientId}:${dialog.item.id}:${dialogVersion}`}
-            onDirtyChange={markDialog}
-            gateway={state}
-            provider={
-              state.providers.find((p) => p.id === dialog.item.id) ??
-              dialog.item
-            }
-            close={() => setDialog(null)}
-          />
-        </Suspense>
-      )}
-      {dialog?.kind === "quota" && (
-        <Modal
-          compact
-          title={`${dialog.item.name} 额度`}
-          close={() => setDialog(null)}
-        >
-          <QuotaInfo
-            provider={dialog.item}
-            quota={quota.quotaFor(
-              state.providers.find((p) => p.id === dialog.item.id) ??
-                dialog.item,
-            )}
-            refresh={() => void quota.refresh(dialog.item.id)}
-          />
-        </Modal>
-      )}
-      {dialog?.kind === "provider" && (
-        <GatewayDialog
-          key={`${clientId}:${dialog.item?.id ?? "new"}:${dialogVersion}`}
-          clientId={clientId}
-          connectionMode={state.connectionMode}
-          dialog={dialog}
-          accounts={state.accounts}
-          runtime={
-            dialog.item &&
-            (state.providers.find((p) => p.id === dialog.item?.id) ??
-              dialog.item)
-          }
-          revision={state.revision}
-          disabled={busy}
-          onDirtyChange={markDialog}
-          close={() => setDialog(null)}
-          save={edit}
-          update={setState}
-          notify={notify}
-        />
-      )}
+        </div>
+      </div>
+      <GatewayDialogs
+        dialog={dialog}
+        clientId={clientId}
+        state={state}
+        visibleClients={visibleClients}
+        close={closeDialog}
+        added={(id) => {
+          closeDialog();
+          if (id) void go({ provider: id }, "overview");
+        }}
+        save={save}
+        run={run}
+        duplicate={duplicate}
+        update={update}
+        refresh={refresh}
+        notify={notify}
+        onDirtyChange={(dirty) => onDirtyChange?.(dirty)}
+      />
     </section>
   );
 }

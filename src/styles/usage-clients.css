@@ -1,0 +1,432 @@
+@layer pages {
+/* The pages of Claude Code, Antigravity and pi: their quotas, what their
+   tokens were and whom they went to. */
+.usage-ag-panel {
+  display: grid;
+  gap: 14px;
+}
+
+.usage-ag-panel > section,
+.usage-ag-accounts {
+  min-width: 0;
+}
+
+.usage-quota {
+  margin-bottom: 14px;
+}
+
+.usage-quota .usage-empty {
+  padding: 16px 12px;
+}
+
+/* --- A share of a whole. What is left of a period says how much by its
+   colour as well, on a lighter step of the same. */
+.usage-meter {
+  --fill: var(--accent);
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fill) 18%, transparent);
+  overflow: hidden;
+}
+
+.usage-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--fill);
+}
+
+.usage-meter[data-tone="healthy"] {
+  --fill: var(--success);
+}
+
+.usage-meter[data-tone="warning"] {
+  --fill: var(--warning);
+}
+
+.usage-meter[data-tone="danger"] {
+  --fill: var(--error);
+}
+
+.usage-meter[data-tone="unknown"] {
+  --fill: var(--muted);
+}
+
+.usage-quota-left {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.usage-quota-left[data-tone="warning"] {
+  color: var(--warning);
+}
+
+.usage-quota-left[data-tone="danger"] {
+  color: var(--error);
+}
+
+/* --- What the tokens were. */
+.usage-mix {
+  padding: 10px 14px 9px;
+}
+
+.usage-ag-kpis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 28px;
+}
+
+.usage-ag-kpis > div {
+  display: grid;
+  line-height: 1.35;
+}
+
+.usage-ag-kpis span {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.usage-ag-kpis strong {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.usage-ag-mix-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  margin: 10px 0 8px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+/* None of any kind: the bar stands empty. */
+.usage-ag-mix-bar:empty {
+  background: var(--hover);
+}
+
+.usage-ag-mix-bar > span {
+  flex: 1 1 0;
+  min-width: 2px;
+}
+
+.usage-mix [data-segment] {
+  background: var(--segment-colour);
+}
+
+.usage-mix [data-segment="input"] {
+  --segment-colour: var(--teal);
+}
+
+.usage-mix [data-segment="cacheRead"] {
+  --segment-colour: var(--yellow);
+}
+
+.usage-mix [data-segment="cacheWrite"] {
+  --segment-colour: var(--pink);
+}
+
+.usage-mix [data-segment="visibleOutput"] {
+  --segment-colour: var(--blue);
+}
+
+.usage-mix [data-segment="reasoning"] {
+  --segment-colour: var(--orange);
+}
+
+.usage-ag-mix-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 18px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.usage-ag-mix-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.usage-ag-mix-legend b {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* --- The periods of a quota, beside one another as they fit. */
+.usage-ag-accounts > .group-heading {
+  font-weight: 600;
+}
+
+.usage-ag-tracks {
+  display: grid;
+  gap: 10px;
+}
+
+.usage-ag-track-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.usage-ag-track-head > .usage-quota-left {
+  margin-left: auto;
+}
+
+/* The dial and its reading in one line, as the row is no higher. */
+.usage-ag-track-head .speedometer {
+  flex-direction: row;
+  gap: 7px;
+}
+
+.usage-ag-track-head .speedometer-dial {
+  width: 34px;
+}
+
+.usage-ag-track-head .speedometer-reading {
+  margin-top: 0;
+  font-size: var(--text-sm);
+}
+
+/* Each period draws its line to the next and the next below; those along the
+   edges are cut off. */
+:is(.usage-ag-windows, .usage-claude-windows) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  overflow: hidden;
+}
+
+:is(.usage-ag-track-card, .usage-pi-quota-group) {
+  overflow: hidden;
+}
+
+.usage-ag-window {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 9px 14px 10px;
+  box-shadow:
+    1px 0 var(--line),
+    0 1px var(--line);
+}
+
+.usage-ag-window-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.usage-ag-window-head > span:first-child {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.usage-ag-window-head small {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+
+.usage-ag-window-head > :is(.error, .muted) {
+  font-size: var(--text-sm);
+}
+
+.usage-ag-window-head > strong {
+  font-weight: 600;
+}
+
+:is(.usage-ag-period, .usage-claude-window-foot) {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
+}
+
+.usage-claude-window-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 10px;
+}
+
+.usage-ag-window-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.usage-ag-window-stats > div {
+  display: flex;
+  gap: 5px;
+}
+
+.usage-ag-window-stats dt {
+  color: var(--muted);
+}
+
+.usage-ag-window-stats dd {
+  margin: 0;
+}
+
+.usage-ag-window > .form-error {
+  margin: 0;
+}
+
+/* --- Claude's quota. */
+.usage-claude-head-title,
+.usage-claude-head-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+}
+
+.usage-claude-meta {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.usage-claude-shares {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  margin: 0;
+  padding: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  list-style: none;
+}
+
+.usage-claude-shares > li {
+  display: flex;
+  gap: 5px;
+}
+
+.usage-claude-shares b {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.usage-claude-extra {
+  display: flex;
+  gap: 10px;
+  margin: 6px 2px 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.usage-claude-extra strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* --- pi's logins, under the provider each is of. */
+.usage-pi-quota-group + .usage-pi-quota-group {
+  margin-top: 10px;
+}
+
+.usage-pi-quota-group > h3 {
+  padding: 9px 14px 0;
+}
+
+.usage-pi-quota-account + .usage-pi-quota-account {
+  border-top: 1px solid var(--line);
+}
+
+.usage-pi-quota-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 12px;
+  padding: 2px 14px 8px;
+}
+
+.usage-pi-quota-account + .usage-pi-quota-account > .usage-pi-quota-meta {
+  padding-top: 8px;
+}
+
+.usage-pi-quota-account > :is(.form-error, .usage-empty) {
+  margin: 0;
+  padding: 0 14px 10px;
+  text-align: left;
+}
+
+.usage-pi-quota-account > :is(.usage-claude-windows, .usage-ag-window) {
+  border-top: 1px solid var(--line);
+}
+
+/* --- Whom they went to and which models answered: each its own line, their
+   figures under one another. */
+.usage-ag-families {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(60px, 22%) repeat(6, auto);
+  column-gap: 18px;
+}
+
+/* None of them can be filtered by. */
+.usage-ag-families:not(:has(button)) {
+  grid-template-columns: minmax(110px, 1fr) minmax(60px, 22%) repeat(5, auto);
+}
+
+.usage-ag-family-item {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 14px;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-ag-family-item + .usage-ag-family-item {
+  border-top: 1px solid var(--line);
+}
+
+.usage-ag-family-item > strong {
+  overflow: hidden;
+  font-size: var(--text-md);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-ag-family-item > :is(span, b) {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.usage-ag-family-item > span:nth-of-type(n + 2) {
+  color: var(--muted);
+}
+
+.usage-ag-family-item > b {
+  font-weight: 500;
+}
+
+@container (max-width: 760px) {
+  .usage-ag-families {
+    grid-template-columns: minmax(96px, 1fr) repeat(6, auto);
+    column-gap: 12px;
+  }
+
+  .usage-ag-families:not(:has(button)) {
+    grid-template-columns: minmax(96px, 1fr) repeat(5, auto);
+  }
+
+  .usage-ag-family-item > .usage-meter {
+    display: none;
+  }
+}
+}
