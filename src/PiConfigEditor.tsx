@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { UserRound } from "lucide-react";
-import { command } from "./bridge";
 import type { PiFileKey, PiFileView } from "./bridge-contracts";
 import ConfigFrame, { type Platforms } from "./ConfigFrame";
 import { useConfigFile } from "./config-file";
@@ -8,6 +7,7 @@ import ConfigSource from "./ConfigSource";
 import { settleDrafts } from "./drafts";
 import PiModels from "./PiModels";
 import PiSettings from "./PiSettings";
+import { useCommand } from "./pinned";
 import { jsonc, piSecret, piSecretKey, piSyntax } from "./pi-config";
 import { errorOf } from "./types";
 
@@ -102,6 +102,7 @@ export default function PiConfigEditor({
   /** Opens pi's logins on the accounts page. */
   onOpenAccounts?: () => void;
 }) {
+  const command = useCommand();
   const [key, setKey] = useState<PiFileKey>("settings");
   const parse = (text: string) => {
     const wrong = piSyntax(text, key);

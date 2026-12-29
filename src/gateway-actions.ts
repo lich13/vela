@@ -8,6 +8,7 @@ import { agyUnwired, agyUnwiredText } from "./GatewayNotes";
 import type { useInstance } from "./instance";
 import { live } from "./live";
 import { piToggleNotice } from "./pi-gateway";
+import { pinned, useCommand } from "./pinned";
 import { useTransientError } from "./transient-error";
 import { errorOf, type ClientId, type GatewayState, type Provider } from "./types";
 
@@ -35,6 +36,7 @@ export const gateways = live<ClientId, GatewayState>({
 export function useGateway(clientId: ClientId) {
   const { value: state, error: readError, refresh } = gateways.use(clientId);
   const held = gateways.entry(clientId);
+  const command = useCommand();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useTransientError();
   /** Tells of a failure and hands it on, for a caller with a form to keep. */
@@ -61,9 +63,16 @@ export function useGateway(clientId: ClientId) {
     async (payload: GatewayEdit, expected?: EditRevision) => {
       const current = held.get();
       if (current)
-        return saveGatewayEdit(clientId, current, payload, expected, held.set);
+        return saveGatewayEdit(
+          clientId,
+          current,
+          payload,
+          expected,
+          held.set,
+          command,
+        );
     },
-    [clientId, held],
+    [clientId, held, command],
   );
   return {
     state,
@@ -121,6 +130,7 @@ export function gatewayActions({
 
   const importDsh = () =>
     run(async () => {
+      const command = pinned();
       const preview = await command("preview_dsh_profile", {
         profile: preferredDshProfile(),
       });
@@ -141,12 +151,13 @@ export function gatewayActions({
       const { connectDsh } = await import("./DshProfile");
       // A profile the user sent elsewhere in DSH stays there: only the
       // panel's own confirmation takes it back.
-      update(await connectDsh(state, preview, { keepChosen: true }));
+      update(await connectDsh(state, preview, { keepChosen: true }, command));
       notify(state.running ? "DSH 已同步" : "DSH 已接入，自动切换已启用");
     });
   const importGrok = () =>
     run(async () => {
       if (state.running) return;
+      const command = pinned();
       if (state.grokManaged) {
         update(
           await command("start_gateway", {

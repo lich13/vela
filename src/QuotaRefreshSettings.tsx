@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { command } from "./bridge";
 import { useDraft } from "./drafts";
 import EditBar from "./EditBar";
 import { errorOf } from "./types";
+import { useCommand } from "./pinned";
 import { useTransientError } from "./transient-error";
 
 /** How often every provider's quota is asked for, or that it is not. */
 export default function QuotaRefreshSettings({ seconds }: { seconds: number }) {
+  const command = useCommand();
   const [draft, setDraft] = useState<{
     enabled: boolean;
     input: string;

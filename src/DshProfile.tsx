@@ -3,6 +3,7 @@ import { command } from "./bridge";
 import type { DshDeepSeekKey, DshPreview } from "./bridge-contracts";
 import { useInstance } from "./instance";
 import { errorOf, type GatewayState } from "./types";
+import { pinned } from "./pinned";
 import { useTransientError } from "./transient-error";
 import { useWindowDialog } from "./window-dialogs";
 import Modal from "./Modal";
@@ -28,6 +29,7 @@ export async function connectDsh(
     keepChosen?: boolean;
     addOfficialKey?: boolean;
   } = {},
+  command = pinned(),
 ) {
   if (!preview.profile) throw new Error("没有可用的 DSH profile");
   const result = await command("attach_dsh_profiles", {

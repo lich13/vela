@@ -31,13 +31,16 @@ let snapshot: {
   lost: false,
 };
 const listeners = new Set<() => void>();
-const watch = (fn: () => void) => {
+/** Tells of each state that comes, until the returned function is called. */
+export const watchInstance = (fn: () => void) => {
   listeners.add(fn);
   return () => {
     listeners.delete(fn);
   };
 };
 export const currentInstance = () => snapshot.state.active;
+/** Which showing of an instance this is: a later one of the same instance is another. */
+export const currentShowing = () => snapshot.switches;
 /** Changes whenever everything has to be read again: another instance, or one that was lost and is back. */
 export const instanceKey = () =>
   `${snapshot.state.active}#${snapshot.switches + snapshot.returns}`;
@@ -70,7 +73,7 @@ export function setInstanceState(state: InstanceState) {
 }
 export function useInstance() {
   const { state, switches, returns } = useSyncExternalStore(
-    watch,
+    watchInstance,
     () => snapshot,
   );
   const remote = state.active !== "local";

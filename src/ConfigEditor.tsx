@@ -1,5 +1,4 @@
 import { Suspense, lazy, useEffect, useState } from "react";
-import { command } from "./bridge";
 import {
   errorOf,
   type ConfigDocument,
@@ -20,6 +19,7 @@ import {
 import { describeCodexPath, describeGrokPath } from "./config-descriptions";
 import { settleDrafts } from "./drafts";
 import PageBar from "./PageBar";
+import { useCommand } from "./pinned";
 import { usePreferredClient } from "./preferred-client";
 import Skeleton from "./Skeleton";
 import "./styles/config.css";
@@ -152,6 +152,7 @@ function Editor({
   antigravityFile: AntigravityFile;
   setFile: (file: AntigravityFile) => void;
 }) {
+  const command = useCommand();
   // Claude and Antigravity keep JSON; Codex and Grok keep TOML, read by Rust.
   const json = clientId === "claude" || clientId === "antigravity";
   const cli = clientId === "antigravity" && antigravityFile === "cli";

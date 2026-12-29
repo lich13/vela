@@ -1,10 +1,13 @@
 import { createRoot } from "react-dom/client";
+import { currentShowing, watchInstance } from "./instance";
 import Modal from "./Modal";
 
 let pending = false;
 
 // WKWebView does not reliably present window.confirm. Use the same accessible
 // dialog in the native app and browser, and reject competing navigation events.
+// What is asked is about the instance on screen: with another one shown, which
+// the quick panel can do meanwhile, it is taken for dismissed.
 function choose<T>(
   message: string,
   dismissed: T,
@@ -19,9 +22,14 @@ function choose<T>(
     document.body.appendChild(container);
     const root = createRoot(container);
     let settled = false;
+    const asked = currentShowing();
+    const unwatch = watchInstance(() => {
+      if (currentShowing() !== asked) finish(dismissed);
+    });
     const finish = (choice: T) => {
       if (settled) return;
       settled = true;
+      unwatch();
       queueMicrotask(() => {
         root.unmount();
         container.remove();

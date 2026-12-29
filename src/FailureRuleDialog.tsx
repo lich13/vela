@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { command } from "./bridge";
 import Modal from "./Modal";
 import { errorOf, type ClientId, type GatewayState } from "./types";
+import { useCommand } from "./pinned";
 import { useTransientError } from "./transient-error";
 import { useWindowDialog } from "./window-dialogs";
 import { failureCategories, type FailureRule } from "./failure-policy-types";
@@ -18,6 +18,7 @@ export default function FailureRuleDialog({
   /** The state the rule was saved into, and the revision it was saved over. */
   saved?: (state: GatewayState, from: string) => void;
 }) {
+  const command = useCommand();
   const [rule, setRule] = useState<FailureRule>(() => ({
     id: crypto.randomUUID(),
     matchKind: "code",
@@ -47,7 +48,7 @@ export default function FailureRuleDialog({
     return () => {
       active = false;
     };
-  }, [clientId]);
+  }, [clientId, command]);
   return (
     <Modal
       compact
