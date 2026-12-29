@@ -184,8 +184,8 @@ pub(super) fn class(
         return dsh_tool(client, &parts.method, parts.uri.path()).filter(|tool| taken(*tool));
     }
     if operation == Operation::Compaction {
-        return matches!(client, ClientId::Codex | ClientId::Claude)
-            .then_some(Delegated::Compaction);
+        let compaction = Delegated::Compaction;
+        return client.delegates(compaction).then_some(compaction);
     }
     let path = parts.uri.path().trim_end_matches('/');
     let auxiliary = match client {

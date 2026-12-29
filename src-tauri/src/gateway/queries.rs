@@ -128,20 +128,7 @@ impl Gateway {
             if quota && p.quota_off {
                 return Err(AppError::new(code::QUOTA, "该供应商已关闭额度查询"));
             }
-            let connection = (matches!(
-                self.client_id(),
-                ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
-            ))
-            .then(|| {
-                s.store
-                    .grok_connections
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_else(|| provider_protocol::Connection {
-                        protocol: self.0.client.default_protocol(),
-                        ..Default::default()
-                    })
-            });
+            let connection = s.store.connection(self.0.client, id);
             let query = quota::Query {
                 client_id: self.0.client,
                 id: p.id.clone(),

@@ -248,7 +248,7 @@ impl Gateway {
                 "客户端目录已变化，自动恢复已停止",
             ));
         }
-        if matches!(self.0.client, ClientId::Agy | ClientId::Dsh | ClientId::Pi) {
+        if !self.0.client.connects_by_file() {
             return self.start(&revision, home).await.map(|_| ());
         }
         let (config_revision, pair) = takeover::read_connection(self.0.client, home, &connection)?;

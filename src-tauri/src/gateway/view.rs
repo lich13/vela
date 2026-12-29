@@ -347,26 +347,12 @@ impl Gateway {
                     let (quota, quota_checking, quota_check) = quota_rows[idx].clone();
                     let (endpoint_measurements, preferred_base_url) = endpoint_rows[idx].clone();
                     let delegate = s.store.delegates.get(&p.id).cloned().unwrap_or_default();
+                    let connection = s.store.connection(self.0.client, &p.id);
                     ProviderView {
-                        protocol: (matches!(
-                            self.0.client,
-                            ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
-                        ))
-                        .then(|| {
-                            s.store
-                                .grok_connections
-                                .get(&p.id)
-                                .map(|c| c.protocol)
-                                .unwrap_or_else(|| self.0.client.default_protocol())
-                        }),
-                        messages_auth: matches!(self.0.client, ClientId::Grok | ClientId::Pi)
-                            .then(|| {
-                                s.store
-                                    .grok_connections
-                                    .get(&p.id)
-                                    .and_then(|c| c.messages_auth)
-                            })
-                            .flatten(),
+                        protocol: connection.as_ref().map(|c| c.protocol),
+                        messages_auth: connection
+                            .filter(|_| matches!(self.0.client, ClientId::Grok | ClientId::Pi))
+                            .and_then(|c| c.messages_auth),
                         id: p.id.clone(),
                         has_quota_access_token: s.store.quota_access_tokens.contains_key(&p.id),
                         name: p.name.clone(),
@@ -452,9 +438,7 @@ impl Gateway {
             capacity_retries,
             websocket_retries,
             transient_retries,
-            handoff_waiting: if matches!(self.0.client, ClientId::Codex | ClientId::Claude)
-                && s.store.mode == "auto"
-            {
+            handoff_waiting: if self.0.client.hands_over_compacted() && s.store.mode == "auto" {
                 self.0.compaction.waiting_policy(
                     &s.store
                         .providers

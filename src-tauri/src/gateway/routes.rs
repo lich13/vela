@@ -230,22 +230,7 @@ impl Gateway {
             let client = shared_client.clone().expect("shared gateway client");
             let model_map = Arc::new(s.store.model_maps.get(&id).cloned().unwrap_or_default());
             let delegate = s.store.delegates.get(&id).cloned().unwrap_or_default();
-            let grok = matches!(
-                self.0.client,
-                ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
-            )
-            .then(|| {
-                Arc::new(
-                    s.store
-                        .grok_connections
-                        .get(&id)
-                        .cloned()
-                        .unwrap_or_else(|| provider_protocol::Connection {
-                            protocol: self.0.client.default_protocol(),
-                            ..Default::default()
-                        }),
-                )
-            });
+            let grok = s.store.connection(self.0.client, &id).map(Arc::new);
             let account =
                 account::Source::of(&provider, &self.0.data, s.home.as_deref(), &self.0.accounts);
             out.insert(

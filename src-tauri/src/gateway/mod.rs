@@ -18,6 +18,8 @@ mod codex_official;
 pub(crate) mod current;
 pub(crate) mod dsh;
 mod edit;
+#[cfg(test)]
+mod edit_tests;
 pub(crate) mod grok_config;
 mod grok_import;
 mod grok_layers;

@@ -487,7 +487,6 @@ impl DelegateEdit {
     /// them only where it is `deepseek`, reached at DeepSeek's own API or
     /// with the DeepSeek account.
     pub(super) fn or_everything(mut self, client: super::ClientId, deepseek: bool) -> Self {
-        use super::ClientId;
         if self.take_compaction.is_some()
             || self.take_auxiliary.is_some()
             || self.take_web_search.is_some()
@@ -495,13 +494,12 @@ impl DelegateEdit {
         {
             return self;
         }
-        let both = matches!(client, ClientId::Codex | ClientId::Claude);
-        let tools = client == ClientId::Dsh && deepseek;
-        self.take_compaction = both.then_some(true);
-        self.take_auxiliary = both.then_some(true);
-        self.take_web_search =
-            (both || matches!(client, ClientId::Grok | ClientId::Agy) || tools).then_some(true);
-        self.take_web_fetch = tools.then_some(true);
+        let able = client != super::ClientId::Dsh || deepseek;
+        let takes = |kind| (able && client.delegates(kind)).then_some(true);
+        self.take_compaction = takes(Delegated::Compaction);
+        self.take_auxiliary = takes(Delegated::Auxiliary);
+        self.take_web_search = takes(Delegated::WebSearch);
+        self.take_web_fetch = takes(Delegated::WebFetch);
         self
     }
     /// The form asks this provider to take requests of `kind` over.
@@ -1479,6 +1477,22 @@ impl Store {
             .iter()
             .filter(|p| self.routes_to(p))
             .collect()
+    }
+    /// The connection the provider `id` of `client`'s keeps, `client`'s own
+    /// protocol where it has saved none; none where `client`'s providers keep
+    /// none.
+    pub(super) fn connection(
+        &self,
+        client: super::ClientId,
+        id: &str,
+    ) -> Option<super::provider_protocol::Connection> {
+        let saved = || self.grok_connections.get(id).cloned();
+        client.keeps_connections().then(|| {
+            saved().unwrap_or_else(|| super::provider_protocol::Connection {
+                protocol: client.default_protocol(),
+                ..Default::default()
+            })
+        })
     }
     /// Whether any provider follows DSH's key.
     pub(super) fn follows(&self) -> bool {

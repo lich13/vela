@@ -689,7 +689,7 @@ impl Gateway {
         // Nor does any client's file say anything of a handed-out key, so what
         // became of that file cannot stand in the way of revoking one.
         let revision = if !key_edit
-            && !matches!(self.0.client, ClientId::Agy | ClientId::Dsh | ClientId::Pi)
+            && self.0.client.connects_by_file()
             && (s.taken_over() || direct_select || switched.is_some())
             && !select_only
         {
