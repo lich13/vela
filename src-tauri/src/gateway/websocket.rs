@@ -4380,6 +4380,45 @@ mod tests {
         assert_eq!(turn(true).await, Err((1011, code::STORE)));
     }
 
+    #[test]
+    fn a_provider_gone_as_the_thread_is_bound_ends_the_turn() {
+        use super::super::{model::Edit, test_support};
+        let dir = tempfile::tempdir().unwrap();
+        let g = Gateway::new(dir.path().join("data")).unwrap();
+        let edit = |edit| g.edit(edit, &g.view().revision, dir.path()).unwrap();
+        for host in ["one", "two"] {
+            edit(test_support::form(serde_json::json!({
+                "baseUrl": format!("https://{host}.example.invalid/v1"),
+            })));
+        }
+        edit(Edit::Mode {
+            mode: "auto".into(),
+        });
+        let queued = super::super::compaction::queued(&g);
+        let route = g.route(&queued[0].id).unwrap();
+        let requirement = Requirement::model(Some("fixture-model"));
+        let lease = |session: &str| {
+            g.0.compaction.prepare_request(
+                test_support::digest(session),
+                None,
+                true,
+                &queued,
+                &requirement,
+                None,
+            )
+        };
+        let bind = |lease: Option<std::sync::Arc<super::super::compaction::Lease>>| {
+            admit_ownership(&g, lease.as_deref(), &route, &requirement, false)
+        };
+        assert_eq!(bind(lease("fixture-bound")), Ok(true));
+        let gone = lease("fixture-gone");
+        edit(Edit::QueueProvider {
+            id: route.provider.id.clone(),
+            queued: false,
+        });
+        assert_eq!(bind(gone), Err((1013, code::NO_ELIGIBLE_PROVIDER)));
+    }
+
     #[tokio::test]
     async fn only_a_turn_made_with_the_clients_own_key_speaks_for_the_client() {
         let dir = tempfile::tempdir().unwrap();

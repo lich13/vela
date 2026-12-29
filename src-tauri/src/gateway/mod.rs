@@ -50,6 +50,8 @@ mod ability_tests;
 mod admission;
 mod attempt;
 #[cfg(test)]
+mod attempt_characterization_tests;
+#[cfg(test)]
 mod business_ua_tests;
 pub mod catalog;
 #[cfg(test)]
