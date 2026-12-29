@@ -1448,6 +1448,12 @@
     display: none;
   }
 
+  /* Nothing is open beside the list: no row of it stands for what is. */
+  .gateway-columns[data-view="list"]
+    :is(.provider-row.shown, .gateway-settings-open[aria-current]):not(:hover) {
+    background: none;
+  }
+
   /* With none to list, how one is added is all there is, over the settings. */
   .gateway-columns[data-view="none"] {
     grid-template-rows: minmax(0, 1fr) auto;
