@@ -1,6 +1,6 @@
 use super::{
     admission::{Admission, CapacitySource, Rejected},
-    attempt::Trail,
+    attempt::{Selection, Trail},
     circuit,
     connector::{self, BoxError},
     health_settlement::observe_protocol,
@@ -1255,61 +1255,32 @@ impl Exchange<'_> {
         self.trail.resume();
         End::Again
     }
-    /// The providers this attempt may be admitted to, and whether a provider
-    /// that takes new threads was passed over for not serving the model.
-    async fn candidates(&mut self) -> Result<(Vec<Route>, bool), End> {
-        let mut candidates: Vec<_> = self
-            .trail
-            .ids
-            .iter()
-            .filter_map(|id| self.trail.routes.get(id).cloned())
-            .filter(|route| {
-                !self.unsupported.contains(&route.provider.id)
-                    && self.gateway.admits(route, self.plan.needs)
-            })
-            .collect();
-        let mut observed_candidates = candidates.clone();
+    /// The providers this attempt may be admitted to.
+    async fn candidates(&mut self) -> Result<Selection, End> {
+        let unidentified = self.unidentified(&self.plan.pinned);
+        let terms = self.plan.terms(self.parts.uri.path(), unidentified);
+        let mut able = self.trail.able(self.gateway, &terms);
+        able.retain(|route| !self.unsupported.contains(&route.provider.id));
         let live_ids = self.live_ids();
         let live_snapshot = self.gateway.routes_snapshot(Some(&live_ids));
-        observed_candidates.extend(
-            live_ids
-                .iter()
-                .filter_map(|id| live_snapshot.get(id))
-                .filter(|r| !r.accepts_protocol(self.parts.uri.path()))
-                .cloned(),
-        );
-        let (matches_model, new_thread_model_denied) = super::attempt::serving_model(
-            &mut candidates,
-            &self.plan.requirement,
-            self.plan.ownership.as_deref(),
-        );
-        self.trail.budget.capacity_owner = None;
-        if let Some(owner) = self.trail.retry_owner.take() {
-            candidates.retain(|route| route.provider.id == owner);
-        } else if let Some(lease) = self
-            .plan
-            .ownership
-            .as_ref()
-            .filter(|_| self.plan.pinned.is_none())
-        {
-            candidates = if self.trail.attempted > 0 || !self.trail.hard_denied.is_empty() {
-                lease.candidates_after_failure(candidates, &self.plan.requirement)
-            } else {
-                lease.candidates_for_admission(
-                    candidates,
-                    &self.plan.requirement,
-                    &mut self.trail.budget,
-                )
-            };
-        } else if self.unidentified(&self.plan.pinned) {
-            candidates = super::compaction::unidentified_candidates(candidates);
-        }
+        let observed: Vec<_> = able
+            .iter()
+            .chain(
+                live_ids
+                    .iter()
+                    .filter_map(|id| live_snapshot.get(id))
+                    .filter(|r| !r.accepts_protocol(terms.path)),
+            )
+            .cloned()
+            .collect();
+        let selection = self.trail.select(able, &terms);
+        let candidates = &selection.candidates;
         let unbounded = self.claude_owner.is_some()
             || (!candidates.is_empty() && candidates.iter().all(|r| r.endless()));
         self.set_unbounded(unbounded);
         if let Some(wait) = self.trail.await_owner(
             self.gateway,
-            &candidates,
+            candidates,
             self.plan.established_capacity_owner.as_deref(),
             &self.plan.requirement,
             self.plan.model.as_deref(),
@@ -1334,34 +1305,21 @@ impl Exchange<'_> {
             self.requeue();
             return Err(End::Again);
         }
+        let terms = self.plan.terms(self.parts.uri.path(), unidentified);
         let stage = if self.ordinary.is_some() {
             super::failover::Stage::Delegated
-        } else if self.plan.unknown_affinity {
-            super::failover::Stage::UnknownOwner
-        } else if self.plan.pinned.is_some() {
-            super::failover::Stage::CursorPinned
-        } else if self.trail.attempted > 0 || !self.trail.hard_denied.is_empty() {
-            super::failover::Stage::FailureFallback
-        } else if self.plan.ownership.as_ref().is_some_and(|l| l.handoff) {
-            super::failover::Stage::ProactiveHandoff
         } else {
-            super::failover::Stage::Initial
+            self.trail.stage(&terms)
         };
         self.trail.failover.candidates(
             self.gateway,
             stage,
-            &observed_candidates,
-            &candidates,
-            &self.plan.requirement,
-            self.parts.uri.path(),
+            &observed,
+            candidates,
+            terms.requirement,
+            terms.path,
         );
-        if matches_model
-            && !candidates.iter().any(|r| {
-                self.plan
-                    .requirement
-                    .allows(r.provider.allowed_models.as_deref())
-            })
-        {
+        if selection.refused(&terms) {
             if self.trail.attempted > 0 {
                 return Err(self.unadmitted());
             }
@@ -1370,29 +1328,8 @@ impl Exchange<'_> {
                 .finish(super::failover::Exit::NoEligibleProvider);
             return Err(self.policy_rejection());
         }
-        if self.plan.threads
-            && self.mode == "auto"
-            && self.plan.pinned.is_none()
-            && !self.plan.auxiliary
-            && (!self.plan.owned_search
-                || self.plan.thread.is_none()
-                || self.plan.ownership.is_some())
-        {
-            let (intake, owner) = self
-                .plan
-                .ownership
-                .as_ref()
-                .map_or((super::compaction::Intake::Ordinary, None), |lease| {
-                    lease.admission_policy()
-                });
-            self.trail.budget.set_intake(intake, owner);
-        }
-        if self.trail.attempted > 0 || !self.trail.hard_denied.is_empty() {
-            // Admission rechecks policy atomically. Its proactive priority gate
-            // must also yield to the failure queue, without dropping the claim.
-            self.trail.budget.handoff_owner = None;
-        }
-        Ok((candidates, new_thread_model_denied))
+        self.trail.hold_to_policy(&terms);
+        Ok(selection)
     }
     /// Takes a slot at one of the candidates.
     async fn admit(&mut self, candidates: &[Route]) -> Result<Admission, End> {
@@ -3465,7 +3402,11 @@ impl Exchange<'_> {
             }
             return Err(self.await_capacity().await);
         }
-        let (candidates, new_thread_model_denied) = self.candidates().await?;
+        let Selection {
+            candidates,
+            new_thread_denied,
+            ..
+        } = self.candidates().await?;
         if self.parts.method == hyper::Method::POST
             && is_count_tokens_path(self.parts.uri.path())
             && !candidates.is_empty()
@@ -3531,7 +3472,7 @@ impl Exchange<'_> {
             }
             return Err(End::Stop);
         }
-        let mut attempt = self.begin(admission, route, upstream_model, new_thread_model_denied);
+        let mut attempt = self.begin(admission, route, upstream_model, new_thread_denied);
         let deadline =
             tokio::time::Instant::now() + Duration::from_secs(self.settings.first_byte_seconds);
         let response = self

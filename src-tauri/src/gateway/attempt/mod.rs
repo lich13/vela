@@ -15,7 +15,9 @@ use std::{
     time::Duration,
 };
 
+mod select;
 mod wait;
+pub(super) use select::{Selection, Terms};
 pub(super) use wait::{capacity_delay, Wait};
 
 /// What the attempts at a request, or at a turn over a socket, have left
@@ -153,27 +155,6 @@ fn queue(
         true
     });
     (ids, routes)
-}
-
-/// Keeps the candidates that serve the model when any does. Says whether one
-/// did, and whether a provider that takes new threads was passed over for
-/// not serving it.
-pub(super) fn serving_model(
-    candidates: &mut Vec<super::Route>,
-    requirement: &super::routing::Requirement,
-    ownership: Option<&super::compaction::Lease>,
-) -> (bool, bool) {
-    let serves = |r: &super::Route| requirement.allows(r.provider.allowed_models.as_deref());
-    let any = candidates.iter().any(serves);
-    let new_thread_denied = ownership
-        .is_some_and(|lease| lease.admission_policy().0 == super::compaction::Intake::NewThread)
-        && candidates
-            .iter()
-            .any(|r| r.provider.take_new_threads && !serves(r));
-    if any {
-        candidates.retain(serves);
-    }
-    (any, new_thread_denied)
 }
 
 pub(super) struct DeliveryGuard {

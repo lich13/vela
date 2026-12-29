@@ -2,6 +2,7 @@
 //! whose conversation it is of and which providers may serve it.
 use super::{
     admission::Budget,
+    attempt::Terms,
     connector::BoxError,
     forward::{caller, EntryKeyId},
     model::{Delegated, Settings},
@@ -71,6 +72,21 @@ pub(super) struct Plan {
     pub(super) keeping: Option<super::extra::Keeping>,
     /// The client's identity pi's request through a link is sent with.
     pub(super) linked: Option<super::testing::LinkedIdentity>,
+}
+impl Plan {
+    /// What it asks of a provider at `path`, and is bound to; `unidentified`
+    /// depends on the mode as it is now.
+    pub(super) fn terms<'a>(&'a self, path: &'a str, unidentified: bool) -> Terms<'a> {
+        Terms {
+            path,
+            requirement: &self.requirement,
+            needs: self.needs,
+            pinned: self.pinned.as_deref(),
+            unknown_affinity: self.unknown_affinity,
+            ownership: self.ownership.as_deref(),
+            unidentified,
+        }
+    }
 }
 /// Inspects the request and narrows `ids` to the providers it may use.
 #[allow(clippy::too_many_arguments)]

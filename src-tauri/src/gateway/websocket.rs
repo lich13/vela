@@ -3,7 +3,7 @@
 //! replay a generation after downstream output.
 use super::{
     admission::{Admission, Budget, CapacitySource, Rejected},
-    attempt::{Trail, Wait},
+    attempt::{Terms, Trail, Wait},
     circuit, forward,
     model::Settings,
     replay,
@@ -1103,36 +1103,24 @@ async fn connect(
             trail.resume();
             continue;
         }
-        let mut candidates: Vec<_> = trail
-            .ids
-            .iter()
-            .filter_map(|id| trail.routes.get(id).cloned())
-            .filter(|r| r.accepts_protocol(uri.path()) && g.admits(r, needs))
-            .collect();
-        if trail.attempted > 0 || !trail.hard_denied.is_empty() {
-            trail.budget.handoff_owner = None;
-        }
-        let (matches_model, new_thread_model_denied) =
-            super::attempt::serving_model(&mut candidates, requirement, ownership.as_deref());
-        trail.budget.capacity_owner = None;
-        if let Some(owner) = trail.retry_owner.take() {
-            candidates.retain(|route| route.provider.id == owner);
-        } else if let Some(lease) = ownership.as_ref().filter(|_| pinned.is_none()) {
-            candidates = if trail.attempted > 0 || !trail.hard_denied.is_empty() {
-                lease.candidates_after_failure(candidates, requirement)
-            } else {
-                lease.candidates_for_admission(candidates, requirement, &mut trail.budget)
-            };
-        } else if g.client_id() == super::ClientId::Codex
-            && !manual
-            && pinned.is_none()
-            && !auxiliary
-        {
-            candidates = super::compaction::unidentified_candidates(candidates);
-        }
+        let terms = Terms {
+            path: uri.path(),
+            requirement,
+            needs,
+            pinned: pinned.as_deref(),
+            unknown_affinity,
+            ownership: ownership.as_deref(),
+            unidentified: g.client_id() == super::ClientId::Codex
+                && !manual
+                && pinned.is_none()
+                && !auxiliary,
+        };
+        let able = trail.able(g, &terms);
+        let selection = trail.select(able, &terms);
+        let candidates = &selection.candidates;
         if let Some(wait) = trail.await_owner(
             g,
-            &candidates,
+            candidates,
             established_capacity_owner.as_deref(),
             requirement,
             current_model.as_deref(),
@@ -1147,17 +1135,6 @@ async fn connect(
             trail.requeue(g, g.routing_ids(pinned.as_deref()), uri.path());
             continue;
         }
-        let stage = if unknown_affinity {
-            super::failover::Stage::UnknownOwner
-        } else if pinned.is_some() {
-            super::failover::Stage::CursorPinned
-        } else if trail.attempted > 0 || !trail.hard_denied.is_empty() {
-            super::failover::Stage::FailureFallback
-        } else if ownership.as_ref().is_some_and(|l| l.handoff) {
-            super::failover::Stage::ProactiveHandoff
-        } else {
-            super::failover::Stage::Initial
-        };
         let observed_ids = g.routing_ids(pinned.as_deref());
         let observed_routes = g.routes_snapshot(Some(&observed_ids));
         let observed: Vec<_> = observed_ids
@@ -1165,14 +1142,11 @@ async fn connect(
             .filter_map(|id| observed_routes.get(id).cloned())
             .filter(|r| trail.ids.contains(&r.provider.id) || !r.accepts_protocol(uri.path()))
             .collect();
+        let stage = trail.stage(&terms);
         trail
             .failover
-            .candidates(g, stage, &observed, &candidates, requirement, uri.path());
-        if matches_model
-            && !candidates
-                .iter()
-                .any(|r| requirement.allows(r.provider.allowed_models.as_deref()))
-        {
+            .candidates(g, stage, &observed, candidates, requirement, uri.path());
+        if selection.refused(&terms) {
             if trail.attempted > 0 {
                 trail.ids.clear();
                 continue;
@@ -1187,18 +1161,11 @@ async fn connect(
             );
             return Err((1008, code::NO_ELIGIBLE_PROVIDER));
         }
-        if g.client_id() == super::ClientId::Codex && !manual && pinned.is_none() && !auxiliary {
-            let (intake, owner) = ownership
-                .as_ref()
-                .map_or((super::compaction::Intake::Ordinary, None), |lease| {
-                    lease.admission_policy()
-                });
-            trail.budget.set_intake(intake, owner);
-        }
+        trail.hold_to_policy(&terms);
         let acquired = await_slot(
             g,
             client,
-            &candidates,
+            candidates,
             cfg,
             &mut trail.budget,
             requirement,
@@ -1309,7 +1276,7 @@ async fn connect(
                 admission
                     .handoff_wait
                     .or(
-                        (new_thread_model_denied && !admission.route.provider.take_new_threads)
+                        (selection.new_thread_denied && !admission.route.provider.take_new_threads)
                             .then_some(crate::usage::model::RoutingDecision::NewThreadModelDenied),
                     )
                     .unwrap_or_else(|| {
