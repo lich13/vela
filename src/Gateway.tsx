@@ -333,6 +333,8 @@ function GatewayContent({
     switch (action) {
       case "open":
         return void go({ provider: id });
+      case "quota":
+        return void go({ provider: id }, "overview");
       case "choose":
         return actions?.choose(p);
       case "queue":

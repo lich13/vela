@@ -24,7 +24,7 @@ import {
   tokyo,
 } from "./test-fixtures";
 import { providerTestingPreview } from "./provider-testing-preview";
-import { openPane, openSettings } from "./test-provider";
+import { openPane, openSettings, touch } from "./test-provider";
 let state: GatewayState;
 let claudeState: GatewayState;
 beforeEach(() => {
@@ -276,6 +276,40 @@ describe("gateway controls", () => {
     expect(
       (await openPane(p.name)).getByRole("region", { name: "Pro" }),
     ).toBeInTheDocument();
+  });
+
+  it("shows a provider's quota in full where its amount is pressed, once what is edited is settled", async () => {
+    const user = userEvent.setup();
+    const [first, second] = state.providers;
+    render(<Gateway notify={() => {}} />);
+    await openPane(first.name, "连接");
+    const amount = (name: string) =>
+      within(
+        within(rowOf(name)).getByLabelText(`${name} 额度`),
+      ).getAllByRole("button")[0];
+    await user.click(amount(second.name));
+    const other = within(
+      await screen.findByRole("region", { name: second.name }),
+    );
+    expect(other.getByRole("tab", { name: "概况" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // The same provider's, over a form of its own.
+    await openPane(second.name, "连接");
+    touch();
+    await user.click(amount(second.name));
+    await answerDraft("取消");
+    expect(screen.getByLabelText("名称")).toHaveValue("fixture-name");
+    await user.click(amount(second.name));
+    await answerDraft("放弃修改");
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "概况" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
   });
 
   it("shows the provider it is asked for, on what was asked of it, once", async () => {
