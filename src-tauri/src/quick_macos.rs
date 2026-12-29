@@ -47,7 +47,7 @@ const NOTICE_TTL: Duration = Duration::from_millis(6500);
 const ERROR_TTL: Duration = Duration::from_secs(8);
 
 static VISIBLE: AtomicBool = AtomicBool::new(false);
-static PANEL_HOST: OnceLock<Arc<Host>> = OnceLock::new();
+static PANEL_HOST: OnceLock<Host> = OnceLock::new();
 
 pub fn effective_dark() -> bool {
     unsafe { vela_macos_effective_dark() }
@@ -655,16 +655,17 @@ struct Host {
     app: tauri::AppHandle,
     state: Mutex<EphemeralState>,
     frames: Mutex<Frames>,
+    /// When what is shown is to be looked at again; not while it is read.
+    pace: watch::Sender<Option<Instant>>,
+    /// Wakes the speed reader: the panel was shown, or shows another instance.
     wake_tx: watch::Sender<u64>,
-    wake_seq: std::sync::atomic::AtomicU64,
     /// Wakes only the power poller: the panel was shown or the switch used.
     power_wake_tx: watch::Sender<u64>,
 }
 
 impl Host {
     fn bump_wake(&self) {
-        let next = self.wake_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let _ = self.wake_tx.send(next);
+        self.wake_tx.send_modify(|seq| *seq += 1);
     }
 
     fn bump_power_wake(&self) {
@@ -675,7 +676,7 @@ impl Host {
     /// directory of the client shown. A selected client the instance has
     /// hidden gives way to a visible one and stays the selected: another
     /// instance may still show it.
-    fn prepare(&self) {
+    fn prepare(&'static self) {
         let Some(r) = self.app.try_state::<Arc<Runtime>>() else {
             return;
         };
@@ -747,15 +748,12 @@ impl Host {
 
     /// Asks the selected server for the selected client again. Calls that
     /// arrive while one is under way are answered by one more after it.
-    fn read_server(&self) {
-        let Some(host) = PANEL_HOST.get().cloned() else {
-            return;
-        };
-        if !host.server_reachable() {
+    fn read_server(&'static self) {
+        if !self.server_reachable() {
             return;
         }
         {
-            let mut st = host.state.lock();
+            let mut st = self.state.lock();
             if st.server_reading {
                 st.server_stale = true;
                 return;
@@ -764,16 +762,20 @@ impl Host {
         }
         tauri::async_runtime::spawn(async move {
             loop {
-                host.take_answer().await;
+                self.take_answer().await;
                 let again = {
-                    let mut st = host.state.lock();
+                    let mut st = self.state.lock();
                     st.server_reading = std::mem::take(&mut st.server_stale);
                     st.server_reading
                 };
-                host.render_if_visible();
+                self.render_if_visible();
                 if !again {
                     break;
                 }
+            }
+            if self.server().is_some() {
+                self.pace
+                    .send_replace(Some(Instant::now() + SERVER_INTERVAL));
             }
         });
     }
@@ -820,39 +822,39 @@ impl Host {
     }
 
     /// Shows the instances as they are now.
-    fn show_instances(&self) {
+    fn show_instances(&'static self) {
         self.read_server();
         self.bump_wake();
         self.render_if_visible();
     }
 
     /// Shows `text` for `ttl` and takes it away again.
-    fn say(&self, speaker: Speaker, text: String, ttl: Duration) {
+    fn say(&'static self, speaker: Speaker, text: String, ttl: Duration) {
         let until = Instant::now() + ttl;
         self.state.lock().messages.say(speaker, text, until);
         self.render_if_visible();
         self.render_after(ttl);
     }
 
-    fn set_notice(&self, text: String) {
+    fn set_notice(&'static self, text: String) {
         self.say(Speaker::Notice, text, NOTICE_TTL);
     }
 
-    fn set_error(&self, text: String) {
+    fn set_error(&'static self, text: String) {
         self.say(Speaker::Action, text, ERROR_TTL);
     }
 
-    fn render_after(&self, delay: Duration) {
-        let Some(host) = PANEL_HOST.get().cloned() else {
-            return;
-        };
+    fn render_after(&'static self, delay: Duration) {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(delay).await;
-            host.render_if_visible();
+            self.render_if_visible();
         });
     }
 
-    fn build_view_model_json(&self) -> Option<CString> {
+    /// Works out what the panel shows now, and settles when it is to be
+    /// looked at again. `told` is the gateway shown as it was just told of,
+    /// which is read where it was not.
+    fn build_view_model_json(&'static self, told: Option<&gateway::View>) -> Option<CString> {
         let r = self.app.try_state::<Arc<Runtime>>()?;
         let panel = self.app.try_state::<quick::Panel>()?;
         let prefs = panel.snapshot();
@@ -873,9 +875,17 @@ impl Host {
                 channel,
             }),
         };
-        let own = selected_client
-            .filter(|_| server.is_none())
-            .map(|client| r.gateway(client).try_view());
+        let read;
+        let own = match selected_client.filter(|_| server.is_none()) {
+            Some(client) => match told.filter(|view| view.client_id == client) {
+                Some(view) => Some(Ok(view)),
+                None => {
+                    read = r.gateway(client).try_view();
+                    Some(read.as_ref())
+                }
+            },
+            None => None,
+        };
 
         let now_inst = Instant::now();
         let startup_now = r.startup_error.lock().clone();
@@ -973,6 +983,10 @@ impl Host {
         if fresh {
             self.render_after(ERROR_TTL);
         }
+        if server.is_none() {
+            let next = own.and_then(|view| self.keep_pace(&r, view.ok()?));
+            self.pace.send_replace(next.map(|delay| now_inst + delay));
+        }
         let json = serde_json::to_string(&vm).ok()?;
         CString::new(json).ok()
     }
@@ -982,7 +996,7 @@ impl Host {
     fn own_cards(
         &self,
         r: &Runtime,
-        view: crate::storage::Result<gateway::View>,
+        view: std::result::Result<&gateway::View, &crate::storage::AppError>,
         st: &EphemeralState,
     ) -> Snapshot {
         let refused = view.iter().flat_map(|view| {
@@ -996,32 +1010,33 @@ impl Host {
         Snapshot::of(view, &freeze, &refused, &st.cancelling_waits)
     }
 
-    fn render_if_visible(&self) {
+    fn render_if_visible(&'static self) {
+        self.render(None);
+    }
+
+    fn render(&'static self, told: Option<&gateway::View>) {
         if !is_visible() {
             return;
         }
         {
             let mut frames = self.frames.lock();
-            let Some(model) = self.build_view_model_json() else {
+            let Some(model) = self.build_view_model_json(told) else {
                 return;
             };
             if !frames.offer(model) {
                 return;
             }
         }
-        let Some(host) = PANEL_HOST.get().cloned() else {
-            return;
-        };
         let _ = self.app.run_on_main_thread(move || {
             if is_visible() {
-                let model = host.frames.lock().take();
+                let model = self.frames.lock().take();
                 if let Some(model) = model {
                     unsafe {
                         vela_quick_render(model.as_ptr());
                     }
                 }
             } else {
-                host.frames.lock().next = None;
+                self.frames.lock().next = None;
             }
         });
     }
@@ -1047,7 +1062,7 @@ impl Host {
     /// Asks for a quota, unless it is being asked for already. The answer is
     /// the gateway's to keep and to tell; only why it could not be asked for
     /// is kept here.
-    fn query_quota(self: &Arc<Self>, key: QuotaKey, force: bool) {
+    fn query_quota(&'static self, key: QuotaKey, force: bool) {
         let Some(r) = self
             .app
             .try_state::<Arc<Runtime>>()
@@ -1060,14 +1075,13 @@ impl Host {
         if holds.insert(key.clone(), u64::MAX) == Some(u64::MAX) {
             return;
         }
-        let host = self.clone();
         tauri::async_runtime::spawn(async move {
             let refresh_seconds = r.core.lock().preferences().quota_refresh_seconds;
             let answer = r.gateway(key.0).query_quota(&key.1, force).await;
             let now = gateway::quota::now();
             let mut failed = None;
             {
-                let mut st = host.state.lock();
+                let mut st = self.state.lock();
                 let hold = match answer {
                     Ok(view) => {
                         st.quota_refusals.remove(&(key.0, key.1.clone()));
@@ -1095,47 +1109,40 @@ impl Host {
                 };
             }
             if let Some(message) = failed {
-                host.set_error(message);
+                self.set_error(message);
             }
-            host.bump_wake();
-            host.render_if_visible();
+            self.render_if_visible();
         });
     }
 
-    /// Keeps the panel in step while it is up, woken by every change: draws
-    /// again what moves by itself and asks for the quotas that are due, or
-    /// asks the server shown every few seconds.
-    fn spawn_pacer(self: &Arc<Self>) {
-        let host = self.clone();
-        let mut wake_rx = self.wake_tx.subscribe();
+    /// Looks again when the panel said it was to be: at what moves by itself,
+    /// at the quotas that come due, or at the server shown.
+    fn spawn_pacer(&'static self) {
+        let mut pace = self.pace.subscribe();
         tauri::async_runtime::spawn(async move {
             loop {
-                let shown = is_visible();
-                let server = shown && host.server().is_some();
-                let delay = if server {
-                    Some(SERVER_INTERVAL)
-                } else {
-                    shown.then(|| host.keep_pace()).flatten()
-                };
-                tokio::select! {
-                    res = wake_rx.changed() => if res.is_err() { break; },
-                    _ = tokio::time::sleep(delay.unwrap_or_default()), if delay.is_some() => {
-                        if server {
-                            host.read_server();
-                        } else {
-                            host.render_if_visible();
-                        }
+                let at = *pace.borrow_and_update();
+                if let Some(at) = at {
+                    tokio::select! {
+                        res = pace.changed() => if res.is_err() { break; } else { continue; },
+                        _ = tokio::time::sleep_until(at.into()) => {}
                     }
+                    if self.server().is_none() {
+                        self.render_if_visible();
+                    } else if is_visible() {
+                        self.read_server();
+                    }
+                }
+                if pace.changed().await.is_err() {
+                    break;
                 }
             }
         });
     }
 
-    /// Asks for the quotas of the client shown that are due, and answers how
-    /// long until something is due or reads otherwise.
-    fn keep_pace(self: &Arc<Self>) -> Option<Duration> {
-        let r = self.app.try_state::<Arc<Runtime>>()?.inner().clone();
-        let view = r.gateway(self.current_selected_client()?).try_view().ok()?;
+    /// Asks for the quotas shown that are due, and answers how long until
+    /// something is due or reads otherwise.
+    fn keep_pace(&'static self, r: &Runtime, view: &gateway::View) -> Option<Duration> {
         let now = gateway::quota::now();
         let frozen = r.gateway.freeze_gate().is_frozen(view.client_id);
         let refreshed = r.core.lock().preferences().quota_refresh_seconds > 0;
@@ -1143,7 +1150,7 @@ impl Host {
             let (due, next) = {
                 let holds = &mut self.state.lock().quota_holds;
                 holds.retain(|_, until| *until > now);
-                due_quotas(&view, holds, now)
+                due_quotas(view, holds, now)
             };
             for key in due {
                 self.query_quota(key, false);
@@ -1152,11 +1159,10 @@ impl Host {
         } else {
             None
         };
-        next.into_iter().chain(next_tick(&view, now)).min()
+        next.into_iter().chain(next_tick(view, now)).min()
     }
 
-    fn spawn_power_poller(self: &Arc<Self>) {
-        let host = self.clone();
+    fn spawn_power_poller(&'static self) {
         let mut wake_rx = self.power_wake_tx.subscribe();
         tauri::async_runtime::spawn(async move {
             loop {
@@ -1168,12 +1174,12 @@ impl Host {
                 }
                 // A server's lid is not this machine's, and a Mac without a
                 // battery does not grow one: neither is read.
-                let wanted = host.server().is_none() && {
-                    let st = host.state.lock();
+                let wanted = self.server().is_none() && {
+                    let st = self.state.lock();
                     !st.power_busy && st.power_state.as_ref().is_none_or(|p| p.supported)
                 };
                 if wanted {
-                    if let Some(r) = host
+                    if let Some(r) = self
                         .app
                         .try_state::<Arc<Runtime>>()
                         .map(|s| s.inner().clone())
@@ -1182,7 +1188,7 @@ impl Host {
                             tauri::async_runtime::spawn_blocking(move || r.shell.power.state())
                                 .await
                         {
-                            let mut st = host.state.lock();
+                            let mut st = self.state.lock();
                             if !st.power_busy {
                                 match res {
                                     Ok(s) => {
@@ -1195,7 +1201,7 @@ impl Host {
                                 }
                             }
                             drop(st);
-                            host.render_if_visible();
+                            self.render_if_visible();
                         }
                     }
                 }
@@ -1210,7 +1216,7 @@ impl Host {
     /// Asks the shown instance how fast it is spending and shows the answer.
     /// One that cannot be had leaves the dials at rest: it is asked again in
     /// a moment, and nothing is said of it.
-    async fn read_speed(&self) {
+    async fn read_speed(&'static self) {
         let (place, speed) = match self.server() {
             None => {
                 let r = self.app.state::<Arc<Runtime>>().inner().clone();
@@ -1227,7 +1233,10 @@ impl Host {
                         let speed = serde_json::from_value::<Speed>(answer).ok();
                         (Place::Server { id, channel }, speed)
                     }
-                    Err(_) => return,
+                    Err(_) => {
+                        self.state.lock().speed = None;
+                        return self.render_if_visible();
+                    }
                 }
             }
         };
@@ -1242,8 +1251,7 @@ impl Host {
         self.render_if_visible();
     }
 
-    fn spawn_speed_ticker(self: &Arc<Self>) {
-        let host = self.clone();
+    fn spawn_speed_ticker(&'static self) {
         let mut wake_rx = self.wake_tx.subscribe();
         tauri::async_runtime::spawn(async move {
             loop {
@@ -1255,10 +1263,10 @@ impl Host {
                 }
                 let _ = wake_rx.borrow_and_update();
                 let target = (
-                    host.server(),
-                    speed_supported(host.state.lock().instances.as_ref()),
+                    self.server(),
+                    speed_supported(self.state.lock().instances.as_ref()),
                 );
-                host.read_speed().await;
+                self.read_speed().await;
                 let deadline = tokio::time::Instant::now() + SPEED_INTERVAL;
                 loop {
                     tokio::select! {
@@ -1270,8 +1278,8 @@ impl Host {
                                 break;
                             }
                             let now_target = (
-                                host.server(),
-                                speed_supported(host.state.lock().instances.as_ref()),
+                                self.server(),
+                                speed_supported(self.state.lock().instances.as_ref()),
                             );
                             if now_target != target {
                                 break;
@@ -1288,18 +1296,21 @@ impl Host {
 pub fn connect(app: &tauri::AppHandle) {
     let (wake_tx, _) = watch::channel(0u64);
     let (power_wake_tx, _) = watch::channel(0u64);
-    let host = Arc::new(Host {
+    let host = Host {
         app: app.clone(),
         state: Mutex::new(EphemeralState::default()),
         frames: Mutex::new(Frames::default()),
+        pace: watch::channel(None).0,
         wake_tx,
-        wake_seq: std::sync::atomic::AtomicU64::new(0),
         power_wake_tx,
+    };
+    if PANEL_HOST.set(host).is_err() {
+        return;
+    }
+    let _ = app.run_on_main_thread(|| unsafe {
+        vela_quick_init(actions::on_swift_action);
     });
-    if PANEL_HOST.set(host.clone()).is_ok() {
-        let _ = app.run_on_main_thread(|| unsafe {
-            vela_quick_init(actions::on_swift_action);
-        });
+    if let Some(host) = PANEL_HOST.get() {
         host.spawn_pacer();
         host.spawn_power_poller();
         host.spawn_speed_ticker();
@@ -1307,7 +1318,7 @@ pub fn connect(app: &tauri::AppHandle) {
 }
 
 pub fn toggle(app: &tauri::AppHandle) {
-    let Some(host) = PANEL_HOST.get().cloned() else {
+    let Some(host) = PANEL_HOST.get() else {
         return;
     };
     let handle = app.clone();
@@ -1325,7 +1336,7 @@ pub fn toggle(app: &tauri::AppHandle) {
         host.prepare();
         let model = {
             let mut frames = host.frames.lock();
-            let model = frames.reset(host.build_view_model_json());
+            let model = frames.reset(host.build_view_model_json(None));
             VISIBLE.store(true, Ordering::Release);
             model
         };
@@ -1388,15 +1399,28 @@ pub fn notify_state_changed(_app: &tauri::AppHandle) {
         if is_visible() {
             host.prepare();
         }
-        host.bump_wake();
         host.render_if_visible();
     }
+}
+
+/// A gateway of this machine was told anew. Its `view` is shown as it is,
+/// unless the gateway was changed again since.
+pub fn gateway_changed(app: &tauri::AppHandle, view: &gateway::View) {
+    let Some(host) = PANEL_HOST.get().filter(|_| is_visible()) else {
+        return;
+    };
+    if host.server().is_some() || host.current_selected_client() != Some(view.client_id) {
+        return;
+    }
+    let current = app.state::<Arc<Runtime>>();
+    let current = current.gateway(view.client_id).revision() == view.revision;
+    host.render(current.then_some(view));
 }
 
 /// The instances service says what it shows now. It still holds its state, so
 /// only what the panel keeps is touched here.
 pub fn instances_changed(state: &InstanceState) {
-    let Some(host) = PANEL_HOST.get().cloned() else {
+    let Some(host) = PANEL_HOST.get() else {
         return;
     };
     host.keep_instances(state);
@@ -1406,7 +1430,7 @@ pub fn instances_changed(state: &InstanceState) {
 /// A server told of a change. What the panel shows of it is read again; what
 /// it says to every window is said here too.
 pub fn server_event(instance: &str, event: &str, payload: &Value) {
-    let Some(host) = PANEL_HOST.get().cloned() else {
+    let Some(host) = PANEL_HOST.get() else {
         return;
     };
     if !is_visible() || host.server().as_deref() != Some(instance) {
@@ -1423,7 +1447,6 @@ pub fn server_event(instance: &str, event: &str, payload: &Value) {
 
 pub fn on_freeze_changed(_app: &tauri::AppHandle) {
     if let Some(host) = PANEL_HOST.get() {
-        host.bump_wake();
         host.render_if_visible();
     }
 }
@@ -1434,7 +1457,6 @@ pub fn quota_changed(client: ClientId) {
         return;
     };
     if host.server().is_none() && host.current_selected_client() == Some(client) {
-        host.bump_wake();
         host.render_if_visible();
     }
 }

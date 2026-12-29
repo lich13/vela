@@ -11,7 +11,7 @@ use crate::{
         ClientId, ProviderView,
     },
     runtime::Runtime,
-    storage::Result,
+    storage::AppError,
 };
 use chrono::{Datelike, Local, TimeZone};
 use serde::{Deserialize, Serialize};
@@ -1185,7 +1185,7 @@ impl Snapshot {
     /// that could not be asked for, and `cancelling` the waits the panel is
     /// interrupting, which it shows as such until they are gone.
     pub(crate) fn of(
-        view: Result<gateway::View>,
+        view: std::result::Result<&gateway::View, &AppError>,
         freeze: &freeze::View,
         refused: &HashMap<String, QuotaView>,
         cancelling: &HashSet<String>,
@@ -1195,20 +1195,20 @@ impl Snapshot {
             Ok(view) => Self {
                 freeze,
                 gateway: Some(derive_gateway_card(
-                    &view,
+                    view,
                     refused,
                     gateway::quota::now(),
                     cancelling,
                 )),
-                error: view.error,
-                resume_error: view.resume_error,
-                config_revision: view.config_revision,
+                error: view.error.clone(),
+                resume_error: view.resume_error.clone(),
+                config_revision: view.config_revision.clone(),
                 recovery_pending: view.recovery_pending,
             },
             Err(error) => Self {
                 freeze,
                 gateway: None,
-                error: Some(error.message),
+                error: Some(error.message.clone()),
                 resume_error: None,
                 config_revision: None,
                 recovery_pending: false,
@@ -1224,7 +1224,7 @@ pub(crate) fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<Stri
     }
     let view = rt.gateway(client).try_view();
     let freeze = rt.gateway.freeze_gate().view();
-    Snapshot::of(view, &freeze, &HashMap::new(), cancelling)
+    Snapshot::of(view.as_ref(), &freeze, &HashMap::new(), cancelling)
 }
 
 #[cfg(test)]

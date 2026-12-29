@@ -139,14 +139,14 @@ pub(super) extern "C" fn on_swift_action(raw: *const c_char) {
         let Ok(press) = serde_json::from_str::<Press>(json) else {
             return;
         };
-        if let Some(host) = PANEL_HOST.get().cloned() {
+        if let Some(host) = PANEL_HOST.get() {
             host.act(press);
         }
     });
 }
 
 impl Host {
-    fn act(self: &Arc<Self>, Press { action, at }: Press) {
+    fn act(&'static self, Press { action, at }: Press) {
         match action {
             Action::PanelVisibility { visible } => {
                 VISIBLE.store(visible, Ordering::Release);
@@ -168,7 +168,6 @@ impl Host {
                 let panel = self.app.state::<quick::Panel>();
                 if let Err(e) = panel.update(&self.app, None, None, Some(client_id)) {
                     self.set_error(e.message);
-                    self.bump_wake();
                 }
                 self.prepare();
             }
@@ -179,9 +178,8 @@ impl Host {
                 event_id,
                 provider_action,
             } => {
-                let host = self.clone();
                 tauri::async_runtime::spawn(async move {
-                    let app = host.app.clone();
+                    let app = self.app.clone();
                     let opened = crate::open_main(
                         app,
                         page,
@@ -191,7 +189,7 @@ impl Host {
                         provider_action,
                     );
                     if let Err(e) = opened.await {
-                        host.set_error(e.message);
+                        self.set_error(e.message);
                     }
                 });
             }
@@ -208,10 +206,9 @@ impl Host {
             Action::SelectInstance { id } => self.select_instance(id),
             Action::ToggleFreeze => self.toggle_freeze(&at),
             Action::Gateway(action) => {
-                let host = self.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Some(spot) = host.spot(&at) {
-                        host.act_on(spot, action).await;
+                    if let Some(spot) = self.spot(&at) {
+                        self.act_on(spot, action).await;
                     }
                 });
             }
@@ -278,18 +275,17 @@ impl Host {
     }
 
     /// Shows what became of `place`.
-    fn follow(&self, place: &Place) {
+    fn follow(&'static self, place: &Place) {
         if *place != Place::Here && self.shows(place) {
             self.read_server();
         }
-        self.bump_wake();
         self.render_if_visible();
     }
 
     /// Changes one thing of `spot`'s gateway, and nothing else of any until
     /// that is done. `speaker` says what went wrong. False where the change
     /// was not made, or is no longer the panel's to tell of.
-    async fn change(&self, spot: &Spot, name: &str, args: Value, speaker: Speaker) -> bool {
+    async fn change(&'static self, spot: &Spot, name: &str, args: Value, speaker: Speaker) -> bool {
         {
             let mut st = self.state.lock();
             if st.busy {
@@ -317,7 +313,7 @@ impl Host {
 
     /// Edits the gateway as `expected` has it, or as it was last seen.
     async fn edit(
-        &self,
+        &'static self,
         spot: &Spot,
         edit: gateway::Edit,
         expected: Option<String>,
@@ -338,7 +334,7 @@ impl Host {
         self.change(spot, "update_gateway", args, speaker).await
     }
 
-    async fn act_on(self: &Arc<Self>, spot: Spot, action: GatewayAction) {
+    async fn act_on(&'static self, spot: Spot, action: GatewayAction) {
         let edit = match action {
             GatewayAction::ToggleGatewayPower => return self.toggle_power(&spot).await,
             GatewayAction::CancelWait { request_id } => {
@@ -410,7 +406,7 @@ impl Host {
         self.edit(&spot, edit, None, Speaker::Action).await;
     }
 
-    async fn toggle_power(&self, spot: &Spot) {
+    async fn toggle_power(&'static self, spot: &Spot) {
         let Some(seen) = &spot.seen.gateway else {
             return;
         };
@@ -428,7 +424,7 @@ impl Host {
         }
     }
 
-    async fn select_provider(&self, spot: &Spot, id: String) {
+    async fn select_provider(&'static self, spot: &Spot, id: String) {
         // How the choice takes effect is told by what the gateway was doing.
         // A server words that itself.
         let before = match spot.place {
@@ -451,7 +447,7 @@ impl Host {
     }
 
     async fn save_limit(
-        &self,
+        &'static self,
         spot: &Spot,
         id: String,
         kind: LimitKind,
@@ -476,7 +472,7 @@ impl Host {
         }
     }
 
-    async fn cancel_wait(&self, spot: &Spot, request_id: String) {
+    async fn cancel_wait(&'static self, spot: &Spot, request_id: String) {
         let waiting = request_id.clone();
         self.state.lock().cancelling_waits.insert(waiting);
         self.render_if_visible();
@@ -494,7 +490,7 @@ impl Host {
         self.follow(&spot.place);
     }
 
-    async fn refresh_quota(self: &Arc<Self>, spot: &Spot, id: &str) {
+    async fn refresh_quota(&'static self, spot: &Spot, id: &str) {
         if spot.place == Place::Here {
             if let Some(key) = self.quota_key(spot.client, id) {
                 self.query_quota(key, true);
@@ -511,7 +507,7 @@ impl Host {
         self.follow(&spot.place);
     }
 
-    fn toggle_freeze(self: &Arc<Self>, at: &At) {
+    fn toggle_freeze(&'static self, at: &At) {
         let Some(place) = self.place(at) else {
             return;
         };
@@ -536,21 +532,20 @@ impl Host {
             card.frozen
         };
         self.render_if_visible();
-        let host = self.clone();
         tauri::async_runtime::spawn(async move {
             let args = json!({ "frozen": !frozen });
-            let outcome = host.ask(&place, "set_gateway_frozen", args).await;
-            host.state.lock().freeze_busy = false;
+            let outcome = self.ask(&place, "set_gateway_frozen", args).await;
+            self.state.lock().freeze_busy = false;
             if let Err(e) = outcome {
-                if host.shows(&place) {
-                    host.set_error(e.message);
+                if self.shows(&place) {
+                    self.set_error(e.message);
                 }
             }
-            host.follow(&place);
+            self.follow(&place);
         });
     }
 
-    fn toggle_clamshell(self: &Arc<Self>) {
+    fn toggle_clamshell(&'static self) {
         let (enabled, revision) = {
             let mut st = self.state.lock();
             if st.power_busy {
@@ -564,23 +559,22 @@ impl Host {
             (!state.enabled, state.revision)
         };
         self.render_if_visible();
-        let host = self.clone();
         tauri::async_runtime::spawn(async move {
-            let r = host.app.state::<Arc<Runtime>>().inner().clone();
+            let r = self.app.state::<Arc<Runtime>>().inner().clone();
             // The shared path publishes the new state or the error to this
             // panel and the main window alike.
-            let set = crate::commands::set_clamshell(&host.app, &r, enabled, revision).await;
-            host.state.lock().power_busy = false;
+            let set = crate::commands::set_clamshell(&self.app, &r, enabled, revision).await;
+            self.state.lock().power_busy = false;
             match set {
-                Ok(next) if next.enabled => host.set_notice("已开启合盖不休眠".into()),
-                Ok(_) => host.set_notice("已恢复电池休眠设置".into()),
-                Err(_) => host.render_if_visible(),
+                Ok(next) if next.enabled => self.set_notice("已开启合盖不休眠".into()),
+                Ok(_) => self.set_notice("已恢复电池休眠设置".into()),
+                Err(_) => self.render_if_visible(),
             }
-            host.bump_power_wake();
+            self.bump_power_wake();
         });
     }
 
-    fn select_instance(self: &Arc<Self>, id: String) {
+    fn select_instance(&'static self, id: String) {
         let Some(service) = self
             .app
             .try_state::<Arc<instances::Service>>()
@@ -601,23 +595,22 @@ impl Host {
             revision
         };
         self.render_if_visible();
-        let host = self.clone();
         tauri::async_runtime::spawn(async move {
             // The same instance again is how an offline one is retried.
             let selected = service.select(&revision, &id).await;
-            host.state.lock().instance_busy = false;
+            self.state.lock().instance_busy = false;
             // On a failure too: the list may be what was stale.
             if let Ok(state) = service.state() {
-                host.keep_instances(&state);
+                self.keep_instances(&state);
             }
             if let Err(e) = selected {
-                host.set_error(e.message);
+                self.set_error(e.message);
             }
-            host.show_instances();
+            self.show_instances();
         });
     }
 
-    fn force_quit(self: &Arc<Self>, target: process_control::Target) {
+    fn force_quit(&'static self, target: process_control::Target) {
         let label = match target {
             process_control::Target::Codex => "codex",
             process_control::Target::Claude => "claude",
@@ -632,11 +625,10 @@ impl Host {
             st.quit_busy = Some(label.into());
         }
         self.render_if_visible();
-        let host = self.clone();
         tauri::async_runtime::spawn(async move {
-            let r = host.app.state::<Arc<Runtime>>().inner().clone();
+            let r = self.app.state::<Arc<Runtime>>().inner().clone();
             let quit = crate::commands::force_quit(&r, target).await;
-            host.state.lock().quit_busy = None;
+            self.state.lock().quit_busy = None;
             match quit {
                 Ok(out) => {
                     let failed = match out.failed {
@@ -649,9 +641,9 @@ impl Host {
                         ""
                     };
                     let count = out.terminated;
-                    host.set_notice(format!("已退出 {count} 个进程{failed}{terminal}"));
+                    self.set_notice(format!("已退出 {count} 个进程{failed}{terminal}"));
                 }
-                Err(e) => host.set_error(e.message),
+                Err(e) => self.set_error(e.message),
             }
         });
     }

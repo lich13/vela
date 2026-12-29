@@ -192,9 +192,7 @@ impl runtime::Sink for Host {
                     let _ = window.emit(name, view);
                 }
                 #[cfg(target_os = "macos")]
-                if quick_macos::is_visible() {
-                    quick_macos::notify_state_changed(app);
-                }
+                quick_macos::gateway_changed(app, view);
             }
             Event::Freeze(view) => {
                 for window in visible_windows(app) {
