@@ -1,12 +1,13 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { calls, mock } from "./test-bridge";
+import { answer, calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => ({
   ...(await import("./test-bridge")).bridge,
   preview: true,
 }));
 import QuickPanel from "./QuickPanel";
+import { tuned } from "./QuickProvider";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
 import { demo } from "./preview";
@@ -1367,4 +1368,122 @@ it("offers the instances only once there is a server, and says for a while why o
   } finally {
     act(() => setInstanceState(instanceState()));
   }
+});
+
+it("does nothing to the instance shown while another is being reached", async () => {
+  const reached = deferred<InstanceState>();
+  answer("select_instance", () => reached.promise);
+  answer("get_clamshell_state", () => ({
+    supported: true,
+    enabled: false,
+    revision: "fixture",
+  }));
+  const user = userEvent.setup();
+  render(<QuickPanel />);
+  await screen.findByText(gatewayDemo.providers[0].name);
+  const lid = await screen.findByRole("switch", { name: "合盖不休眠" });
+  try {
+    act(() => setInstanceState(shows("local", null, "local")));
+    const freeze = () => screen.getByRole("button", { name: "全局冻结" });
+    await waitFor(() => expect(freeze()).toBeEnabled());
+    expect(lid).toBeEnabled();
+    await user.click(screen.getByLabelText("当前实例：本机"));
+    await user.click(screen.getByRole("button", { name: "东京" }));
+
+    // This machine is still the one shown.
+    expect(screen.getByLabelText("当前实例：本机")).toBeInTheDocument();
+    expect(freeze()).toBeDisabled();
+    expect(lid).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Claude" })).toBeDisabled();
+    expect(
+      screen.queryByText(gatewayDemo.providers[0].name),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText("退出客户端"));
+    for (const client of ["ChatGPT / Codex", "Claude Code"])
+      expect(
+        screen.getByRole("button", { name: `退出 ${client}` }),
+      ).toBeDisabled();
+    // The panel itself can be left.
+    expect(screen.getByRole("button", { name: "关闭快捷面板" })).toBeEnabled();
+
+    await act(async () => reached.resolve(shows("connected")));
+    await screen.findByText(gatewayDemo.providers[0].name);
+    await waitFor(() => expect(freeze()).toBeEnabled());
+  } finally {
+    act(() => setInstanceState(instanceState()));
+  }
+});
+
+it("does nothing to a server on the way back from it", async () => {
+  const back = deferred<InstanceState>();
+  answer("select_instance", () => back.promise);
+  setInstanceState(shows("connected"));
+  const user = userEvent.setup();
+  try {
+    render(<QuickPanel />);
+    await screen.findByRole("switch", { name: /网关$/ });
+    await user.click(screen.getByLabelText("当前实例：东京"));
+    await user.click(screen.getByRole("button", { name: "本机" }));
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "全局冻结" })).toBeDisabled();
+    await act(async () => back.resolve(shows("local", null, "local")));
+    expect(
+      await screen.findByRole("switch", { name: /网关$/ }),
+    ).toBeInTheDocument();
+  } finally {
+    act(() => setInstanceState(instanceState()));
+  }
+});
+
+/** The panel with what a provider's quota is made of open. */
+const withDetail = async () => {
+  const gateway = structuredClone(gatewayDemo);
+  const p = gateway.providers[0];
+  p.quota = quotaFixture(p);
+  answer("get_gateway", () => structuredClone(gateway));
+  render(<QuickPanel />);
+  const quota = within(await screen.findByLabelText(`${p.name} 额度`));
+  await userEvent.click(quota.getAllByRole("button")[0]);
+  expect(detail()).toBeInTheDocument();
+  return gateway;
+};
+const detail = () => document.querySelector("dialog.quick-detail");
+
+it("closes a quota's detail once its provider is asked for none, and leaves it closed", async () => {
+  const gateway = await withDetail();
+  const told = (quotaOff: boolean) => {
+    gateway.providers[0].quotaOff = quotaOff;
+    act(() => mock.listeners.get("gateway-state")!(structuredClone(gateway)));
+  };
+  told(true);
+  expect(detail()).not.toBeInTheDocument();
+  told(false);
+  expect(detail()).not.toBeInTheDocument();
+});
+
+it("closes a quota's detail once the server it is of is away", async () => {
+  setInstanceState(shows("connected"));
+  try {
+    await withDetail();
+    act(() => setInstanceState(shows("offline", "与 tokyo 的连接已断开")));
+    expect(detail()).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+  } finally {
+    act(() => setInstanceState(instanceState()));
+  }
+});
+
+it("opens again as it comes, whatever was open in it", async () => {
+  const gateway = await withDetail();
+  const plain = gateway.providers.find((p) => !tuned(p))!;
+  const turned = (open: boolean) => ({
+    name: `${open ? "展开" : "收起"} ${plain.name} 的设置`,
+  });
+  // A dialog leaves the rest of the panel out of reach.
+  fireEvent.click(screen.getByLabelText(turned(true).name));
+  expect(screen.getByLabelText(turned(false).name)).toBeInTheDocument();
+  for (const visible of [false, true])
+    await act(async () => mock.listeners.get("panel-visibility")!(visible));
+  expect(detail()).not.toBeInTheDocument();
+  expect(screen.getByLabelText(turned(true).name)).toBeInTheDocument();
 });

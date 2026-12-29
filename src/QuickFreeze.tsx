@@ -232,7 +232,12 @@ export function IceLayer({
 }
 
 /** Every platform frozen at once, at the head of the quick panel. */
-export default function QuickFreeze() {
+export default function QuickFreeze({
+  disabled = false,
+}: {
+  /** Another instance is being reached: the one shown is left alone. */
+  disabled?: boolean;
+}) {
   const { state: instance } = useInstance();
   const {
     state,
@@ -285,7 +290,9 @@ export default function QuickFreeze() {
         <button
           type="button"
           className={`compact ${frozen && !readError ? "primary" : "secondary"}`}
-          disabled={away || (!state && !readError) || busy || draining}
+          disabled={
+            disabled || away || (!state && !readError) || busy || draining
+          }
           title={
             draining
               ? "进行中的请求收尾后才能解冻"

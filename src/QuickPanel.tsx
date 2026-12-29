@@ -88,6 +88,8 @@ function QuickShell({
     ? clientId
     : (visibleClients[0] ?? clientId);
   const clientVisible = visibleClients.includes(shown);
+  // While another instance is being reached nothing is done to this one.
+  const switching = instances.pending !== null;
   useEffect(() => {
     let disposed = false;
     let receivedAccountState = false;
@@ -202,7 +204,7 @@ function QuickShell({
   return (
     <Toasts value={toasts}>
       <header className="quick-header">
-        <QuickFreeze />
+        <QuickFreeze disabled={switching} />
         {instance.machines.length > 0 && <InstanceMenu {...instances} />}
         <button
           type="button"
@@ -239,7 +241,7 @@ function QuickShell({
           client={shown}
           clients={visibleClients}
           known={!remote || instance.connection.status === "connected"}
-          disabled={busy}
+          disabled={busy || switching}
           // The one shown may not be the one stored: choosing it changes nothing.
           select={(id) => {
             if (id !== shown) void select(id);
@@ -279,6 +281,7 @@ function QuickShell({
         {!remote && (
           <QuickControls
             visible={visible}
+            disabled={switching}
             notify={setNotice}
             error={setShellError}
           />
@@ -355,8 +358,9 @@ function QuickContent({
     onBusy(busy);
     return () => onBusy(false);
   }, [busy, onBusy]);
-  const { status, select } = instances;
-  const away = status === "offline" || status === "connecting";
+  const { status, select, pending } = instances;
+  const connecting = pending !== null || status === "connecting";
+  const away = connecting || status === "offline";
   // A read that fails where there is a state to show is told for a while. Why
   // a server does not answer stands in its providers' place, and not here too.
   const known = !!gateway && !away;
@@ -435,11 +439,22 @@ function QuickContent({
     },
     [action, clearShellError, edit],
   );
+  const state = away || !clientVisible ? undefined : gateway;
   /** The rows the user opened or closed, against what they are by themselves. */
   const [rows, setRows] = useState<Record<string, boolean>>({});
+  // It goes with the provider, and with its quota once turned off.
   const [detailId, setDetailId] = useState("");
-  const detail = gateway?.providers.find((p) => p.id === detailId);
+  const detail = state?.providers.find((p) => p.id === detailId && !p.quotaOff);
   const detailed = !!detail;
+  useEffect(() => {
+    if (!detailed) setDetailId("");
+  }, [detailed]);
+  // The panel opens again as it comes, whatever was open in it.
+  useEffect(() => {
+    if (visible) return;
+    setRows({});
+    setDetailId("");
+  }, [visible]);
   useEffect(() => {
     refit();
     const shown = document.querySelector(".quick-detail .quota-area");
@@ -449,7 +464,6 @@ function QuickContent({
     return () => observer.disconnect();
   }, [detailed]);
 
-  const state = away || !clientVisible ? undefined : gateway;
   // Taking in what Grok or DSH is set up with has a page of its own.
   const importable =
     !!state &&
@@ -497,16 +511,15 @@ function QuickContent({
       );
     });
 
-  const note: Note | null =
-    status === "offline"
+  const note: Note | null = connecting
+    ? { title: "连接中…", busy: true }
+    : status === "offline"
       ? {
           title: "离线",
           detail: instance.state.connection.error,
           next: ["重试", () => void select(instance.state.active)],
         }
-      : status === "connecting"
-        ? { title: "连接中…", busy: true }
-        : !clientVisible
+      : !clientVisible
           ? {
               title: "未显示平台",
               next: ["设置平台", () => open({ page: "settings" })],

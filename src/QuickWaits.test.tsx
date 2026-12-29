@@ -307,3 +307,33 @@ it("adds what a receiving request has taken in, with its rate or its silence", (
   fireEvent.click(screen.getByRole("button", { name: "收起" }));
   expect(listed()).toHaveLength(2);
 });
+it("lists the first two again once the panel was hidden", () => {
+  const start = Math.floor(Date.now() / 1000);
+  const waits = (visible: boolean) => (
+    <QuickWaits
+      gateway={{
+        ...gatewayDemo,
+        pendingRequests: ["a", "b", "c"].map((requestId) => ({
+          requestId,
+          providerId: null,
+          model: "fixture-model",
+          startedAt: start - 90,
+          elapsedSeconds: 90,
+          attemptSeconds: 90,
+          remainingSeconds: null,
+          phase: "headers",
+        })),
+      }}
+      clientId="codex"
+      visible={visible}
+      notify={vi.fn()}
+      error={vi.fn()}
+    />
+  );
+  const { rerender } = render(waits(true));
+  fireEvent.click(screen.getByRole("button", { name: "其余 1 个请求" }));
+  expect(document.querySelectorAll(".quick-wait-row")).toHaveLength(3);
+  rerender(waits(false));
+  rerender(waits(true));
+  expect(document.querySelectorAll(".quick-wait-row")).toHaveLength(2);
+});
