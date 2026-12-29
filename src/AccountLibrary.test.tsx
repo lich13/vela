@@ -12,7 +12,10 @@ import AntigravityAccounts from "./AntigravityAccounts";
 import ClaudeAccounts from "./ClaudeAccounts";
 import { mock } from "./test-bridge";
 import { antigravityAuthState, claudeAuthState } from "./test-fixtures";
-vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
+vi.mock(
+  "./bridge",
+  async () => (await import("./test-bridge")).unaskedBridge,
+);
 
 type Answers = Record<string, (args: never) => unknown>;
 
@@ -71,31 +74,26 @@ describe.each([
     mock.listeners.clear();
   });
 
-  it("opens with the heading it is given, then import and export as a pair and a refresh button", async () => {
+  it("has the clients it is given, the search, a refresh and import and export in its bar", async () => {
     page.serve();
-    const view = render(
-      <page.Page heading={<h1>账号</h1>} notify={vi.fn()} setError={vi.fn()} />,
+    render(
+      <page.Page
+        clients={<nav aria-label="客户端" />}
+        notify={vi.fn()}
+        setError={vi.fn()}
+      />,
     );
     await screen.findByText(page.current);
-    const heading = view.container.querySelector<HTMLElement>(".page-heading")!;
+    const bar = within(screen.getByRole("banner"));
+    expect(bar.getByRole("heading", { level: 1 })).toHaveTextContent("账号");
+    expect(bar.getByRole("navigation", { name: "客户端" })).toBeInTheDocument();
+    expect(bar.getByRole("textbox", { name: "搜索账号" })).toBeInTheDocument();
+    expect(bar.getByRole("button", { name: page.refresh })).toBeEnabled();
     expect(
-      within(heading).getByRole("heading", { level: 1 }),
-    ).toHaveTextContent("账号");
-    const pair = within(heading).getByRole("group", { name: "账号导入导出" });
-    expect(pair).toHaveClass("exchange-button-group");
-    expect(
-      within(pair)
+      within(bar.getByRole("group", { name: "账号导入导出" }))
         .getAllByRole("button")
-        .map((button) => [button.textContent, button.className]),
-    ).toEqual([
-      ["导入", "exchange-button"],
-      ["导出", "exchange-button"],
-    ]);
-    const refresh = within(heading).getByRole("button", {
-      name: page.refresh,
-    });
-    expect(refresh).toHaveTextContent("刷新");
-    expect(pair).not.toContainElement(refresh);
+        .map((button) => button.textContent),
+    ).toEqual(["导入", "导出"]);
   });
 
   it("reads again when asked to after a failed first read", async () => {

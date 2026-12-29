@@ -1,92 +1,56 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useState, type ReactNode } from "react";
 import {
   AlertTriangle,
-  ArrowLeftRight,
   Check,
   Copy,
   FileInput,
   FileOutput,
-  LoaderCircle,
   Pencil,
   RefreshCw,
   Search,
   Trash2,
-  UserRound,
   Users,
 } from "lucide-react";
 import AccountCopy, { useAccountCopies } from "./AccountCopy";
+import AccountQuota from "./AccountQuota";
 import { command } from "./bridge";
-import type { EventMap } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
 import { useDirtyReport } from "./draft-report";
 import { AccountMenu, MenuItem } from "./DetailsMenu";
 import { currentInstance } from "./instance";
+import type { live } from "./live";
 import LoadFailure from "./LoadFailure";
 import Modal, { AppModal } from "./Modal";
-import { subscriptions } from "./subscriptions";
+import PageBar from "./PageBar";
+import Skeleton from "./Skeleton";
 import { useTransientError } from "./transient-error";
 import { errorOf } from "./types";
+import type { TrayQuotaAccount } from "./usage-types";
 
-// What the Claude Code, Antigravity and pi account pages share. Each page
-// still decides what a row tells of its account and what its menu offers.
+// What the account pages share. Each page still decides what a row tells of
+// its account and what its menu offers.
 
-type AccountEvent =
-  | "claude-auth-state"
-  | "antigravity-auth-state"
-  | "pi-auth-state";
+/** What the window hands each account page. */
+export type AccountPageProps = {
+  /** The client switch, which stands in the page's bar. */
+  clients?: ReactNode;
+  notify: (msg: string) => void;
+  setError: (msg: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+};
 
 /**
- * The saved accounts of one client as its page holds them: read once, kept
- * current by the client's `event`, and changed by one operation at a time.
- * `read` has to stay the same function from one render to the next.
+ * The saved accounts of one client as its page holds them, changed by one
+ * operation at a time.
  */
-export function useAccountLibrary<K extends AccountEvent>(
-  event: K,
-  read: () => Promise<EventMap[K]>,
+export function useAccountLibrary<State>(
+  source: ReturnType<typeof live<void, State>>,
   notify: (msg: string) => void,
   setError: (msg: string) => void,
 ) {
-  type State = EventMap[K];
-  const [state, setState] = useState<State | null>(null);
+  const { value: state = null, error: readError, refresh } = source.use();
+  const held = source.entry();
   const [busy, setBusy] = useState(false);
-  // Without a first state the list has nothing to show, so a failed first
-  // read stays in its place; later failures go to the banner.
-  const [loadError, setLoadError] = useState("");
-  const sequence = useRef(0);
-  const received = useRef(false);
-  received.current = state !== null;
-
-  const load = useCallback(async () => {
-    const id = ++sequence.current;
-    setLoadError("");
-    try {
-      const next = await read();
-      if (id === sequence.current) setState(next);
-    } catch (e) {
-      if (id === sequence.current)
-        (received.current ? setError : setLoadError)(errorOf(e).message);
-    }
-  }, [read, setError]);
-
-  useEffect(() => {
-    void load();
-    const events = subscriptions((e) => setError(errorOf(e).message));
-    // An event is newer than a read that is still on its way.
-    events.watch(event, (next) => {
-      sequence.current++;
-      setState(next);
-    });
-    return () => {
-      sequence.current++;
-      events.dispose();
-    };
-  }, [event, load, setError]);
 
   /**
    * Runs one operation and resolves to whether it went through. A failure is
@@ -104,22 +68,22 @@ export function useAccountLibrary<K extends AccountEvent>(
       return true;
     } catch (e) {
       fail(errorOf(e).message);
-      void load();
+      void refresh();
       return false;
     } finally {
       setBusy(false);
     }
   };
   /** Makes a change that answers with the new state, then tells `notice`. */
-  const run: Run<State> = (fn, notice, fail) => {
-    const id = ++sequence.current;
-    return attempt(async () => {
+  const run: Run<State> = (fn, notice, fail) =>
+    attempt(async () => {
+      const before = held.get();
       const next = await fn();
-      // An event that came in the meantime is newer than this answer.
-      if (id === sequence.current) setState(next);
+      // What came in the meantime may be newer than this answer, or older.
+      if (held.get() === before) held.set(next);
+      else void refresh();
       notify(notice(next));
     }, fail);
-  };
   /** Takes in an account file; `fn` answers nothing when its dialog was dismissed. */
   const take = <R extends { state: State }>(
     fn: () => Promise<R | null>,
@@ -128,12 +92,11 @@ export function useAccountLibrary<K extends AccountEvent>(
     attempt(async () => {
       const result = await fn();
       if (!result) return;
-      sequence.current++;
-      setState(result.state);
+      held.set(result.state);
       notify(notice(result));
     });
 
-  return { state, busy, loadError, load, attempt, run, take };
+  return { state, busy, readError, refresh, attempt, run, take };
 }
 
 type Run<State> = (
@@ -160,95 +123,149 @@ export function importNotice({
 }
 
 /**
- * The heading row of an account page, with import and export as a pair and a
- * refresh, then the count of saved accounts beside the search.
+ * An account page: its bar, with the clients, the search and what is done
+ * with all of the accounts, and under it the notes and the lists.
  */
-export function AccountsHeading({
-  heading,
+export function AccountsView({
+  clients,
   client,
-  refreshLabel = `刷新 ${client} 账号`,
-  busy,
+  busy = false,
   count,
+  readError,
+  refreshLabel = `刷新 ${client} 账号`,
+  onRefresh,
   search,
   onSearch,
   onImport,
+  importHint = "从 Vela 导出的文件导入账号",
   onExport,
-  onRefresh,
+  exportHint = "选择账号并导出为一个文件",
+  add,
+  children,
 }: {
-  /** The page title and client switch, which open the heading row. */
-  heading?: ReactNode;
+  clients?: ReactNode;
   /** The client as the labels name it. */
   client: string;
-  refreshLabel?: string;
-  busy: boolean;
+  busy?: boolean;
   /** How many accounts are saved, or null before they are read. */
   count: number | null;
+  /** Why the accounts could not be read, or not read again. */
+  readError: string;
+  refreshLabel?: string;
+  /** Left out where the window reads the accounts. */
+  onRefresh?: () => void;
   search: string;
   onSearch: (value: string) => void;
   onImport: () => void;
+  importHint?: string;
   onExport: () => void;
-  onRefresh: () => void;
+  exportHint?: string;
+  /** What signs in to another account, where Vela can. */
+  add?: ReactNode;
+  children: ReactNode;
 }) {
   return (
-    <>
-      <div className="page-heading">
-        {heading}
-        <div className="account-actions">
-          <div
-            className="exchange-button-group"
-            role="group"
-            aria-label="账号导入导出"
-          >
-            <button
-              type="button"
-              className="exchange-button"
-              aria-label={`导入 ${client} 账号`}
-              title="从 Vela 导出的文件导入账号"
-              disabled={busy || count == null}
-              onClick={onImport}
+    <section className="page accounts-page">
+      <PageBar
+        title="账号"
+        end={
+          <>
+            <label className="search">
+              <Search size={14} />
+              <input
+                aria-label="搜索账号"
+                placeholder="搜索账号"
+                value={search}
+                onChange={(e) => onSearch(e.target.value)}
+              />
+            </label>
+            {onRefresh && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={refreshLabel}
+                title="刷新"
+                disabled={busy}
+                onClick={onRefresh}
+              >
+                <RefreshCw size={15} />
+              </button>
+            )}
+            <div
+              className="account-exchange"
+              role="group"
+              aria-label="账号导入导出"
             >
-              <FileInput size={16} />
-              导入
-            </button>
-            <button
-              type="button"
-              className="exchange-button"
-              aria-label={`导出 ${client} 账号`}
-              title="选择账号并导出为一个文件"
-              disabled={busy || !count}
-              onClick={onExport}
-            >
-              <FileOutput size={16} />
-              导出
-            </button>
+              <button
+                type="button"
+                className="secondary"
+                aria-label={`导入 ${client} 账号`}
+                title={importHint}
+                disabled={busy || count == null}
+                onClick={onImport}
+              >
+                <FileInput size={14} />
+                <span>导入</span>
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                aria-label={`导出 ${client} 账号`}
+                title={exportHint}
+                disabled={busy || !count}
+                onClick={onExport}
+              >
+                <FileOutput size={14} />
+                <span>导出</span>
+              </button>
+            </div>
+            {add}
+          </>
+        }
+      >
+        {clients}
+      </PageBar>
+      <div className="page-body">
+        {readError && count != null && (
+          <div className="banner error" role="alert">
+            <AlertTriangle size={14} />
+            <span>{readError}</span>
           </div>
-          <button
-            type="button"
-            className="exchange-button"
-            aria-label={refreshLabel}
-            disabled={busy}
-            onClick={onRefresh}
-          >
-            <RefreshCw size={16} />
-            刷新
-          </button>
-        </div>
+        )}
+        {children}
       </div>
-      <div className="list-tools">
+    </section>
+  );
+}
+
+/** Accounts under a heading that counts them. */
+export function AccountList({
+  title = "已保存账号",
+  label,
+  count,
+  aside,
+  empty,
+  children,
+}: {
+  title?: string;
+  label: string;
+  count: number | null;
+  /** What is told of all of them, at the heading's end. */
+  aside?: ReactNode;
+  /** What stands in the rows' place while there are none. */
+  empty?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <section className="account-list" aria-label={label}>
+      <div className="group-heading">
         <h2>
-          已保存账号 <span>{count ?? 0}</span>
+          {title} <span>{count}</span>
         </h2>
-        <label className="search">
-          <Search size={15} />
-          <input
-            aria-label="搜索账号"
-            placeholder="搜索账号"
-            value={search}
-            onChange={(e) => onSearch(e.target.value)}
-          />
-        </label>
+        {aside}
       </div>
-    </>
+      {empty || <div className="group">{children}</div>}
+    </section>
   );
 }
 
@@ -256,63 +273,59 @@ export function AccountsHeading({
 export function AccountsEmpty({
   client,
   loading,
-  loadError,
+  readError,
   retry,
   search,
   searchHint = "尝试其他名称或邮箱",
+  title = `尚无已保存的 ${client} 账号`,
   hint,
+  children,
 }: {
   client: string;
   /** No state has been read yet. */
   loading: boolean;
   /** Why the first read failed, when it did. */
-  loadError: string;
+  readError: string;
   /** Reads it again. */
   retry: () => void;
   search: string;
   searchHint?: string;
+  title?: string;
   /** How an account comes to be listed. */
   hint: string;
+  /** What adds the first account from here. */
+  children?: ReactNode;
 }) {
-  if (loading)
-    return loadError ? (
-      <LoadFailure message={loadError} retry={retry} />
-    ) : (
-      <div className="empty">
-        <LoaderCircle className="spin" />
-        正在读取 {client} 账号…
-      </div>
-    );
+  if (loading && !readError)
+    return <Skeleton rows={3} label={`正在读取 ${client} 账号…`} />;
   return (
-    <div className="empty">
-      <Users size={30} />
-      <h3>{search ? "没有找到匹配账号" : `尚无已保存的 ${client} 账号`}</h3>
-      <p>{search ? searchHint : hint}</p>
+    <div className="group">
+      {loading ? (
+        <LoadFailure message={readError} retry={retry} />
+      ) : (
+        <div className="empty">
+          <Users size={24} />
+          <h3>{search ? "没有找到匹配账号" : title}</h3>
+          <p>{search ? searchHint : hint}</p>
+          {!search && children}
+        </div>
+      )}
     </div>
   );
 }
 
-/** The plan an account is on, in the colour of its tier. */
-export function PlanBadge({ plan }: { plan: string | null }) {
-  if (!plan) return null;
-  return (
-    <span className="account-plan" data-plan={plan.split(" ")[0].toLowerCase()}>
-      {plan}
-    </span>
-  );
-}
-
 /**
- * One saved account: its name with `badges` beside it and `meta` below, the
- * switch or the mark of being in use, and a menu of the items given as
- * children.
+ * One saved account: its name with `tags` beside it and `details` below, what
+ * is left of its quota, the switch or the mark of being in use, and a menu of
+ * the items given as children.
  */
 export function AccountRow({
   name,
   current,
   currentLabel,
-  badges,
-  meta,
+  tags,
+  details,
+  quota,
   switchDisabled,
   onSwitch,
   children,
@@ -320,40 +333,48 @@ export function AccountRow({
   name: string;
   current: boolean;
   currentLabel: string;
-  badges?: ReactNode;
-  meta?: ReactNode;
+  tags?: ReactNode;
+  /** What tells the account apart; one that is not known is left out. */
+  details: (string | null | false | undefined)[];
+  quota: TrayQuotaAccount | undefined;
   switchDisabled: boolean;
   onSwitch: () => void;
   children: ReactNode;
 }) {
+  const known = details.filter((text) => !!text) as string[];
   return (
-    <div className={"account-row" + (current ? " selected" : "")}>
-      <div className="avatar">
-        <UserRound size={20} />
-      </div>
+    <div className={"group-row account-row" + (current ? " selected" : "")}>
+      <span className="account-mark">
+        {current && <Check size={14} strokeWidth={2.5} aria-hidden />}
+      </span>
       <div className="account-copy">
         <div className="account-title">
           <strong title={name}>{name}</strong>
-          {badges}
+          {tags}
         </div>
-        {meta}
+        {known.length > 0 && (
+          <div className="account-details">
+            {known.map((text, index) => (
+              <span key={index} title={text}>
+                {text}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
+      <AccountQuota account={quota} />
       <div className="account-actions">
         {current ? (
-          <span className="current-badge">
-            <Check size={13} />
-            {currentLabel}
-          </span>
+          <span className="account-current">{currentLabel}</span>
         ) : (
           <button
             type="button"
-            className="switch-button"
+            className="secondary compact"
             disabled={switchDisabled}
             aria-label={"切换到 " + name}
             onClick={onSwitch}
           >
             切换
-            <ArrowLeftRight size={13} />
           </button>
         )}
         <AccountMenu name={name}>{children}</AccountMenu>
@@ -543,7 +564,7 @@ function AccountRename<State>({
   return (
     <AppModal title="重命名账号" onClose={() => void requestClose()}>
       <form
-        className="modal-content ag-account-form"
+        className="modal-content account-form"
         onSubmit={(e) => {
           e.preventDefault();
           setError("");
@@ -561,7 +582,7 @@ function AccountRename<State>({
           />
         </label>
         {error && (
-          <p className="ag-form-error" role="alert">
+          <p className="form-error" role="alert">
             {error}
           </p>
         )}
@@ -614,10 +635,10 @@ export function AccountConfirm<State>({
         if (!busy) close();
       }}
     >
-      <div className="modal-content ag-account-form">
+      <div className="modal-content account-form">
         <p>{text}</p>
         {error && (
-          <p className="ag-form-error" role="alert">
+          <p className="form-error" role="alert">
             {error}
           </p>
         )}
@@ -627,7 +648,7 @@ export function AccountConfirm<State>({
           </button>
           <button
             type="button"
-            className={danger ? "danger" : "primary"}
+            className={danger ? "danger-button" : "primary"}
             disabled={busy}
             onClick={() => {
               setError("");
@@ -725,7 +746,12 @@ function AccountExport({
         ))}
       </div>
       <div className="form-actions exchange-actions">
-        <button type="button" disabled={busy} onClick={close}>
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy}
+          onClick={close}
+        >
           取消
         </button>
         <button

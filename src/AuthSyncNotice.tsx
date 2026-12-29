@@ -12,7 +12,7 @@ export default function AuthSyncNotice({
   if (!sync?.message) return null;
   return (
     <div
-      className={`auth-sync ${sync.state === "older" ? "warning" : ""}`}
+      className={sync.state === "older" ? "banner warning" : "auth-sync"}
       role="status"
       title={new Date(sync.at * 1000).toLocaleString()}
     >

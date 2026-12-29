@@ -659,24 +659,24 @@ describe("settings presentation", () => {
   });
 });
 describe("user workflows", () => {
-  it("keeps the title and the client switch in one heading row for any client's accounts", async () => {
+  it("keeps the title and the client switch in one bar for any client's accounts", async () => {
     const user = userEvent.setup();
     const view = renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     const heading = () => {
       const rows = view.container.querySelectorAll<HTMLElement>(
-        ".accounts-page .page-heading",
+        ".accounts-page .page-bar",
       );
       expect(rows).toHaveLength(1);
       return within(rows[0]);
     };
     const client = (name: string) =>
-      within(heading().getByRole("group", { name: "账号客户端" })).getByRole(
+      within(heading().getByRole("navigation", { name: "客户端" })).getByRole(
         "button",
         { name },
       );
     const pressed = () =>
-      within(heading().getByRole("group", { name: "账号客户端" }))
+      within(heading().getByRole("navigation", { name: "客户端" }))
         .getAllByRole("button")
         .map((button) => [
           button.textContent,
@@ -709,7 +709,7 @@ describe("user workflows", () => {
     expect(exchange()).toEqual(["导入", "导出"]);
     expect(
       heading().getByRole("button", { name: "刷新 Claude 账号" }),
-    ).toHaveTextContent("刷新");
+    ).toBeEnabled();
     expect(
       heading().queryByRole("button", { name: "添加账号" }),
     ).not.toBeInTheDocument();
@@ -729,7 +729,7 @@ describe("user workflows", () => {
     expect(exchange()).toEqual(["导入", "导出"]);
     expect(
       heading().getByRole("button", { name: "刷新 Antigravity 认证状态" }),
-    ).toHaveTextContent("刷新");
+    ).toBeEnabled();
     expect(
       heading().queryByRole("button", { name: "添加账号" }),
     ).not.toBeInTheDocument();
@@ -749,7 +749,7 @@ describe("user workflows", () => {
     );
     expect(
       heading().getByRole("button", { name: "刷新 pi 账号" }),
-    ).toHaveTextContent("刷新");
+    ).toBeEnabled();
     expect(exchange()).toEqual(["导入", "导出"]);
     expect(
       heading().queryByRole("button", { name: "添加账号" }),
@@ -811,10 +811,17 @@ describe("user workflows", () => {
     const view = renderAccounts();
     try {
       // This machine alone has nowhere to copy to.
-      expect(await items("个人账号")).toEqual(["重命名", "删除"]);
-      act(() => setInstanceState(shown("m1")));
       expect(await items("个人账号")).toEqual([
         "重命名",
+        "使用官方账号",
+        "设备码刷新",
+        "删除",
+      ]);
+      act(() => setInstanceState(shown("m1")));
+      // Nor does a server sign in to an account.
+      expect(await items("个人账号")).toEqual([
+        "重命名",
+        "使用官方账号",
         "复制到其他实例",
         "删除",
       ]);
@@ -851,7 +858,7 @@ describe("user workflows", () => {
     renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     const client = (name: string) =>
-      within(screen.getByRole("group", { name: "账号客户端" })).getByRole(
+      within(screen.getByRole("navigation", { name: "客户端" })).getByRole(
         "button",
         { name },
       );
@@ -956,13 +963,13 @@ describe("user workflows", () => {
       .closest<HTMLElement>(".account-row");
     expect(knownRow).not.toBeNull();
     expect(within(knownRow as HTMLElement).getByText("Pro")).toHaveClass(
-      "account-plan",
+      "tag",
     );
 
     const unknownRow = screen.getByText("未知账号").closest(".account-row");
     expect(unknownRow).not.toBeNull();
     const unknownPlan = within(unknownRow as HTMLElement).getByText("未识别");
-    expect(unknownPlan).toHaveClass("account-plan");
+    expect(unknownPlan).toHaveClass("tag");
     expect(unknownPlan).toHaveAttribute(
       "title",
       expect.stringContaining("凭据需刷新"),
@@ -1005,7 +1012,7 @@ describe("user workflows", () => {
         .closest<HTMLElement>(".account-row");
       expect(row).not.toBeNull();
       if (!row) return;
-      expect(within(row).getByText("Plus")).toHaveClass("account-plan");
+      expect(within(row).getByText("Plus")).toBeInTheDocument();
       expect(within(row).queryByText("Pro")).not.toBeInTheDocument();
       expect(within(row).getByText("当前文件")).toBeInTheDocument();
       expect(document.querySelectorAll(".account-row")).toHaveLength(1);
@@ -1315,7 +1322,7 @@ describe("user workflows", () => {
       }));
       renderAccounts();
       await screen.findByRole("heading", { name: "账号", level: 1 });
-      await user.click(screen.getByRole("button", { name: "导入" }));
+      await user.click(screen.getByRole("button", { name: "导入 Codex 账号" }));
       await screen.findByRole("dialog", { name: "导入账号" });
       await send("navigate", "freeze");
       expect(
