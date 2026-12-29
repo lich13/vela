@@ -142,10 +142,10 @@ fn queue(
     hard_denied: &std::collections::HashSet<(String, String)>,
     path: &str,
 ) -> (Vec<String>, std::collections::HashMap<String, super::Route>) {
-    let snapshot = gateway.routes_snapshot(Some(&ids));
-    let mut routes = std::collections::HashMap::with_capacity(snapshot.len());
+    let all = gateway.all_routes_arc();
+    let mut routes = std::collections::HashMap::with_capacity(ids.len());
     ids.retain(|id| {
-        let Some(route) = snapshot
+        let Some(route) = all
             .get(id)
             .filter(|route| !hard_denied.contains(&(id.clone(), route.provider.version.clone())))
         else {
