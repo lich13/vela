@@ -3,6 +3,7 @@
 //! replay a generation after downstream output.
 use super::{
     admission::{Admission, Budget, CapacitySource, Rejected},
+    attempt::Trail,
     circuit, forward,
     model::Settings,
     replay,
@@ -18,7 +19,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use http_body_util::BodyExt;
 use hyper::{body::Incoming, header, HeaderMap, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
-use std::{collections::HashMap, future::Future, time::Duration};
+use std::{future::Future, time::Duration};
 use tokio::sync::watch;
 use yawc::{Frame, OpCode, WebSocket};
 /// Internal signal, never sent to the client: the turn must restart on the
@@ -954,8 +955,7 @@ struct Connecting<'a> {
     g: &'a Gateway,
     client: &'a mut Peer,
     cfg: &'a Settings,
-    ids: Vec<String>,
-    routes: HashMap<String, Route>,
+    trail: &'a mut Trail,
     headers: &'a HeaderMap,
     uri: &'a Uri,
     entry_key: Option<&'a str>,
@@ -973,28 +973,16 @@ struct Connecting<'a> {
     auxiliary: bool,
     ownership: &'a Option<std::sync::Arc<super::compaction::Lease>>,
     established_capacity_owner: &'a Option<String>,
-    budget: &'a mut Budget,
-    attempts: &'a mut usize,
-    ordinary_attempts: &'a mut usize,
-    capacity_protected: &'a mut bool,
-    hard_denied: &'a mut std::collections::HashSet<(String, String)>,
-    last_error: &'a mut Option<super::health_settlement::Reported>,
     usage_trace: &'a Option<crate::usage::Trace>,
-    failover: &'a mut super::failover::Tracker,
 }
-/// The queue as the mode has it now, pinned to the provider a manual mode
-/// selects and to none otherwise.
-fn requeue(
-    g: &Gateway,
-    pinned: &mut Option<String>,
-    hard_denied: &std::collections::HashSet<(String, String)>,
-    path: &str,
-) -> (Vec<String>, HashMap<String, Route>) {
+/// Reads the queue as the mode has it now, pinned to the provider a manual
+/// mode selects and to none otherwise.
+fn requeue(g: &Gateway, pinned: &mut Option<String>, trail: &mut Trail, path: &str) {
     let manual = g.request_state().store.mode == "manual";
     *pinned = manual
         .then(|| g.routing_ids(None).into_iter().next())
         .flatten();
-    super::attempt::queue(g, g.routing_ids(pinned.as_deref()), hard_denied, path)
+    trail.requeue(g, g.routing_ids(pinned.as_deref()), path);
 }
 /// Admits and connects the first provider for a session, moving through the
 /// queue on failures. `None` means the client went away while connecting.
@@ -1005,8 +993,7 @@ async fn connect(
         g,
         client,
         cfg,
-        mut ids,
-        mut routes,
+        trail,
         headers,
         uri,
         entry_key,
@@ -1024,36 +1011,24 @@ async fn connect(
         auxiliary,
         ownership,
         established_capacity_owner,
-        budget,
-        attempts,
-        ordinary_attempts,
-        capacity_protected,
-        hard_denied,
-        last_error,
         usage_trace,
-        failover,
     } = connecting;
-    let mut transient_retries = 0;
-    let mut retry_owner: Option<String> = None;
-    let mut capacity_pending = false;
-    let mut capacity_wait_owner: Option<String> = None;
-    let mut capacity_retry_after: Option<Duration> = None;
-    let mut capacity_sources = Vec::new();
     let mut last_model_payload: Option<Vec<u8>> = None;
-    let mut previous_provider: Option<String> = None;
     let mut unsupported_seen = false;
     let mut non_unsupported_failure = false;
     let needs = turn_needs(first_hints.as_ref());
     loop {
         let mut manual = g.request_state().store.mode == "manual";
-        let fixed_context = cursor_pinned || (unknown_affinity && *attempts > 0);
+        let fixed_context = cursor_pinned || (unknown_affinity && trail.attempted > 0);
         if fixed_context {
             if pinned
                 .as_deref()
-                .or(previous_provider.as_deref())
+                .or(trail.previous_provider.as_deref())
                 .is_some_and(|id| !g.is_mode_eligible(id))
             {
-                failover.finish(super::failover::Exit::NoEligibleProvider);
+                trail
+                    .failover
+                    .finish(super::failover::Exit::NoEligibleProvider);
                 return Err((1008, code::CONFLICT));
             }
         } else if manual {
@@ -1061,32 +1036,27 @@ async fn connect(
             let next_selected = live.first().cloned();
             if *pinned != next_selected {
                 *pinned = next_selected;
-                (ids, routes) = super::attempt::queue(
-                    g,
-                    g.routing_ids(pinned.as_deref()),
-                    hard_denied,
-                    uri.path(),
-                );
+                trail.requeue(g, g.routing_ids(pinned.as_deref()), uri.path());
             }
         } else if pinned.is_some() {
             *pinned = None;
-            (ids, routes) = super::attempt::queue(g, g.routing_ids(None), hard_denied, uri.path());
+            trail.requeue(g, g.routing_ids(None), uri.path());
         }
-        let attempts_spent = *ordinary_attempts > cfg.max_retries
-            || (unknown_affinity && !*capacity_protected && *attempts > 0);
-        if attempts_spent || (ids.is_empty() && !capacity_pending) {
-            failover.finish(if attempts_spent {
+        let attempts_spent = trail.ordinary_attempts > cfg.max_retries
+            || (unknown_affinity && !trail.capacity.protected && trail.attempted > 0);
+        if attempts_spent || (trail.ids.is_empty() && !trail.capacity.pending) {
+            trail.failover.finish(if attempts_spent {
                 super::failover::Exit::AttemptsExhausted
             } else {
                 super::failover::Exit::NoEligibleProvider
             });
             g.record_final(
-                last_error.as_ref(),
-                failover.failure_reported(),
-                previous_provider.as_deref(),
+                trail.last_error.as_ref(),
+                trail.failover.failure_reported(),
+                trail.previous_provider.as_deref(),
                 current_model.as_deref(),
                 None,
-                *attempts,
+                trail.attempted,
             );
             if let Some(payload) = last_model_payload.take() {
                 client.send(Frame::text(payload)).await?;
@@ -1098,87 +1068,101 @@ async fn connect(
                 (1013, "all providers failed")
             });
         }
-        if ids.is_empty() {
+        if trail.ids.is_empty() {
             if *client.closed.borrow() {
                 return Ok(None);
             }
-            failover.wait(
-                if capacity_retry_after.is_some() {
+            trail.failover.wait(
+                if trail.capacity.retry_after.is_some() {
                     super::failover::WaitKind::RetryAfter
                 } else {
                     super::failover::WaitKind::CapacityRetry
                 },
-                Some(forward::capacity_delay(cfg, capacity_retry_after).as_secs()),
+                Some(forward::capacity_delay(cfg, trail.capacity.retry_after).as_secs()),
             );
-            let owner_route = capacity_wait_owner
+            let owner_route = trail
+                .capacity
+                .owner
                 .as_deref()
-                .or_else(|| last_error.as_ref().and_then(|e| e.provider_id.as_deref()))
-                .and_then(|id| routes.get(id));
+                .or_else(|| {
+                    trail
+                        .last_error
+                        .as_ref()
+                        .and_then(|e| e.provider_id.as_deref())
+                })
+                .and_then(|id| trail.routes.get(id));
             let exhausted = while_connecting(
                 client,
                 g.wait_capacity_checked(
-                    &capacity_sources,
-                    forward::capacity_delay(cfg, capacity_retry_after),
+                    &trail.capacity.sources,
+                    forward::capacity_delay(cfg, trail.capacity.retry_after),
                     cfg.max_waiting,
-                    capacity_wait_owner.is_some(),
+                    trail.capacity.owner.is_some(),
                     owner_route,
-                    last_error.as_deref(),
+                    trail.last_error.as_deref(),
                 ),
             )
             .await?
             .map_err(rejected)?;
             if exhausted {
                 if let Some(route) = owner_route {
-                    hard_denied.insert((route.provider.id.clone(), route.provider.version.clone()));
+                    trail
+                        .hard_denied
+                        .insert((route.provider.id.clone(), route.provider.version.clone()));
                 }
-                capacity_wait_owner = None;
-                failover.failure(super::failover::Failure::AccountRejected);
+                trail.capacity.owner = None;
+                trail
+                    .failover
+                    .failure(super::failover::Failure::AccountRejected);
             }
-            (ids, routes) = if cursor_pinned || (unknown_affinity && *attempts > 0) {
+            if cursor_pinned || (unknown_affinity && trail.attempted > 0) {
                 if pinned
                     .as_deref()
-                    .or(previous_provider.as_deref())
+                    .or(trail.previous_provider.as_deref())
                     .is_some_and(|id| !g.is_mode_eligible(id))
                 {
-                    failover.finish(super::failover::Exit::NoEligibleProvider);
+                    trail
+                        .failover
+                        .finish(super::failover::Exit::NoEligibleProvider);
                     return Err((1008, code::CONFLICT));
                 }
-                super::attempt::queue(g, g.routing_ids(pinned.as_deref()), hard_denied, uri.path())
+                trail.requeue(g, g.routing_ids(pinned.as_deref()), uri.path());
             } else {
-                requeue(g, pinned, hard_denied, uri.path())
-            };
-            if unknown_affinity && *attempts == 0 {
-                ids.truncate(1);
+                requeue(g, pinned, trail, uri.path());
             }
-            if ids.is_empty() {
+            if unknown_affinity && trail.attempted == 0 {
+                trail.ids.truncate(1);
+            }
+            if trail.ids.is_empty() {
                 return Err((1013, "provider queue is empty"));
             }
-            retry_owner = capacity_wait_owner
+            trail.retry_owner = trail
+                .capacity
+                .owner
                 .take()
-                .filter(|owner| ids.contains(owner));
-            capacity_pending = false;
-            capacity_retry_after = None;
-            capacity_sources.clear();
+                .filter(|owner| trail.ids.contains(owner));
+            trail.capacity.clear();
             continue;
         }
-        let mut candidates: Vec<_> = ids
+        let mut candidates: Vec<_> = trail
+            .ids
             .iter()
-            .filter_map(|id| routes.get(id).cloned())
+            .filter_map(|id| trail.routes.get(id).cloned())
             .filter(|r| r.accepts_protocol(uri.path()) && g.admits(r, needs))
             .collect();
-        if *attempts > 0 || !hard_denied.is_empty() {
-            budget.handoff_owner = None;
+        if trail.attempted > 0 || !trail.hard_denied.is_empty() {
+            trail.budget.handoff_owner = None;
         }
         let (matches_model, new_thread_model_denied) =
             super::attempt::serving_model(&mut candidates, requirement, ownership.as_deref());
-        budget.capacity_owner = None;
-        if let Some(owner) = retry_owner.take() {
+        trail.budget.capacity_owner = None;
+        if let Some(owner) = trail.retry_owner.take() {
             candidates.retain(|route| route.provider.id == owner);
         } else if let Some(lease) = ownership.as_ref().filter(|_| pinned.is_none()) {
-            candidates = if *attempts > 0 || !hard_denied.is_empty() {
+            candidates = if trail.attempted > 0 || !trail.hard_denied.is_empty() {
                 lease.candidates_after_failure(candidates, requirement)
             } else {
-                lease.candidates_for_admission(candidates, requirement, budget)
+                lease.candidates_for_admission(candidates, requirement, &mut trail.budget)
             };
         } else if g.client_id() == super::ClientId::Codex
             && !manual
@@ -1187,7 +1171,7 @@ async fn connect(
         {
             candidates = super::compaction::unidentified_candidates(candidates);
         }
-        if *attempts == 0 && candidates.len() == 1 {
+        if trail.attempted == 0 && candidates.len() == 1 {
             let owner = &candidates[0];
             let source = g.0.admission.capacity_source(&owner.provider.id);
             let health = owner.health_for(requirement);
@@ -1196,8 +1180,10 @@ async fn connect(
                 &owner.provider.id,
                 &health,
             ) {
-                budget.protect_capacity();
-                failover.wait(super::failover::WaitKind::CapacityRetry, Some(seconds));
+                trail.budget.protect_capacity();
+                trail
+                    .failover
+                    .wait(super::failover::WaitKind::CapacityRetry, Some(seconds));
                 let cause = g.capacity_cause(&owner.provider.id, current_model.as_deref(), &health);
                 let exhausted = while_connecting(
                     client,
@@ -1213,16 +1199,13 @@ async fn connect(
                 .await?
                 .map_err(rejected)?;
                 if exhausted {
-                    hard_denied.insert((owner.provider.id.clone(), owner.provider.version.clone()));
-                    failover.failure(super::failover::Failure::AccountRejected);
-                    *last_error = cause.map(Into::into);
+                    trail.turned_away(&owner.provider);
+                    trail
+                        .failover
+                        .failure(super::failover::Failure::AccountRejected);
+                    trail.last_error = cause.map(Into::into);
                 }
-                (ids, routes) = super::attempt::queue(
-                    g,
-                    g.routing_ids(pinned.as_deref()),
-                    hard_denied,
-                    uri.path(),
-                );
+                trail.requeue(g, g.routing_ids(pinned.as_deref()), uri.path());
                 continue;
             }
         }
@@ -1230,7 +1213,7 @@ async fn connect(
             super::failover::Stage::UnknownOwner
         } else if pinned.is_some() {
             super::failover::Stage::CursorPinned
-        } else if *attempts > 0 || !hard_denied.is_empty() {
+        } else if trail.attempted > 0 || !trail.hard_denied.is_empty() {
             super::failover::Stage::FailureFallback
         } else if ownership.as_ref().is_some_and(|l| l.handoff) {
             super::failover::Stage::ProactiveHandoff
@@ -1242,19 +1225,23 @@ async fn connect(
         let observed: Vec<_> = observed_ids
             .iter()
             .filter_map(|id| observed_routes.get(id).cloned())
-            .filter(|r| ids.contains(&r.provider.id) || !r.accepts_protocol(uri.path()))
+            .filter(|r| trail.ids.contains(&r.provider.id) || !r.accepts_protocol(uri.path()))
             .collect();
-        failover.candidates(g, stage, &observed, &candidates, requirement, uri.path());
+        trail
+            .failover
+            .candidates(g, stage, &observed, &candidates, requirement, uri.path());
         if matches_model
             && !candidates
                 .iter()
                 .any(|r| requirement.allows(r.provider.allowed_models.as_deref()))
         {
-            if *attempts > 0 {
-                ids.clear();
+            if trail.attempted > 0 {
+                trail.ids.clear();
                 continue;
             }
-            failover.finish(super::failover::Exit::NoEligibleProvider);
+            trail
+                .failover
+                .finish(super::failover::Exit::NoEligibleProvider);
             g.record_policy_rejection(
                 current_model.as_deref(),
                 true,
@@ -1268,21 +1255,23 @@ async fn connect(
                 .map_or((super::compaction::Intake::Ordinary, None), |lease| {
                     lease.admission_policy()
                 });
-            budget.set_intake(intake, owner);
+            trail.budget.set_intake(intake, owner);
         }
         let acquired = await_slot(
             g,
             client,
             &candidates,
             cfg,
-            budget,
+            &mut trail.budget,
             requirement,
-            capacity_pending,
+            trail.capacity.pending,
         )
         .await;
         if matches!(acquired, Ok(Err(Rejected::Unavailable))) {
             if fixed_context && pinned.as_deref().is_some_and(|id| !g.is_mode_eligible(id)) {
-                failover.finish(super::failover::Exit::NoEligibleProvider);
+                trail
+                    .failover
+                    .finish(super::failover::Exit::NoEligibleProvider);
                 return Err((1008, code::CONFLICT));
             }
             let live = g.routing_ids(None);
@@ -1292,24 +1281,20 @@ async fn connect(
             {
                 manual = g.request_state().store.mode == "manual";
                 *pinned = manual.then(|| live.first().cloned()).flatten();
-                (ids, routes) = super::attempt::queue(
-                    g,
-                    g.routing_ids(pinned.as_deref()),
-                    hard_denied,
-                    uri.path(),
-                );
+                trail.requeue(g, g.routing_ids(pinned.as_deref()), uri.path());
                 continue;
             }
         }
-        let acquired = acquired
-            .and_then(|slot| slot.map_err(|reason| refused(g, requirement, failover, reason)));
+        let acquired = acquired.and_then(|slot| {
+            slot.map_err(|reason| refused(g, requirement, &mut trail.failover, reason))
+        });
         let mut admission = match acquired {
             Ok(admission) => admission,
             Err((code, reason))
-                if capacity_pending
+                if trail.capacity.pending
                     && (code == 1013 || (code == 1008 && reason == code::NO_ELIGIBLE_PROVIDER)) =>
             {
-                ids.clear();
+                trail.ids.clear();
                 continue;
             }
             Err(error) => {
@@ -1350,24 +1335,21 @@ async fn connect(
         if !g.is_mode_eligible(&admission.route.provider.id) {
             admission.permits.neutral(cfg);
             if fixed_context {
-                failover.finish(super::failover::Exit::NoEligibleProvider);
+                trail
+                    .failover
+                    .finish(super::failover::Exit::NoEligibleProvider);
                 return Err((1008, code::CONFLICT));
             }
-            (ids, routes) = requeue(g, pinned, hard_denied, uri.path());
+            requeue(g, pinned, trail, uri.path());
             continue;
         }
         admission.commit_rpm();
-        ids.retain(|id| id != &admission.route.provider.id);
-        *attempts = (*attempts).saturating_add(1);
-        *ordinary_attempts = (*ordinary_attempts).saturating_add(1);
+        trail.ids.retain(|id| id != &admission.route.provider.id);
+        let rerouted = trail.attempt(&admission.route.provider.id);
         if unknown_affinity {
             *pinned = Some(admission.route.provider.id.clone());
-            budget.pin_provider();
+            trail.budget.pin_provider();
         }
-        let rerouted = previous_provider
-            .as_deref()
-            .is_some_and(|id| id != admission.route.provider.id);
-        previous_provider = Some(admission.route.provider.id.clone());
         let mut attempt_protocol = attempt_protocol(
             g,
             request_budget,
@@ -1375,7 +1357,7 @@ async fn connect(
             &admission.route.provider.id,
             current_model.as_deref(),
             ownership,
-            failover,
+            &trail.failover,
             headers,
             entry_key,
             turn_received_at,
@@ -1428,7 +1410,7 @@ async fn connect(
                         crate::events::Reason::Failover,
                         crate::events::Action::Routed,
                         None,
-                        Some((*attempts).min(u32::MAX as usize) as u32),
+                        Some(trail.attempted.min(u32::MAX as usize) as u32),
                     );
                 }
                 attempt_protocol.websocket_status(101);
@@ -1438,7 +1420,7 @@ async fn connect(
                 return Ok(Some((upstream, admission, attempt_protocol)));
             }
             Err(failure) => {
-                failover.failure(failure.classification());
+                trail.failover.failure(failure.classification());
                 attempt_protocol.finish(
                     failure.status,
                     if failure.transport_failure() {
@@ -1449,12 +1431,12 @@ async fn connect(
                 );
                 // What is reported of a failure that may move the turn on,
                 // by the attempts counted against it when it is asked.
-                let fallback_action = |ordinary_attempts: usize| {
+                let fallback_action = |trail: &Trail| {
                     super::attempt::retained_fallback(
                         g,
                         &admission.route.provider.id,
-                        &ids,
-                        &routes,
+                        &trail.ids,
+                        &trail.routes,
                         requirement,
                         needs,
                         uri.path(),
@@ -1464,31 +1446,32 @@ async fn connect(
                             manual,
                             pinned.as_deref(),
                             unknown_affinity,
-                            ordinary_attempts,
+                            trail.ordinary_attempts,
                             cfg.max_retries,
                         ),
                     )
                 };
                 if failure.context_incompatible {
-                    *last_error = Some(failover.report_failure(Some(&attempt_protocol), || {
-                        record_failure(
-                            &mut admission.permits,
-                            g,
-                            &admission.route,
-                            current_model.as_deref(),
-                            &failure,
-                            fallback_action(*ordinary_attempts),
-                            *attempts,
-                        )
-                    }));
+                    trail.last_error =
+                        Some(trail.failover.report_failure(Some(&attempt_protocol), || {
+                            record_failure(
+                                &mut admission.permits,
+                                g,
+                                &admission.route,
+                                current_model.as_deref(),
+                                &failure,
+                                fallback_action(trail),
+                                trail.attempted,
+                            )
+                        }));
                     admission.permits.neutral(cfg);
                     if let Some(owner) = ownership
                         .as_ref()
                         .filter(|lease| lease.handoff)
                         .and_then(|lease| lease.owner.as_ref())
-                        .filter(|id| ids.contains(id))
+                        .filter(|id| trail.ids.contains(id))
                     {
-                        retry_owner = Some(owner.clone());
+                        trail.retry_owner = Some(owner.clone());
                         continue;
                     }
                     if let Some(payload) = failure.model_payload {
@@ -1501,31 +1484,29 @@ async fn connect(
                 }
                 if failure.unsupported {
                     unsupported_seen = true;
-                    *last_error = Some(failover.report_failure(Some(&attempt_protocol), || {
-                        record_failure(
-                            &mut admission.permits,
-                            g,
-                            &admission.route,
-                            current_model.as_deref(),
-                            &failure,
-                            fallback_action(*ordinary_attempts),
-                            *attempts,
-                        )
-                    }));
+                    trail.last_error =
+                        Some(trail.failover.report_failure(Some(&attempt_protocol), || {
+                            record_failure(
+                                &mut admission.permits,
+                                g,
+                                &admission.route,
+                                current_model.as_deref(),
+                                &failure,
+                                fallback_action(trail),
+                                trail.attempted,
+                            )
+                        }));
                     admission.permits.neutral(cfg);
                     continue;
                 }
                 non_unsupported_failure = true;
                 if failure.hard_rejection() {
-                    hard_denied.insert((
-                        admission.route.provider.id.clone(),
-                        admission.route.provider.version.clone(),
-                    ));
+                    trail.turned_away(&admission.route.provider);
                 }
                 if failure.capacity {
-                    *ordinary_attempts = (*ordinary_attempts).saturating_sub(1);
-                    *capacity_protected = true;
-                    budget.protect_capacity();
+                    trail.ordinary_attempts = trail.ordinary_attempts.saturating_sub(1);
+                    trail.capacity.protected = true;
+                    trail.budget.protect_capacity();
                 }
                 let retryable =
                     failure.model_unavailable || failure.capacity || failure.retryable();
@@ -1544,40 +1525,41 @@ async fn connect(
                         pinned.as_deref(),
                         ownership.as_deref(),
                         None,
-                        *ordinary_attempts,
+                        trail.ordinary_attempts,
                         cfg,
                     ) {
-                    super::routing::transient_delay(&mut transient_retries, failure.retry)
+                    super::routing::transient_delay(&mut trail.transient_retries, failure.retry)
                 } else {
                     None
                 };
-                let fallback = retryable
-                    && fallback_action(*ordinary_attempts) == crate::events::Action::TryingNext;
+                let fallback =
+                    retryable && fallback_action(trail) == crate::events::Action::TryingNext;
                 let mut failure = failure;
                 failure.details.wait_seconds = if wait_same {
                     Some(forward::capacity_delay(cfg, failure.retry).as_secs())
                 } else {
                     retry_delay.map(|delay| delay.as_secs())
                 };
-                *last_error = Some(failover.report_failure(Some(&attempt_protocol), || {
-                    record_failure(
-                        &mut admission.permits,
-                        g,
-                        &admission.route,
-                        current_model.as_deref(),
-                        &failure,
-                        if retry_delay.is_some() || wait_same {
-                            crate::events::Action::RetryingSame
-                        } else if fallback {
-                            crate::events::Action::TryingNext
-                        } else if failure.capacity {
-                            crate::events::Action::Waiting
-                        } else {
-                            crate::events::Action::Returned
-                        },
-                        *attempts,
-                    )
-                }));
+                trail.last_error =
+                    Some(trail.failover.report_failure(Some(&attempt_protocol), || {
+                        record_failure(
+                            &mut admission.permits,
+                            g,
+                            &admission.route,
+                            current_model.as_deref(),
+                            &failure,
+                            if retry_delay.is_some() || wait_same {
+                                crate::events::Action::RetryingSame
+                            } else if fallback {
+                                crate::events::Action::TryingNext
+                            } else if failure.capacity {
+                                crate::events::Action::Waiting
+                            } else {
+                                crate::events::Action::Returned
+                            },
+                            trail.attempted,
+                        )
+                    }));
                 if failure.model_unavailable {
                     admission.permits.neutral(cfg);
                     last_model_payload = failure.model_payload;
@@ -1591,7 +1573,9 @@ async fn connect(
                     )));
                 }
                 if !retryable {
-                    failover.finish(super::failover::Exit::PermanentRejection);
+                    trail
+                        .failover
+                        .finish(super::failover::Exit::PermanentRejection);
                     return Err((1008, "upstream rejected websocket handshake"));
                 }
                 // With nowhere else to go, a turn whose network is down is
@@ -1620,24 +1604,26 @@ async fn connect(
                             retry_delay = None;
                             if !g.is_mode_eligible(&route.provider.id) {
                                 if fixed_context {
-                                    failover.finish(super::failover::Exit::NoEligibleProvider);
+                                    trail
+                                        .failover
+                                        .finish(super::failover::Exit::NoEligibleProvider);
                                     return Err((1008, code::CONFLICT));
                                 }
-                                (ids, routes) = requeue(g, pinned, hard_denied, uri.path());
+                                requeue(g, pinned, trail, uri.path());
                                 if unknown_affinity {
-                                    ids.truncate(1);
+                                    trail.ids.truncate(1);
                                 }
                             }
                         }
                         super::connectivity::Verdict::Restored => {
-                            *ordinary_attempts = (*ordinary_attempts).saturating_sub(1);
-                            transient_retries = 0;
+                            trail.ordinary_attempts = trail.ordinary_attempts.saturating_sub(1);
+                            trail.transient_retries = 0;
                             retry_delay = Some(Duration::ZERO);
                         }
                     }
                 }
                 if let Some(delay) = retry_delay {
-                    failover.wait(
+                    trail.failover.wait(
                         super::failover::WaitKind::TransientRetry,
                         Some(delay.as_secs()),
                     );
@@ -1654,31 +1640,34 @@ async fn connect(
                     .await?
                     .map_err(rejected)?;
                     if g.routing_ids(pinned.as_deref()).contains(&provider_id)
-                        && routes
+                        && trail
+                            .routes
                             .get(&provider_id)
                             .is_some_and(|route| route.health_for(requirement).available)
                     {
-                        ids.insert(0, provider_id.clone());
-                        retry_owner = Some(provider_id);
+                        trail.ids.insert(0, provider_id.clone());
+                        trail.retry_owner = Some(provider_id);
                     } else if fixed_context && !g.is_mode_eligible(&provider_id) {
-                        failover.finish(super::failover::Exit::NoEligibleProvider);
+                        trail
+                            .failover
+                            .finish(super::failover::Exit::NoEligibleProvider);
                         return Err((1008, code::CONFLICT));
                     } else if !fixed_context && !g.is_mode_eligible(&provider_id) {
-                        (ids, routes) = requeue(g, pinned, hard_denied, uri.path());
+                        requeue(g, pinned, trail, uri.path());
                     }
                     continue;
                 }
                 if failure.capacity {
                     if wait_same {
-                        capacity_wait_owner = Some(admission.route.provider.id.clone());
-                        ids.clear();
+                        trail.capacity.owner = Some(admission.route.provider.id.clone());
+                        trail.ids.clear();
                     }
-                    capacity_pending = true;
-                    capacity_sources.push(CapacitySource {
+                    trail.capacity.pending = true;
+                    trail.capacity.sources.push(CapacitySource {
                         provider_id: admission.route.provider.id.clone(),
                         reset_generation: admission.reset_generation,
                     });
-                    capacity_retry_after = capacity_retry_after.max(failure.retry);
+                    trail.capacity.retry_after = trail.capacity.retry_after.max(failure.retry);
                 }
             }
         }
@@ -1950,12 +1939,7 @@ impl<'a> Session<'a> {
         if cursor_pinned || unknown_affinity {
             budget.pin_provider();
         }
-        let mut attempts = 0usize;
-        let mut ordinary_attempts = 0usize;
-        let mut capacity_protected = false;
         let retry_capacity = false;
-        let mut hard_denied = std::collections::HashSet::new();
-        let mut last_error: Option<super::health_settlement::Reported> = None;
         let usage_trace = g.usage_operation(
             current_model.as_deref(),
             if first_hints.as_ref().is_some_and(|h| h.compaction_trigger) {
@@ -1978,12 +1962,12 @@ impl<'a> Session<'a> {
                 );
             }
         }
+        let mut trail = Trail::new(ids, routes, budget, failover);
         let Some((mut upstream, admission, initial_protocol)) = connect(Connecting {
             g,
             client,
             cfg,
-            ids,
-            routes,
+            trail: &mut trail,
             headers: &headers,
             uri: &uri,
             entry_key,
@@ -2001,19 +1985,21 @@ impl<'a> Session<'a> {
             auxiliary,
             ownership: &ownership,
             established_capacity_owner: &established_capacity_owner,
-            budget: &mut budget,
-            attempts: &mut attempts,
-            ordinary_attempts: &mut ordinary_attempts,
-            capacity_protected: &mut capacity_protected,
-            hard_denied: &mut hard_denied,
-            last_error: &mut last_error,
             usage_trace: &usage_trace,
-            failover: &mut failover,
         })
         .await?
         else {
             return Ok(None);
         };
+        let Trail {
+            attempted: attempts,
+            ordinary_attempts,
+            hard_denied,
+            capacity,
+            mut failover,
+            last_error,
+            ..
+        } = trail;
         let route = admission.route.clone();
         // A connection established only for a model/cursor detour does not gain
         // authority to reopen arbitrary subsequent turns on a different provider.
@@ -2112,7 +2098,7 @@ impl<'a> Session<'a> {
             established_capacity_owner,
             attempts,
             ordinary_attempts,
-            capacity_protected,
+            capacity_protected: capacity.protected,
             retry_capacity,
             hard_denied,
             last_error,

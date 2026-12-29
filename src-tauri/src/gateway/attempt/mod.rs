@@ -129,7 +129,7 @@ pub(super) fn transport_retry(received: bool, eligible: bool, failure: &str) -> 
 /// `ids`, the providers a request may go to as the gateway now stands in
 /// their order, without hard-denied provider versions, and the routes among
 /// them that speak the request path.
-pub(super) fn queue(
+fn queue(
     gateway: &super::Gateway,
     mut ids: Vec<String>,
     hard_denied: &std::collections::HashSet<(String, String)>,
