@@ -51,8 +51,26 @@ enum Action {
     SelectInstance {
         id: String,
     },
+    /// What could not be shown is to be asked for again.
+    Retry,
     #[serde(untagged)]
     Gateway(GatewayAction),
+}
+
+impl Action {
+    /// What is done to the instance shown or on this machine. While another
+    /// instance is being reached the one shown is about to be left, and what
+    /// is meant for the next would reach it.
+    fn operates(&self) -> bool {
+        matches!(
+            self,
+            Self::ToggleFreeze
+                | Self::ToggleClamshell
+                | Self::ForceQuit { .. }
+                | Self::Retry
+                | Self::Gateway(_)
+        )
+    }
 }
 
 /// What is done to the gateway shown.
@@ -149,6 +167,9 @@ pub(super) extern "C" fn on_swift_action(raw: *const c_char) {
 
 impl Host {
     fn act(&'static self, Press { action, at }: Press) {
+        if action.operates() && self.state.lock().instance_busy {
+            return;
+        }
         match action {
             Action::PanelVisibility { visible } => {
                 VISIBLE.store(visible, Ordering::Release);
@@ -214,6 +235,7 @@ impl Host {
             Action::ToggleClamshell => self.toggle_clamshell(),
             Action::ForceQuit { target } => self.force_quit(target),
             Action::SelectInstance { id } => self.select_instance(id),
+            Action::Retry => self.retry(&at),
             Action::ToggleFreeze => self.toggle_freeze(&at),
             Action::Gateway(action) => {
                 tauri::async_runtime::spawn(async move {
@@ -374,8 +396,11 @@ impl Host {
                 expected_revision,
             } => {
                 let edit = gateway::Edit::Reorder { ids };
-                self.edit(&spot, edit, expected_revision, Speaker::Action)
-                    .await;
+                let taken = self.edit(&spot, edit, expected_revision, Speaker::Action);
+                if !taken.await {
+                    self.state.lock().order_back_seq += 1;
+                    self.render_if_visible();
+                }
                 return;
             }
             GatewayAction::ToggleGatewayMode => {
@@ -420,7 +445,8 @@ impl Host {
         let Some(seen) = &spot.seen.gateway else {
             return;
         };
-        if let Some(name) = &seen.unattached {
+        let first = spot.seen.attach_first.as_ref();
+        if let Some(name) = first.or(seen.unattached.as_ref()) {
             return self.ask_to_attach(spot.client, name).await;
         }
         let on = !seen.running && !spot.seen.recovery_pending;
@@ -597,6 +623,22 @@ impl Host {
         });
     }
 
+    /// Dials the server shown again where it is away; what is there but could
+    /// not be read is read again.
+    fn retry(&'static self, at: &At) {
+        match self.place(at) {
+            Some(Place::Server { id, .. }) if !self.server_reachable() => {
+                self.select_instance(id);
+            }
+            Some(_) => {
+                self.state.lock().server_error = None;
+                self.prepare();
+                self.render_if_visible();
+            }
+            None => {}
+        }
+    }
+
     fn select_instance(&'static self, id: String) {
         let Some(service) = self
             .app
@@ -704,6 +746,32 @@ mod tests {
         assert!(matches!(action, Action::ToggleFreeze));
         assert!(at.instance("srv-a") && at.client(ClientId::Codex));
         assert!(!at.instance("srv-b"));
+    }
+
+    #[test]
+    fn nothing_is_done_to_an_instance_while_another_is_being_reached() {
+        for held in [
+            r#"{"op":"toggleFreeze"}"#,
+            r#"{"op":"toggleClamshell"}"#,
+            r#"{"op":"forceQuit","target":"codex"}"#,
+            r#"{"op":"retry"}"#,
+            r#"{"op":"toggleGatewayPower"}"#,
+            r#"{"op":"cancelWait","requestId":"w1"}"#,
+            r#"{"op":"reorderProviders","ids":["p1"]}"#,
+        ] {
+            assert!(press(held).action.operates(), "{held}");
+        }
+        // The panel itself is there to be left, and to be told of the switch.
+        for free in [
+            r#"{"op":"closePanel"}"#,
+            r#"{"op":"panelVisibility","visible":false}"#,
+            r#"{"op":"togglePinned"}"#,
+            r#"{"op":"openMain"}"#,
+            r#"{"op":"dismissError"}"#,
+            r#"{"op":"selectInstance","id":"local"}"#,
+        ] {
+            assert!(!press(free).action.operates(), "{free}");
+        }
     }
 
     #[test]

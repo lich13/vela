@@ -519,6 +519,11 @@ fn a_platform_says_how_it_stands_and_what_it_needs_before_it_can_run() {
     let mut view = view_of(vec![sample_provider("p1", "甲")]);
     let card =
         |view: &gateway::View| derive_gateway_card(view, &HashMap::new(), 1000, &HashSet::new());
+    let attach_first = |view: &gateway::View| {
+        let none = HashSet::new();
+        let freeze = freeze::Gate::default().view();
+        Snapshot::of(Ok(view), &freeze, &HashMap::new(), &none).attach_first
+    };
     view.recovery_pending = false;
     for (client, name) in [
         (ClientId::Codex, None),
@@ -529,14 +534,23 @@ fn a_platform_says_how_it_stands_and_what_it_needs_before_it_can_run() {
         view.running = false;
         assert_eq!(platform_state(&view), "stopped");
         assert_eq!(card(&view).unattached.as_deref(), name);
+        assert_eq!(attach_first(&view).as_deref(), name);
+        // Run for pi alone it lists its providers, and is still to be taken
+        // in before it can be turned on.
+        view.pi_only = true;
+        assert_eq!(card(&view).unattached, None);
+        assert_eq!(attach_first(&view).as_deref(), name);
+        view.pi_only = false;
         // One that already runs, or is halfway there, needs something else.
         view.running = true;
         assert_eq!(platform_state(&view), "running");
         assert_eq!(card(&view).unattached, None);
+        assert_eq!(attach_first(&view), None);
         view.running = false;
         view.recovery_pending = true;
         assert_eq!(platform_state(&view), "attention");
         assert_eq!(card(&view).unattached, None);
+        assert_eq!(attach_first(&view), None);
         view.recovery_pending = false;
     }
     view.pi_only = true;
@@ -698,17 +712,16 @@ fn the_instances_are_there_with_a_server_and_what_is_absent_says_why() {
                 "无法读取供应商".into(),
                 Some("读取失败".into()),
                 false,
-                false
+                true
             )
         );
     }
 
-    // This machine tells how fast it spends, and so does a server that
-    // is connected.
-    assert!(speed_supported(None));
-    assert!(speed_supported(Some(&alone)));
-    assert!(speed_supported(Some(&connected)));
-    assert!(!speed_supported(Some(&connecting)));
+    // This machine is always there, and a server once it is connected.
+    assert!(reached(None));
+    assert!(reached(Some(&alone)));
+    assert!(reached(Some(&connected)));
+    assert!(!reached(Some(&connecting)));
 }
 
 #[test]
@@ -1485,4 +1498,56 @@ fn same_id_host_change_clears_remote_snapshot_and_speed() {
     assert!(st.server.is_none());
     assert!(st.speed.is_none());
     assert!(st.messages.said(&Speaker::Limit, Instant::now()).is_none());
+}
+
+#[test]
+fn what_a_server_told_goes_with_its_connection_and_comes_back_only_when_it_is_asked_anew() {
+    let there = |status| InstanceState {
+        active: "srv-a".into(),
+        machines: vec![instances::Machine {
+            id: "srv-a".into(),
+            name: "Prod".into(),
+            kind: instances::Kind::Linux,
+            ssh_host: "example.invalid".into(),
+            fallback_host: None,
+            use_sudo: true,
+        }],
+        connection: instances::Connection {
+            status,
+            version: Some("0.67.0".into()),
+            unsupported: vec![],
+            error: None,
+        },
+        revision: "rev-1".into(),
+    };
+    // The channel stays the same through a loss.
+    let answer = || Answer {
+        place: Place::Server {
+            id: "srv-a".into(),
+            channel: 1,
+        },
+        client: ClientId::Codex,
+        snapshot: serde_json::from_value(server_answer()).unwrap(),
+    };
+    let mut st = EphemeralState::default();
+    apply_instances_transition(&mut st, &there(instances::Status::Connected));
+    st.keep_answer(answer());
+    // Told again and still there, it keeps what it answered.
+    apply_instances_transition(&mut st, &there(instances::Status::Connected));
+    assert!(st.server.is_some());
+
+    apply_instances_transition(&mut st, &there(instances::Status::Connecting));
+    assert!(st.server.is_none());
+    // An answer that came just before the loss is not kept after it, and why
+    // the next could not be had is not said of the connection that follows.
+    st.keep_answer(answer());
+    assert!(st.server.is_none());
+    st.server_error = Some("连接已断开".into());
+    apply_instances_transition(&mut st, &there(instances::Status::Offline));
+    assert!(st.server.is_none());
+
+    apply_instances_transition(&mut st, &there(instances::Status::Connected));
+    assert!(st.server.is_none() && st.server_error.is_none());
+    st.keep_answer(answer());
+    assert!(st.server.is_some());
 }

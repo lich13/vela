@@ -162,14 +162,17 @@ pub(crate) struct RemoteEvent<'a> {
     pub payload: &'a Value,
 }
 
-/// Where the service tells the windows what changed. Called while the service
-/// holds its state, so it must not call back into it.
+/// Where the service tells the windows what changed.
 pub(crate) trait Sink: Send + Sync + 'static {
-    /// Goes out as `instance-state`.
+    /// Goes out as `instance-state`. Called while the service holds its
+    /// state, so that every state is told in its turn: it must not call back
+    /// into the service.
     fn state(&self, state: &InstanceState);
-    /// Goes out as `remote-event`.
+    /// Goes out as `remote-event`, with the service free to be asked. The
+    /// machine may have been switched away from by then, and the event names
+    /// it for whoever shows another.
     fn remote(&self, event: &RemoteEvent<'_>);
-    /// Goes into this machine's journal.
+    /// Goes into this machine's journal. Called as `state` is.
     fn journal(&self, record: Record);
 }
 
@@ -299,8 +302,11 @@ impl Listener for Watch {
         let Some(service) = self.service.upgrade() else {
             return;
         };
-        let inner = service.inner.lock();
-        if matches!(&inner.channel, Some((number, _)) if *number == self.number) {
+        let selected = matches!(
+            &service.inner.lock().channel,
+            Some((number, _)) if *number == self.number
+        );
+        if selected {
             service.sink.remote(&RemoteEvent {
                 instance: &self.machine,
                 event: &event,

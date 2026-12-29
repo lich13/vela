@@ -16,10 +16,13 @@ type Client = keyof typeof clients;
 /** At the panel's foot, what acts on this machine only. */
 export default function QuickControls({
   visible,
+  disabled = false,
   notify,
   error,
 }: {
   visible: boolean;
+  /** Another instance is being reached: this machine is left alone. */
+  disabled?: boolean;
   notify: (s: string) => void;
   error: (s: string) => void;
 }) {
@@ -111,7 +114,7 @@ export default function QuickControls({
         >
           <Switch
             checked={state?.enabled ?? false}
-            disabled={powerBusy || !!readError || !state}
+            disabled={disabled || powerBusy || !!readError || !state}
             onChange={() => void toggle()}
           >
             合盖不休眠
@@ -140,7 +143,7 @@ export default function QuickControls({
           <MenuItem
             key={target}
             icon={SquarePower}
-            disabled={quitBusy !== null}
+            disabled={disabled || quitBusy !== null}
             onPick={() => void quit(target)}
           >
             退出 {clients[target]}

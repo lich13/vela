@@ -448,31 +448,29 @@ fn an_antigravity_account_shows_the_quotas_it_has() {
 
 #[test]
 fn an_account_listed_again_keeps_what_was_read_of_it_until_it_is_read_again() {
-    let earlier = [
+    let mut earlier = [
         account(
             "read",
             titled("old title"),
             vec![periods(None, &[("5H", Some(40.0))])],
             Some("查询受限，请稍后重试"),
         ),
-        account(
-            "failed",
-            titled("old title"),
-            Vec::new(),
-            Some("登录已过期，请重新登录"),
-        ),
+        account("failed", titled("old title"), Vec::new(), None),
     ];
+    earlier[1].failed(codex_quota::OVER.into(), true);
     let read = listed(&earlier, "read".into(), titled("new title"));
     assert_eq!(read.title, titled("new title"));
     assert_eq!(read.tracks, earlier[0].tracks);
     // Why it could not be read last time stands beside what was read before.
     assert_eq!(read.note.as_deref(), Some("查询受限，请稍后重试"));
+    // Neither is it forgotten where nothing was, nor that its login is over.
+    let failed = listed(&earlier, "failed".into(), titled("title"));
+    assert_eq!(failed.note, earlier[1].note);
+    assert!(failed.expired && failed.tracks.is_empty());
     // With nothing to show, the account says that it is being read.
-    for id in ["failed", "new"] {
-        let account = listed(&earlier, id.into(), titled("title"));
-        assert!(account.tracks.is_empty());
-        assert_eq!(account.note.as_deref(), Some(READING));
-    }
+    let new = listed(&earlier, "new".into(), titled("title"));
+    assert!(new.tracks.is_empty() && !new.expired);
+    assert_eq!(new.note.as_deref(), Some(READING));
 }
 
 #[test]
@@ -1870,6 +1868,60 @@ fn the_overview_is_told_what_the_menu_holds_and_whether_it_was_ever_asked() {
         }
     );
     assert_eq!(told(&state, Client::Codex), read);
+}
+
+#[test]
+fn the_overview_asks_every_client_of_the_instance_it_was_for_or_none() {
+    let mut state = TrayState::default();
+    state.apply_instances(&showing(instances::LOCAL));
+    let begun = state.begin_asking(instances::LOCAL).unwrap();
+    assert_eq!(begun.len(), CLIENTS.len());
+    // Whatever is shown by the time each is asked, it is this machine's.
+    assert!(begun.iter().all(|(_, of, _)| of == instances::LOCAL));
+
+    // Shown since, the server is not asked in this machine's place.
+    state.apply_instances(&showing("srv-1"));
+    let error = state.begin_asking(instances::LOCAL).unwrap_err();
+    assert_eq!(error.code, code::STALE);
+    assert!(!state.any_reading());
+}
+
+#[test]
+fn an_ended_login_is_still_known_as_one_after_another_instance_was_shown() {
+    let mut state = TrayState::default();
+    let work = || TrayQuotaAccount {
+        id: "work".into(),
+        name: Some("work".into()),
+        ..Default::default()
+    };
+    let list = |state: &mut TrayState| {
+        let (instance, generation) = state.begin_reading(Client::Codex, false).unwrap();
+        state.set_accounts(&instance, generation, Client::Codex, |accounts| {
+            apply_codex_list(accounts, vec![work()]);
+        });
+        state.end_reading(&instance, generation, Client::Codex);
+        let told = state.official(instances::LOCAL);
+        told.clients[Client::Codex as usize].accounts[0].clone()
+    };
+    state.apply_instances(&showing(instances::LOCAL));
+    // Listed and never asked, nothing is said of it.
+    assert_eq!(list(&mut state), work());
+    let (instance, generation) = state.begin_reading(Client::Codex, true).unwrap();
+    state.set_accounts(&instance, generation, Client::Codex, |accounts| {
+        let over = TrayQuotaAccount {
+            note: Some(codex_quota::OVER.into()),
+            expired: true,
+            ..work()
+        };
+        apply_codex_account(accounts, over);
+    });
+    state.end_reading(&instance, generation, Client::Codex);
+
+    state.apply_instances(&showing("srv-1"));
+    state.apply_instances(&showing(instances::LOCAL));
+    let again = list(&mut state);
+    assert_eq!(again.note.as_deref(), Some(codex_quota::OVER));
+    assert!(again.expired);
 }
 
 #[test]

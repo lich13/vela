@@ -32,6 +32,10 @@ export default function QuickWaits({
   const [now, setNow] = useState(Date.now()),
     [busy, setBusy] = useState<string[]>([]),
     [all, setAll] = useState(false);
+  // Opened for a look, not for good.
+  useEffect(() => {
+    if (!visible) setAll(false);
+  }, [visible]);
   const receivedAt = useMemo(() => Date.now(), [gateway.pendingRequests]);
   const elapsed = (phase: string) =>
     phase === "frozen" ? 0 : Math.max(0, Math.floor((now - receivedAt) / 1000));

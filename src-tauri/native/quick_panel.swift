@@ -186,6 +186,7 @@ struct QuickPanelViewModel: Codable, Equatable {
     let appearanceMode: String
     let pinned: Bool
     let busy: Bool
+    let switching: Bool
     let freeze: FreezeCardModel
     let clients: [ClientTabModel]
     let selectedClient: String?
@@ -197,6 +198,7 @@ struct QuickPanelViewModel: Codable, Equatable {
     let controls: ControlsCardModel
     let limitError: String?
     let limitCloseSeq: UInt64
+    let orderBackSeq: UInt64
     let instances: [InstanceTabModel]
     let remote: Bool
     let speed: SpeedCardModel?
@@ -206,6 +208,7 @@ struct QuickPanelViewModel: Codable, Equatable {
         appearanceMode: "system",
         pinned: false,
         busy: false,
+        switching: false,
         freeze: FreezeCardModel(
             tone: "neutral",
             label: "读取状态",
@@ -231,6 +234,7 @@ struct QuickPanelViewModel: Codable, Equatable {
         ),
         limitError: nil,
         limitCloseSeq: 0,
+        orderBackSeq: 0,
         instances: [],
         remote: false,
         speed: nil
@@ -658,10 +662,15 @@ final class QuickPanelStore: ObservableObject {
             // Tried again, it is tried against the gateway as it is by then.
             limit?.expectedRevision = nil
         }
+        // Nothing can be done to a provider that is not there.
+        if next.gateway == nil {
+            limit = nil
+            dropped = nil
+        }
         if let drag = drag, drag.expectedRevision != next.gateway?.revision { self.drag = nil }
-        // Refused, the order is the gateway's again. Taken, it stays until the
-        // gateway tells it: a server does so only when it is next read.
-        if dropped != nil, before.busy && !next.busy, next.errorBanner != nil { dropped = nil }
+        // Not taken, the order is the gateway's again. Taken, it stays until
+        // the gateway tells it: a server does so only when it is next read.
+        if next.orderBackSeq != before.orderBackSeq { dropped = nil }
         // The detail goes with the provider, and with its quota once turned off.
         if let id = detailId, next.gateway?.providers.contains(where: { $0.id == id && !$0.quotaOff }) != true {
             detailId = nil
@@ -1979,10 +1988,11 @@ struct PanelFooter: View, Equatable {
     let store: QuickPanelStore
     /// What is this machine's alone; none for a server.
     let controls: ControlsCardModel?
+    let switching: Bool
     let palette: QuickPalette
 
     static func == (a: Self, b: Self) -> Bool {
-        a.controls == b.controls && a.palette == b.palette
+        a.controls == b.controls && a.switching == b.switching && a.palette == b.palette
     }
 
     var body: some View {
@@ -2027,7 +2037,7 @@ struct PanelFooter: View, Equatable {
                 )
             )
             .toggleStyle(PanelSwitch(palette: palette, height: 16))
-            .disabled(controls.clamshellDisabled)
+            .disabled(controls.clamshellDisabled || switching)
             .accessibilityLabel("合盖不休眠")
         }
         .padding(.trailing, 4)
@@ -2046,10 +2056,11 @@ struct PanelFooter: View, Equatable {
         }
         .frame(width: 28, height: 24)
         .background(RoundedRectangle(cornerRadius: Metric.small, style: .continuous).fill(palette.control))
+        .opacity(switching ? 0.45 : 1)
         .accessibilityHidden(true)
         .overlay(
             QuickPopupMenuOverlay(
-                isEnabled: quitting == nil,
+                isEnabled: quitting == nil && !switching,
                 opens: .left,
                 accessibilityTitle: "退出客户端",
                 items: {
@@ -2692,17 +2703,19 @@ struct QuickPanelRootView: View {
                 if listed {
                     ScrollView(.vertical) {
                         list(palette)
+                            .disabled(store.model.switching)
                             .padding(.horizontal, Metric.inset)
                             .padding(.bottom, Metric.inset)
                             .measured(PanelPart.middle, PanelPartHeights.self)
                     }
                 } else {
-                    note(palette).padding(.horizontal, Metric.inset)
+                    note(palette).disabled(store.model.switching).padding(.horizontal, Metric.inset)
                     Color.clear.frame(height: Metric.inset).measured(PanelPart.margin, PanelPartHeights.self)
                 }
                 PanelFooter(
                     store: store,
                     controls: store.model.remote ? nil : store.model.controls,
+                    switching: store.model.switching,
                     palette: palette
                 )
                 .equatable()
@@ -2803,7 +2816,7 @@ struct QuickPanelRootView: View {
                 button: absent.retry ? "重试" : nil,
                 alone: true,
                 palette: palette
-            ) { store.dispatch("selectInstance", ["id": store.instanceId]) }
+            ) { store.dispatch("retry", ["instanceId": store.instanceId]) }
         } else {
             EmptyNote(title: "未显示平台", button: "设置平台", alone: true, palette: palette) {
                 store.openMain("settings")

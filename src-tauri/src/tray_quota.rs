@@ -518,26 +518,25 @@ fn title(client: ClientId, name: Option<&str>, plan: Option<&str>, current: bool
     }
 }
 /// The account with `id` as it was listed before, its title apart: what was
-/// read of it stays until it is read again, so that a menu opened again does
-/// not go blank first.
+/// read of it, or why it could not be, stays until it is read again, so that a
+/// menu opened again does not go blank first.
 fn listed(earlier: &[Account], id: String, title: Title) -> Account {
     let earlier = earlier.iter().find(|account| account.id == id);
     let tracks = earlier
         .map(|account| account.tracks.clone())
         .unwrap_or_default();
     let refreshed_at = earlier.and_then(|account| account.refreshed_at);
-    let note = if tracks.iter().all(|track| track.periods.is_empty()) {
-        Some(READING.to_owned())
-    } else {
-        earlier.and_then(|account| account.note.clone())
-    };
+    let nothing = tracks.iter().all(|track| track.periods.is_empty());
+    let note = earlier
+        .and_then(|account| account.note.clone())
+        .or_else(|| nothing.then(|| READING.to_owned()));
     Account {
         id,
         title,
         refreshed_at,
         tracks,
         note,
-        expired: false,
+        expired: earlier.is_some_and(|account| account.expired),
     }
 }
 
@@ -780,6 +779,23 @@ impl TrayState {
         let (next, go) = self.reading[client as usize].begin(ask);
         self.reading[client as usize] = next;
         go.then_some((instance, self.generation))
+    }
+
+    /// Every client whose accounts are to be read now, all of the instance
+    /// shown, which is told with each.
+    fn begin(&mut self, ask: bool) -> Vec<(Client, String, u64)> {
+        let begun = CLIENTS.into_iter().filter_map(|client| {
+            let (instance, generation) = self.begin_reading(client, ask)?;
+            Some((client, instance, generation))
+        });
+        begun.collect()
+    }
+
+    /// Every client whose accounts on `instance` are to be asked now, unless
+    /// another instance is shown by then.
+    fn begin_asking(&mut self, instance: &str) -> Result<Vec<(Client, String, u64)>> {
+        self.shows(instance)?;
+        Ok(self.begin(true))
     }
 
     fn end_reading(&mut self, instance: &str, generation: u64, client: Client) -> bool {
@@ -1340,10 +1356,13 @@ impl Tray {
     /// quota. A client that is still being asked is left to that asking, and
     /// one that is only being listed is asked once it has been.
     fn read(self: &Arc<Self>, ask: bool) {
-        for client in CLIENTS {
-            let Some((instance, generation)) = self.state.lock().begin_reading(client, ask) else {
-                continue;
-            };
+        let begun = self.state.lock().begin(ask);
+        self.follow(begun, ask);
+    }
+
+    /// Reads what was `begun`, of the instance it was begun of.
+    fn follow(self: &Arc<Self>, begun: Vec<(Client, String, u64)>, ask: bool) {
+        for (client, instance, generation) in begun {
             let tray = self.clone();
             tauri::async_runtime::spawn(async move {
                 let mut ask = ask;
@@ -1680,8 +1699,8 @@ pub(crate) async fn refresh_official_quota(
     instance: String,
 ) -> Result<()> {
     tray.resolve();
-    tray.state.lock().shows(&instance)?;
-    tray.read(true);
+    let begun = tray.state.lock().begin_asking(&instance)?;
+    tray.follow(begun, true);
     Ok(())
 }
 
