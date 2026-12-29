@@ -401,8 +401,7 @@ it("does not enable CodeMirror and reads config tree once when opening valid vis
   try {
     mount();
     expect(await screen.findByRole("switch", { name: "enabled" })).toBeInTheDocument();
-    expect(spy.mock.calls.length).toBeGreaterThan(0);
-    expect(spy.mock.calls.every(([enabled]) => enabled === false)).toBe(true);
+    expect(spy).not.toHaveBeenCalled();
     expect(calls("read_config_tree")).toHaveLength(1);
   } finally {
     spy.mockRestore();

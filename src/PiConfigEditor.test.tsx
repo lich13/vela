@@ -294,7 +294,7 @@ it("says why a models.json save is refused, keeping the draft, and warns of bloc
   ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "JSON" }));
   const edited = files.models.text.replace(piHiddenKey, "fixture-other-token");
-  await user.clear(source());
+  await user.clear(await screen.findByLabelText("pi 配置内容"));
   await user.click(source());
   await user.paste(edited);
   mock.command.mockImplementationOnce(async () => {
@@ -393,4 +393,22 @@ it("reads the file again when pi's files change outside, and keeps a draft with 
     ),
   ).toBeInTheDocument();
   expect(source()).toHaveValue(draft);
+});
+
+it("does not put the last version of one file into the draft of another", async () => {
+  const user = userEvent.setup();
+  files.settings.canRestore = true;
+  mount();
+  await screen.findByRole("navigation", { name: "pi 设置分组" });
+  let answerPrevious!: (view: PiFileView) => void;
+  mock.command.mockImplementationOnce(
+    () => new Promise((resolve) => (answerPrevious = resolve)),
+  );
+  await user.click(screen.getByRole("button", { name: "恢复上次配置" }));
+  await pickFile("models");
+  await screen.findByRole("navigation", { name: "provider" });
+  await act(async () => answerPrevious(view("settings", '{"theme":"old"}')));
+  expect(screen.queryByText(/未保存/)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "JSON" }));
+  expect(await screen.findByLabelText("pi 配置内容")).toHaveValue(MODELS);
 });

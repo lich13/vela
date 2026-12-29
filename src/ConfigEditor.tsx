@@ -1,28 +1,20 @@
-import { subscriptions } from "./subscriptions";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
-import { command, local } from "./bridge";
+import { command } from "./bridge";
 import {
   errorOf,
   type ConfigDocument,
-  type AppError,
   type ClientId,
   type ConfigClientId,
 } from "./types";
-import {
-  useChangesPreview,
-  useDraftErrors,
-  useSaveShortcut,
-  withLineEnds,
-} from "./config-draft";
-import { useDirtyReport } from "./draft-report";
+import { useChangesPreview } from "./config-draft";
+import { readTree, useConfigFile } from "./config-file";
+import ConfigSource from "./ConfigSource";
 import { clientName, useClientSelection } from "./ClientSelection";
 import {
   ConfigHeading,
   ConfigProblems,
   DraftTools,
 } from "./ConfigToolbar";
-import type { ConfigTreeControl } from "./config-tree-patches";
-import type { ConfigTreeNode } from "./config-tree";
 import { formatJson, get, type Json } from "./claude-settings";
 import {
   codexFields,
@@ -32,7 +24,6 @@ import {
 } from "./config-fields";
 import { describeCodexPath, describeGrokPath } from "./config-descriptions";
 import { confirmAction } from "./confirmation";
-import { useCodeMirrorSurface } from "./codeMirrorLoader";
 import "./styles/modals-config.css";
 
 const DshConfigEditor = lazy(() => import("./DshConfigEditor"));
@@ -68,6 +59,19 @@ const restartKeys = [
   "promptCacheTtl",
   "subagentPromptCacheTtl",
 ];
+
+/** Whether what a save changed in Claude's settings takes effect only then. */
+function restarts(before: ConfigDocument, after: ConfigDocument) {
+  try {
+    const was = get(before.text, []) as { [key: string]: Json },
+      is = get(after.text, []) as { [key: string]: Json };
+    return restartKeys.some(
+      (key) => JSON.stringify(was[key]) !== JSON.stringify(is[key]),
+    );
+  } catch {
+    return true;
+  }
+}
 
 export default function ConfigEditor({
   enabledClients,
@@ -137,7 +141,7 @@ export default function ConfigEditor({
     );
   return (
     <EditorContent
-      key={`${clientId}:${home}:${file}`}
+      key={clientId}
       {...props}
       home={home}
       clientId={clientId}
@@ -155,7 +159,7 @@ function EditorContent({
   clientId,
   visibleClients,
   select,
-  file,
+  file: antigravityFile,
   setFile,
   theme,
   onDirty,
@@ -169,286 +173,58 @@ function EditorContent({
   setFile: (file: AntigravityFile) => void;
 }) {
   // Claude and Antigravity keep JSON; Codex and Grok keep TOML, read by Rust.
-  const jsonDualMode = clientId === "claude" || clientId === "antigravity";
-  const cli = clientId === "antigravity" && file === "cli";
-  const [doc, setDoc] = useState<
-      (ConfigDocument & { missing?: boolean }) | null
-    >(null),
-    [text, setText] = useState(""),
-    [initialTree, setInitialTree] = useState<{
-      text: string;
-      tree: ConfigTreeNode;
-    } | null>(null),
-    [busy, setBusy] = useState(false),
-    [conflict, setConflict] = useState(false),
-    [visual, setVisual] = useState(true),
-    [revealed, setRevealed] = useState(false);
-  const { error, setProblem, setFailure, fail, clearErrors } =
-    useDraftErrors(draftCodes);
-  const handleEditorLoadError = useCallback(
-    (e: unknown) => setProblem(errorOf(e)),
-    [setProblem],
-  );
-  const Surface = useCodeMirrorSurface(!visual, handleEditorLoadError);
-  const docRef = useRef(doc),
-    textRef = useRef(text),
-    treeControlRef = useRef<ConfigTreeControl | null>(null),
-    [treePending, setTreePending] = useState(false),
-    treePendingRef = useRef(false),
-    loadSeq = useRef(0),
-    checkSeq = useRef(0),
-    // The newest revision heard while a save was running, judged once it ends.
-    heard = useRef<string | null>(null),
-    saving = useRef(false);
-  docRef.current = doc;
-  textRef.current = text;
-  treePendingRef.current = treePending;
-  const dirty = !!doc && (treePending || text !== doc.text);
-  useDirtyReport(dirty, onDirty);
-  const read = useCallback(
-    () =>
+  const json = clientId === "claude" || clientId === "antigravity";
+  const cli = clientId === "antigravity" && antigravityFile === "cli";
+  const validate = async (text: string) => {
+    if (cli) await command("validate_antigravity_cli_config", { text });
+    else if (clientId === "antigravity")
+      await command("validate_antigravity_config", { text });
+    else await command("validate_config", { clientId, text });
+  };
+  const file = useConfigFile<ConfigDocument & { missing?: boolean }>({
+    id: cli ? "cli" : home,
+    // The CLI file has no notices; Antigravity's are about the app's config.json.
+    watched: cli ? undefined : clientId,
+    read: () =>
       cli
         ? command("read_antigravity_cli_config")
         : clientId === "antigravity"
           ? command("read_antigravity_config")
           : command("read_config", { clientId }),
-    [clientId, cli],
-  );
-  const load = useCallback(async () => {
-    const seq = ++loadSeq.current;
-    checkSeq.current++;
-    treeControlRef.current?.discard();
-    try {
-      const d = await read();
-      // A draft the form cannot read opens in the source editor, with the reason.
-      let unreadable: AppError | null = null;
-      let loadedTree: { text: string; tree: ConfigTreeNode } | null = null;
-      try {
-        if (jsonDualMode) get(d.text, []);
-        else {
-          const tree = await local.command("read_config_tree", {
-            format: "toml",
-            text: d.text,
-          });
-          loadedTree = { text: d.text, tree };
-        }
-      } catch (e) {
-        unreadable = jsonDualMode ? { code: "JSON", message: "" } : errorOf(e);
-      }
-      if (seq !== loadSeq.current) return;
-      treeControlRef.current?.discard();
-      setDoc(d);
-      setText(d.text);
-      setInitialTree(loadedTree);
-      setFailure(null);
-      setProblem(unreadable?.message ? unreadable : null);
-      setConflict(false);
-      if (unreadable) setVisual(false);
-    } catch (e) {
-      // Without a document there is nothing else to show, so this stays.
-      if (seq === loadSeq.current) setProblem(errorOf(e));
-    }
-  }, [read, jsonDualMode, setFailure, setProblem]);
-  useEffect(() => {
-    void load();
-    return () => {
-      loadSeq.current++;
-    };
-  }, [load, home]);
-  // Notices can be stale (our own save, a poll of another file), so a draft is
-  // only flagged when the file on disk really differs from the one it started from.
-  const verify = useCallback(async () => {
-    const seq = ++checkSeq.current;
-    let disk: string | null = null;
-    try {
-      disk = (await read()).revision;
-    } catch {
-      /* An unreadable file is a change too. */
-    }
-    const current = docRef.current;
-    if (seq !== checkSeq.current || !current || disk === current.revision)
-      return;
-    if (treePendingRef.current || textRef.current !== current.text)
-      setConflict(true);
-    else void load();
-  }, [read, load]);
-  const observe = useCallback(
-    (next: string) => {
-      if (saving.current) {
-        heard.current = next;
-        return;
-      }
-      const current = docRef.current;
-      if (!current || next === current.revision) return;
-      if (treePendingRef.current || textRef.current !== current.text)
-        void verify();
-      else void load();
-    },
-    [load, verify],
-  );
-  const observeRef = useRef(observe);
-  observeRef.current = observe;
-  useEffect(() => {
-    // The CLI file has no notices; Antigravity's are about the app's config.json.
-    if (cli) return;
-    const events = subscriptions((e) => setFailure(errorOf(e)));
-    events.watch("config-state", (s) => {
-      if (s.clientId !== clientId) return;
-      setDoc((d) => (d ? { ...d, guarded: s.guarded } : d));
-      observeRef.current(s.revision);
-    });
-    return () => {
-      events.dispose();
-    };
-  }, [clientId, cli, setFailure]);
-  useEffect(() => {
-    if (clientId === "codex") observeRef.current(revision);
-  }, [revision, clientId]);
-  const save = useCallback(async () => {
-    const current = docRef.current;
-    if (!current || saving.current) return;
-    // Taken before the first wait: a second save started meanwhile would send
-    // the revision this one is about to replace.
-    saving.current = true;
-    heard.current = null;
-    try {
-      if (treeControlRef.current) {
-        try {
-          textRef.current = withLineEnds(
-            current.text,
-            await treeControlRef.current.flush(),
-          );
-        } catch {
-          return;
-        }
-      }
-      if (textRef.current === current.text) return;
-      checkSeq.current++;
-      const submitted = textRef.current;
-      setBusy(true);
-      clearErrors();
-      const d = await (cli
-        ? command("save_antigravity_cli_config", {
-            text: submitted,
-            expectedRevision: current.revision,
-          })
+    save: (doc, text) => {
+      const args = { text, expectedRevision: doc.revision };
+      return cli
+        ? command("save_antigravity_cli_config", args)
         : clientId === "antigravity"
-          ? command("save_antigravity_config", {
-              text: submitted,
-              expectedRevision: current.revision,
-            })
-          : command("save_config", {
-              clientId,
-              text: submitted,
-              expectedRevision: current.revision,
-            }));
-      let restart = clientId === "codex";
-      if (clientId === "claude")
-        try {
-          const before = get(current.text, []) as { [key: string]: Json },
-            after = get(d.text, []) as { [key: string]: Json };
-          restart = restartKeys.some(
-            (key) =>
-              JSON.stringify(before[key]) !== JSON.stringify(after[key]),
-          );
-        } catch {
-          restart = true;
-        }
-      docRef.current = d;
-      if (textRef.current === submitted) textRef.current = d.text;
-      setDoc(d);
-      setText((draft) => (draft === submitted ? d.text : draft));
-      setConflict(false);
-      onMessage(
-        restart
-          ? `配置已保存，请重新打开 ${clientName(clientId)}`
-          : "配置已保存",
-      );
-    } catch (e) {
-      fail(e);
-    } finally {
-      saving.current = false;
-      setBusy(false);
-      const next = heard.current;
-      heard.current = null;
-      if (next !== null) observe(next);
-    }
-  }, [clientId, cli, onMessage, observe, clearErrors, fail]);
-  useSaveShortcut(dirty && !busy, () => void save());
-  const validateText = useCallback(
-    async (candidate: string) => {
-      if (cli)
-        await command("validate_antigravity_cli_config", { text: candidate });
-      else if (clientId === "antigravity")
-        await command("validate_antigravity_config", { text: candidate });
-      else await command("validate_config", { clientId, text: candidate });
+          ? command("save_antigravity_config", args)
+          : command("save_config", { clientId, ...args });
     },
-    [clientId, cli],
-  );
-  const switchMode = async (next: boolean) => {
-    if (!next && treeControlRef.current) {
-      try {
-        await treeControlRef.current.flush();
-      } catch {
-        return;
-      }
-    }
-    if (next) {
-      try {
-        if (jsonDualMode) {
-          get(text, []);
-          await validateText(text);
-        } else {
-          const tree = await local.command("read_config_tree", {
-            format: "toml",
-            text,
-          });
-          setInitialTree({ text, tree });
-        }
-        clearErrors();
-      } catch (e) {
-        // The form cannot take a draft that does not parse.
-        setProblem(errorOf(e));
-        return;
-      }
-    }
-    setVisual(next);
-  };
-  const update = (value: string) => {
-    setText(withLineEnds(doc?.text, value));
-    clearErrors();
-  };
-  const restore = () => {
-    treeControlRef.current?.discard();
-    void (
+    previous: () =>
       cli
         ? command("read_previous_antigravity_cli_config")
         : clientId === "antigravity"
           ? command("read_previous_antigravity_config")
-          : command("read_previous_config", { clientId })
-    )
-      .then(update)
-      .catch((e) => setFailure(errorOf(e)));
-  };
-  const preview = useChangesPreview(doc?.text, text, setProblem);
-  const source = (
-    <div className="editor-body">
-      {Surface ? (
-        <Surface
-          mode={jsonDualMode ? "json" : "toml"}
-          value={text}
-          onChange={update}
-          theme={theme}
-          maskSecrets={jsonDualMode && !revealed}
-          onSave={() => void save()}
-          validateText={validateText}
-          ariaLabel={jsonDualMode ? "JSON 编辑器" : "TOML 编辑器"}
-        />
-      ) : (
-        <div className="empty">正在加载编辑器…</div>
-      )}
-    </div>
-  );
+          : command("read_previous_config", { clientId }),
+    parse: (text, doc) => {
+      if (!json) return readTree("toml", text);
+      // Refuses what is not a JSON object.
+      if (!doc.missing) get(text, []);
+      return null;
+    },
+    validate: json ? validate : undefined,
+    draftCodes,
+    saved: (doc, before) =>
+      clientId === "codex" || (clientId === "claude" && restarts(before, doc))
+        ? `配置已保存，请重新打开 ${clientName(clientId)}`
+        : "配置已保存",
+    onDirty,
+    onMessage,
+  });
+  const { doc, text, dirty, busy, update, observe } = file;
+  useEffect(() => {
+    if (clientId === "codex") void observe(revision);
+  }, [revision, clientId, observe]);
+  const preview = useChangesPreview(doc?.text, text, file.setProblem);
   return (
     <section className="config-page">
       <ConfigHeading
@@ -456,14 +232,14 @@ function EditorContent({
         visibleClients={visibleClients}
         select={select}
         busy={busy}
-        save={dirty ? () => void save() : null}
+        save={dirty ? () => void file.save() : null}
         modes={
           doc?.missing
             ? null
             : {
-                visual,
-                source: jsonDualMode ? "JSON" : "原文",
-                pick: (next) => void switchMode(next),
+                visual: file.visual,
+                source: json ? "JSON" : "原文",
+                pick: (next) => void file.show(next),
               }
         }
       />
@@ -473,7 +249,7 @@ function EditorContent({
             文件
             <select
               aria-label="Antigravity 配置文件"
-              value={file}
+              value={antigravityFile}
               disabled={busy}
               onChange={async (e) => {
                 const next = e.target.value as AntigravityFile;
@@ -496,43 +272,53 @@ function EditorContent({
         )}
         <div className="inline">
           {dirty && <span className="status amber">未保存</span>}
-          {jsonDualMode && dirty && preview.button}
+          {json && dirty && preview.button}
           <DraftTools
             dirty={dirty}
             busy={busy}
             json={
-              jsonDualMode &&
-              !visual && {
+              json &&
+              !file.visual && {
                 format: () => {
                   try {
                     // A draft that does not parse is left as it is.
                     get(text, []);
                     update(formatJson(text));
                   } catch (e) {
-                    setProblem(errorOf(e));
+                    file.setProblem(errorOf(e));
                   }
                 },
-                revealed,
-                reveal: setRevealed,
+                revealed: file.revealed,
+                reveal: file.reveal,
               }
             }
-            restore={doc?.canRestore && !doc.missing ? restore : null}
-            reread={() => void load()}
+            restore={doc?.canRestore && !doc.missing ? file.restore : null}
+            reread={() => void file.load()}
           />
         </div>
       </div>
       <ConfigProblems
-        changed={conflict && "配置文件已被其他操作修改（如网关接管）"}
-        error={error}
+        changed={file.changed && "配置文件已被其他操作修改（如网关接管）"}
+        error={file.error}
       />
       {!doc ? (
-        !error && <div className="empty">正在读取配置…</div>
+        file.loading && <div className="empty">正在读取配置…</div>
       ) : doc.missing ? (
         <div className="empty">
           尚未找到 Antigravity CLI 配置文件，首次运行 agy 后生成
         </div>
-      ) : !visual ? (
-        source
+      ) : !file.visual ? (
+        <ConfigSource
+          mode={json ? "json" : "toml"}
+          value={text}
+          onChange={update}
+          theme={theme}
+          maskSecrets={json && !file.revealed}
+          onSave={() => void file.save()}
+          validateText={validate}
+          ariaLabel={json ? "JSON 编辑器" : "TOML 编辑器"}
+          onLoadError={(e) => file.setProblem(errorOf(e))}
+        />
       ) : (
         <Suspense fallback={<div className="empty">正在读取配置…</div>}>
           {clientId === "claude" ? (
@@ -549,7 +335,7 @@ function EditorContent({
             <ConfigTreeSettings
               format="toml"
               text={text}
-              initialTree={initialTree}
+              initialTree={file.seed}
               onChange={update}
               fields={clientId === "codex" ? codexFields : grokFields}
               tables={clientId === "codex" ? codexTables : undefined}
@@ -557,8 +343,8 @@ function EditorContent({
                 clientId === "codex" ? describeCodexPath : describeGrokPath
               }
               guarded={doc.guarded}
-              controlRef={treeControlRef}
-              onPendingChange={setTreePending}
+              controlRef={file.treeControl}
+              onPendingChange={file.setTreePending}
             />
           )}
         </Suspense>
