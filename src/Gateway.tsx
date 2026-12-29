@@ -254,7 +254,11 @@ function GatewayContent({
             ? "modelMap"
             : "whitelist",
     );
-    setDialog(focus.action === "testing" ? { kind: "testing", item: p } : null);
+    setDialog(
+      focus.action === "testing"
+        ? { kind: "testing", item: p, sequence: focus.sequence }
+        : null,
+    );
   });
   useEffect(() => {
     if (

@@ -366,6 +366,43 @@ describe("gateway controls", () => {
     expect(calls("provider_test_start")).toHaveLength(0);
   });
 
+  it("begins the test of another provider asked for anew, and of the same one asked for again", async () => {
+    const user = userEvent.setup();
+    const [first, second] = state.providers;
+    const page = (id: string, sequence: number) => (
+      <Gateway
+        notify={() => {}}
+        focusProvider={{ id, clientId: "codex", action: "testing", sequence }}
+      />
+    );
+    const dialog = (name: string) =>
+      screen.findByRole("dialog", { name: `${name} · 测试` });
+    const connection = async (name: string) =>
+      within(await dialog(name)).getByRole("tab", { name: "连接测试" });
+    const { rerender } = render(page(first.id, 1));
+    await user.click(
+      within(await dialog(first.name)).getByRole("tab", { name: "模型指纹" }),
+    );
+    rerender(page(second.id, 2));
+    expect(await connection(second.name)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const asked = calls("provider_test_models")
+      .map(([, args]) => args)
+      .filter(({ providerId }) => providerId === second.id);
+    expect(asked).not.toHaveLength(0);
+    for (const { endpoint } of asked) expect(endpoint).toBe(second.baseUrl);
+    await user.click(
+      within(await dialog(second.name)).getByRole("tab", { name: "模型指纹" }),
+    );
+    rerender(page(second.id, 3));
+    expect(await connection(second.name)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
   it("accepts an optional display name without adding model settings", async () => {
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
