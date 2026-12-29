@@ -181,7 +181,7 @@ impl Gateway {
             }
         }
     }
-    fn all_routes_arc(&self) -> Arc<HashMap<String, Route>> {
+    pub(super) fn all_routes_arc(&self) -> Arc<HashMap<String, Route>> {
         self.follow_keys();
         let mut s = self.request_state();
         let port = self.0.registry.listener.request_port();
