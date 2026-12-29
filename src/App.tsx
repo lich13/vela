@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   ChartNoAxesCombined,
   Check,
+  CloudOff,
   FileCode2,
   LayoutDashboard,
   Network,
@@ -29,18 +30,20 @@ import { watchDrafts } from "./app-update";
 import { command } from "./bridge";
 import type { ProviderAction } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
+import type { Destination } from "./destination";
 import { hasDrafts, settleDrafts } from "./drafts";
 import { enabledClients, useQuickPreferences } from "./enabled-clients";
+import type { GatewayDialog } from "./gateway-actions";
 import { useInstance } from "./instance";
 import InstanceSwitch from "./InstanceSwitch";
 import LoadFailure from "./LoadFailure";
+import SidebarFreeze, { FreezeProvider } from "./MainFreeze";
 import { AppModal } from "./Modal";
 import Overview from "./Overview";
 import { useOwnPreferences } from "./own-preferences";
 import { preferClient } from "./preferred-client";
 import { flushTestPrompt } from "./provider-test-prompt";
 import ProviderImports from "./ProviderImports";
-import QuickFreeze from "./QuickFreeze";
 import { subscriptions } from "./subscriptions";
 import { useTransientError } from "./transient-error";
 import {
@@ -110,12 +113,9 @@ export default function App() {
       started: seen.started + (shell.current?.unsaved() ? 0 : 1),
     });
   return (
-    <Shell
-      key={`${switches}#${seen.started}`}
-      ref={shell}
-      page={page}
-      setPage={setPage}
-    />
+    <FreezeProvider key={`${switches}#${seen.started}`}>
+      <Shell ref={shell} page={page} setPage={setPage} />
+    </FreezeProvider>
   );
 }
 
@@ -209,9 +209,10 @@ function Shell({
     sequence: number;
   } | null>(null);
   const [focusProvider, setFocusProvider] = useState<{
-    id: string;
     clientId: ClientId;
+    id?: string;
     action?: ProviderAction;
+    dialog?: GatewayDialog;
     sequence: number;
   } | null>(null);
   const notify = useCallback((s: string) => setMessage(s), []);
@@ -293,6 +294,28 @@ function Shell({
     if (settingsOpen.current) return;
     if (await leave("打开设置会丢弃未保存的草稿。", true)) setSettings(true);
   }, [leave]);
+  /** Sends the window where something shown in it points. */
+  const go = useCallback(
+    async (to: Destination) => {
+      if (to.page === "settings") return openSettings();
+      if ("clientId" in to) {
+        if (!(await leave("离开当前页面会丢弃未保存的表单。"))) return;
+        const { clientId, dialog, provider } = to;
+        show("gateway");
+        setFocusProvider({
+          ...provider,
+          clientId,
+          dialog,
+          sequence: Date.now(),
+        });
+      } else if ("event" in to) {
+        if (!(await leave("查看日志会丢弃未保存的草稿。"))) return;
+        show("logs");
+        setFocusEvent({ ...to.event, sequence: Date.now() });
+      } else await navigate(to.page);
+    },
+    [leave, navigate, openSettings, show],
+  );
   // The gateway or config page under the settings may move to another
   // platform as this instance's platforms change, and lose its draft.
   const confirmPlatformChange = useCallback(
@@ -449,8 +472,7 @@ function Shell({
       <Overview
         enabledClients={enabled}
         notify={notify}
-        setError={setError}
-        open={(next) => void navigate(next)}
+        go={(to) => void go(to)}
       />
     ),
     gateway: () => (
@@ -500,6 +522,7 @@ function Shell({
         )
       ),
   };
+  const offline = instance.connection.status === "offline";
   return (
     <div className="app-shell">
       <aside className="sidebar" data-tauri-drag-region="deep">
@@ -527,7 +550,7 @@ function Shell({
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <QuickFreeze surface="main" />
+          <SidebarFreeze />
           <button
             type="button"
             data-nav="settings"
@@ -552,6 +575,17 @@ function Shell({
         </div>
       </aside>
       <main>
+        {/* Why the server shown does not answer: here alone, over whatever
+            page is left without it. */}
+        {offline && (
+          <div className="banner error global-error" role="alert">
+            <CloudOff size={15} />
+            <span>
+              「{instance.machines.find((m) => m.id === instance.active)?.name}」已离线
+              {instance.connection.error && `：${instance.connection.error}`}
+            </span>
+          </div>
+        )}
         {bannerError && (
           <div className="banner error global-error" role="alert">
             <AlertTriangle size={15} />

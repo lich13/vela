@@ -620,7 +620,14 @@ describe("settings presentation", () => {
           expect(
             await screen.findByRole("img", { name: "新版本 v9.9.0" }),
           ).toBeInTheDocument();
-          expect(await screen.findByText("无法连接东京")).toBeInTheDocument();
+          // Why, once: neither the page nor the freeze says it as well.
+          expect(
+            await screen.findByText(`「${tokyo.name}」已离线：无法连接`),
+          ).toBeInTheDocument();
+          expect(
+            await screen.findByText("重新连上后会自动读取"),
+          ).toBeInTheDocument();
+          expect(screen.getAllByText(/无法连接/)).toHaveLength(1);
         } finally {
           view.unmount();
           leave();

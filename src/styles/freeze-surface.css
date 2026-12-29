@@ -146,32 +146,6 @@
   color: var(--error);
 }
 
-.quick-freeze-compact {
-  margin: 0 0 10px;
-  padding: 11px;
-  border-radius: var(--radius-md);
-}
-
-.quick-freeze-compact .quick-freeze-main {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 9px;
-}
-
-.quick-freeze-compact .quick-freeze-main strong {
-  font-size: var(--text-md);
-  line-height: 20px;
-}
-
-.quick-freeze-compact .quick-freeze-light {
-  width: 9px;
-  height: 9px;
-}
-
-.quick-freeze-compact .quick-freeze-main button {
-  width: 100%;
-}
-
 /* Sleep/freeze multi-stage crystallization & dynamic thermal-shatter thaw */
 .freeze-effect {
   position: fixed;
@@ -317,6 +291,13 @@
 
 .quick-panel .freeze-crystal {
   width: 96px;
+}
+
+/* The main window is worked in while it is frozen: its corners hold a page's
+   buttons, and the ice keeps to them. */
+.app-shell .freeze-crystal {
+  width: 46px;
+  opacity: 0.7;
 }
 
 .freeze-crystal-nw {

@@ -74,6 +74,16 @@
   margin-top: 6px;
 }
 
+.instance-switch summary .dot {
+  width: 6px;
+  height: 6px;
+  background: var(--success);
+}
+
+.instance-status .status-pill {
+  background: none;
+}
+
 .instance-switch > .form-error {
   margin: 6px 2px 0;
 }
