@@ -1,14 +1,5 @@
 /* The saved logins of each platform. */
 @layer pages {
-/* The heading of the pages that have no bar of their own yet. */
-.page-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  margin-bottom: 22px;
-}
-
 /* --- The bar: the clients, then what is done with all of the accounts. */
 .accounts-page .page-bar .search {
   width: 160px;

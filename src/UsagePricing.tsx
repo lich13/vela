@@ -471,7 +471,7 @@ export default function Pricing({
       )}
       <details className="usage-price-source">
         <summary>{view?.source ?? "价格来源"}</summary>
-        <dl className="usage-detail-grid">
+        <dl className="detail-grid">
           <dt>最后检查</dt>
           <dd>
             {view?.checkedAt

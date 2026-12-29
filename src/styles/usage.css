@@ -696,7 +696,7 @@
   font-size: var(--text-sm);
 }
 
-.usage-price-source > .usage-detail-grid {
+.usage-price-source > .detail-grid {
   margin-top: 8px;
 }
 }

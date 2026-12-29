@@ -864,7 +864,7 @@ describe("usage records", () => {
     const summary = within(dialog).getAllByText("单价 / 百万 Token")[0];
     fireEvent.click(summary);
     const rateList = summary.closest("details")!;
-    const pairs = [...rateList.querySelector(".usage-detail-grid")!.children];
+    const pairs = [...rateList.querySelector(".detail-grid")!.children];
 
     expect(pairs).toHaveLength(11);
     expect(pairs.map((pair) => pair.querySelector("dt")?.textContent)).toEqual([
@@ -881,7 +881,7 @@ describe("usage records", () => {
       "输出 · 上下文 > 200K · 弹性",
     ]);
     expect(
-      pairs.every((pair) => pair.classList.contains("usage-detail-pair")),
+      pairs.every((pair) => pair.classList.contains("detail-pair")),
     ).toBe(true);
     expect(pairs.map((pair) => pair.querySelector("dd")?.textContent)).toEqual([
       "$0",

@@ -228,7 +228,7 @@ export default function Detail({
       {r.attempts.length > 1 && (
         <>
           <h3>{r.source === "grok" ? "模型用量" : "此前尝试"}</h3>
-          <dl className="usage-detail-grid">
+          <dl className="detail-grid">
             <dt>{r.source === "grok" ? "估算费用" : "全部尝试费用"}</dt>
             <dd>
               {r.attempts.some((a) => !a.price || a.compactedUnpriced)
@@ -396,9 +396,9 @@ function DetailFields({
   items: [string, React.ReactNode, string?][];
 }) {
   return (
-    <dl className="usage-detail-grid">
+    <dl className="detail-grid">
       {items.map(([label, value, hint]) => (
-        <div key={label} className="usage-detail-pair">
+        <div key={label} className="detail-pair">
           <dt title={hint}>{label}</dt>
           <dd>{value ?? "—"}</dd>
         </div>

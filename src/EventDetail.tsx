@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
 import { command } from "./bridge";
-import { DrawerShell } from "./Drawer";
+import type { Go } from "./destination";
+import { Drawer } from "./Drawer";
 import type { EventRecord } from "./EventLog";
 import {
   actionText,
@@ -10,6 +10,7 @@ import {
   client,
   phases,
   piRoute,
+  platform,
   time,
   timeoutPhases,
   wireStatus,
@@ -38,10 +39,15 @@ import { errorOf } from "./types";
 export default function EventDetail({
   event: r,
   provider,
+  gone,
+  go,
   onClose,
 }: {
   event: EventRecord;
   provider: string;
+  /** The provider is no longer among its platform's. */
+  gone: boolean;
+  go?: Go;
   onClose: () => void;
 }) {
   const [raw, setRaw] = useState<ErrorResponse | null>(null);
@@ -79,91 +85,91 @@ export default function EventDetail({
   }, [r.id, r.details?.rawError]);
   const [addingRule, setAddingRule] = useState(false);
 
-  const eventCategory = r.category;
+  const clientId = platform(r.clientId);
   return (
-    <DrawerShell
-      className="event-drawer"
-      data-category={eventCategory}
-      aria-labelledby="event-title"
-      onClose={onClose}
-    >
-      <div className="event-drawer-inner">
-        {addingRule &&
-          r.clientId &&
-          r.clientId !== "antigravity" &&
-          r.clientId !== "claude_code" &&
-          r.clientId !== "pi_session" && (
-            <FailureRuleDialog
-              clientId={r.clientId}
-              initial={{
-                value: r.details?.upstreamCode ?? "",
-                matchKind: r.details?.upstreamCode ? "code" : "keyword",
-                category: r.details?.errorBasis ?? "",
-              }}
-              close={() => setAddingRule(false)}
-            />
-          )}
-        <header>
-          <h2 id="event-title" data-dialog-heading tabIndex={-1}>
-            {reasonText(r)}
-          </h2>
-          <button
-            className="icon-button"
-            aria-label="关闭详情"
-            onClick={onClose}
-          >
-            <X size={18} />
-          </button>
-        </header>
-        <div className="event-rule-actions">
-          {r.origin === "upstream" &&
-            r.clientId &&
-            (r.details?.upstreamCode ||
-              r.details?.message ||
-              r.details?.upstreamType) && (
+    <>
+      <Drawer title={reasonText(r)} onClose={onClose}>
+        {clientId && (
+          <div className="event-actions">
+            {go && r.providerId && !gone && (
               <button
-                className="secondary event-add-rule"
-                onClick={() => setAddingRule(true)}
+                className="secondary compact"
+                onClick={() =>
+                  go({
+                    page: "gateway",
+                    clientId,
+                    provider: { id: r.providerId!, action: "edit" },
+                  })
+                }
               >
-                加入故障规则
+                查看供应商
               </button>
             )}
-        </div>
-        {(copyError || rawError) && (
-          <div role="alert" className="form-error">
-            {copyError || rawError}
+            {go && (
+              <button
+                className="secondary compact"
+                onClick={() =>
+                  go({
+                    page: "usage",
+                    of: { clientId, providerId: r.providerId },
+                  })
+                }
+              >
+                查看用量
+              </button>
+            )}
+            {r.origin === "upstream" &&
+              (r.details?.upstreamCode ||
+                r.details?.message ||
+                r.details?.upstreamType) && (
+                <button
+                  className="secondary compact"
+                  onClick={() => setAddingRule(true)}
+                >
+                  加入故障规则
+                </button>
+              )}
           </div>
         )}
+        {(copyError || rawError) && (
+          <p role="alert" className="form-error">
+            {copyError || rawError}
+          </p>
+        )}
         {r.details?.rawError?.incomplete && (
-          <div role="alert">{r.details.rawError.incomplete}</div>
+          <p role="alert">{r.details.rawError.incomplete}</p>
         )}
         {raw && (
           <section aria-label="完整错误响应" className="event-raw">
-            <h3>完整错误响应{raw.base64 ? "（Base64）" : ""}</h3>
-            {raw.incomplete && <div role="alert">{raw.incomplete}</div>}
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => {
-                const headers = raw.headers
-                  .map((header) => `${header.name}: ${header.value}`)
-                  .join("\n");
-                void navigator.clipboard
-                  .writeText(`${headers}${headers ? "\n\n" : ""}${raw.body}`)
-                  .then(() => {
-                    setCopiedRaw(true);
-                    if (copiedTimer.current != null)
-                      window.clearTimeout(copiedTimer.current);
-                    copiedTimer.current = window.setTimeout(() => {
-                      copiedTimer.current = null;
-                      setCopiedRaw(false);
-                    }, 2000);
-                  })
-                  .catch((error) => setCopyError(errorOf(error).message));
-              }}
-            >
-              {copiedRaw ? "已复制" : "复制完整错误"}
-            </button>
+            <div className="group-heading">
+              <h3>完整错误响应{raw.base64 ? "（Base64）" : ""}</h3>
+              <button
+                type="button"
+                className="secondary compact"
+                onClick={() => {
+                  const headers = raw.headers
+                    .map((header) => `${header.name}: ${header.value}`)
+                    .join("\n");
+                  void navigator.clipboard
+                    .writeText(`${headers}${headers ? "\n\n" : ""}${raw.body}`)
+                    .then(() => {
+                      setCopiedRaw(true);
+                      if (copiedTimer.current != null)
+                        window.clearTimeout(copiedTimer.current);
+                      copiedTimer.current = window.setTimeout(() => {
+                        copiedTimer.current = null;
+                        setCopiedRaw(false);
+                      }, 2000);
+                    })
+                    .catch((error) => setCopyError(errorOf(error).message));
+                }}
+              >
+                {copiedRaw ? "已复制" : "复制完整错误"}
+              </button>
+            </div>
+            {raw.incomplete && <p role="alert">{raw.incomplete}</p>}
+            {raw.event && <p>事件：{raw.event}</p>}
+            <pre>{raw.body}</pre>
             {!!raw.headers.length && (
               <details>
                 <summary>响应头</summary>
@@ -174,11 +180,9 @@ export default function EventDetail({
                 </pre>
               </details>
             )}
-            {raw.event && <p>事件：{raw.event}</p>}
-            <pre>{raw.body}</pre>
           </section>
         )}
-        <dl>
+        <dl className="detail-grid">
           {[
             ["类别", categories[r.category]],
             ["HTTP 状态", wireStatus(r)],
@@ -365,13 +369,24 @@ export default function EventDetail({
             ["最近发生", time(r.lastAt)],
             ["合并次数", r.count],
           ].map(([key, value]) => (
-            <div key={key} data-field={key === "类别" ? "category" : undefined}>
+            <div key={key} className="detail-pair">
               <dt>{key}</dt>
               <dd>{value}</dd>
             </div>
           ))}
         </dl>
-      </div>
-    </DrawerShell>
+      </Drawer>
+      {addingRule && clientId && (
+        <FailureRuleDialog
+          clientId={clientId}
+          initial={{
+            value: r.details?.upstreamCode ?? "",
+            matchKind: r.details?.upstreamCode ? "code" : "keyword",
+            category: r.details?.errorBasis ?? "",
+          }}
+          close={() => setAddingRule(false)}
+        />
+      )}
+    </>
   );
 }

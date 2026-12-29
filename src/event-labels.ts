@@ -22,21 +22,47 @@ export const categories = {
   status: "状态记录",
 } as const;
 
+export const levels = {
+  warning: "警告",
+  error: "错误",
+  info: "状态",
+} as const;
+
+export const statusGroups = {
+  success: "2xx",
+  client_error: "4xx",
+  server_error: "5xx",
+  no_status: "无状态码",
+} as const;
+
 /** Whether the tab lists another application's errors, not gateway events. */
 export const external = (origin: EventOrigin) =>
   origin === "antigravity" ||
   origin === "claude_code" ||
   origin === "pi_session";
 export const origins: readonly Tab<EventOrigin>[] = [
-  ["upstream", "上游报错", "amber"],
-  ["gateway", "网关内部", "teal"],
-  ["claude_code", "Claude Code", "blue"],
-  ["antigravity", "Antigravity", "violet"],
-  ["pi_session", "pi", "fuchsia"],
+  ["upstream", "上游报错"],
+  ["gateway", "网关内部"],
+  ["claude_code", "Claude Code"],
+  ["antigravity", "Antigravity"],
+  ["pi_session", "pi"],
 ];
 
 export const client = (id: ClientId | ExternalClient | null) =>
   id ? clientName(id) : "应用";
+
+const applications: Record<ExternalClient, ClientId> = {
+  antigravity: "agy",
+  claude_code: "claude",
+  pi_session: "pi",
+};
+/** The platform an event is of, its application's own errors included. */
+export const platform = (
+  id: ClientId | ExternalClient | null,
+): ClientId | null =>
+  id !== null && id in applications
+    ? applications[id as ExternalClient]
+    : (id as ClientId | null);
 
 export const time = (seconds: number) => date(seconds * 1000);
 
@@ -47,18 +73,6 @@ export function displayName(name: string, id: string) {
     )
     ? name
     : "供应商 " + id.slice(0, 8);
-}
-
-export function statusText(status: number | null) {
-  return status === null ? "—" : String(status);
-}
-
-export function statusTone(status: number | null) {
-  if (status === null) return "none";
-  if (status >= 200 && status < 300) return "success";
-  if (status >= 400 && status < 500) return "client";
-  if (status >= 500) return "server";
-  return "other";
 }
 
 export const phases: Record<string, string> = {
@@ -88,7 +102,7 @@ export const timeoutPhases: Record<string, string> = {
 export function circuitCause(r: EventRecord) {
   return (
     [
-      r.status != null ? statusText(r.status) : null,
+      r.status != null ? String(r.status) : null,
       r.details?.upstreamCode ?? r.details?.localCode,
       r.details?.upstreamReason,
       r.details?.message ||
@@ -123,7 +137,7 @@ export function piRoute(pi: NonNullable<NonNullable<EventRecord["details"]>["pi"
 export function wireStatus(r: EventRecord) {
   return (
     [
-      r.status == null ? null : statusText(r.status),
+      r.status == null ? null : String(r.status),
       r.details?.wsCloseCode ? `WS ${r.details.wsCloseCode}` : null,
     ]
       .filter(Boolean)

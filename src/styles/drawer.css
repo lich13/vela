@@ -78,4 +78,48 @@
 .drawer-body > .search {
   margin: 10px 0 8px;
 }
+
+/* What is known of it, by name. */
+.detail-grid {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr);
+  margin: 0;
+  padding: 2px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-size: var(--text-sm);
+}
+
+.detail-pair {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.detail-pair + .detail-pair {
+  border-top: 1px solid var(--line);
+}
+
+.detail-grid :is(dt, dd) {
+  margin: 0;
+  padding: 5px 0;
+  line-height: 18px;
+}
+
+.detail-grid dt {
+  color: var(--muted);
+}
+
+.detail-grid dd {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.drawer-body details > :is(.detail-grid, p) {
+  margin-top: 6px;
+}
 }
