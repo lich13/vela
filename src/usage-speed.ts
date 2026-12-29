@@ -12,12 +12,12 @@ export const idleRate: UsageRate = {
 
 /** The colour each client's dial is lit in, by the name usage knows it by. */
 export const speedColors: Record<string, string> = {
-  codex: "var(--accent)",
-  claude: "var(--accent-blue)",
-  antigravity: "var(--accent-violet)",
-  grok: "var(--accent-amber)",
-  dsh: "var(--accent-emerald)",
-  pi: "var(--accent-fuchsia)",
+  codex: "var(--teal)",
+  claude: "var(--orange)",
+  antigravity: "var(--purple)",
+  grok: "var(--yellow)",
+  dsh: "var(--blue)",
+  pi: "var(--pink)",
 };
 
 /**

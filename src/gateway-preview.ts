@@ -278,6 +278,20 @@ function deepseekProvider(
 gatewayDemo.providers.push(
   deepseekProvider("codex", "DeepSeek", { id: "deepseek", follows: true }),
 );
+/** `?providers=0|1|3|6` gives every gateway that many, for the layout. */
+const listed = new URLSearchParams(location.search).get("providers");
+if (listed !== null)
+  for (const gw of gateways) {
+    const from = gw.providers.length ? gw.providers : gatewayDemo.providers;
+    gw.providers = Array.from({ length: Number(listed) }, (_, index) => ({
+      ...structuredClone(from[index % from.length]),
+      ...(index < from.length
+        ? {}
+        : { id: `listed-${index}`, name: `供应商 ${index + 1}` }),
+    }));
+    if (!gw.providers.some((p) => p.id === gw.selected))
+      gw.selected = gw.providers[0]?.id ?? null;
+  }
 // The preview answers as an instance of this version does: every provider says
 // whether it takes ordinary requests, whether its quota is asked for and what
 // it serves beyond conversations, and Claude's gateway whether Claude Code is

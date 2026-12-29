@@ -30,6 +30,7 @@ vi.mock("./CodeMirrorSurface", () => ({
   ),
 }));
 import App from "./App";
+import { renderAccounts } from "./test-app";
 import {
   gatewayDemo,
   instanceState,
@@ -239,7 +240,7 @@ const openSettings = async (user: UserEvent) => {
 describe("settings presentation", () => {
   it("removes path controls and previews the selected theme immediately", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await openSettings(user);
     expect(screen.queryByText("Codex 配置目录")).not.toBeInTheDocument();
@@ -253,7 +254,7 @@ describe("settings presentation", () => {
 
   it("persists the selected theme while retaining hidden path preferences", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await openSettings(user);
     await user.click(screen.getByRole("button", { name: "浅色" }));
@@ -274,7 +275,7 @@ describe("settings presentation", () => {
 
   it("checks updates and opens the fixed GitHub project", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await openSettings(user);
     await user.click(screen.getByRole("button", { name: "检查更新" }));
@@ -311,7 +312,7 @@ describe("settings presentation", () => {
       );
     };
     const openUpdate = async (user: ReturnType<typeof userEvent.setup>) => {
-      render(<App />);
+      renderAccounts();
       await screen.findByRole("heading", { name: "账号", level: 1 });
       await openRelease(user);
     };
@@ -476,7 +477,7 @@ describe("settings presentation", () => {
           relaunch: null,
         },
       );
-      render(<App />);
+      renderAccounts();
       await screen.findByRole("img", { name: "新版本 v9.9.0" });
       await openSettings(user);
       expect(
@@ -507,7 +508,7 @@ describe("settings presentation", () => {
     it("marks the version in the sidebar from a check made before the window opened", async () => {
       const user = userEvent.setup();
       updates({}, { update: newer, install: null, relaunch: null });
-      render(<App />);
+      renderAccounts();
       const dot = await screen.findByRole("img", { name: "新版本 v9.9.0" });
       expect(dot).toHaveAttribute("title", "新版本 v9.9.0");
       await openSettings(user);
@@ -521,7 +522,7 @@ describe("settings presentation", () => {
     it("keeps a check that arrives before the snapshot of the window", async () => {
       const late = deferred<unknown>();
       answer("get_app_update", () => late.promise);
-      render(<App />);
+      renderAccounts();
       await screen.findByRole("heading", { name: "账号", level: 1 });
       await waitFor(() => expect(mocks.listeners.has("app-update")).toBe(true));
       act(() => mocks.listeners.get("app-update")!(newer));
@@ -545,7 +546,7 @@ describe("settings presentation", () => {
           relaunch: { version: "9.9.0", error: null },
         },
       );
-      render(<App />);
+      renderAccounts();
       expect(await screen.findByText("已更新到 v9.9.0")).toBeInTheDocument();
     });
 
@@ -558,7 +559,7 @@ describe("settings presentation", () => {
           relaunch: { version: "9.9.0", error: "安装更新失败，仍在使用当前版本" },
         },
       );
-      render(<App />);
+      renderAccounts();
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "安装更新失败，仍在使用当前版本",
       );
@@ -566,7 +567,7 @@ describe("settings presentation", () => {
 
     it("saves the automatic check alone and asks before dropping it", async () => {
       const user = userEvent.setup();
-      render(<App />);
+      renderAccounts();
       await screen.findByRole("heading", { name: "账号", level: 1 });
       await openSettings(user);
       const toggle = screen.getByRole("checkbox", { name: "自动检查更新" });
@@ -614,7 +615,7 @@ describe("settings presentation", () => {
         });
         mocks.local.mockImplementation(async () => structuredClone(state));
         setInstanceState(server("offline"));
-        const view = render(<App />);
+        const view = renderAccounts();
         try {
           expect(
             await screen.findByRole("img", { name: "新版本 v9.9.0" }),
@@ -637,7 +638,7 @@ describe("settings presentation", () => {
         );
         answer("get_state", () => structuredClone(remote));
         setInstanceState(server("connected"));
-        const view = render(<App />);
+        const view = renderAccounts();
         try {
           await screen.findByRole("heading", { name: "账号", level: 1 });
           await openSettings(user);
@@ -660,7 +661,7 @@ describe("settings presentation", () => {
 describe("user workflows", () => {
   it("keeps the title and the client switch in one heading row for any client's accounts", async () => {
     const user = userEvent.setup();
-    const view = render(<App />);
+    const view = renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     const heading = () => {
       const rows = view.container.querySelectorAll<HTMLElement>(
@@ -768,7 +769,7 @@ describe("user workflows", () => {
     const user = userEvent.setup();
     const { promise: deleting, reject: fail } = deferred<never>();
     answer("delete_account", () => deleting);
-    render(<App />);
+    renderAccounts();
     await user.click(
       within(
         (await screen.findByText("工作账号")).closest<HTMLElement>(
@@ -807,7 +808,7 @@ describe("user workflows", () => {
           .closest<HTMLElement>(".account-row")!
           .querySelectorAll(".menu-popover button"),
       ].map((button) => button.textContent);
-    const view = render(<App />);
+    const view = renderAccounts();
     try {
       // This machine alone has nowhere to copy to.
       expect(await items("个人账号")).toEqual(["重命名", "删除"]);
@@ -847,7 +848,7 @@ describe("user workflows", () => {
   it("asks before a client switch drops the rename draft of the Claude or the Antigravity accounts", async () => {
     const user = userEvent.setup();
     withClientAccounts();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     const client = (name: string) =>
       within(screen.getByRole("group", { name: "账号客户端" })).getByRole(
@@ -907,20 +908,15 @@ describe("user workflows", () => {
       screen.queryByRole("dialog", { name: "重命名账号" }),
     ).not.toBeInTheDocument();
   });
-  it("opens the four-platform freeze page below gateway and receives cross-page login notices", async () => {
-    const user = userEvent.setup();
+  it("opens on the overview, and shows a notice whichever page it is on", async () => {
     render(<App />);
-    const nav = within(screen.getByRole("navigation", { name: "主导航" }));
-    const freeze = nav.getByRole("button", { name: "冻结" });
-    expect(nav.getByRole("button", { name: "网关" }).nextElementSibling).toBe(
-      freeze,
-    );
-    await user.click(freeze);
     expect(
-      await screen.findByRole("heading", { name: "冻结", level: 1 }),
+      await screen.findByRole("heading", { name: "总览", level: 1 }),
     ).toBeInTheDocument();
-    for (const name of ["Codex", "Claude Code", "Grok Build", "DSH"])
-      expect(await screen.findByRole("region", { name })).toBeInTheDocument();
+    const nav = within(screen.getByRole("navigation", { name: "主导航" }));
+    expect(nav.getAllByRole("button").map((entry) => entry.textContent)).toEqual(
+      ["总览", "网关", "用量", "日志", "账号", "配置"],
+    );
     act(() =>
       mocks.listeners.get("switch-notice")?.("新账号已自动加入切换列表"),
     );
@@ -952,7 +948,7 @@ describe("user workflows", () => {
         subscription: { planType: null, label: "未识别", stale: true },
       },
     ];
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
 
     const knownRow = screen
@@ -996,7 +992,7 @@ describe("user workflows", () => {
       deferred<ViewState>();
     answer("get_state", () => initialState);
 
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await waitFor(() =>
       expect(mocks.listeners.get("switch-state")).toBeTypeOf("function"),
@@ -1033,9 +1029,9 @@ describe("user workflows", () => {
           resolveInitial = resolve;
         }),
     );
-    render(<App />);
+    renderAccounts();
     act(() => mocks.listeners.get("switch-state")?.(state));
-    await user.click(screen.getByRole("button", { name: "添加账号" }));
+    await user.click(await screen.findByRole("button", { name: "添加账号" }));
     await screen.findByRole("dialog", { name: "添加账号" });
     act(() =>
       mocks.listeners.get("login-state")?.({
@@ -1064,7 +1060,7 @@ describe("user workflows", () => {
 
   it("copies active device login values and keeps API-key accounts without a manual add option", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     expect(
       await screen.findByRole("button", { name: "切换到 工作账号" }),
     ).toBeInTheDocument();
@@ -1128,7 +1124,7 @@ describe("user workflows", () => {
   });
   it("keeps provider secrets in the open draft across activation and protects explicit navigation", async () => {
     const u = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await u.click(screen.getByRole("button", { name: "网关" }));
     await pick(u, "添加", "手动填写");
@@ -1183,7 +1179,7 @@ describe("user workflows", () => {
   it("saves the global prompt before accepting another quick-panel testing target", async () => {
     localStorage.clear();
     const user = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("button", { name: "网关" });
     await act(async () => {
       mocks.listeners.get("provider-settings")?.({
@@ -1220,7 +1216,7 @@ describe("user workflows", () => {
 
   it("queues a provider import behind the active API draft without replacing it", async () => {
     const u = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await u.click(screen.getByRole("button", { name: "网关" }));
     await pick(u, "添加", "手动填写");
@@ -1289,7 +1285,7 @@ describe("user workflows", () => {
 
     it("closes the settings that would lie over the page, and takes their theme back", async () => {
       const user = userEvent.setup();
-      render(<App />);
+      renderAccounts();
       await screen.findByRole("heading", { name: "账号", level: 1 });
       await openSettings(user);
       await user.click(screen.getByRole("button", { name: "浅色" }));
@@ -1317,7 +1313,7 @@ describe("user workflows", () => {
         code: "ABCD",
         message: "",
       }));
-      render(<App />);
+      renderAccounts();
       await screen.findByRole("heading", { name: "账号", level: 1 });
       await user.click(screen.getByRole("button", { name: "导入" }));
       await screen.findByRole("dialog", { name: "导入账号" });
@@ -1346,7 +1342,7 @@ describe("user workflows", () => {
     });
     it("closes a dialog of the gateway page, and asks before what was typed in it goes", async () => {
       const user = userEvent.setup();
-      render(<App />);
+      renderAccounts();
       await user.click(await screen.findByRole("button", { name: "网关" }));
       await pick(user, "添加", "手动填写");
       await screen.findByRole("dialog", { name: "添加供应商" });
@@ -1382,7 +1378,7 @@ describe("user workflows", () => {
       const user = userEvent.setup();
       const removing = deferred<ViewState>();
       answer("delete_account", () => removing.promise);
-      render(<App />);
+      renderAccounts();
       await user.click(await screen.findByLabelText("管理 工作账号"));
       await user.click(screen.getAllByRole("button", { name: "删除" })[1]);
       await user.click(await screen.findByRole("button", { name: "删除账号" }));
@@ -1401,7 +1397,7 @@ describe("user workflows", () => {
     });
     it("opens the settings over the page it is on, with its edit kept", async () => {
       const user = userEvent.setup();
-      render(<App />);
+      renderAccounts();
       await screen.findByRole("heading", { name: "账号", level: 1 });
       await user.click(screen.getByRole("button", { name: "配置" }));
       fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
@@ -1424,7 +1420,7 @@ describe("user workflows", () => {
       localStorage.clear();
       const user = userEvent.setup();
       const saving = deferred();
-      render(<App />);
+      renderAccounts();
       await screen.findByRole("button", { name: "网关" });
       await send("provider-settings", { ...toProvider, action: "testing" });
       await user.type(
@@ -1445,7 +1441,7 @@ describe("user workflows", () => {
   it("preserves Windows CRLF when the editor changes content", async () => {
     doc.text = '# keep\r\nmodel = "original"\r\n';
     const u = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await u.click(screen.getByRole("button", { name: "配置" }));
     fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
@@ -1462,7 +1458,7 @@ describe("user workflows", () => {
   });
   it("defers queued imports until an unsaved configuration draft is saved", async () => {
     const u = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await u.click(screen.getByRole("button", { name: "配置" }));
     const editor = await screen.findByLabelText("TOML 编辑器");
@@ -1511,7 +1507,7 @@ describe("user workflows", () => {
     ];
     const local = { ...instanceState(), machines: [tokyo] };
     setInstanceState(local);
-    const view = render(<App />);
+    const view = renderAccounts();
     try {
       await screen.findByRole("heading", { name: "导入供应商" });
       await u.click(screen.getByLabelText("当前实例：本机"));
@@ -1530,7 +1526,7 @@ describe("user workflows", () => {
   });
   it("switches through the native command without saving config", async () => {
     const u = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await u.click(
       await screen.findByRole("button", { name: "切换到 工作账号" }),
     );
@@ -1546,7 +1542,7 @@ describe("user workflows", () => {
   });
   it("preserves unsaved drafts when external state changes and blocks conflicting saves", async () => {
     const u = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await u.click(screen.getByRole("button", { name: "配置" }));
     const edit = await screen.findByLabelText("TOML 编辑器");
@@ -1563,7 +1559,7 @@ describe("user workflows", () => {
   });
   it("keeps invalid TOML in the editor after save failure", async () => {
     const u = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await u.click(screen.getByRole("button", { name: "配置" }));
     const edit = await screen.findByLabelText("TOML 编辑器");
@@ -1574,7 +1570,7 @@ describe("user workflows", () => {
   });
   it("cancels the active official login", async () => {
     const u = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await u.click(await screen.findByRole("button", { name: "添加账号" }));
     await u.click(
       await screen.findByRole("button", { name: "使用浏览器登录" }),
@@ -1583,7 +1579,7 @@ describe("user workflows", () => {
     expect(mocks.command).toHaveBeenCalledWith("cancel_login");
   });
   it("receives tray changes and refreshes the selected account", async () => {
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     mocks.listeners.get("switch-state")?.({
       ...state,
@@ -1600,7 +1596,7 @@ describe("user workflows", () => {
   });
   it("asks before abandoning a config draft", async () => {
     const u = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await u.click(screen.getByRole("button", { name: "配置" }));
     fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
@@ -1622,7 +1618,7 @@ describe("user workflows", () => {
       hiddenClients: ["dsh"],
       hiddenClientsByInstance: { local: ["claude"] },
     }));
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await u.click(screen.getByRole("button", { name: "配置" }));
     const editor = await screen.findByLabelText("TOML 编辑器");
@@ -1663,7 +1659,7 @@ describe("user workflows", () => {
 describe("quota and notification settings", () => {
   it("does not show quota refresh controls in application settings", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     expect(document.querySelector(".topbar")).not.toBeInTheDocument();
     await openSettings(user);
@@ -1681,7 +1677,7 @@ describe("quota and notification settings", () => {
 
   it("persists the system notification switch with the same preferences save", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await openSettings(user);
     const notifications = screen.getByRole("checkbox", { name: "系统提醒" });
@@ -1705,7 +1701,7 @@ it("shows association errors recorded before frontend event subscriptions", asyn
     code: "IMPORT_LINK",
     message: "系统需要确认 CC Switch 链接关联",
   }));
-  render(<App />);
+  renderAccounts();
   expect(
     await screen.findByText("系统需要确认 CC Switch 链接关联"),
   ).toBeInTheDocument();
@@ -1713,7 +1709,7 @@ it("shows association errors recorded before frontend event subscriptions", asyn
 
 describe("global error banner", () => {
   it("lets an operation error go after eight seconds", async () => {
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     vi.useFakeTimers();
     try {
@@ -1729,7 +1725,7 @@ describe("global error banner", () => {
   });
 
   it("keeps a backend state error until the state no longer has it", async () => {
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     vi.useFakeTimers();
     try {
@@ -1753,7 +1749,7 @@ describe("global error banner", () => {
       throw { code: "IO", message: "读取状态失败" };
     });
     const user = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     expect(await screen.findByText("读取状态失败")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "配置" }));
     expect(screen.getByText("读取状态失败")).toBeInTheDocument();
@@ -1775,7 +1771,7 @@ describe("global error banner", () => {
 
 describe("window lifecycle and close draft guard", () => {
   it("destroys clean main window immediately on main-close-requested", async () => {
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await waitFor(() =>
       expect(mocks.command).toHaveBeenCalledWith("frontend_ready"),
@@ -1793,7 +1789,7 @@ describe("window lifecycle and close draft guard", () => {
 
   it("restores hidden main window before confirming unsaved settings or Antigravity drafts on close", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
 
     // Open Settings and modify theme without saving -> dirty dialog draft
@@ -1835,7 +1831,7 @@ describe("window lifecycle and close draft guard", () => {
 
   it("confirms before closing Settings modal when non-theme settings are dirty", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
 
     await openSettings(user);

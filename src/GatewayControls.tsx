@@ -4,22 +4,19 @@ import {
   Import,
   KeyRound,
   Link2,
-  Pi,
   Plus,
-  Power,
   RefreshCw,
   Route,
   SquarePen,
 } from "lucide-react";
-import { command } from "./bridge";
 import type { GatewayEdit } from "./bridge-contracts";
 import { clientName } from "./ClientSelection";
 import { confirmAction } from "./confirmation";
 import DetailsMenu, { MenuItem } from "./DetailsMenu";
-import { preferredDshProfile } from "./dsh-profile";
-import { agyUnwired, agyUnwiredText } from "./GatewayNotes";
+import type { gatewayActions, GatewayDialog } from "./gateway-actions";
+import GatewaySwitches from "./GatewaySwitches";
 import { useInstance } from "./instance";
-import { piModifiedNodes, piReloadHint, piToggleNotice, piWebModified } from "./pi-gateway";
+import { piModifiedNodes, piReloadHint, piWebModified } from "./pi-gateway";
 import type { ClientId, GatewayState } from "./types";
 
 /**
@@ -33,17 +30,6 @@ export const DEEPSEEK_CLIENTS: readonly ClientId[] = [
   "dsh",
 ];
 
-/** A dialog the page opens for the controls. */
-type ControlDialog =
-  | { kind: "provider" }
-  | { kind: "deepseek" }
-  | { kind: "grokImport" }
-  | { kind: "piImport" }
-  | { kind: "dsh" };
-
-/** Whom the gateway serves: nobody, its client, or pi's link to it alone. */
-type Run = "off" | "on" | "pi";
-
 /**
  * The page's one row of controls: whom the gateway runs for, how it picks a
  * provider, what can be added to it, and what is rarely needed of the client
@@ -52,148 +38,25 @@ type Run = "off" | "on" | "pi";
 export default function GatewayControls({
   clientId,
   state,
-  visibleClients,
+  actions,
   busy,
   run,
   edit,
-  update,
   open,
   notify,
 }: {
   clientId: ClientId;
   state: GatewayState;
-  visibleClients: readonly ClientId[];
+  actions: ReturnType<typeof gatewayActions>;
   busy: boolean;
   run: (fn: () => Promise<unknown>) => void;
   edit: (payload: GatewayEdit) => Promise<unknown>;
-  update: (state: GatewayState) => void;
-  open: (dialog: ControlDialog) => void;
+  open: (dialog: GatewayDialog) => void;
   notify: (text: string) => void;
 }) {
-  const { takeover, supports } = useInstance();
+  const { takeover } = useInstance();
   const name = clientName(clientId);
-  const current: Run = state.running ? "on" : state.piOnly ? "pi" : "off";
-  // A platform's gateway can run for pi's links alone, taking nothing of
-  // its client over; pi has no such run of its own.
-  const piOnlyOffered =
-    clientId !== "pi" && visibleClients.includes("pi") && takeover(clientId);
-
-  const importDsh = () =>
-    run(async () => {
-      const preview = await command("preview_dsh_profile", {
-        profile: preferredDshProfile(),
-      });
-      const importable = (preview.providers ?? []).filter((p) => !p.error);
-      if (
-        !preview.profile ||
-        preview.providers?.some((p) => p.error) ||
-        // Nothing to answer a conversation once DSH is taken over: DSH's own
-        // key can be added with it, which the panel asks about.
-        (!state.running &&
-          supports("get_dsh_deepseek_key") &&
-          !importable.length &&
-          !state.providers.some((p) => p.queued && !p.specialOnly))
-      ) {
-        open({ kind: "dsh" });
-        return;
-      }
-      const { connectDsh } = await import("./DshProfile");
-      // A profile the user sent elsewhere in DSH stays there: only the
-      // panel's own confirmation takes it back.
-      update(await connectDsh(state, preview, { keepChosen: true }));
-      notify(state.running ? "DSH 已同步" : "DSH 已接入，自动切换已启用");
-    });
-  const importGrok = () =>
-    run(async () => {
-      if (state.running) return;
-      if (state.grokManaged) {
-        update(
-          await command("start_gateway", {
-            clientId: "grok",
-            expectedRevision: state.revision,
-            expectedConfigRevision: state.configRevision,
-          }),
-        );
-      } else {
-        const preview = await command("preview_grok_import", {});
-        if (!preview.token || preview.error) {
-          open({ kind: "grokImport" });
-          return;
-        }
-        update(
-          await command("commit_grok_import", {
-            token: preview.token,
-            expectedRevision: preview.revision,
-          }),
-        );
-      }
-      notify("Grok 已接入");
-    });
-
-  const told = (next: GatewayState) =>
-    notify(
-      clientId === "pi"
-        ? piToggleNotice(next.running)
-        : clientId !== "agy"
-          ? `配置已切换，请重新打开 ${name}`
-          : !next.running
-            ? "已停用，新运行的 agy 恢复直连"
-            : agyUnwired(next.agyShell)
-              ? agyUnwiredText
-              : "已接入，请打开新的终端运行 agy",
-    );
-  /** Gives the client back; also what settles a change left half done. */
-  const stop = () =>
-    run(async () => {
-      const next = await command("stop_gateway", {
-        clientId,
-        expectedConfigRevision: state.configRevision,
-      });
-      update(next);
-      told(next);
-    });
-  /** Takes the client over, whether the gateway ran for pi alone or not at all. */
-  const start = () => {
-    // Taken over for the first time, what these two are set up with is
-    // read into the gateway on the way.
-    if (clientId === "grok" && !state.grokManaged) return importGrok();
-    if (clientId === "dsh" && !state.dshProfile) return importDsh();
-    run(async () => {
-      const next = await command("start_gateway", {
-        clientId,
-        expectedRevision: state.revision,
-        expectedConfigRevision: state.configRevision,
-      });
-      update(next);
-      told(next);
-    });
-  };
-  /** Runs for pi alone, or stops doing so; a client held is given back first. */
-  const forPi = (enabled: boolean) =>
-    run(async () => {
-      const next = await command("set_gateway_pi_only", {
-        clientId,
-        enabled,
-        expectedRevision: state.revision,
-      });
-      update(next);
-      notify(
-        !enabled
-          ? "已停用，pi 接入保留"
-          : state.running
-            ? `${name} 配置已还原，网关仅为 pi 运行`
-            : state.listener.runningClients.includes("pi")
-              ? `已仅为 pi 开启，在 pi 的 /model 选择 vela-${clientId} 模型`
-              : "已仅为 pi 开启，pi 网关启用后写入接入节点",
-      );
-    });
-  const turn = (to: Run) => {
-    if (to === current) return;
-    if (to === "on") start();
-    else if (to === "pi") forPi(true);
-    else if (current === "pi") forPi(false);
-    else stop();
-  };
+  const { importDsh, importGrok } = actions;
 
   const setOfficial = (enabled: boolean) =>
     run(async () => {
@@ -341,71 +204,14 @@ export default function GatewayControls({
       </MenuItem>
     ) : null;
 
-  const runs: [Run, string, string?][] = [
-    ["off", "停用"],
-    ["on", "启用"],
-    // Running for pi alone, it can be told so and stopped wherever that is.
-    ...(piOnlyOffered || current === "pi"
-      ? [
-          ["pi", "仅 pi", "只为 pi 的接入运行网关，不改动客户端配置"] as [
-            Run,
-            string,
-            string,
-          ],
-        ]
-      : []),
-  ];
   return (
     <div className="gateway-controls">
-      {!state.running && state.recoveryPending ? (
-        <button
-          type="button"
-          className="primary"
-          disabled={busy || !takeover(clientId)}
-          onClick={stop}
-        >
-          <Power size={15} />
-          处理事务
-        </button>
-      ) : (
-        <div
-          className="segmented gateway-run"
-          role="group"
-          aria-label="运行状态"
-        >
-          {runs.map(([to, label, title]) => (
-            <button
-              key={to}
-              type="button"
-              disabled={busy || !takeover(clientId)}
-              aria-pressed={current === to}
-              title={title}
-              onClick={() => turn(to)}
-            >
-              {to === "pi" ? <Pi size={14} /> : to === "on" && <Power size={14} />}
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="segmented" role="group" aria-label="路由模式">
-        {(
-          [
-            ["manual", "手动"],
-            ["auto", "自动"],
-          ] as const
-        ).map(([mode, label]) => (
-          <button
-            key={mode}
-            type="button"
-            disabled={busy}
-            aria-pressed={state.mode === mode}
-            onClick={() => run(() => edit({ op: "mode", mode }))}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <GatewaySwitches
+        state={state}
+        actions={actions}
+        busy={busy}
+        takeover={takeover(clientId)}
+      />
       <div className="gateway-more">
         {sources.length ? (
           <DetailsMenu

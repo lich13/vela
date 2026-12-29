@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, LoginState, ViewState } from "./types";
@@ -7,7 +7,7 @@ import { answer, calls, deferred, mock as mocks } from "./test-bridge";
 import { viewState } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
-import App from "./App";
+import { renderAccounts } from "./test-app";
 
 let state: ViewState;
 let login: LoginState;
@@ -115,7 +115,7 @@ function emitLogin(update: Partial<LoginState>) {
 }
 
 async function mount() {
-  render(<App />);
+  renderAccounts();
   await screen.findByRole("heading", { name: "账号", level: 1 });
   await waitFor(() =>
     expect(document.querySelectorAll(".account-row")).toHaveLength(

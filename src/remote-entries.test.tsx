@@ -6,7 +6,7 @@ vi.mock("./bridge", async () => ({
   ...(await import("./test-bridge")).unfrozenBridge,
   preview: true,
 }));
-import App from "./App";
+import { renderAccounts } from "./test-app";
 import AntigravityAccounts from "./AntigravityAccounts";
 import Gateway from "./Gateway";
 import QuickPanel from "./QuickPanel";
@@ -66,7 +66,7 @@ beforeEach(() => {
 afterEach(() => localStorage.clear());
 
 it("the Codex account page of a server keeps import and export and has no sign-in entries", async () => {
-  render(<App />);
+  renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
   const exchange = within(screen.getByRole("group", { name: "账号导入导出" }));
   for (const name of ["导入", "导出"])
@@ -78,7 +78,7 @@ it("the Codex account page of a server keeps import and export and has no sign-i
 
 it("this machine keeps them, and switching instances reads the pages again", async () => {
   setInstanceState(instances("local"));
-  render(<App />);
+  renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
   expect(
     within(screen.getByRole("group", { name: "账号导入导出" })).getAllByRole(
@@ -98,7 +98,7 @@ it("this machine keeps them, and switching instances reads the pages again", asy
 });
 
 it("a server that comes back is read again, one that drops keeps the page", async () => {
-  render(<App />);
+  renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
   const offline: InstanceState = {
     ...instances("m1"),
@@ -125,7 +125,7 @@ it("a server that answers for the first time is not read a second time", async (
   // As the app starts with a server selected: it has not answered yet.
   setInstanceState(instances("local"));
   setInstanceState(away("connecting"));
-  render(<App />);
+  renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
   act(() => setInstanceState(instances("m1")));
   expect(calls("get_state")).toHaveLength(1);
@@ -133,7 +133,7 @@ it("a server that answers for the first time is not read a second time", async (
 });
 
 it("a lost server connected to again by choosing it once more is read again", async () => {
-  render(<App />);
+  renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
   act(() => setInstanceState(away("offline")));
   act(() => setInstanceState(away("connecting")));
@@ -143,7 +143,7 @@ it("a lost server connected to again by choosing it once more is read again", as
 });
 
 it("a server lost and back before it ever showed offline is read again, once", async () => {
-  render(<App />);
+  renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
   expect(calls("get_state")).toHaveLength(1);
   // The desktop app dials it again by itself: the window only ever sees it
@@ -165,7 +165,7 @@ it("a server lost and back before it ever showed offline is read again, once", a
 });
 
 it("a server back before it ever showed offline leaves the window with an unsaved edit as it is", async () => {
-  render(<App />);
+  renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
   await userEvent.click(screen.getByRole("button", { name: /^设置/ }));
   await userEvent.click(await screen.findByRole("button", { name: "浅色" }));
@@ -185,7 +185,7 @@ it("a server back before it ever showed offline leaves the window with an unsave
 });
 
 it("a server that comes back leaves the window with an unsaved edit as it is, and the quick panel reads again", async () => {
-  render(<App />);
+  renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
   await userEvent.click(screen.getByRole("button", { name: /^设置/ }));
   await userEvent.click(await screen.findByRole("button", { name: "浅色" }));
@@ -221,7 +221,7 @@ it("Antigravity accounts of a server are imported and exported", async () => {
 });
 
 it("Claude accounts of a server are imported and exported", async () => {
-  render(<App />);
+  renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
   await userEvent.click(screen.getByRole("button", { name: "Claude Code" }));
   await screen.findByRole("heading", { name: "尚无已保存的 Claude 账号" });
@@ -297,7 +297,7 @@ it("the look and the notification switch stay this machine's", async () => {
     ...structuredClone(demo),
     preferences: name === "set_preferences" ? args!.preferences : own,
   }));
-  render(<App />);
+  renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
   await waitFor(() => expect(document.documentElement.dataset.theme).toBe("dark"));
 

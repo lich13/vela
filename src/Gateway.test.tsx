@@ -9,6 +9,7 @@ import type {
   ProviderQuota,
 } from "./types";
 import type { DshPreview } from "./bridge-contracts";
+import { forgetLive } from "./live-cache";
 import { answer, calls, mock } from "./test-bridge";
 import { menuItems, menuOf, pick } from "./test-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
@@ -886,6 +887,7 @@ it("agy names the saved model its list lacks and the one run instead", async () 
   ).toBeInTheDocument();
   expect(screen.queryByText(/可能不在网关模型列表中/)).not.toBeInTheDocument();
   unmount();
+  forgetLive();
   state = {
     ...state,
     agyShell: {
@@ -1384,7 +1386,7 @@ it.each(["codex", "claude", "grok", "dsh"] as const)(
   },
 );
 
-it("keeps a gateway event that arrives before the initial read", async () => {
+it("keeps a gateway event that arrives while the initial read is out", async () => {
   let resolve!: (value: GatewayState) => void;
   mock.command.mockImplementation((name) =>
     name === "get_gateway"
@@ -1394,6 +1396,7 @@ it("keeps a gateway event that arrives before the initial read", async () => {
       : Promise.resolve(null),
   );
   render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+  await waitFor(() => expect(resolve).toBeDefined());
   const latest = { ...state, running: true };
   await act(async () => {
     mock.listeners.get("gateway-state")!(latest);
@@ -1962,6 +1965,7 @@ describe("Claude Code's own login", () => {
         expect(notify).toHaveBeenLastCalledWith("官方登录已关闭"),
       );
       view.unmount();
+      forgetLive();
     }
   });
 

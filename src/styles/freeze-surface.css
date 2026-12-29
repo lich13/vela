@@ -13,7 +13,7 @@
       transparent 65%
     ),
     var(--surface);
-  box-shadow: var(--surface-highlight), var(--shadow-sm);
+  box-shadow: var(--shadow-sm);
   transition:
     border-color 120ms ease,
     background 120ms ease,
@@ -65,7 +65,7 @@
 }
 
 .quick-freeze-green {
-  --freeze-color: var(--latency-good);
+  --freeze-color: var(--success);
 }
 
 .freeze-effect-thaw ~ .quick-freeze-green {
@@ -87,7 +87,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 16px;
+  font-size: var(--text-lg);
   font-weight: 640;
   line-height: 22px;
   color: var(--freeze-color);
@@ -112,7 +112,7 @@
   padding: 0 13px;
   border-radius: var(--radius-pill);
   white-space: nowrap;
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 600;
 }
 
@@ -121,7 +121,7 @@
   flex-wrap: wrap;
   gap: 6px 12px;
   margin-top: 9px;
-  font-size: 14px;
+  font-size: var(--text-md);
   line-height: 20px;
   color: var(--muted);
 }
@@ -142,7 +142,7 @@
 
 .quick-freeze-error {
   margin-top: 8px;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--error);
 }
 
@@ -159,7 +159,7 @@
 }
 
 .quick-freeze-compact .quick-freeze-main strong {
-  font-size: 14px;
+  font-size: var(--text-md);
   line-height: 20px;
 }
 
@@ -509,25 +509,23 @@
       ),
       radial-gradient(
         115% 125% at 100% 100%,
-        color-mix(in srgb, var(--accent-teal) 18%, transparent),
+        color-mix(in srgb, var(--teal) 18%, transparent),
         transparent 64%
       ),
       var(--surface);
     box-shadow:
       0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent),
-      0 0 24px color-mix(in srgb, var(--accent-teal) 26%, transparent),
-      var(--surface-highlight),
+      0 0 24px color-mix(in srgb, var(--teal) 26%, transparent),
       var(--shadow-sm);
   }
   45% {
-    border-color: color-mix(in srgb, var(--accent-teal) 44%, var(--line));
+    border-color: color-mix(in srgb, var(--teal) 44%, var(--line));
     box-shadow:
-      0 0 16px color-mix(in srgb, var(--accent-teal) 20%, transparent),
-      var(--surface-highlight),
+      0 0 16px color-mix(in srgb, var(--teal) 20%, transparent),
       var(--shadow-sm);
   }
   100% {
-    box-shadow: var(--surface-highlight), var(--shadow-sm);
+    box-shadow: var(--shadow-sm);
   }
 }
 
@@ -538,8 +536,8 @@
     transform: scale(1.22);
   }
   50% {
-    background: var(--accent-teal);
-    box-shadow: 0 0 14px color-mix(in srgb, var(--accent-teal) 72%, transparent);
+    background: var(--teal);
+    box-shadow: 0 0 14px color-mix(in srgb, var(--teal) 72%, transparent);
   }
   100% {
     background: currentColor;

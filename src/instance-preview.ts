@@ -6,12 +6,39 @@ const local = (): InstanceState["connection"] => ({
   error: null,
   unsupported: [],
 });
+/** `?instance=connecting|connected|offline` opens on a server standing so. */
+const standing = (["connecting", "connected", "offline"] as const).find(
+  (status) => status === new URLSearchParams(location.search).get("instance"),
+);
+const server: Machine = {
+  id: "tokyo",
+  name: "东京",
+  kind: "linux",
+  sshHost: "tokyo",
+  fallbackHost: "tokyo-lan",
+  useSudo: false,
+};
 let state: InstanceState = {
   revision: "instances-preview",
-  active: "local",
-  machines: [],
-  connection: local(),
+  active: standing ? server.id : "local",
+  machines: standing ? [server] : [],
+  connection: standing
+    ? {
+        ...local(),
+        status: standing,
+        version: standing === "connected" ? "0.66.0" : null,
+        error:
+          standing === "offline" ? "无法连接 tokyo：连接超时" : null,
+      }
+    : local(),
 };
+/** What a shared command comes to while the server shown does not answer. */
+export async function reachPreview() {
+  if (state.active === "local" || state.connection.status === "connected")
+    return;
+  if (state.connection.status === "connecting") await new Promise(() => {});
+  throw { code: "SSH", message: state.connection.error };
+}
 export const instanceCommands = [
   "get_instances",
   "save_instance",
@@ -35,7 +62,7 @@ export function instancePreview(
     // An alias named `unreachable` previews the failure.
     if (args.sshHost === "unreachable")
       throw { code: "SSH", message: "无法连接 unreachable：连接超时" };
-    return { version: "0.41.0" };
+    return { version: "0.66.0" };
   }
   if (args.expectedRevision !== state.revision)
     throw { code: "CONFLICT", message: "实例列表已更新，请重试" };
@@ -57,7 +84,7 @@ export function instancePreview(
     connection:
       active === "local"
         ? local()
-        : { ...local(), status: "connected", version: "0.41.0" },
+        : { ...local(), status: "connected", version: "0.66.0" },
   };
   emit("instance-state", structuredClone(state));
   return structuredClone(state);

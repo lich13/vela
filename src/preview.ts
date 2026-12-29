@@ -7,14 +7,19 @@ import {
 } from "./power-preview";
 import { gatewayPreview } from "./gateway-preview";
 import { piCommands, piPreview } from "./pi-preview";
-import { instanceCommands, instancePreview } from "./instance-preview";
+import {
+  instanceCommands,
+  instancePreview,
+  reachPreview,
+} from "./instance-preview";
 import { providerTestingPreview } from "./provider-testing-preview";
 import { agentCommands, agentPreview } from "./agent-preview";
-import type {
-  ClaudeAuthState,
-  DeepSeekKeyResult,
-  PiImportResult,
-  QuickPreferences,
+import {
+  desktopCommands,
+  type ClaudeAuthState,
+  type DeepSeekKeyResult,
+  type PiImportResult,
+  type QuickPreferences,
 } from "./bridge-contracts";
 import {
   GATEWAY_CLIENTS,
@@ -25,6 +30,11 @@ import {
   type LoginState,
 } from "./types";
 import { densePreview } from "./preview-fixtures";
+import {
+  officialQuotaCommands,
+  officialQuotaPreview,
+} from "./official-quota-preview";
+const desktop = new Set<string>(desktopCommands);
 const previewParams = new URLSearchParams(location.search);
 const previewTheme = previewParams.get("theme");
 /** `?update=1` shows a newer release than this one. */
@@ -298,10 +308,13 @@ let imports = importPreview
       },
     ]
   : [];
+/** With `own`, what is asked of this machine whichever instance is shown. */
 export async function run(
   name: string,
   args: Record<string, unknown>,
+  own = false,
 ): Promise<unknown> {
+  if (!own && !desktop.has(name)) await reachPreview();
   if (name === "get_gateway_freeze") return freezeView();
   if (name === "set_gateway_frozen") {
     const selected = freezeScopes.filter(
@@ -387,6 +400,8 @@ export async function run(
   if (powerCommands.includes(name)) return powerPreview(name, args, emit);
   if (agentCommands.includes(name)) return agentPreview(name, args);
   if (instanceCommands.includes(name)) return instancePreview(name, args, emit);
+  if (officialQuotaCommands.includes(name))
+    return officialQuotaPreview(name, args, emit);
   if (piCommands.includes(name)) return piPreview(name, args, emit);
   // pi's files are read and saved by its own commands; these refuse it, as
   // the app does, and never answer with another client's document.

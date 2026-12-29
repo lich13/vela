@@ -11,7 +11,7 @@ import {
   type SharedCommands,
 } from "./bridge-contracts";
 import { currentInstance, setInstanceState } from "./instance";
-const native = "__TAURI_INTERNALS__" in window;
+export const native = "__TAURI_INTERNALS__" in window;
 export const preview = import.meta.env.DEV && !native;
 const desktop = new Set<string>(desktopCommands);
 const shared = new Set<string>(sharedEvents);
@@ -48,8 +48,12 @@ export const local = {
     name: K,
     ...params: CommandParams<K>
   ): Promise<CommandResult<K>> {
-    return native
-      ? invoke<CommandResult<K>>("call", { name, args: params[0] ?? {} })
+    if (native)
+      return invoke<CommandResult<K>>("call", { name, args: params[0] ?? {} });
+    return import.meta.env.DEV
+      ? (import("./preview").then(({ run }) =>
+          run(name, params[0] ?? {}, true),
+        ) as Promise<CommandResult<K>>)
       : command(name, ...params);
   },
 };

@@ -1,0 +1,170 @@
+import { useSyncExternalStore } from "react";
+import type { EventMap } from "./bridge-contracts";
+import { instanceKey } from "./instance";
+import { forgetLive, held as entries } from "./live-cache";
+import { subscriptions } from "./subscriptions";
+import { errorOf } from "./types";
+
+/**
+ * What the pages show of the instance on screen, kept as they come and go: a
+ * page shows what was last known at once and reads it again behind that. A
+ * value that came with an event, or as the answer to a command, is newer than
+ * any read that was under way. Nothing here outlasts the instance it was read
+ * of, a lost connection to it included.
+ *
+ * Only what may be shown without asking is kept here: no token, no text of a
+ * configuration file and no upstream's answer in full.
+ */
+export type Source<Arg, T> = {
+  read: (arg: Arg) => Promise<T>;
+  /** The events that carry the value or say that it has to be read again. */
+  watch: (held: Held<T>, arg: Arg) => Watches;
+};
+type Watches = {
+  [K in keyof EventMap]?: (payload: EventMap[K]) => void;
+};
+type Held<T> = {
+  get: () => T | undefined;
+  set: (value: T) => void;
+  /** Reads it again; a call while a read is out is answered by a later one. */
+  refresh: () => Promise<void>;
+};
+type Shown<T> = {
+  value: T | undefined;
+  /** Why the last read failed; a value that comes clears it. */
+  error: string;
+  /** The value was read, or came, since this was last shown. */
+  fresh: boolean;
+};
+
+class Entry<Arg, T> implements Held<T> {
+  shown: Shown<T> = { value: undefined, error: "", fresh: false };
+  private listeners = new Set<() => void>();
+  private events: ReturnType<typeof subscriptions> | undefined;
+  /** Counts what was asked and what came: only the latest of them counts. */
+  private turn = 0;
+
+  constructor(
+    private source: Source<Arg, T>,
+    private arg: Arg,
+  ) {}
+
+  get = () => this.shown.value;
+  snapshot = () => this.shown;
+
+  private show(next: Partial<Shown<T>>) {
+    this.shown = { ...this.shown, ...next };
+    for (const fn of [...this.listeners]) fn();
+  }
+
+  set = (value: T) => {
+    this.turn++;
+    const same = share(this.shown.value, value) as T;
+    if (same === this.shown.value && this.shown.fresh && !this.shown.error)
+      return;
+    this.show({ value: same, error: "", fresh: true });
+  };
+
+  refresh = async () => {
+    const turn = ++this.turn;
+    try {
+      const value = await this.source.read(this.arg);
+      if (turn === this.turn) this.set(value);
+    } catch (e) {
+      if (turn === this.turn) this.show({ error: errorOf(e).message });
+    }
+  };
+
+  listen = (fn: () => void) => {
+    this.listeners.add(fn);
+    if (!this.events) {
+      this.shown = { ...this.shown, fresh: false };
+      const events = subscriptions((e) =>
+        this.show({ error: errorOf(e).message }),
+      );
+      this.events = events;
+      const watches = this.source.watch(this, this.arg);
+      // Listened for before it is read, so that nothing falls in between.
+      void Promise.all(
+        (Object.keys(watches) as (keyof EventMap)[]).map((name) =>
+          events.watch(name, watches[name] as (payload: unknown) => void),
+        ),
+      ).then(() => {
+        if (this.events === events) void this.refresh();
+      });
+    }
+    return () => {
+      this.listeners.delete(fn);
+      // Another page that shows the same may be on its way in.
+      queueMicrotask(() => {
+        if (this.listeners.size || !this.events) return;
+        this.events.dispose();
+        this.events = undefined;
+        this.turn++;
+      });
+    };
+  };
+}
+
+let of = instanceKey();
+let names = 0;
+
+/** Declares a value of the instance; call it once, outside any component. */
+export function live<Arg extends string | void, T>(source: Source<Arg, T>) {
+  const name = `${++names}`;
+  const entry = (arg: Arg): Entry<Arg, T> => {
+    if (of !== instanceKey()) {
+      of = instanceKey();
+      forgetLive();
+    }
+    const key = `${name}:${arg ?? ""}`;
+    let found = entries.get(key) as Entry<Arg, T> | undefined;
+    if (!found) entries.set(key, (found = new Entry(source, arg)));
+    return found;
+  };
+  return {
+    entry: (arg: Arg): Held<T> => entry(arg),
+    /** The value as it changes, for as long as the component is shown. */
+    use(arg: Arg) {
+      const held = entry(arg);
+      const shown = useSyncExternalStore(held.listen, held.snapshot);
+      return { ...shown, set: held.set, refresh: held.refresh };
+    },
+  };
+}
+
+const plain = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const idOf = (v: unknown) =>
+  plain(v) && typeof v.id === "string" ? v.id : undefined;
+
+/**
+ * `next`, with every part that says the same as before being the very one
+ * that was there: what is drawn from an unchanged part is not drawn again.
+ * What a list holds is matched by `id` where it has one, so that moving a row
+ * leaves the others be.
+ */
+export function share(before: unknown, next: unknown): unknown {
+  if (Object.is(before, next)) return before;
+  if (Array.isArray(before) && Array.isArray(next)) {
+    const byId = new Map(
+      before.map((v) => [idOf(v), v] as const).filter(([id]) => id),
+    );
+    const shared = next.map((v, i) => share(byId.get(idOf(v)) ?? before[i], v));
+    return shared.length === before.length &&
+      shared.every((v, i) => v === before[i])
+      ? before
+      : shared;
+  }
+  if (plain(before) && plain(next)) {
+    const names = Object.keys(next);
+    const shared: Record<string, unknown> = {};
+    let same = names.length === Object.keys(before).length;
+    for (const name of names) {
+      shared[name] = share(before[name], next[name]);
+      if (shared[name] !== before[name] || !(name in before)) same = false;
+    }
+    return same ? before : shared;
+  }
+  return next;
+}
