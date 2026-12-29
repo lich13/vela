@@ -197,6 +197,7 @@ struct QuickPanelViewModel: Codable, Equatable {
     let controls: ControlsCardModel
     let limitError: String?
     let limitCloseSeq: UInt64
+    let orderBackSeq: UInt64
     let instances: [InstanceTabModel]
     let remote: Bool
     let speed: SpeedCardModel?
@@ -231,6 +232,7 @@ struct QuickPanelViewModel: Codable, Equatable {
         ),
         limitError: nil,
         limitCloseSeq: 0,
+        orderBackSeq: 0,
         instances: [],
         remote: false,
         speed: nil
@@ -658,12 +660,15 @@ final class QuickPanelStore: ObservableObject {
             // Tried again, it is tried against the gateway as it is by then.
             limit?.expectedRevision = nil
         }
-        // Nothing can be saved of a provider that is not there.
-        if next.gateway == nil { limit = nil }
+        // Nothing can be done to a provider that is not there.
+        if next.gateway == nil {
+            limit = nil
+            dropped = nil
+        }
         if let drag = drag, drag.expectedRevision != next.gateway?.revision { self.drag = nil }
-        // Refused, the order is the gateway's again. Taken, it stays until the
-        // gateway tells it: a server does so only when it is next read.
-        if dropped != nil, before.busy && !next.busy, next.errorBanner != nil { dropped = nil }
+        // Not taken, the order is the gateway's again. Taken, it stays until
+        // the gateway tells it: a server does so only when it is next read.
+        if next.orderBackSeq != before.orderBackSeq { dropped = nil }
         // The detail goes with the provider, and with its quota once turned off.
         if let id = detailId, next.gateway?.providers.contains(where: { $0.id == id && !$0.quotaOff }) != true {
             detailId = nil

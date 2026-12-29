@@ -157,6 +157,9 @@ pub struct QuickPanelViewModel {
     pub controls: ControlsCardModel,
     pub limit_error: Option<String>,
     pub limit_close_seq: u64,
+    /// Counts the orders of the providers that were not taken: what was
+    /// dropped goes back to where the gateway has it.
+    pub order_back_seq: u64,
     /// This machine and the servers, once there is a server to switch to.
     pub instances: Vec<InstanceTabModel>,
     /// A server is shown: what belongs to this machine alone is left out.
@@ -524,6 +527,7 @@ struct EphemeralState {
     freeze_busy: bool,
     messages: Messages,
     limit_close_seq: u64,
+    order_back_seq: u64,
     /// Why this machine's accounts could not be read, as the last state told.
     accounts_error: Option<String>,
     cancelling_waits: HashSet<String>,
@@ -946,6 +950,7 @@ impl Host {
             controls,
             limit_error: st.messages.said(&Speaker::Limit, now_inst),
             limit_close_seq: st.limit_close_seq,
+            order_back_seq: st.order_back_seq,
             instances: instance_tabs(st.instances.as_ref()),
             remote: server.is_some(),
             speed,

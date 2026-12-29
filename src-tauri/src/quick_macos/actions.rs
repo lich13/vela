@@ -374,8 +374,11 @@ impl Host {
                 expected_revision,
             } => {
                 let edit = gateway::Edit::Reorder { ids };
-                self.edit(&spot, edit, expected_revision, Speaker::Action)
-                    .await;
+                let taken = self.edit(&spot, edit, expected_revision, Speaker::Action);
+                if !taken.await {
+                    self.state.lock().order_back_seq += 1;
+                    self.render_if_visible();
+                }
                 return;
             }
             GatewayAction::ToggleGatewayMode => {
