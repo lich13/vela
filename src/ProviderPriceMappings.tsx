@@ -1,3 +1,4 @@
+import "./styles/usage-forms.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Drawer } from "./Drawer";
@@ -253,7 +254,7 @@ export default function ProviderPriceMappings({
             {error}
           </p>
         )}
-        <div className="usage-form-actions">
+        <div className="form-actions">
           <button
             type="button"
             className="secondary"

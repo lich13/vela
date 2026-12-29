@@ -106,12 +106,9 @@ export default function UsagePiQuota({
       });
   }
   return (
-    <section
-      className="usage-ag-card usage-claude-quota usage-pi-quota"
-      aria-label="pi 官方额度"
-    >
-      <header className="usage-ag-track-head">
-        <h2 className="usage-ag-section-title">官方额度</h2>
+    <section className="usage-quota" aria-label="pi 官方额度">
+      <header className="group-heading">
+        <h2>官方额度</h2>
       </header>
       {!quota && <p className="usage-empty">正在读取官方额度…</p>}
       {quota?.error && (
@@ -125,7 +122,7 @@ export default function UsagePiQuota({
       {groups.map((group) => (
         <section
           key={group.provider}
-          className="usage-pi-quota-group"
+          className="group usage-pi-quota-group"
           aria-label={group.label}
         >
           <h3>{group.label}</h3>

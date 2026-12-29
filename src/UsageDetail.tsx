@@ -1,3 +1,4 @@
+import "./styles/usage-forms.css";
 import {
   OPERATION_LABELS,
   OPERATION_UNITS,
@@ -227,7 +228,7 @@ export default function Detail({
       {r.attempts.length > 1 && (
         <>
           <h3>{r.source === "grok" ? "模型用量" : "此前尝试"}</h3>
-          <dl className="usage-detail-grid">
+          <dl className="detail-grid">
             <dt>{r.source === "grok" ? "估算费用" : "全部尝试费用"}</dt>
             <dd>
               {r.attempts.some((a) => !a.price || a.compactedUnpriced)
@@ -395,9 +396,9 @@ function DetailFields({
   items: [string, React.ReactNode, string?][];
 }) {
   return (
-    <dl className="usage-detail-grid">
+    <dl className="detail-grid">
       {items.map(([label, value, hint]) => (
-        <div key={label} className="usage-detail-pair">
+        <div key={label} className="detail-pair">
           <dt title={hint}>{label}</dt>
           <dd>{value ?? "—"}</dd>
         </div>
@@ -678,7 +679,7 @@ function AttemptDetails({
                   relation.mapped ? (
                     <>
                       {a.upstreamModel}{" "}
-                      <span className="usage-badge" title={relation.title}>
+                      <span className="tag" title={relation.title}>
                         映射
                       </span>
                     </>
@@ -693,7 +694,7 @@ function AttemptDetails({
             relation.mismatch ? (
               <>
                 {a.responseModel}{" "}
-                <span className="usage-badge mismatch" title={relation.title}>
+                <span className="tag warning" title={relation.title}>
                   响应不一致
                 </span>
               </>
@@ -856,7 +857,7 @@ function AttemptDetails({
                 {priceMark && (
                   <>
                     {" "}
-                    <span className="usage-badge">{priceMark}</span>
+                    <span className="tag">{priceMark}</span>
                   </>
                 )}
               </>

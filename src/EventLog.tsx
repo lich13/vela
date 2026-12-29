@@ -1,79 +1,37 @@
-import { DrawerShell } from "./Drawer";
-import {
-  circuitTrigger,
-  primaryCode,
-  reasons,
-  reasonText,
-  summary,
-  summaryMessage,
-} from "./event-text";
-import FailureRuleDialog from "./FailureRuleDialog";
-import type { ErrorResponse } from "./failure-policy-types";
-import {
-  limitLabel,
-  rpmWaitLabel,
-  quotaCheckLabel,
-  quotaBasisLabel,
-  type QuotaCheck,
-} from "./limit-labels";
-import { date } from "./usage-format";
-import { clientName, type RoutingDetails } from "./usage-types";
-import {
-  routingReason,
-  routingInput,
-  routingIdentity,
-  routingBoundary,
-  routingRestriction,
-  routingOutcome,
-  routingFailure,
-} from "./routing-labels";
-import { subscriptions } from "./subscriptions";
-import { useVisible } from "./visibility";
-import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, RefreshCw, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, RefreshCw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { command } from "./bridge";
 import { confirmAction } from "./confirmation";
-import { readGatewayDirectory } from "./gateway-directory";
-import { currentInstance, useInstance } from "./instance";
-import { errorOf, type ClientId, type GatewayState } from "./types";
+import type { Go } from "./destination";
+import EventDetail from "./EventDetail";
+import EventFilters, { noFilters, type Filters } from "./EventFilters";
+import EventRow from "./EventRow";
+import {
+  displayName,
+  external,
+  origins,
+  type actions,
+  type categories,
+} from "./event-labels";
+import type { reasons } from "./event-text";
+import { gatewayDirectory } from "./gateway-directory";
+import type { QuotaCheck } from "./limit-labels";
+import PageBar from "./PageBar";
+import { useKept, useKeptScroll } from "./page-memory";
+import { usePageRefresh } from "./page-refresh";
+import { subscriptions } from "./subscriptions";
+import Tabs from "./Tabs";
 import { useTransientError } from "./transient-error";
-import Tabs, { type Tab } from "./Tabs";
+import { errorOf, type ClientId } from "./types";
+import { useReading } from "./usage-readings";
+import type { RoutingDetails } from "./usage-types";
+import { useVisible } from "./visibility";
 import "./styles/event-log.css";
-
-const actions = {
-  trying_next: "尝试下一供应商",
-  returned: "已反馈客户端",
-  waiting: "等待后重试",
-  stopped: "需要处理",
-  routed: "已切换供应商",
-  reconnecting: "等待后重新连接",
-  retrying_same: "原供应商等待重试",
-  not_retried: "响应已开始，未重试",
-} as const;
-
-const categories = {
-  ordinary_error: "普通错误",
-  circuit_error: "熔断错误",
-  status: "状态记录",
-} as const;
 
 export type EventOrigin =
   "upstream" | "gateway" | "antigravity" | "claude_code" | "pi_session";
 /** Identities of applications whose own error files the log page reads. */
-type ExternalClient = "antigravity" | "claude_code" | "pi_session";
-/** Whether the tab lists another application's errors, not gateway events. */
-const external = (origin: EventOrigin) =>
-  origin === "antigravity" ||
-  origin === "claude_code" ||
-  origin === "pi_session";
-const origins: readonly Tab<EventOrigin>[] = [
-  ["upstream", "上游报错", "amber"],
-  ["gateway", "网关内部", "teal"],
-  ["claude_code", "Claude Code", "blue"],
-  ["antigravity", "Antigravity", "violet"],
-  ["pi_session", "pi", "fuchsia"],
-];
-
+export type ExternalClient = "antigravity" | "claude_code" | "pi_session";
 export type EventRecord = {
   id: string;
   origin: EventOrigin;
@@ -151,184 +109,19 @@ export type EventPage = {
   error: string | null;
 };
 
-type StatusGroup =
-  "" | "success" | "client_error" | "server_error" | "no_status";
+const PAGE = 50;
 
-const client = (id: ClientId | ExternalClient | null) =>
-  id ? clientName(id) : "应用";
-
-const time = (seconds: number) => date(seconds * 1000);
-
-function displayName(name: string, id: string) {
-  return name.length <= 120 &&
-    !/(@|:\/\/|sk-|eyJ|Bearer|[\\/]|[\u0000-\u001f]|\b(?:\d{1,3}\.){3}\d{1,3}\b)/i.test(
-      name,
-    )
-    ? name
-    : "供应商 " + id.slice(0, 8);
-}
-
-function statusText(status: number | null) {
-  return status === null ? "—" : String(status);
-}
-
-function statusTone(status: number | null) {
-  if (status === null) return "none";
-  if (status >= 200 && status < 300) return "success";
-  if (status >= 400 && status < 500) return "client";
-  if (status >= 500) return "server";
-  return "other";
-}
-
-const phases: Record<string, string> = {
-  admission: "准入",
-  connect: "建立连接",
-  headers: "等待响应头",
-  response: "读取响应",
-  stream: "流式响应",
-  ws_handshake: "WebSocket 握手",
-  ws_send: "WebSocket 发送",
-  ws_receive: "WebSocket 接收",
-};
-const timeoutPhases: Record<string, string> = {
-  response_headers: "等待响应头",
-  first_byte: "等待首字节",
-  first_event_idle: "首事件接收静默",
-  error_body_idle: "错误响应接收静默",
-  stream_idle: "上游流静默",
-  buffer_idle: "上游流静默",
-  stream_stall: "传输中静默",
-  hold_idle: "断网时静默",
-  downstream_write: "下游发送无进展",
-  ws_idle: "WebSocket 接收静默",
-  ws_first_byte: "WebSocket 等待首字节",
-  ws_handshake: "WebSocket 握手",
-};
-function circuitCause(r: EventRecord) {
-  return (
-    [
-      r.status != null ? statusText(r.status) : null,
-      r.details?.upstreamCode ?? r.details?.localCode,
-      r.details?.upstreamReason,
-      r.details?.message ||
-        (r.details?.circuit?.causeReason
-          ? reasons[r.details.circuit.causeReason]
-          : null),
-    ]
-      .filter(
-        (value, index, values) =>
-          Boolean(value) && values.indexOf(value) === index,
-      )
-      .join(" · ") || "原因未记录"
-  );
-}
-function actionText(r: EventRecord) {
-  if (r.origin === "pi_session")
-    return r.action === "retrying_same" ? "pi 已自动重试" : actions[r.action];
-  if (r.reason === "circuit_open")
-    return r.details?.circuit?.retryAt != null && r.details.waitSeconds != null
-      ? `等待 ${r.details.waitSeconds} 秒后可探测`
-      : "等待时间未记录";
-  const prefix = r.details?.countedFailure === false ? "未计入熔断，" : "";
-  const wait = r.details?.waitSeconds;
-  if (wait && ["trying_next", "returned", "stopped"].includes(r.action))
-    return `${prefix}${actions[r.action]} · 当前${r.details?.healthScope === "model" ? "模型" : "供应商"}冷却 ${wait} 秒`;
-  return `${prefix}${wait ? `${r.action === "retrying_same" ? "原供应商" : ""}等待 ${wait} 秒${r.action === "reconnecting" ? "重连" : "重试"}` : actions[r.action]}`;
-}
-function piRoute(pi: NonNullable<NonNullable<EventRecord["details"]>["pi"]>) {
-  if (!pi.throughVela) return "直连";
-  return pi.linked ? `经 Vela · 接入 ${clientName(pi.linked)}` : "经 Vela";
-}
-function wireStatus(r: EventRecord) {
-  return (
-    [
-      r.status == null ? null : statusText(r.status),
-      r.details?.wsCloseCode ? `WS ${r.details.wsCloseCode}` : null,
-    ]
-      .filter(Boolean)
-      .join(" · ") || "—"
-  );
-}
-
-const EventRow = memo(function EventRow({
-  record: r,
-  providerName,
-  onSelect,
-}: {
-  record: EventRecord;
-  providerName: string;
-  onSelect: (record: EventRecord) => void;
-}) {
-  const cat = r.category;
-  return (
-    <tr data-category={cat}>
-      <td>
-        <time title={new Date(r.lastAt * 1000).toISOString()}>
-          {time(r.lastAt)
-            .split(" ")
-            .map((part, i) => (
-              <span key={i}>{part}</span>
-            ))}
-        </time>
-      </td>
-      <td>
-        <span data-client={r.clientId ?? undefined}>{client(r.clientId)}</span>
-        <strong title={providerName}>{providerName}</strong>
-      </td>
-      <td>
-        <span
-          className={
-            "event-status " +
-            (r.details?.errorBasis || r.level !== "info"
-              ? r.level === "error"
-                ? "server"
-                : "client"
-              : statusTone(r.status))
-          }
-          data-ws={r.details?.wsCloseCode != null ? "true" : undefined}
-          title={wireStatus(r)}
-        >
-          {r.status != null && <span>{statusText(r.status)}</span>}
-          {r.details?.wsCloseCode != null && (
-            <span>WS {r.details.wsCloseCode}</span>
-          )}
-          {r.status == null && r.details?.wsCloseCode == null && "—"}
-        </span>
-      </td>
-      <td>
-        <div className="event-error-cell">
-          <button
-            className={"event-code " + r.level}
-            data-category={cat}
-            aria-label={reasonText(r)}
-            title={summary(r)}
-            onClick={(e) => {
-              e.currentTarget.focus({ preventScroll: true });
-              onSelect(r);
-            }}
-          >
-            <span className="event-summary-text">
-              <code className="event-primary-code">{primaryCode(r)}</code>
-              <span className="event-message-text">{summaryMessage(r)}</span>
-            </span>
-            {r.count > 1 && (
-              <span className="event-count">×{r.count.toLocaleString()}</span>
-            )}
-          </button>
-        </div>
-      </td>
-      <td>
-        <span className="event-action-text" title={actionText(r)}>
-          {actionText(r)}
-        </span>
-      </td>
-    </tr>
-  );
+type View = { origin: EventOrigin; page: number; filters: Filters };
+const initialView = (): View => ({
+  origin: "upstream",
+  page: 1,
+  filters: noFilters,
 });
 
 export default function EventLog({
   focus,
   consumed,
+  go,
 }: {
   focus?: {
     /** Without one, the log of the provider or the platform. */
@@ -338,39 +131,14 @@ export default function EventLog({
     sequence: number;
   } | null;
   consumed?: () => void;
+  /** Where an event's details send the window: to its provider, to its usage. */
+  go?: Go;
 } = {}) {
-  const { key: instanceKey } = useInstance();
-  const [data, setData] = useState<EventPage>({
-    items: [],
-    total: 0,
-    page: 1,
-    error: null,
-  });
-  const [filters, setFilters] = useState({
-    clientId: "",
-    providerId: "",
-    level: "",
-    category: "",
-    reason: "",
-    statusGroup: "" as StatusGroup,
-    from: "",
-    to: "",
-  });
-  const [origin, setOrigin] = useState<EventOrigin>("upstream");
-  const [page, setPage] = useState(1);
+  const [view, setView] = useKept("logs", initialView);
   const [error, setError] = useTransientError();
-  // A list that cannot be read stays reported until a read succeeds.
-  const [loadError, setLoadError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [providers, setProviders] = useState<
-    Record<string, { name: string; clientId: ClientId }>
-  >({});
+  const [clearing, setClearing] = useState(false);
   const [selected, setSelected] = useState<EventRecord | null>(null);
   const visible = useVisible("app-visibility", (message) => setError(message));
-  const sequence = useRef(0);
-  const flight = useRef<{ key: string; promise: Promise<EventPage> } | null>(
-    null,
-  );
   const detailSequence = useRef(0);
   useEffect(
     () => () => {
@@ -379,30 +147,33 @@ export default function EventLog({
     [],
   );
 
+  // Before anything is read for what the log was narrowed to until now.
+  const [focused, setFocused] = useState(0);
+  if (focus && focus.sequence !== focused) {
+    setFocused(focus.sequence);
+    setView((now) => ({
+      // Which one an event is of is told once it is read.
+      origin: focus.id && !external(now.origin) ? now.origin : "upstream",
+      page: 1,
+      filters: {
+        ...noFilters,
+        clientId: focus.clientId,
+        providerId: focus.providerId ?? "",
+      },
+    }));
+  }
   useEffect(() => {
     if (!focus) return;
-    const current = focus;
     const request = ++detailSequence.current;
     consumed?.();
-    setFilters((old) => ({
-      ...old,
-      clientId: current.clientId,
-      providerId: current.providerId ?? "",
-      reason: "",
-      category: "",
-      level: "",
-      statusGroup: "",
-    }));
-    setPage(1);
-    if (!current.id) {
-      setOrigin("upstream");
+    if (!focus.id) {
       setSelected(null);
       return;
     }
-    void command("get_app_event", { id: current.id })
+    void command("get_app_event", { id: focus.id })
       .then((record) => {
         if (record && request === detailSequence.current) {
-          setOrigin(record.origin);
+          setView((now) => ({ ...now, origin: record.origin }));
           setSelected(record);
         }
       })
@@ -411,352 +182,207 @@ export default function EventLog({
       });
   }, [focus?.sequence]);
 
-  const load = useCallback(
-    async (fresh = false) => {
-      if (fresh) flight.current = null;
-      const request = ++sequence.current;
-      try {
-        const filter = Object.fromEntries(
-          Object.entries(filters).filter(([, value]) => value),
-        );
-        const args = {
-          filter: {
-            ...filter,
-            origin,
-            page,
-            from: filters.from
-              ? Math.floor(new Date(filters.from).getTime() / 1000)
-              : null,
-            to: filters.to
-              ? Math.floor(new Date(filters.to).getTime() / 1000)
-              : null,
-          },
-        };
-        const key = JSON.stringify(args);
-        const promise =
-          flight.current?.key === key
-            ? flight.current.promise
-            : command("get_app_events", args);
-        flight.current = { key, promise };
-        const result = await promise.finally(() => {
-          if (flight.current?.promise === promise) flight.current = null;
-        });
-        if (request === sequence.current) {
-          setData(result);
-          setLoadError("");
-        }
-      } catch (e) {
-        if (request === sequence.current) setLoadError(errorOf(e).message);
-      }
+  const { origin, page, filters } = view;
+  const scope = JSON.stringify(view);
+  const log = useReading({
+    name: "events",
+    scope,
+    shown: visible,
+    read: () => {
+      const second = (time: string) =>
+        time ? Math.floor(new Date(time).getTime() / 1000) : null;
+      return command("get_app_events", {
+        filter: {
+          ...Object.fromEntries(
+            Object.entries(filters).filter(([, value]) => value),
+          ),
+          origin,
+          page,
+          from: second(filters.from),
+          to: second(filters.to),
+        },
+      });
     },
-    [filters, page, origin],
-  );
+  });
+  const { load } = log;
+  // What was read for other filters stays up, dimmed, until what was asked
+  // for is; nothing of it is no answer to those.
+  const read = log.lost ? undefined : log.value;
+  const items = read?.items ?? [];
+  const waiting = !log.lost && (!read || (log.stale && items.length === 0));
 
-  useEffect(() => {
-    if (visible) void load(true);
-    else flight.current = null;
-    return () => {
-      sequence.current++;
-    };
-  }, [visible, load]);
-
+  // The other applications' files tell of nothing by themselves.
   useEffect(() => {
     if (!visible || !external(origin)) return;
-    const timer = window.setInterval(() => void load(), 5_000);
+    const timer = window.setInterval(() => void load(true), 5_000);
     return () => window.clearInterval(timer);
   }, [visible, origin, load]);
-
-  useEffect(() => {
-    let disposed = false;
-    const instance = currentInstance();
-    const events = subscriptions((e) => setError(errorOf(e).message));
-    const accept = (
-      clientId: ClientId,
-      items: { id: string; name: string }[],
-    ) =>
-      setProviders((old) => {
-        let existingCount = 0;
-        for (const key of Object.keys(old)) {
-          if (old[key].clientId === clientId) existingCount++;
-        }
-        if (
-          existingCount === items.length &&
-          items.every((p) => {
-            const cur = old[clientId + ":" + p.id];
-            return cur?.clientId === clientId && cur.name === displayName(p.name, p.id);
-          })
-        ) {
-          return old;
-        }
-        const next = { ...old };
-        for (const key of Object.keys(next))
-          if (next[key].clientId === clientId) delete next[key];
-        for (const p of items)
-          next[clientId + ":" + p.id] = {
-            name: displayName(p.name, p.id),
-            clientId,
-          };
-        return next;
-      });
-
-    const received = new Set<ClientId>();
-    void readGatewayDirectory()
-      .then((items) => {
-        if (disposed || currentInstance() !== instance) return;
-        for (const item of items)
-          if (!received.has(item.clientId))
-            accept(item.clientId, item.providers);
-      })
-      .catch(() => {});
-
-    const watch = events.watch;
-
-    watch("gateway-state", (s: GatewayState) => {
-      received.add(s.clientId);
-      accept(s.clientId, s.providers);
-    });
-
-    return () => {
-      disposed = true;
-      events.dispose();
-    };
-  }, [instanceKey]);
-
-  const onAppEvent = useEffectEvent(() => {
-    void load(true);
-  });
-
   useEffect(() => {
     if (!visible) return;
     const events = subscriptions((e) => setError(errorOf(e).message));
     let timer: number | undefined;
+    // They come in bursts, one for every request that failed.
     events.watch("app-event", () => {
-      if (timer == null) {
-        timer = window.setTimeout(() => {
-          timer = undefined;
-          onAppEvent();
-        }, 250);
-      }
+      timer ??= window.setTimeout(() => {
+        timer = undefined;
+        void load();
+      }, 250);
     });
-
     return () => {
       window.clearTimeout(timer);
       events.dispose();
     };
-  }, [visible]);
+  }, [visible, load, setError]);
 
-  const change = (key: keyof typeof filters, value: string) => {
-    setFilters((f) => ({
-      ...f,
-      [key]: value,
-      ...(key === "clientId" ? { providerId: "" } : {}),
-    }));
-    setPage(1);
-  };
-
+  const directory = gatewayDirectory.use(undefined, visible);
+  const names = useMemo(
+    () =>
+      new Map(
+        (directory.value ?? []).flatMap(({ clientId, providers }) =>
+          providers.map(({ id, name }) => [
+            `${clientId}:${id}`,
+            { id, clientId, name: displayName(name, id) },
+          ]),
+        ),
+      ),
+    [directory.value],
+  );
+  const known = (r: EventRecord) => names.get(`${r.clientId}:${r.providerId}`);
   const name = (r: EventRecord) =>
     r.providerId
-      ? providers[r.clientId + ":" + r.providerId]?.name ||
-        "供应商 " + r.providerId.slice(0, 8)
+      ? (known(r)?.name ?? `供应商 ${r.providerId.slice(0, 8)}`)
       : "系统";
+  const providers = useMemo(() => {
+    const found = new Map<string, string>();
+    for (const { id, clientId, name } of names.values())
+      if ((!filters.clientId || clientId === filters.clientId) && !found.has(id))
+        found.set(id, name);
+    // Those deleted since are known by the events they left, or by having
+    // been asked for.
+    for (const id of [filters.providerId, ...items.map((r) => r.providerId)])
+      if (id && !found.has(id)) found.set(id, `供应商 ${id.slice(0, 8)}`);
+    return Array.from(found, ([id, name]) => ({ id, name }));
+  }, [names, filters.clientId, filters.providerId, read?.items]);
 
-  const providerOptions = (() => {
-    const map = new Map<string, string>();
-    for (const [key, provider] of Object.entries(providers)) {
-      if (filters.clientId && provider.clientId !== filters.clientId) continue;
-      const id = key.slice(key.indexOf(":") + 1);
-      if (!map.has(id)) map.set(id, provider.name);
-    }
-    return Array.from(map, ([id, name]) => ({ id, name }));
-  })();
-
-  const knownProviderIds = new Set(
-    providerOptions.map((provider) => provider.id),
+  const turn = (page: number) => setView((now) => ({ ...now, page }));
+  const change = (key: keyof Filters, value: string) =>
+    setView((now) => ({
+      ...now,
+      page: 1,
+      filters: {
+        ...now.filters,
+        [key]: value,
+        ...(key === "clientId" ? { providerId: "" } : {}),
+      },
+    }));
+  const open = useCallback(
+    (r: EventRecord) => {
+      const request = ++detailSequence.current;
+      void command("get_app_event", { id: r.id })
+        .then((value) => {
+          if (request === detailSequence.current) setSelected(value || r);
+        })
+        .catch((e) => {
+          if (request === detailSequence.current) setError(errorOf(e).message);
+        });
+    },
+    [setError],
   );
-  const unknownProviderIds = [
-    ...new Set(
-      data.items
-        .map((record) => record.providerId)
-        .filter((id): id is string => id !== null)
-        .filter((id) => !knownProviderIds.has(id)),
-    ),
-  ];
-
-  const openRecord = useCallback((r: EventRecord) => {
-    const request = ++detailSequence.current;
-    void command("get_app_event", {
-      id: r.id,
-    })
-      .then((value) => {
-        if (request === detailSequence.current) setSelected(value || r);
-      })
-      .catch((e) => {
-        if (request === detailSequence.current) setError(errorOf(e).message);
-      });
-  }, []);
-
+  const close = () => {
+    detailSequence.current++;
+    setSelected(null);
+  };
   const clear = async () => {
     if (!(await confirmAction("清空全部日志（包含全部来源）？", "清空"))) return;
-    setBusy(true);
+    setClearing(true);
     try {
       await command("clear_app_events");
-      flight.current = null;
-      sequence.current++;
-      detailSequence.current++;
-      setSelected(null);
-      if (page !== 1) setPage(1);
-      else await load(true);
+      close();
+      if (page !== 1) turn(1);
+      else await load();
     } catch (e) {
       setError(errorOf(e).message);
     } finally {
-      setBusy(false);
+      setClearing(false);
     }
   };
+  const refresh = () => {
+    void load();
+    void directory.refresh();
+  };
+  usePageRefresh(refresh);
 
+  const problem = error || log.error || read?.error;
+  const narrowed = Object.values(filters).some(Boolean);
+  const pages = Math.max(1, Math.ceil((read?.total ?? 0) / PAGE));
+  const body = useKeptScroll<HTMLDivElement>("logs", scope);
   return (
-    <section className="event-page">
-      <div className="page-heading">
-        <h1>日志</h1>
-        <div className="event-actions">
-          <button
-            className="icon-button"
-            aria-label="刷新日志"
-            onClick={() => void load(true)}
-          >
-            <RefreshCw size={16} />
-          </button>
-          <button
-            className="icon-button"
-            aria-label="清空全部日志"
-            disabled={busy}
-            onClick={() => void clear()}
-          >
-            <Trash2 size={16} />
-          </button>
-        </div>
-      </div>
-      <Tabs
-        label="日志来源"
-        tabs={origins}
-        shown={origin}
-        onPick={(value) => {
-          setOrigin(value);
-          setPage(1);
-          setFilters((old) => ({
-            ...old,
-            ...(external(value) ? { clientId: "", providerId: "" } : {}),
-            reason: "",
-            category: "",
-            level: "",
-            statusGroup: "",
-          }));
-          detailSequence.current++;
-          setSelected(null);
-        }}
+    <section className="page event-page">
+      <PageBar
+        title="日志"
+        end={
+          <>
+            <button
+              className="icon-button"
+              title="刷新日志"
+              aria-label="刷新日志"
+              onClick={refresh}
+            >
+              <RefreshCw size={16} />
+            </button>
+            <button
+              className="icon-button"
+              title="清空全部日志"
+              aria-label="清空全部日志"
+              disabled={clearing}
+              onClick={() => void clear()}
+            >
+              <Trash2 size={16} />
+            </button>
+          </>
+        }
+      >
+        <Tabs
+          label="日志来源"
+          tabs={origins}
+          shown={origin}
+          onPick={(origin) => {
+            setView(({ filters }) => ({
+              origin,
+              page: 1,
+              filters: {
+                ...noFilters,
+                from: filters.from,
+                to: filters.to,
+                ...(!external(origin) && {
+                  clientId: filters.clientId,
+                  providerId: filters.providerId,
+                }),
+              },
+            }));
+            close();
+          }}
+        />
+      </PageBar>
+      <EventFilters
+        filters={filters}
+        change={change}
+        clear={() =>
+          setView((now) => ({ ...now, page: 1, filters: noFilters }))
+        }
+        ofGateways={!external(origin)}
+        providers={providers}
       />
-      <div className="event-filters">
-        <label>
-          开始
-          <input
-            type="datetime-local"
-            aria-label="开始时间"
-            value={filters.from}
-            onChange={(e) => change("from", e.target.value)}
-          />
-        </label>
-        <label>
-          结束
-          <input
-            type="datetime-local"
-            aria-label="结束时间"
-            value={filters.to}
-            onChange={(e) => change("to", e.target.value)}
-          />
-        </label>
-        <select
-          aria-label="客户端"
-          value={filters.clientId}
-          disabled={external(origin)}
-          onChange={(e) => change("clientId", e.target.value)}
-        >
-          <option value="">全部客户端</option>
-          <option value="codex">Codex</option>
-          <option value="claude">Claude Code</option>
-          <option value="agy">Antigravity</option>
-          <option value="grok">Grok Build</option>
-          <option value="dsh">DeepSeek Harness</option>
-          <option value="pi">pi</option>
-        </select>
-        <select
-          aria-label="供应商"
-          value={filters.providerId}
-          disabled={external(origin)}
-          onChange={(e) => change("providerId", e.target.value)}
-        >
-          <option value="">全部供应商</option>
-          {providerOptions.map((provider) => (
-            <option key={provider.id} value={provider.id}>
-              {provider.name}
-            </option>
-          ))}
-          {unknownProviderIds.map((id) => (
-            <option key={id} value={id}>
-              供应商 {id.slice(0, 8)}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="状态码"
-          value={filters.statusGroup}
-          onChange={(e) => change("statusGroup", e.target.value)}
-        >
-          <option value="">全部状态</option>
-          <option value="success">2xx</option>
-          <option value="client_error">4xx</option>
-          <option value="server_error">5xx</option>
-          <option value="no_status">无状态码</option>
-        </select>
-        <select
-          aria-label="类别"
-          value={filters.category}
-          onChange={(e) => change("category", e.target.value)}
-        >
-          <option value="">全部类别</option>
-          {Object.entries(categories).map(([key, label]) => (
-            <option key={key} value={key}>
-              {label}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="级别"
-          value={filters.level}
-          onChange={(e) => change("level", e.target.value)}
-        >
-          <option value="">全部级别</option>
-          <option value="warning">警告</option>
-          <option value="error">错误</option>
-          <option value="info">状态</option>
-        </select>
-        <select
-          aria-label="原因"
-          value={filters.reason}
-          onChange={(e) => change("reason", e.target.value)}
-        >
-          <option value="">全部原因</option>
-          {Object.entries(reasons).map(([key, label]) => (
-            <option key={key} value={key}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </div>
-      {(error || loadError || data.error) && (
-        <div className="form-error" role="alert">
-          {error || loadError || data.error}
-        </div>
+      {problem && (
+        <p className="event-told form-error" role="alert">
+          {problem}
+        </p>
       )}
-      <div className="event-table-wrap">
+      <div
+        ref={body}
+        className="page-body event-body"
+        data-stale={(log.stale && !log.lost) || undefined}
+      >
         <table className="event-table">
           <thead>
             <tr>
@@ -768,391 +394,66 @@ export default function EventLog({
             </tr>
           </thead>
           <tbody>
-            {data.items.map((r) => (
+            {items.map((r) => (
               <EventRow
                 key={r.id}
                 record={r}
                 providerName={name(r)}
-                onSelect={openRecord}
+                onSelect={open}
               />
             ))}
+            {waiting &&
+              Array.from({ length: 14 }, (_, row) => (
+                <tr key={row} aria-hidden="true">
+                  {Array.from({ length: 5 }, (_, column) => (
+                    <td key={column}>
+                      <span className="skeleton" />
+                    </td>
+                  ))}
+                </tr>
+              ))}
           </tbody>
         </table>
-        {data.items.length === 0 && <div className="event-empty">暂无日志</div>}
+        {read && !waiting && items.length === 0 && (
+          <p className="event-empty">
+            {narrowed ? "没有符合筛选条件的日志" : "暂无日志"}
+          </p>
+        )}
       </div>
-      <div className="event-pagination">
-        <span>{data.total.toLocaleString()} 条</span>
-        <button
-          className="icon-button"
-          aria-label="上一页"
-          disabled={data.page <= 1}
-          onClick={() => setPage(data.page - 1)}
-        >
-          <ChevronLeft size={16} />
-        </button>
-        <span>
-          {data.page} / {Math.max(1, Math.ceil(data.total / 50))}
-        </span>
-        <button
-          className="icon-button"
-          aria-label="下一页"
-          disabled={data.page * 50 >= data.total}
-          onClick={() => setPage(data.page + 1)}
-        >
-          <ChevronRight size={16} />
-        </button>
-      </div>
+      {read && (
+        <div className="event-pagination">
+          <span>{read.total.toLocaleString()} 条</span>
+          <button
+            className="icon-button"
+            aria-label="上一页"
+            disabled={read.page <= 1}
+            onClick={() => turn(read.page - 1)}
+          >
+            <ChevronLeft size={16} />
+          </button>
+          <span>
+            {read.page} / {pages}
+          </span>
+          <button
+            className="icon-button"
+            aria-label="下一页"
+            disabled={read.page >= pages}
+            onClick={() => turn(read.page + 1)}
+          >
+            <ChevronRight size={16} />
+          </button>
+        </div>
+      )}
       {selected && (
         <EventDetail
           event={selected}
           provider={name(selected)}
-          onClose={() => {
-            detailSequence.current++;
-            setSelected(null);
-          }}
+          // One deleted since has no place to be shown in.
+          gone={directory.value !== undefined && !known(selected)}
+          go={go}
+          onClose={close}
         />
       )}
     </section>
-  );
-}
-
-function EventDetail({
-  event: r,
-  provider,
-  onClose,
-}: {
-  event: EventRecord;
-  provider: string;
-  onClose: () => void;
-}) {
-  const [raw, setRaw] = useState<ErrorResponse | null>(null);
-  // A response that cannot be read stays reported for this record; a failed
-  // copy goes after a while.
-  const [rawError, setRawError] = useState("");
-  const [copyError, setCopyError] = useTransientError();
-  const [copiedRaw, setCopiedRaw] = useState(false);
-  const copiedTimer = useRef<number | null>(null);
-  useEffect(() => {
-    let active = true;
-    setRaw(null);
-    setRawError("");
-    setCopyError("");
-    setCopiedRaw(false);
-    if (copiedTimer.current != null) {
-      window.clearTimeout(copiedTimer.current);
-      copiedTimer.current = null;
-    }
-    if (r.details?.rawError)
-      void command("get_app_event_raw", { id: r.id })
-        .then((value) => {
-          if (active) setRaw(value);
-        })
-        .catch((error) => {
-          if (active) setRawError(errorOf(error).message);
-        });
-    return () => {
-      active = false;
-      if (copiedTimer.current != null) {
-        window.clearTimeout(copiedTimer.current);
-        copiedTimer.current = null;
-      }
-    };
-  }, [r.id, r.details?.rawError]);
-  const [addingRule, setAddingRule] = useState(false);
-
-  const eventCategory = r.category;
-  return (
-    <DrawerShell
-      className="event-drawer"
-      data-category={eventCategory}
-      aria-labelledby="event-title"
-      onClose={onClose}
-    >
-      <div className="event-drawer-inner">
-        {addingRule &&
-          r.clientId &&
-          r.clientId !== "antigravity" &&
-          r.clientId !== "claude_code" &&
-          r.clientId !== "pi_session" && (
-            <FailureRuleDialog
-              clientId={r.clientId}
-              initial={{
-                value: r.details?.upstreamCode ?? "",
-                matchKind: r.details?.upstreamCode ? "code" : "keyword",
-                category: r.details?.errorBasis ?? "",
-              }}
-              close={() => setAddingRule(false)}
-            />
-          )}
-        <header>
-          <h2 id="event-title" data-dialog-heading tabIndex={-1}>
-            {reasonText(r)}
-          </h2>
-          <button
-            className="icon-button"
-            aria-label="关闭详情"
-            onClick={onClose}
-          >
-            <X size={18} />
-          </button>
-        </header>
-        <div className="event-rule-actions">
-          {r.origin === "upstream" &&
-            r.clientId &&
-            (r.details?.upstreamCode ||
-              r.details?.message ||
-              r.details?.upstreamType) && (
-              <button
-                className="secondary event-add-rule"
-                onClick={() => setAddingRule(true)}
-              >
-                加入故障规则
-              </button>
-            )}
-        </div>
-        {(copyError || rawError) && (
-          <div role="alert" className="form-error">
-            {copyError || rawError}
-          </div>
-        )}
-        {r.details?.rawError?.incomplete && (
-          <div role="alert">{r.details.rawError.incomplete}</div>
-        )}
-        {raw && (
-          <section aria-label="完整错误响应" className="event-raw">
-            <h3>完整错误响应{raw.base64 ? "（Base64）" : ""}</h3>
-            {raw.incomplete && <div role="alert">{raw.incomplete}</div>}
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => {
-                const headers = raw.headers
-                  .map((header) => `${header.name}: ${header.value}`)
-                  .join("\n");
-                void navigator.clipboard
-                  .writeText(`${headers}${headers ? "\n\n" : ""}${raw.body}`)
-                  .then(() => {
-                    setCopiedRaw(true);
-                    if (copiedTimer.current != null)
-                      window.clearTimeout(copiedTimer.current);
-                    copiedTimer.current = window.setTimeout(() => {
-                      copiedTimer.current = null;
-                      setCopiedRaw(false);
-                    }, 2000);
-                  })
-                  .catch((error) => setCopyError(errorOf(error).message));
-              }}
-            >
-              {copiedRaw ? "已复制" : "复制完整错误"}
-            </button>
-            {!!raw.headers.length && (
-              <details>
-                <summary>响应头</summary>
-                <pre>
-                  {raw.headers
-                    .map((header) => `${header.name}: ${header.value}`)
-                    .join("\n")}
-                </pre>
-              </details>
-            )}
-            {raw.event && <p>事件：{raw.event}</p>}
-            <pre>{raw.body}</pre>
-          </section>
-        )}
-        <dl>
-          {[
-            ["类别", categories[r.category]],
-            ["HTTP 状态", wireStatus(r)],
-            [
-              "影响范围",
-              r.details?.healthScope === "model"
-                ? `当前模型 · ${r.model ?? "—"}`
-                : r.details?.healthScope === "provider"
-                  ? "整个供应商"
-                  : r.details?.healthScope === "request"
-                    ? "仅此请求"
-                    : "历史未记录",
-            ],
-            ["上游错误码", r.details?.upstreamCode ?? "—"],
-            ["上游原因", r.details?.upstreamReason ?? "未提供"],
-            [
-              "网关分类",
-              limitLabel(r.details) ||
-                (r.details?.errorBasis ? "未识别分类" : reasonText(r)),
-            ],
-            ...(r.details?.rpmWaitReason
-              ? [["RPM 等待原因", rpmWaitLabel(r.details.rpmWaitReason)]]
-              : []),
-            ...(r.details?.quotaCheck
-              ? [
-                  ["额度核验", quotaCheckLabel(r.details.quotaCheck)],
-                  [
-                    "查询来源",
-                    (
-                      {
-                        sub2_api: "Sub2API",
-                        new_api: "new-api",
-                        deepseek: "DeepSeek",
-                      } as Record<string, string>
-                    )[r.details.quotaCheck.source] ?? "未识别来源",
-                  ],
-                  ["查询依据", quotaBasisLabel(r.details.quotaCheck.basis)],
-                  ["检查时间", time(r.details.quotaCheck.checkedAt)],
-                ]
-              : []),
-            ["网关诊断码", r.details?.localCode ?? r.errorCode],
-            ["上游错误类型", r.details?.upstreamType ?? "未提供"],
-            ["错误摘要", r.details?.message ?? reasonText(r)],
-            ["参数", r.details?.parameter ?? "未提供"],
-            ["阶段", phases[r.details?.phase ?? ""] ?? "未提供"],
-            [
-              "计入熔断",
-              r.details?.countedFailure == null
-                ? "历史未记录"
-                : r.details.countedFailure
-                  ? "是"
-                  : "否",
-            ],
-            ["客户端", client(r.clientId)],
-            ["供应商", provider],
-            ...(r.details?.pi
-              ? [
-                  ["pi 供应商", r.details.pi.provider || "未提供"],
-                  ["线路", piRoute(r.details.pi)],
-                ]
-              : []),
-            ["处理结果", actionText(r)],
-            ...(r.details?.customRuleId ? [["分类依据", "自定义规则"]] : []),
-            ...(r.details?.ruleConflict
-              ? [["规则冲突", "多个规则指向不同类别，保留原分类"]]
-              : []),
-            ...(r.reason === "circuit_open"
-              ? [
-                  ["熔断原因", circuitCause(r)],
-                  ["触发条件", circuitTrigger(r)],
-                  [
-                    "发生时等待",
-                    r.details?.circuit?.retryAt != null &&
-                    r.details.waitSeconds != null
-                      ? `${r.details.waitSeconds} 秒`
-                      : "未记录",
-                  ],
-                  [
-                    "预计探测时间",
-                    r.details?.circuit?.retryAt != null
-                      ? time(r.details.circuit.retryAt)
-                      : "未记录",
-                  ],
-                  ["触发事件", r.details?.causeId ?? "未记录"],
-                ]
-              : []),
-            ...(r.details?.timeoutPhase
-              ? [
-                  [
-                    "超时阶段",
-                    timeoutPhases[r.details.timeoutPhase] ??
-                      r.details.timeoutPhase,
-                  ],
-                ]
-              : []),
-            ...(r.details?.timeoutSeconds != null
-              ? [["配置阈值", `${r.details.timeoutSeconds} 秒`]]
-              : []),
-            ...(r.details?.lastProgressMs != null
-              ? [["最后上游进展距结束", `${r.details.lastProgressMs} 毫秒`]]
-              : []),
-            ...(r.details?.circuit
-              ? [
-                  [
-                    "连续失败",
-                    `${r.details.circuit.failures} / ${r.details.circuit.failureThreshold}`,
-                  ],
-                  [
-                    "失败请求",
-                    `${r.details.circuit.failedRequests} / ${r.details.circuit.requests}`,
-                  ],
-                ]
-              : []),
-            ...(r.reason !== "circuit_open" && r.details?.causeId
-              ? [["触发事件", r.details.causeId]]
-              : []),
-            ["模型", r.model || "未提供"],
-            ["尝试次数", r.attempt ?? "—"],
-            ...(r.details?.routing
-              ? [
-                  ["线程调度", routingReason(r.details.routing.decision)],
-                  ["路由结果", routingOutcome(r.details.routing.outcome)],
-                  ["输入证据", routingInput(r.details.routing.evidence.input)],
-                  ...(r.details.routing.evidence.identity
-                    ? [
-                        [
-                          "线程身份",
-                          routingIdentity(r.details.routing.evidence.identity),
-                        ],
-                      ]
-                    : []),
-                  ...(r.details.routing.evidence.boundary
-                    ? [
-                        [
-                          "边界状态",
-                          routingBoundary(r.details.routing.evidence.boundary),
-                        ],
-                      ]
-                    : []),
-                  ...(r.details.routing.evidence.restriction
-                    ? [
-                        [
-                          "准入限制",
-                          routingRestriction(
-                            r.details.routing.evidence.restriction,
-                          ),
-                        ],
-                      ]
-                    : []),
-                  ...(r.details.routing.failure
-                    ? [
-                        [
-                          "故障转移依据",
-                          routingFailure(r.details.routing.failure),
-                        ],
-                      ]
-                    : []),
-                  ...(r.details.routing.attemptId
-                    ? [["关联尝试", r.details.routing.attemptId]]
-                    : []),
-                ]
-              : []),
-            ...(r.details?.delivery
-              ? [
-                  ["请求持续", `${r.details.delivery.durationMs} 毫秒`],
-                  ["上游已读取", `${r.details.delivery.upstreamBytes} 字节`],
-                  [
-                    "交给传输层",
-                    `${r.details.delivery.handedBytes} 字节（不代表客户端已收到）`,
-                  ],
-                  [
-                    "已观察上游终态",
-                    r.details.delivery.terminalReceived ? "是" : "否",
-                  ],
-                  [
-                    "终态已交给传输层",
-                    r.details.delivery.terminalHandedOff ? "是" : "否",
-                  ],
-                  ["请求标识摘要", r.details.delivery.requestHash ?? "未记录"],
-                  ["响应标识摘要", r.details.delivery.responseHash ?? "未记录"],
-                ]
-              : []),
-            ["首次发生", time(r.firstAt)],
-            ["最近发生", time(r.lastAt)],
-            ["合并次数", r.count],
-          ].map(([key, value]) => (
-            <div key={key} data-field={key === "类别" ? "category" : undefined}>
-              <dt>{key}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-        </dl>
-      </div>
-    </DrawerShell>
   );
 }

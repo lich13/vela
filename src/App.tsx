@@ -224,6 +224,12 @@ function Shell({
     dialog?: GatewayDialog;
     sequence: number;
   } | null>(null);
+  const [focusUsage, setFocusUsage] = useState<{
+    clientId: ClientId;
+    providerId: string | null;
+    at?: number;
+    sequence: number;
+  } | null>(null);
   const [jumping, setJumping] = useState(false);
   const notify = useCallback((s: string) => setMessage(s), []);
   const failed = useCallback(
@@ -318,6 +324,10 @@ function Shell({
           dialog,
           sequence: Date.now(),
         });
+      } else if ("of" in to) {
+        if (!(await leave("离开当前页面会丢弃未保存的表单。"))) return;
+        show("usage");
+        setFocusUsage({ ...to.of, sequence: Date.now() });
       } else if ("event" in to) {
         if (!(await leave("查看日志会丢弃未保存的草稿。"))) return;
         show("logs");
@@ -504,9 +514,19 @@ function Shell({
         enabledClients={enabled}
       />
     ),
-    usage: () => <Usage onDirtyChange={draftChanged.usage} />,
+    usage: () => (
+      <Usage
+        onDirtyChange={draftChanged.usage}
+        focus={focusUsage}
+        consumed={() => setFocusUsage(null)}
+      />
+    ),
     logs: () => (
-      <EventLog focus={focusEvent} consumed={() => setFocusEvent(null)} />
+      <EventLog
+        focus={focusEvent}
+        consumed={() => setFocusEvent(null)}
+        go={(to) => void go(to)}
+      />
     ),
     accounts: () => (
       <AccountsPage

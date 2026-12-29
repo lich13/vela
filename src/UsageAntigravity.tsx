@@ -1,3 +1,4 @@
+import "./styles/usage-clients.css";
 import { useState, type ReactNode } from "react";
 import Speedometer from "./Speedometer";
 import { date } from "./usage-format";
@@ -38,38 +39,33 @@ function TrackWindowBlock({
       <div className="usage-ag-window">
         <div className="usage-ag-window-head">
           <span>{title}</span>
+          <span className="muted">
+            {w.without === "disabled"
+              ? "此账号未开放"
+              : w.without === "noReset"
+                ? "未返回重置时间" +
+                  (w.remainingPercent != null
+                    ? ` · 剩余 ${w.remainingPercent.toFixed(1)}%`
+                    : "")
+                : "未获取当前周期"}
+          </span>
         </div>
-        <p className="usage-empty">
-          {w.without === "disabled"
-            ? "此账号未开放"
-            : w.without === "noReset"
-              ? "未返回重置时间" +
-                (w.remainingPercent != null
-                  ? ` · 剩余 ${w.remainingPercent.toFixed(1)}%`
-                  : "")
-              : "未获取当前周期"}
-        </p>
       </div>
     );
   const remaining = windowRemainingPercent(w);
   const tone = remaining != null ? quotaTone(remaining) : null;
   return (
-    <div
-      className={`usage-ag-window${tone ? ` is-${tone}` : ""}`}
-      data-tone={tone ?? undefined}
-    >
+    <div className="usage-ag-window" data-tone={tone ?? undefined}>
       <div className="usage-ag-window-head">
         <span>{title}</span>
-        <div className="usage-ag-window-badges">
-          {remaining != null && tone && (
-            <span className={`usage-quota-remaining-pill is-${tone}`}>
-              配额剩余 {formatRemainingPercent(remaining)}
-            </span>
-          )}
-          <strong title={w.costUsd}>
-            {formatCostOrUnpriced(w.costUsd, w.unpricedRequests, w.requests)}
-          </strong>
-        </div>
+        {remaining != null && tone && (
+          <span className="usage-quota-left" data-tone={tone}>
+            配额剩余 {formatRemainingPercent(remaining)}
+          </span>
+        )}
+        <strong title={w.costUsd}>
+          {formatCostOrUnpriced(w.costUsd, w.unpricedRequests, w.requests)}
+        </strong>
       </div>
       {remaining != null && tone && (
         <RemainingBar
@@ -93,11 +89,7 @@ function TrackWindowBlock({
   );
 }
 
-/**
- * One row of a distribution: its share of the whole as a bar, and what it
- * used. A row with an `action`, or with null for one it might have had, lays
- * its share out in a group with it.
- */
+/** One row of a distribution: its share of the whole, and what it used. */
 function ShareRow({
   label,
   row,
@@ -112,42 +104,31 @@ function ShareRow({
   "data-provider"?: string;
   "data-family"?: string;
 }) {
-  const share = <span>{row.sharePercent.toFixed(1)}%</span>;
   return (
     <div className="usage-ag-family-item" {...where}>
-      <div className="usage-ag-family-top">
-        <strong title={label}>{label}</strong>
-        {action === undefined ? (
-          share
-        ) : (
-          <div className="usage-ag-family-actions">
-            {share}
-            {action}
-          </div>
-        )}
-      </div>
-      <div className="usage-ag-family-bar" aria-hidden="true">
+      <strong title={label}>{label}</strong>
+      <div className="usage-meter" aria-hidden="true">
         <span
           style={{
             width: `${Math.min(100, Math.max(0, row.sharePercent))}%`,
           }}
         />
       </div>
-      <div className="usage-ag-family-meta">
-        <span title={`${numeric(row.requests)} 次请求`}>
-          {compact(row.requests)} 请求
-        </span>
-        <span title={`${numeric(row.tokens)} Token`}>
-          {compact(row.tokens)} Token
-        </span>
-        <span
-          title={`思考 ${row.reasoningReported === false ? "—" : numeric(row.reasoningTokens)}`}
-        >
-          思考{" "}
-          {row.reasoningReported === false ? "—" : compact(row.reasoningTokens)}
-        </span>
-        <b title={row.costUsd}>{cost}</b>
-      </div>
+      <span>{row.sharePercent.toFixed(1)}%</span>
+      <span title={`${numeric(row.requests)} 次请求`}>
+        {compact(row.requests)} 请求
+      </span>
+      <span title={`${numeric(row.tokens)} Token`}>
+        {compact(row.tokens)} Token
+      </span>
+      <span
+        title={`思考 ${row.reasoningReported === false ? "—" : numeric(row.reasoningTokens)}`}
+      >
+        思考{" "}
+        {row.reasoningReported === false ? "—" : compact(row.reasoningTokens)}
+      </span>
+      <b title={row.costUsd}>{cost}</b>
+      {action}
     </div>
   );
 }
@@ -229,7 +210,7 @@ export default function UsageAntigravity({
 
   return (
     <div className="usage-ag-panel" aria-busy={busy}>
-      <section className="usage-ag-card" aria-label="Token 构成与缓存节省">
+      <section className="group usage-mix" aria-label="Token 构成与缓存节省">
         <div className="usage-ag-kpis">
           <div>
             <span>请求轮次</span>
@@ -265,7 +246,7 @@ export default function UsageAntigravity({
           </div>
           <div>
             <span>缓存估算节省</span>
-            <strong className="usage-ag-savings" title={mix.cacheSavingsUsd}>
+            <strong title={mix.cacheSavingsUsd}>
               {money(mix.cacheSavingsUsd)}
             </strong>
           </div>
@@ -276,26 +257,22 @@ export default function UsageAntigravity({
           role="img"
           aria-label={`Token 构成：总计 ${numeric(mix.total)}`}
         >
-          {segmentTotal > 0 ? (
-            segments
-              .filter((s) => s.value > 0)
-              .map((s) => (
-                <span
-                  key={s.key}
-                  className={`usage-ag-mix-seg is-${s.key}`}
-                  style={{ width: `${(s.value / segmentTotal) * 100}%` }}
-                  title={`${s.label}：${numeric(s.value)}`}
-                />
-              ))
-          ) : (
-            <span className="usage-ag-mix-empty" />
-          )}
+          {segments
+            .filter((s) => s.value > 0)
+            .map((s) => (
+              <span
+                key={s.key}
+                data-segment={s.key}
+                style={{ flexGrow: s.value / segmentTotal }}
+                title={`${s.label}：${numeric(s.value)}`}
+              />
+            ))}
         </div>
 
         <div className="usage-ag-mix-legend">
           {segments.map((s) => (
-            <span key={s.key} className="usage-ag-legend-item">
-              <i className={`usage-ag-dot is-${s.key}`} aria-hidden="true" />
+            <span key={s.key}>
+              <i className="dot" data-segment={s.key} aria-hidden="true" />
               <span>{s.label}</span>
               <b title={numeric(s.value)}>{compact(s.value)}</b>
             </span>
@@ -305,9 +282,10 @@ export default function UsageAntigravity({
 
       {client === "antigravity" && (
         <section className="usage-ag-accounts" aria-label="账号周期用量">
-          <label className="usage-ag-account-picker">
+          <label className="group-heading">
             <span>账号用量</span>
             <select
+              className="compact"
               aria-label="Antigravity 用量账号"
               value={accountId}
               disabled={!stats.accounts.length}
@@ -357,7 +335,7 @@ export default function UsageAntigravity({
                   return (
                     <article
                       key={track.id}
-                      className="usage-ag-card usage-ag-track-card"
+                      className="group usage-ag-track-card"
                       data-track={track.id}
                     >
                       <header className="usage-ag-track-head">
@@ -378,7 +356,8 @@ export default function UsageAntigravity({
                         )}
                         {trackRemaining != null && trackTone && (
                           <span
-                            className={`usage-quota-remaining-pill is-${trackTone}`}
+                            className="usage-quota-left"
+                            data-tone={trackTone}
                           >
                             最低剩余 {formatRemainingPercent(trackRemaining)}
                           </span>
@@ -405,13 +384,12 @@ export default function UsageAntigravity({
 
       {(stats.providers ?? []).length > 0 && (
         <section
-          className="usage-ag-card"
           aria-label={client === "antigravity" ? "账号分布" : "供应商分布"}
         >
-          <h2 className="usage-ag-section-title">
-            {client === "antigravity" ? "账号分布" : "供应商分布"}
-          </h2>
-          <div className="usage-ag-families">
+          <div className="group-heading">
+            <h2>{client === "antigravity" ? "账号分布" : "供应商分布"}</h2>
+          </div>
+          <div className="group usage-ag-families">
             {(stats.providers ?? []).map((prov) => {
               const label =
                 prov.label ??
@@ -433,10 +411,10 @@ export default function UsageAntigravity({
                     prov.requests,
                   )}
                   action={
-                    onSelectProvider ? (
+                    onSelectProvider && (
                       <button
                         type="button"
-                        className={`usage-ag-filter-btn${active ? " is-active" : ""}`}
+                        className="text-button"
                         aria-pressed={active}
                         aria-label={
                           active ? `取消按 ${label} 筛选` : `按 ${label} 筛选`
@@ -445,7 +423,7 @@ export default function UsageAntigravity({
                       >
                         {active ? "已筛选" : "筛选"}
                       </button>
-                    ) : null
+                    )
                   }
                 />
               );
@@ -456,13 +434,12 @@ export default function UsageAntigravity({
 
       {stats.families.length > 0 && (
         <section
-          className="usage-ag-card"
           aria-label={client === "antigravity" ? "模型家族分布" : "模型分布"}
         >
-          <h2 className="usage-ag-section-title">
-            {client === "antigravity" ? "模型家族分布" : "模型分布"}
-          </h2>
-          <div className="usage-ag-families">
+          <div className="group-heading">
+            <h2>{client === "antigravity" ? "模型家族分布" : "模型分布"}</h2>
+          </div>
+          <div className="group usage-ag-families">
             {stats.families.map((fam) => (
               <ShareRow
                 key={fam.family}

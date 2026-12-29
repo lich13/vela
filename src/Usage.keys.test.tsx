@@ -466,8 +466,10 @@ it("follows the keys as their gateways change them", async () => {
     },
   );
   await user.click(screen.getByRole("button", { name: "刷新用量" }));
-  says("codex", []);
-  says("agy", [{ ...agyKey, name: "Fixture latest" }]);
+  handedOut.codex = [];
+  says("codex", handedOut.codex);
+  handedOut.agy = [{ ...agyKey, name: "Fixture latest" }];
+  says("agy", handedOut.agy);
   const latest = [
     "全部 Key",
     "本机 Key",

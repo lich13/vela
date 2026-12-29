@@ -27,7 +27,8 @@ export function RemainingBar({
 }) {
   return (
     <div
-      className={`usage-ag-family-bar usage-quota-dual-bar is-${tone}`}
+      className="usage-meter"
+      data-tone={tone}
       role="meter"
       aria-label={label}
       aria-valuemin={0}
@@ -36,10 +37,7 @@ export function RemainingBar({
         remaining == null ? undefined : Number(remaining.toFixed(1))
       }
     >
-      <span
-        className="usage-quota-fill-remaining"
-        style={{ width: `${remaining ?? 0}%` }}
-      />
+      <span style={{ width: `${remaining ?? 0}%` }} />
     </div>
   );
 }
@@ -106,36 +104,31 @@ export default function QuotaWindow({
 }) {
   const tone = remaining == null ? "unknown" : quotaTone(remaining);
   return (
-    <div
-      className={`usage-ag-window usage-claude-window is-${tone}`}
-      data-tone={tone}
-    >
+    <div className="usage-ag-window usage-claude-window" data-tone={tone}>
       <div className="usage-ag-window-head">
         <span>
           {label}
           {restartedAt != null && (
             <small
-              className="usage-claude-restarted"
               title={`本周期曾提前重置，用量自 ${date(starts ?? restartedAt)} 起计`}
             >
               已重置
             </small>
           )}
         </span>
-        <div className="usage-ag-window-badges">
-          {locked && (
-            <span className="usage-claude-locked" title={locked}>
-              已锁定
-            </span>
-          )}
-          <span
-            className={`usage-quota-remaining-pill is-${tone}`}
-            title={remainingTitle}
-          >
-            剩余 {remaining == null ? "—" : formatRemainingPercent(remaining)}
+        {locked && (
+          <span className="error" title={locked}>
+            已锁定
           </span>
-          {cost}
-        </div>
+        )}
+        <span
+          className="usage-quota-left"
+          data-tone={tone}
+          title={remainingTitle}
+        >
+          剩余 {remaining == null ? "—" : formatRemainingPercent(remaining)}
+        </span>
+        {cost}
       </div>
       <RemainingBar label={label} remaining={remaining} tone={tone} />
       <div className="usage-claude-window-foot">

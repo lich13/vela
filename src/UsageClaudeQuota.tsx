@@ -1,3 +1,4 @@
+import "./styles/usage-clients.css";
 import { date } from "./usage-format";
 import QuotaWindow, {
   formatRemainingPercent,
@@ -136,16 +137,14 @@ export default function UsageClaudeQuota({
   const extra = quota?.extra;
 
   return (
-    <section
-      className="usage-ag-card usage-claude-quota"
-      aria-label="Claude 官方额度"
-    >
-      <header className="usage-ag-track-head">
+    <section className="usage-quota" aria-label="Claude 官方额度">
+      <header className="group-heading">
         <div className="usage-claude-head-title">
-          <h2 className="usage-ag-section-title">官方额度</h2>
+          <h2>官方额度</h2>
           {lowest && (
             <span
-              className={`usage-quota-remaining-pill is-${quotaTone(lowest.remaining)}`}
+              className="usage-quota-left"
+              data-tone={quotaTone(lowest.remaining)}
               title={
                 `各周期中剩余最少的是「${lowest.window.label}」：已用 ${clamp(lowest.window.usedPercent).toFixed(1)}%` +
                 (lowest.window.resetsAt == null
@@ -153,7 +152,6 @@ export default function UsageClaudeQuota({
                   : `，${date(lowest.window.resetsAt)} 重置`)
               }
             >
-              <i className="usage-quota-dot" aria-hidden="true" />
               最低剩余 {formatRemainingPercent(lowest.remaining)} ·{" "}
               {lowest.window.label}
             </span>
@@ -166,6 +164,7 @@ export default function UsageClaudeQuota({
             )}
             {accounts.length > 1 ? (
               <select
+                className="compact"
                 aria-label="Claude 用量账号"
                 value={chosen}
                 onChange={(e) => {
@@ -204,7 +203,7 @@ export default function UsageClaudeQuota({
         <p className="usage-empty">没有进行中的周期</p>
       )}
       {windows.length > 0 && (
-        <div className="usage-claude-windows">
+        <div className="group usage-claude-windows">
           {windows.map((window) => (
             <ClaudeWindow
               key={window.id}

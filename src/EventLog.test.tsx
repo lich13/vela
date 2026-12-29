@@ -634,28 +634,29 @@ it("refreshes within 250ms even while events keep arriving", async () => {
 
 it("keeps each client's latest gateway event when the names first read arrive late", async () => {
   let resolveInitial!: (value: unknown) => void;
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation((name, args) =>
-    name === "get_gateway_directory"
+  let codex = "Old Provider";
+  const directory = () => ({
+    codex: { providers: [{ id: "provider-1", name: codex }] },
+    claude: { providers: [{ id: "provider-2", name: "Fixture Provider" }] },
+  });
+  answer("get_gateway_directory", () =>
+    codex === "Old Provider"
       ? new Promise((resolve) => {
           resolveInitial = resolve;
         })
-      : original(name, args),
+      : directory(),
   );
   render(<EventLog />);
   await screen.findByRole("button", { name: /模型不支持/ });
+  const old = directory();
+  codex = "Fresh Provider";
   act(() =>
     mock.listeners.get("gateway-state")?.({
       clientId: "codex",
-      providers: [{ id: "provider-1", name: "Fresh Provider" }],
+      providers: [{ id: "provider-1", name: codex }],
     }),
   );
-  await act(async () =>
-    resolveInitial({
-      codex: { providers: [{ id: "provider-1", name: "Old Provider" }] },
-      claude: { providers: [{ id: "provider-2", name: "Fixture Provider" }] },
-    }),
-  );
+  await act(async () => resolveInitial(old));
   expect(
     await screen.findByRole("option", { name: "Fixture Provider" }),
   ).toBeInTheDocument();
@@ -843,13 +844,10 @@ it("clearing the second page queries only the first page", async () => {
 
 it("offers Antigravity in the client filter and preserves live gateway-state updates over a late directory snapshot", async () => {
   const user = userEvent.setup();
-  let finishDirectory!: (value: unknown) => void;
+  const finishDirectory: ((value: unknown) => void)[] = [];
   answer(
     "get_gateway_directory",
-    () =>
-      new Promise((resolve) => {
-        finishDirectory = resolve;
-      }),
+    () => new Promise((resolve) => finishDirectory.push(resolve)),
   );
   render(<EventLog />);
   await screen.findByRole("button", { name: /模型不支持/ });
@@ -866,20 +864,25 @@ it("offers Antigravity in the client filter and preserves live gateway-state upd
       providers: [{ id: "provider-live", name: "Live Agy Provider" }],
     }),
   );
+  // The event had the directory read again: the first answer comes too late.
+  const directory = (agy: { id: string; name: string }) => ({
+    codex: {
+      providers: [{ id: "provider-1", name: "Codex Directory Provider" }],
+      entryKeys: [],
+    },
+    claude: { providers: [], entryKeys: [] },
+    agy: { providers: [agy], entryKeys: [] },
+    grok: { providers: [], entryKeys: [] },
+    dsh: { providers: [], entryKeys: [] },
+  });
+  expect(finishDirectory).toHaveLength(2);
   await act(async () => {
-    finishDirectory({
-      codex: {
-        providers: [{ id: "provider-1", name: "Codex Directory Provider" }],
-        entryKeys: [],
-      },
-      claude: { providers: [], entryKeys: [] },
-      agy: {
-        providers: [{ id: "provider-stale", name: "Stale Agy Provider" }],
-        entryKeys: [],
-      },
-      grok: { providers: [], entryKeys: [] },
-      dsh: { providers: [], entryKeys: [] },
-    });
+    finishDirectory[1](
+      directory({ id: "provider-live", name: "Live Agy Provider" }),
+    );
+    finishDirectory[0](
+      directory({ id: "provider-stale", name: "Stale Agy Provider" }),
+    );
   });
 
   const providerSelect = screen.getByRole("combobox", { name: "供应商" });
@@ -890,4 +893,83 @@ it("offers Antigravity in the client filter and preserves live gateway-state upd
     within(providerSelect).queryByRole("option", { name: "Stale Agy Provider" }),
   ).not.toBeInTheDocument();
   expect(calls("get_gateway")).toHaveLength(0);
+});
+
+it("says the log is empty only once that is read", async () => {
+  const { promise, resolve } = deferred<ReturnType<typeof page>>();
+  answer("get_app_events", () => promise);
+  render(<EventLog />);
+  await waitFor(() => expect(eventCalls()).toHaveLength(1));
+  expect(screen.queryByText("暂无日志")).not.toBeInTheDocument();
+  await act(async () => resolve({ ...page(1), items: [], total: 0 }));
+  expect(screen.getByText("暂无日志")).toBeInTheDocument();
+});
+
+it("is found as it was left, and its filters are cleared at once", async () => {
+  const user = userEvent.setup();
+  const first = render(<EventLog />);
+  await screen.findByRole("button", { name: /模型不支持/ });
+  await user.selectOptions(screen.getByLabelText("客户端"), "codex");
+  await user.selectOptions(screen.getByLabelText("级别"), "warning");
+  await waitFor(() =>
+    expect(eventCalls().at(-1)?.[1].filter).toMatchObject({
+      clientId: "codex",
+      level: "warning",
+    }),
+  );
+  await act(async () => {});
+  first.unmount();
+
+  answer("get_app_events", () => new Promise(() => {}));
+  render(<EventLog />);
+  // Before anything is answered.
+  expect(
+    screen.getByRole("button", { name: /模型不支持/ }),
+  ).toBeInTheDocument();
+  expect(screen.getByLabelText("客户端")).toHaveValue("codex");
+  await user.click(screen.getByRole("button", { name: "清除筛选" }));
+  await waitFor(() =>
+    expect(eventCalls().at(-1)?.[1].filter).toEqual({
+      origin: "upstream",
+      page: 1,
+      from: null,
+      to: null,
+    }),
+  );
+  expect(
+    screen.queryByRole("button", { name: "清除筛选" }),
+  ).not.toBeInTheDocument();
+});
+
+it("sends the window to an event's provider and to its usage", async () => {
+  const user = userEvent.setup();
+  const go = vi.fn();
+  render(<EventLog go={go} />);
+  await screen.findByRole("option", { name: "Fixture Provider" });
+  await user.click(await screen.findByRole("button", { name: /模型不支持/ }));
+  await user.click(await screen.findByRole("button", { name: "查看供应商" }));
+  expect(go).toHaveBeenLastCalledWith({
+    page: "gateway",
+    clientId: "codex",
+    provider: { id: "provider-1", action: "edit" },
+  });
+  await user.click(screen.getByRole("button", { name: "查看用量" }));
+  expect(go).toHaveBeenLastCalledWith({
+    page: "usage",
+    of: { clientId: "codex", providerId: "provider-1", at: record.lastAt },
+  });
+});
+
+it("has nowhere to show a provider deleted since", async () => {
+  const user = userEvent.setup();
+  eventRecords = [{ ...record, providerId: "provider-gone" }];
+  render(<EventLog go={vi.fn()} />);
+  await screen.findByRole("option", { name: "Fixture Provider" });
+  await user.click(await screen.findByRole("button", { name: /模型不支持/ }));
+  expect(
+    await screen.findByRole("button", { name: "查看用量" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "查看供应商" }),
+  ).not.toBeInTheDocument();
 });

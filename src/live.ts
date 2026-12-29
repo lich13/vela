@@ -106,6 +106,8 @@ class Entry<Arg, T> implements Held<T> {
   };
 }
 
+const unwanted = () => () => {};
+
 let of = instanceKey();
 let names = 0;
 
@@ -124,10 +126,17 @@ export function live<Arg extends string | void, T>(source: Source<Arg, T>) {
   };
   return {
     entry: (arg: Arg): Held<T> => entry(arg),
-    /** The value as it changes, for as long as the component is shown. */
-    use(arg: Arg) {
+    /**
+     * The value as it changes, for as long as the component is shown. With
+     * `wanted` false it is only what was last known: nothing is read, and
+     * nothing is listened for on its account.
+     */
+    use(arg: Arg, wanted = true) {
       const held = entry(arg);
-      const shown = useSyncExternalStore(held.listen, held.snapshot);
+      const shown = useSyncExternalStore(
+        wanted ? held.listen : unwanted,
+        held.snapshot,
+      );
       return { ...shown, set: held.set, refresh: held.refresh };
     },
   };

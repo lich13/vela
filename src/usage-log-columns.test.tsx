@@ -428,7 +428,16 @@ describe("request log columns", () => {
     expect(screen.getByTitle("Fixture · DSH")).toBeInTheDocument();
     expect(
       screen.getAllByRole("columnheader").map((c) => c.textContent),
-    ).toEqual(["时间 / 供应商 / 模型", "Token", "费用", "性能"]);
+    ).toEqual([
+      "时间",
+      "供应商",
+      "模型",
+      "输入缓存读",
+      "输出缓存写",
+      "费用",
+      "首字耗时",
+      "TPS",
+    ]);
     expect(
       screen.getByTitle("fixture-request → fixture-response"),
     ).toBeInTheDocument();
@@ -478,10 +487,6 @@ describe("request log columns", () => {
       "命中率",
     ]) {
       const metric = within(row).getByLabelText(label);
-      expect(metric.querySelector("svg")).toHaveAttribute(
-        "aria-hidden",
-        "true",
-      );
       expect(within(metric).queryByText(label)).not.toBeInTheDocument();
     }
     rerender(
@@ -503,7 +508,7 @@ describe("request log columns", () => {
     );
     expect(
       screen.getAllByRole("columnheader").map((cell) => cell.textContent),
-    ).toEqual(["时间 / 供应商 / 模型"]);
+    ).toEqual(["时间"]);
     expect(within(row).queryByText("$0.000000123456")).not.toBeInTheDocument();
   });
   it.each([
@@ -512,7 +517,7 @@ describe("request log columns", () => {
     [30000, 180000, "slow", "slow"],
     [60000, 300000, "critical", "critical"],
   ] as const)(
-    "colors measured first-token %i ms and duration %i ms without coloring their labels",
+    "colors measured first-token %i ms and duration %i ms and nothing around them",
     (firstTokenMs, durationMs, firstSeverity, durationSeverity) => {
       render(
         <UsageLogTable
@@ -539,7 +544,7 @@ describe("request log columns", () => {
         const value = metric.querySelector(".usage-metric-value")!;
         expect(value).toHaveClass(`latency-${severity}`);
         expect(value).not.toHaveClass("is-empty");
-        expect(metric.querySelector("small")).not.toHaveAttribute("class");
+        expect(metric.className).not.toContain("latency-");
       }
       const speed = screen
         .getByLabelText("输出 TPS")
@@ -642,7 +647,7 @@ it("classifies mapped and mismatched models", () => {
   ])
     expect(relation(sent, null, received)).toEqual([false, false]);
 });
-it("stacks the mapped and returned models under the model name", () => {
+it("notes the mapped and returned models under the model name", () => {
   render(
     <UsageLogTable
       rows={[
@@ -671,11 +676,13 @@ it("stacks the mapped and returned models under the model name", () => {
     "请求模型 fixture-request · 上游请求模型 fixture-mapped · 收到的响应模型 fixture-other";
   const name = screen.getByText("fixture-request");
   expect(name.tagName).toBe("STRONG");
-  const lines = [...name.parentElement!.children].map((e) => e.textContent);
-  expect(lines).toEqual([
-    "fixture-request",
+  const notes = [...name.nextElementSibling!.children].map(
+    (e) => e.textContent,
+  );
+  expect(notes).toEqual([
     "↳ 映射 fixture-mapped",
     "↳ 返回 fixture-other",
+    "流式",
   ]);
   expect(screen.getByText("↳ 映射 fixture-mapped")).toHaveAttribute(
     "title",

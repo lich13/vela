@@ -149,7 +149,16 @@ it("renders compact token cells with exact titles and independent speed column",
   );
   expect(
     screen.getAllByRole("columnheader").map((header) => header.textContent),
-  ).toEqual(["时间 / 供应商 / 模型", "Token", "费用", "性能"]);
+  ).toEqual([
+    "时间",
+    "供应商",
+    "模型",
+    "输入缓存读",
+    "输出缓存写",
+    "费用",
+    "首字耗时",
+    "TPS",
+  ]);
   const quantity = within(row).getByText("1,234");
   fireEvent.focus(quantity);
   expect(quantity).toHaveTextContent("1,234");

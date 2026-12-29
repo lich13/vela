@@ -1,0 +1,258 @@
+@layer pages {
+/* --- The details of a request, or of an attempt at it. */
+.usage-detail-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-bottom: 14px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.usage-detail-status > b {
+  color: var(--ink);
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+/* --- Forms. */
+.usage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.usage-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.usage-field > :is(input, select) {
+  width: 100%;
+}
+
+.usage-price-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}
+
+/* A value set in a row. */
+.drawer-body .group-row > :is(select, input:not([type="checkbox"])) {
+  width: 160px;
+}
+
+.drawer-body .form-actions {
+  margin-top: 16px;
+}
+
+.usage-json {
+  width: 100%;
+  min-height: 220px;
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  resize: vertical;
+}
+
+/* --- Where the records come from. */
+.usage-source-list > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 10px;
+  padding: 7px 12px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-source-list > div + div {
+  border-top: 1px solid var(--line);
+}
+
+.usage-source-list b {
+  flex: 1;
+  min-width: 96px;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.usage-source-list .form-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.usage-source-actions {
+  margin: 12px 0;
+}
+
+/* --- Prices: which to sync, how to bill. */
+.usage-price-picker {
+  max-height: 46vh;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: auto;
+}
+
+.usage-price-picker label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 4px 0 10px;
+}
+
+.usage-price-picker label:hover {
+  background: var(--hover);
+}
+
+.usage-price-picker span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.usage-price-picker .icon-button {
+  width: 24px;
+  height: 24px;
+}
+
+.usage-billing-mapping {
+  margin-top: 12px;
+}
+
+.price-mapping-rule {
+  min-width: 0;
+  margin: 0 0 10px;
+  padding: 8px 12px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.price-mapping-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.price-mapping-heading label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* --- What the usage would have cost at other prices. */
+.usage-calculator fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.usage-price-fields.usage-calculator-triple {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.usage-calculator-triple .usage-field {
+  align-content: end;
+}
+
+.usage-calculator-section {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.usage-calculator-result {
+  margin-top: 16px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.usage-calculator-total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.usage-calculator-total output {
+  font-size: var(--text-xl);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.usage-calculator-result table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-calculator-result :is(th, td) {
+  padding: 5px 0 5px 8px;
+  border-top: 1px solid var(--line);
+  font-weight: 400;
+  text-align: right;
+}
+
+.usage-calculator-result th:first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.usage-calculator-result thead th {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+/* --- A bill to export. */
+.usage-bill-form label:not(.usage-bill-clean) {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.usage-bill-times {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}
+
+.usage-bill-clean {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.usage-bill-scope {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 12px 0 0;
+  font-size: var(--text-sm);
+}
+
+.usage-bill-scope dt {
+  color: var(--muted);
+}
+
+.usage-bill-scope dd {
+  margin: 0;
+}
+}
