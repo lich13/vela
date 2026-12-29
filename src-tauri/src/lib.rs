@@ -30,6 +30,8 @@ mod keychain;
 mod links;
 mod locks;
 mod login;
+#[cfg(feature = "desktop")]
+mod main_window;
 mod migrations;
 mod models_dev;
 #[cfg(feature = "desktop")]
@@ -81,6 +83,16 @@ mod usage;
 mod wire;
 #[cfg(feature = "desktop")]
 use core::ViewState;
+#[cfg(feature = "desktop")]
+pub(crate) use main_window::{
+    emit_antigravity_auth_state, emit_if_main_visible, emit_main_app_event, emit_main_config_state,
+    emit_main_notification_state, main_visible_window, open_main, show, sync_window_on_show,
+    MainSignal, ProviderAction,
+};
+#[cfg(feature = "desktop")]
+use main_window::{
+    emit_claude_auth_state, emit_pi_auth_state, MainWindowPhase, MainWindowState, PendingMainEvents,
+};
 #[cfg(feature = "desktop")]
 use parking_lot::Mutex;
 pub(crate) use runtime::Runtime;
@@ -134,240 +146,6 @@ impl Shell {
             main_close_seq: Default::default(),
             main_close_ack: Default::default(),
         }
-    }
-}
-
-#[cfg(feature = "desktop")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(crate) enum MainWindowPhase {
-    #[default]
-    Absent,
-    Creating,
-    Ready,
-    Destroying,
-}
-
-#[cfg(feature = "desktop")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum MainTarget {
-    Page(String),
-    ProviderSettings {
-        id: String,
-        client_id: gateway::ClientId,
-        action: ProviderAction,
-    },
-    EventLog {
-        id: String,
-        client_id: gateway::ClientId,
-        provider_id: Option<String>,
-    },
-}
-
-#[cfg(feature = "desktop")]
-#[derive(Default)]
-pub(crate) struct MainWindowState {
-    pub(crate) phase: MainWindowPhase,
-    pub(crate) generation: u64,
-    pub(crate) want_show: bool,
-    pub(crate) pending_target: Option<MainTarget>,
-    /// The window was shown before its frontend reported ready.
-    pub(crate) shown_early: bool,
-}
-
-#[cfg(feature = "desktop")]
-impl MainWindowState {
-    pub(crate) fn request_open(&mut self, target: Option<MainTarget>) -> MainWindowPhase {
-        self.want_show = true;
-        if let Some(t) = target {
-            self.pending_target = Some(t);
-        }
-        self.phase
-    }
-
-    pub(crate) fn begin_creating(&mut self) -> Option<u64> {
-        if !self.want_show || self.phase != MainWindowPhase::Absent {
-            return None;
-        }
-        self.phase = MainWindowPhase::Creating;
-        self.shown_early = false;
-        self.generation += 1;
-        Some(self.generation)
-    }
-
-    /// What to do with the window its frontend first reports ready. The pages
-    /// report again each time they are rebuilt, as on a change of instance,
-    /// which must not bring the window forward.
-    pub(crate) fn finish_ready(&mut self) -> Option<(bool, Option<MainTarget>)> {
-        if self.phase != MainWindowPhase::Creating {
-            return None;
-        }
-        self.phase = MainWindowPhase::Ready;
-        Some((self.want_show, self.pending_target.take()))
-    }
-
-    pub(crate) fn begin_destroying(&mut self) -> bool {
-        self.want_show = false;
-        self.pending_target = None;
-        if matches!(
-            self.phase,
-            MainWindowPhase::Absent | MainWindowPhase::Destroying
-        ) {
-            return false;
-        }
-        self.phase = MainWindowPhase::Destroying;
-        true
-    }
-
-    /// Settles a destroy. A `Destroyed` event that arrives after the state
-    /// already moved on belongs to the previous window and changes nothing.
-    pub(crate) fn on_destroyed(&mut self) -> Option<bool> {
-        if self.phase != MainWindowPhase::Destroying {
-            return None;
-        }
-        self.phase = MainWindowPhase::Absent;
-        Some(self.want_show)
-    }
-}
-
-#[cfg(feature = "desktop")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MainSignal {
-    ProviderTests,
-    PricingState,
-    UsageState,
-}
-#[cfg(feature = "desktop")]
-impl MainSignal {
-    pub(crate) const fn event_name(self) -> &'static str {
-        match self {
-            Self::ProviderTests => "provider-tests",
-            Self::PricingState => "pricing-state",
-            Self::UsageState => "usage-state",
-        }
-    }
-}
-
-#[cfg(feature = "desktop")]
-pub(crate) struct DrainedMainEvents {
-    app_event: Option<events::Change>,
-    notification_state: Option<notifications::State>,
-    provider_tests: bool,
-    pricing_state: bool,
-    usage_state: bool,
-    config_states: Vec<serde_json::Value>,
-    antigravity_auth: Option<antigravity::auth::AntigravityAuthState>,
-    claude_auth: Option<claude_auth::ClaudeAuthState>,
-    pi_auth: Option<pi_auth::PiAuthState>,
-    switch_error: Option<AppError>,
-}
-
-#[cfg(feature = "desktop")]
-#[derive(Default)]
-pub(crate) struct PendingMainEvents {
-    app_event: Mutex<Option<events::Change>>,
-    notification_state: Mutex<Option<notifications::State>>,
-    config_states: Mutex<std::collections::BTreeMap<String, serde_json::Value>>,
-    antigravity_auth: Mutex<Option<antigravity::auth::AntigravityAuthState>>,
-    claude_auth: Mutex<Option<claude_auth::ClaudeAuthState>>,
-    pi_auth: Mutex<Option<pi_auth::PiAuthState>>,
-    switch_error: Mutex<Option<AppError>>,
-    provider_tests: AtomicBool,
-    pricing_state: AtomicBool,
-    usage_state: AtomicBool,
-}
-#[cfg(feature = "desktop")]
-impl PendingMainEvents {
-    fn record_switch_error(&self, error: AppError) {
-        *self.switch_error.lock() = Some(error);
-    }
-    fn record_antigravity_auth(&self, state: &antigravity::auth::AntigravityAuthState) {
-        let mut slot = self.antigravity_auth.lock();
-        let mut next = state.clone();
-        next.oauth_added |= slot.as_ref().is_some_and(|s| s.oauth_added);
-        *slot = Some(next);
-    }
-    fn record_claude_auth(&self, state: &claude_auth::ClaudeAuthState) {
-        let mut slot = self.claude_auth.lock();
-        let mut next = state.clone();
-        next.added |= slot.as_ref().is_some_and(|s| s.added);
-        *slot = Some(next);
-    }
-    fn record_pi_auth(&self, state: &pi_auth::PiAuthState) {
-        let mut slot = self.pi_auth.lock();
-        let mut next = state.clone();
-        next.added |= slot.as_ref().is_some_and(|s| s.added);
-        *slot = Some(next);
-    }
-    fn record_signal(&self, signal: MainSignal) {
-        match signal {
-            MainSignal::ProviderTests => self.provider_tests.store(true, Ordering::Relaxed),
-            MainSignal::PricingState => self.pricing_state.store(true, Ordering::Relaxed),
-            MainSignal::UsageState => self.usage_state.store(true, Ordering::Relaxed),
-        }
-    }
-    fn record_app_event(&self, change: &events::Change) {
-        {
-            let mut slot = self.app_event.lock();
-            let previous_record = slot.as_ref().and_then(|old| old.record.clone());
-            *slot = Some(events::Change {
-                record: change.record.clone().or(previous_record),
-                error: change.error.clone(),
-                notify: false,
-            });
-        }
-    }
-    fn record_notification_state(&self, state: notifications::State) {
-        {
-            let mut slot = self.notification_state.lock();
-            *slot = Some(state);
-        }
-    }
-    fn record_config_state(&self, key: &str, payload: serde_json::Value) {
-        {
-            let mut map = self.config_states.lock();
-            map.insert(key.to_owned(), payload);
-        }
-    }
-    fn drain(&self) -> DrainedMainEvents {
-        let app_event = self.app_event.lock().take();
-        let notification_state = self.notification_state.lock().take();
-        let switch_error = self.switch_error.lock().take();
-        let provider_tests = self.provider_tests.swap(false, Ordering::Relaxed);
-        let pricing_state = self.pricing_state.swap(false, Ordering::Relaxed);
-        let usage_state = self.usage_state.swap(false, Ordering::Relaxed);
-        let config_states = std::mem::take(&mut *self.config_states.lock())
-            .into_values()
-            .collect();
-        DrainedMainEvents {
-            antigravity_auth: self.antigravity_auth.lock().take(),
-            claude_auth: self.claude_auth.lock().take(),
-            pi_auth: self.pi_auth.lock().take(),
-            app_event,
-            notification_state,
-            provider_tests,
-            pricing_state,
-            usage_state,
-            config_states,
-            switch_error,
-        }
-    }
-    fn drain_for_window(&self, label: &str) -> Option<DrainedMainEvents> {
-        (label == "main").then(|| self.drain())
-    }
-}
-#[cfg(feature = "desktop")]
-impl Runtime {
-    pub(crate) fn mark_window_visible(&self, label: &str, visible: bool) -> bool {
-        let slot = match label {
-            "main" => &self.shell.window_visible[0],
-            "quick" => &self.shell.window_visible[1],
-            _ => return visible,
-        };
-        let was_visible = slot.swap(visible, Ordering::Relaxed);
-        if visible && !was_visible {
-            self.poll_wake.notify_one();
-        }
-        was_visible
     }
 }
 
@@ -581,17 +359,6 @@ pub(crate) fn has_visible_ui(app: &tauri::AppHandle) -> bool {
     !visible_windows(app).is_empty()
 }
 #[cfg(feature = "desktop")]
-pub(crate) fn main_visible_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
-    if app
-        .try_state::<Arc<Runtime>>()
-        .is_some_and(|r| r.shell.main_window.lock().phase != MainWindowPhase::Ready)
-    {
-        return None;
-    }
-    app.get_webview_window("main")
-        .filter(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
-}
-#[cfg(feature = "desktop")]
 pub(crate) fn emit_switch_notice(app: &tauri::AppHandle, message: impl Into<String>) {
     let message = message.into();
     #[cfg(target_os = "macos")]
@@ -608,453 +375,6 @@ pub(crate) fn emit_switch_error(app: &tauri::AppHandle, error: AppError) {
         }
     }
     let _ = app.emit("switch-error", error);
-}
-#[cfg(feature = "desktop")]
-pub(crate) fn emit_if_main_visible<S: serde::Serialize + Clone>(
-    app: &tauri::AppHandle,
-    signal: MainSignal,
-    payload: S,
-) {
-    if let Some(window) = main_visible_window(app) {
-        let _ = window.emit(signal.event_name(), payload);
-    } else if let Some(r) = app.try_state::<Arc<Runtime>>() {
-        r.shell.pending_main.record_signal(signal);
-    }
-}
-#[cfg(feature = "desktop")]
-pub(crate) fn emit_main_app_event(app: &tauri::AppHandle, change: &events::Change) {
-    if let Some(window) = main_visible_window(app) {
-        let _ = window.emit("app-event", change);
-    } else if let Some(r) = app.try_state::<Arc<Runtime>>() {
-        r.shell.pending_main.record_app_event(change);
-    }
-}
-#[cfg(feature = "desktop")]
-pub(crate) fn emit_main_notification_state(app: &tauri::AppHandle, state: notifications::State) {
-    if let Some(window) = main_visible_window(app) {
-        let _ = window.emit("notification-state", state);
-    } else if let Some(r) = app.try_state::<Arc<Runtime>>() {
-        r.shell.pending_main.record_notification_state(state);
-    }
-}
-#[cfg(feature = "desktop")]
-pub(crate) fn emit_main_config_state(
-    app: &tauri::AppHandle,
-    client_key: &str,
-    payload: serde_json::Value,
-) {
-    if let Some(window) = main_visible_window(app) {
-        let _ = window.emit("config-state", payload);
-    } else if let Some(r) = app.try_state::<Arc<Runtime>>() {
-        r.shell
-            .pending_main
-            .record_config_state(client_key, payload);
-    }
-}
-#[cfg(feature = "desktop")]
-pub(crate) fn emit_antigravity_auth_state(
-    app: &tauri::AppHandle,
-    state: &antigravity::auth::AntigravityAuthState,
-) {
-    if let Some(window) = main_visible_window(app) {
-        let _ = window.emit("antigravity-auth-state", state);
-        if state.oauth_added {
-            let _ = window.emit("switch-notice", "新账号已自动加入切换列表");
-        }
-    } else if let Some(r) = app.try_state::<Arc<Runtime>>() {
-        r.shell.pending_main.record_antigravity_auth(state);
-    }
-}
-/// Tells the main window the Claude accounts, or keeps the latest for when
-/// it is shown. The runtime announces a login that newly joined them in a
-/// notice of its own, which a hidden window misses: the mark on the state is
-/// kept with it, and the notice is said again when the window is shown.
-#[cfg(feature = "desktop")]
-fn emit_claude_auth_state(app: &tauri::AppHandle, state: &claude_auth::ClaudeAuthState) {
-    if let Some(window) = main_visible_window(app) {
-        let _ = window.emit("claude-auth-state", state);
-    } else if let Some(r) = app.try_state::<Arc<Runtime>>() {
-        r.shell.pending_main.record_claude_auth(state);
-    }
-}
-/// Tells the main window pi's accounts, or keeps the latest for when it is
-/// shown, with the mark of a login that newly joined them, as for Claude's.
-#[cfg(feature = "desktop")]
-fn emit_pi_auth_state(app: &tauri::AppHandle, state: &pi_auth::PiAuthState) {
-    if let Some(window) = main_visible_window(app) {
-        let _ = window.emit("pi-auth-state", state);
-    } else if let Some(r) = app.try_state::<Arc<Runtime>>() {
-        r.shell.pending_main.record_pi_auth(state);
-    }
-}
-#[cfg(feature = "desktop")]
-pub(crate) fn sync_window_on_show(app: &tauri::AppHandle, label: &str) {
-    let Some(window) = app.get_webview_window(label) else {
-        return;
-    };
-    let Some(r) = app.try_state::<Arc<Runtime>>() else {
-        return;
-    };
-    if label == "main" && r.shell.main_window.lock().phase != MainWindowPhase::Ready {
-        return;
-    }
-    if label == "quick"
-        && app
-            .try_state::<quick::Panel>()
-            .is_some_and(|p| !p.is_ready())
-    {
-        return;
-    }
-    let was_visible = r.mark_window_visible(label, true);
-    if let Some(drained) = r.shell.pending_main.drain_for_window(label) {
-        if let Some(err) = drained.switch_error {
-            let _ = window.emit("switch-error", err);
-        }
-        if let Some(state) = drained.antigravity_auth {
-            let _ = window.emit("antigravity-auth-state", &state);
-            if state.oauth_added {
-                let _ = window.emit("switch-notice", "新账号已自动加入切换列表");
-            }
-        }
-        if let Some(state) = drained.claude_auth {
-            let _ = window.emit("claude-auth-state", &state);
-            if state.added {
-                let _ = window.emit("switch-notice", claude_auth::ADDED_NOTICE);
-            }
-        }
-        if let Some(state) = drained.pi_auth {
-            let _ = window.emit("pi-auth-state", &state);
-            if state.added {
-                let _ = window.emit("switch-notice", pi_auth::ADDED_NOTICE);
-            }
-        }
-        if let Some(change) = drained.app_event {
-            let _ = window.emit("app-event", &change);
-        }
-        if let Some(state) = drained.notification_state {
-            let _ = window.emit("notification-state", state);
-        }
-        if drained.provider_tests {
-            let _ = window.emit(MainSignal::ProviderTests.event_name(), ());
-        }
-        if drained.pricing_state && was_visible {
-            let _ = window.emit(MainSignal::PricingState.event_name(), ());
-        }
-        if drained.usage_state && was_visible {
-            let _ = window.emit(MainSignal::UsageState.event_name(), ());
-        }
-        for payload in drained.config_states {
-            let _ = window.emit("config-state", payload);
-        }
-    }
-    if was_visible {
-        return;
-    }
-    if let Ok(state) = r.state() {
-        let _ = window.emit("switch-state", &state);
-    }
-    for g in [&r.gateway, &r.claude, &r.agy, &r.grok, &r.dsh, &r.pi] {
-        if let Ok(view) = g.try_view() {
-            let _ = window.emit("gateway-state", &view);
-            let client_id = g.client_id();
-            for quota in view.providers.iter().filter_map(|p| p.quota.as_ref()) {
-                let _ = window.emit(
-                    "provider-quota",
-                    serde_json::json!({"clientId": client_id, "quota": quota}),
-                );
-            }
-        }
-    }
-    if label == "main" {
-        let _ = window.emit("usage-state", ());
-        let _ = window.emit("pricing-state", ());
-    }
-}
-#[cfg(feature = "desktop")]
-pub(crate) const fn resolve_window_background_color(
-    pref_theme: &str,
-    system_dark: bool,
-) -> tauri::window::Color {
-    let is_dark = match pref_theme.as_bytes() {
-        b"dark" => true,
-        b"light" => false,
-        _ => system_dark,
-    };
-    if is_dark {
-        tauri::window::Color(0x07, 0x0B, 0x14, 0xFF)
-    } else {
-        tauri::window::Color(0xF3, 0xF6, 0xFC, 0xFF)
-    }
-}
-#[cfg(feature = "desktop")]
-#[cfg(windows)]
-fn apps_use_dark_theme() -> bool {
-    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-    RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
-        .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme"))
-        .unwrap_or(1)
-        == 0
-}
-#[cfg(feature = "desktop")]
-fn system_apps_dark() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        quick_macos::effective_dark()
-    }
-    #[cfg(windows)]
-    {
-        apps_use_dark_theme()
-    }
-}
-#[cfg(feature = "desktop")]
-pub(crate) fn window_background_color_for_theme(pref_theme: &str) -> tauri::window::Color {
-    resolve_window_background_color(pref_theme, system_apps_dark())
-}
-#[cfg(feature = "desktop")]
-pub(crate) fn window_background_color(app: &tauri::AppHandle) -> tauri::window::Color {
-    let pref = app
-        .try_state::<Arc<Runtime>>()
-        .map(|r| r.core.lock().preferences().theme)
-        .unwrap_or_else(|| "system".into());
-    window_background_color_for_theme(&pref)
-}
-#[cfg(feature = "desktop")]
-fn emit_main_target(window: &tauri::WebviewWindow, target: MainTarget) {
-    match target {
-        MainTarget::Page(page) => {
-            let _ = window.emit("navigate", page);
-        }
-        MainTarget::ProviderSettings {
-            id,
-            client_id,
-            action,
-        } => {
-            let _ = window.emit(
-                "provider-settings",
-                serde_json::json!({"id": id, "clientId": client_id, "action": action}),
-            );
-        }
-        MainTarget::EventLog {
-            id,
-            client_id,
-            provider_id,
-        } => {
-            let _ = window.emit(
-                "event-log",
-                serde_json::json!({"id": id, "clientId": client_id, "providerId": provider_id}),
-            );
-        }
-    }
-}
-#[cfg(feature = "desktop")]
-fn present_main_window(
-    app: &tauri::AppHandle,
-    window: &tauri::WebviewWindow,
-    target: Option<MainTarget>,
-) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    app.set_activation_policy(tauri::ActivationPolicy::Regular)
-        .map_err(|_| AppError::new(code::WINDOW, "无法显示主窗口"))?;
-    let _ = window.unminimize();
-    window
-        .show()
-        .map_err(|_| AppError::new(code::WINDOW, "无法显示主窗口"))?;
-    let _ = window.set_focus();
-    let _ = window.emit("app-visibility", true);
-    sync_window_on_show(app, "main");
-    if let Some(target) = target {
-        emit_main_target(window, target);
-    }
-    Ok(())
-}
-#[cfg(feature = "desktop")]
-async fn ensure_main_window(app: &tauri::AppHandle, r: &Arc<Runtime>) -> Result<()> {
-    let _guard = r.shell.main_create_lock.lock().await;
-    let mut absent_polls = 0u32;
-    let gen = loop {
-        let notified = r.shell.main_destroyed.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        {
-            let mut st = r.shell.main_window.lock();
-            if !st.want_show || r.quitting.load(Ordering::Relaxed) {
-                return Ok(());
-            }
-            match st.phase {
-                MainWindowPhase::Destroying => {
-                    // The Destroyed event normally settles this; only a window
-                    // that stays gone for a second without one is settled here.
-                    if app.get_webview_window("main").is_none() {
-                        absent_polls += 1;
-                        if absent_polls >= 20 {
-                            st.on_destroyed();
-                            continue;
-                        }
-                    } else {
-                        absent_polls = 0;
-                    }
-                }
-                MainWindowPhase::Creating => {
-                    let shown_early = st.shown_early;
-                    drop(st);
-                    if shown_early {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
-                    return Ok(());
-                }
-                MainWindowPhase::Ready => {
-                    if let Some(w) = app.get_webview_window("main") {
-                        let target = st.pending_target.take();
-                        drop(st);
-                        return present_main_window(app, &w, target);
-                    }
-                    st.phase = MainWindowPhase::Absent;
-                    continue;
-                }
-                MainWindowPhase::Absent => {
-                    let Some(gen) = st.begin_creating() else {
-                        return Ok(());
-                    };
-                    break gen;
-                }
-            }
-        }
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(50), notified).await;
-    };
-
-    let bg = window_background_color(app);
-    let build_app = app.clone();
-    let built = tauri::async_runtime::spawn_blocking(move || {
-        tauri::WebviewWindowBuilder::new(
-            &build_app,
-            "main",
-            tauri::WebviewUrl::App("index.html".into()),
-        )
-        .title("Vela")
-        .inner_size(960., 680.)
-        .min_inner_size(760., 540.)
-        .center()
-        .visible(false)
-        .background_color(bg)
-        .build()
-    })
-    .await;
-
-    match built {
-        Ok(Ok(_)) => {
-            let fallback_app = app.clone();
-            let fallback_r = r.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                let still_creating = {
-                    let mut st = fallback_r.shell.main_window.lock();
-                    let creating = st.phase == MainWindowPhase::Creating
-                        && st.generation == gen
-                        && st.want_show;
-                    st.shown_early |= creating;
-                    creating
-                };
-                if still_creating {
-                    if let Some(w) = fallback_app.get_webview_window("main") {
-                        #[cfg(target_os = "macos")]
-                        let _ =
-                            fallback_app.set_activation_policy(tauri::ActivationPolicy::Regular);
-                        let _ = w.show();
-                        let _ = w.set_focus();
-                    }
-                }
-            });
-            Ok(())
-        }
-        _ => {
-            r.shell.main_window.lock().phase = MainWindowPhase::Absent;
-            Err(AppError::new(code::WINDOW, "无法创建主窗口"))
-        }
-    }
-}
-#[cfg(feature = "desktop")]
-fn destroy_main_window(app: &tauri::AppHandle) -> Result<()> {
-    let Some(r) = app.try_state::<Arc<Runtime>>() else {
-        return Ok(());
-    };
-    let previous = {
-        let mut st = r.shell.main_window.lock();
-        let previous = st.phase;
-        if !st.begin_destroying() {
-            return Ok(());
-        }
-        previous
-    };
-    if let Some(w) = app.get_webview_window("main") {
-        if w.destroy().is_err() {
-            r.shell.main_window.lock().phase = previous;
-            return Err(AppError::new(code::WINDOW, "无法关闭主窗口"));
-        }
-        r.mark_window_visible("main", false);
-        r.grok.cancel_grok_import(None);
-        r.core.lock().exchange_clear();
-    } else {
-        on_main_window_destroyed(app);
-    }
-    #[cfg(target_os = "macos")]
-    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-    Ok(())
-}
-#[cfg(feature = "desktop")]
-fn on_main_window_destroyed(app: &tauri::AppHandle) {
-    let Some(r) = app.try_state::<Arc<Runtime>>().map(|s| s.inner().clone()) else {
-        return;
-    };
-    let Some(want_show) = r.shell.main_window.lock().on_destroyed() else {
-        return;
-    };
-    r.mark_window_visible("main", false);
-    r.grok.cancel_grok_import(None);
-    r.core.lock().exchange_clear();
-    let reopen = want_show && !r.quitting.load(Ordering::Relaxed);
-    r.shell.main_destroyed.notify_waiters();
-    if reopen {
-        let handle = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(e) = ensure_main_window(&handle, &r).await {
-                emit_switch_error(&handle, e);
-            }
-        });
-    } else {
-        #[cfg(target_os = "macos")]
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-    }
-}
-#[cfg(feature = "desktop")]
-pub(crate) fn show(app: &tauri::AppHandle, page: Option<&str>) -> Result<()> {
-    notifications::on_manual_open(app);
-    let Some(r) = app.try_state::<Arc<Runtime>>().map(|s| s.inner().clone()) else {
-        return Ok(());
-    };
-    let phase = r
-        .shell
-        .main_window
-        .lock()
-        .request_open(page.map(|p| MainTarget::Page(p.to_owned())));
-    if phase == MainWindowPhase::Ready {
-        if let Some(w) = app.get_webview_window("main") {
-            let target = r.shell.main_window.lock().pending_target.take();
-            return present_main_window(app, &w, target);
-        }
-        r.shell.main_window.lock().phase = MainWindowPhase::Absent;
-    }
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) = ensure_main_window(&handle, &r).await {
-            emit_switch_error(&handle, e);
-        }
-    });
-    Ok(())
 }
 #[cfg(feature = "desktop")]
 #[tauri::command]
@@ -1074,87 +394,6 @@ fn open_github() -> Result<()> {
 fn open_update_release() -> Result<()> {
     update::open_releases()
 }
-#[cfg(feature = "desktop")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum ProviderAction {
-    #[default]
-    Settings,
-    Testing,
-    Edit,
-}
-#[cfg(feature = "desktop")]
-fn valid_main_page(page: &str) -> bool {
-    [
-        "accounts", "config", "gateway", "freeze", "logs", "usage", "settings",
-    ]
-    .contains(&page)
-}
-#[cfg(feature = "desktop")]
-#[tauri::command]
-async fn open_main(
-    app: tauri::AppHandle,
-    page: Option<String>,
-    provider_id: Option<String>,
-    client_id: Option<gateway::ClientId>,
-    event_id: Option<String>,
-    provider_action: Option<ProviderAction>,
-) -> Result<()> {
-    if page.as_deref().is_some_and(|p| !valid_main_page(p)) {
-        return Err(AppError::new(code::WINDOW, "无效页面"));
-    }
-    let target = if let Some(id) = event_id {
-        uuid::Uuid::parse_str(&id).map_err(|_| AppError::new(code::EVENT, "日志标识无效"))?;
-        Some(MainTarget::EventLog {
-            id,
-            client_id: client_id.unwrap_or_default(),
-            provider_id,
-        })
-    } else if let Some(id) = provider_id {
-        Some(MainTarget::ProviderSettings {
-            id,
-            client_id: client_id.unwrap_or_default(),
-            action: provider_action.unwrap_or_default(),
-        })
-    } else {
-        page.map(MainTarget::Page)
-    };
-    quick::hide_quick(app.clone())?;
-    notifications::on_manual_open(&app);
-    let Some(r) = app.try_state::<Arc<Runtime>>().map(|s| s.inner().clone()) else {
-        return Ok(());
-    };
-    let phase = r.shell.main_window.lock().request_open(target);
-    if phase == MainWindowPhase::Ready {
-        if let Some(w) = app.get_webview_window("main") {
-            let pending = r.shell.main_window.lock().pending_target.take();
-            return present_main_window(&app, &w, pending);
-        }
-        r.shell.main_window.lock().phase = MainWindowPhase::Absent;
-    }
-    ensure_main_window(&app, &r).await
-}
-#[cfg(feature = "desktop")]
-#[tauri::command]
-fn close_main(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<()> {
-    if window.label() != "main" {
-        return Ok(());
-    }
-    destroy_main_window(&app)
-}
-/// The frontend received a close request and now owns the decision.
-#[cfg(feature = "desktop")]
-#[tauri::command]
-fn ack_main_close(window: tauri::WebviewWindow, r: tauri::State<'_, Arc<Runtime>>) {
-    if window.label() == "main" {
-        r.shell.main_close_ack.store(
-            r.shell.main_close_seq.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-    }
-}
-#[cfg(feature = "desktop")]
-const MAIN_CLOSE_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[cfg(feature = "desktop")]
 fn tray_tooltip_text(state: &ViewState) -> String {
@@ -1187,12 +426,7 @@ async fn call(
         if preferences.system_notifications {
             notifications::on_manual_open(&app);
         }
-        let bg = window_background_color_for_theme(&preferences.theme);
-        for label in ["main", "quick"] {
-            if let Some(w) = app.get_webview_window(label) {
-                let _ = w.set_background_color(Some(bg));
-            }
-        }
+        main_window::repaint_windows(&app, &preferences.theme);
         #[cfg(target_os = "macos")]
         app.state::<Arc<server::Control>>()
             .set(r.inner(), preferences.remote_control)?;
@@ -1468,25 +702,6 @@ fn list_ssh_hosts() -> Vec<String> {
         .unwrap_or_default()
 }
 #[cfg(feature = "desktop")]
-#[tauri::command]
-async fn frontend_ready(
-    app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
-    r: tauri::State<'_, Arc<Runtime>>,
-) -> Result<()> {
-    if window.label() != "main" {
-        return Ok(());
-    }
-    let Some((want_show, target)) = r.shell.main_window.lock().finish_ready() else {
-        return Ok(());
-    };
-    if !want_show {
-        destroy_main_window(&app)?;
-        return Ok(());
-    }
-    present_main_window(&app, &window, target)
-}
-#[cfg(feature = "desktop")]
 #[cfg(windows)]
 fn tray_is_dark() -> bool {
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
@@ -1626,7 +841,10 @@ pub fn run() {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             }
             #[cfg(target_os = "macos")]
-            app.set_menu(application_menu(app.handle())?)?;
+            {
+                app.set_menu(application_menu(app.handle())?)?;
+                main_window::watch_accent(app.handle());
+            }
             if !start_silently {
                 let _ = show(app.handle(), None);
             }
@@ -1719,7 +937,7 @@ pub fn run() {
                 if w.label() == "quick" {
                     quick::Panel::on_destroyed(w.app_handle());
                 } else if w.label() == "main" {
-                    on_main_window_destroyed(w.app_handle());
+                    main_window::on_main_window_destroyed(w.app_handle());
                 }
                 return;
             }
@@ -1756,39 +974,8 @@ pub fn run() {
                 }
                 return;
             }
-            if w.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    let r = w.state::<Arc<Runtime>>();
-                    if !r.quitting.load(Ordering::Relaxed) {
-                        api.prevent_close();
-                        let phase = r.shell.main_window.lock().phase;
-                        match phase {
-                            MainWindowPhase::Ready => {
-                                let seq =
-                                    r.shell.main_close_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                                let _ = w.emit(
-                                    "main-close-requested",
-                                    serde_json::json!({ "hidden": !visible }),
-                                );
-                                // A crashed or hung page cannot answer; close anyway.
-                                let app = w.app_handle().clone();
-                                let r = r.inner().clone();
-                                tauri::async_runtime::spawn(async move {
-                                    tokio::time::sleep(MAIN_CLOSE_ACK_TIMEOUT).await;
-                                    if r.shell.main_close_seq.load(Ordering::Relaxed) == seq
-                                        && r.shell.main_close_ack.load(Ordering::Relaxed) < seq
-                                    {
-                                        let _ = destroy_main_window(&app);
-                                    }
-                                });
-                            }
-                            MainWindowPhase::Creating => {
-                                let _ = destroy_main_window(w.app_handle());
-                            }
-                            MainWindowPhase::Absent | MainWindowPhase::Destroying => {}
-                        }
-                    }
-                }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                main_window::close_requested(w, api, visible);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -1823,9 +1010,11 @@ pub fn run() {
             notifications::notification_permission,
             notifications::test_notification,
             notifications::open_notification_settings,
-            open_main,
-            close_main,
-            ack_main_close,
+            main_window::open_main,
+            main_window::close_main,
+            main_window::ack_main_close,
+            main_window::set_window_theme,
+            main_window::get_accent_color,
             quick::get_quick,
             quick::set_quick,
             quick::quick_ready,
@@ -1847,7 +1036,7 @@ pub fn run() {
             update::install_update,
             open_github,
             open_update_release,
-            frontend_ready
+            main_window::frontend_ready
         ])
         .build(context)
         .expect("Vela initialization failed")
@@ -1866,7 +1055,7 @@ pub fn run() {
                 let r = app.state::<Arc<Runtime>>();
                 let updating = app.state::<Arc<update::Service>>().leaving();
                 match exit_request(r.quitting.load(Ordering::Relaxed), updating, *code) {
-                    ExitRequest::Allow => {}
+                    ExitRequest::Allow => main_window::remember_bounds(app),
                     ExitRequest::Stay => api.prevent_exit(),
                     ExitRequest::Quit => {
                         api.prevent_exit();
@@ -1883,248 +1072,4 @@ pub fn run() {
                 let _ = app.state::<Arc<server::Control>>().set(r.inner(), false);
             }
         });
-}
-
-#[cfg(feature = "desktop")]
-#[cfg(test)]
-mod page_whitelist_tests {
-    use super::{
-        events, exit_request, gateway, resolve_window_background_color, valid_main_page, AppError,
-        ExitRequest, MainSignal, MainTarget, MainWindowPhase, MainWindowState, PendingMainEvents,
-        ProviderAction,
-    };
-
-    #[test]
-    fn allows_usage_and_all_primary_pages_while_rejecting_unknown_pages() {
-        for page in [
-            "accounts", "config", "gateway", "freeze", "logs", "usage", "settings",
-        ] {
-            assert!(valid_main_page(page), "{page} should be allowed");
-        }
-        assert!(!valid_main_page("invalid"));
-    }
-
-    #[test]
-    fn pending_main_events_coalesce_while_hidden_and_drain_once_on_show() {
-        let pending = PendingMainEvents::default();
-        pending.record_signal(MainSignal::ProviderTests);
-        pending.record_signal(MainSignal::ProviderTests);
-        pending.record_signal(MainSignal::PricingState);
-        pending.record_signal(MainSignal::UsageState);
-        pending.record_signal(MainSignal::UsageState);
-        pending.record_config_state(
-            "claude",
-            serde_json::json!({"clientId":"claude","revision":"r1","guarded":false}),
-        );
-        pending.record_config_state(
-            "claude",
-            serde_json::json!({"clientId":"claude","revision":"r2","guarded":true}),
-        );
-        pending.record_config_state(
-            "antigravity",
-            serde_json::json!({"clientId":"antigravity","revision":"a1","guarded":false}),
-        );
-        pending.record_app_event(&events::Change {
-            record: None,
-            error: Some("first".into()),
-            notify: true,
-        });
-        pending.record_app_event(&events::Change {
-            record: None,
-            error: Some("second".into()),
-            notify: true,
-        });
-        pending.record_notification_state(crate::notifications::State {
-            permission: "granted".into(),
-            error: None,
-            delivery: crate::notifications::delivery::Status::Pending,
-        });
-        pending.record_notification_state(crate::notifications::State {
-            permission: "granted".into(),
-            error: None,
-            delivery: crate::notifications::delivery::Status::Accepted,
-        });
-
-        let drained = pending.drain();
-        assert!(drained.provider_tests);
-        assert!(drained.pricing_state);
-        assert!(drained.usage_state);
-        assert_eq!(drained.app_event.unwrap().error.as_deref(), Some("second"));
-        assert_eq!(
-            drained.notification_state,
-            Some(crate::notifications::State {
-                permission: "granted".into(),
-                error: None,
-                delivery: crate::notifications::delivery::Status::Accepted,
-            })
-        );
-        assert_eq!(drained.config_states.len(), 2);
-        assert!(drained
-            .config_states
-            .iter()
-            .any(|v| v["clientId"] == "claude" && v["revision"] == "r2" && v["guarded"] == true));
-        assert!(drained
-            .config_states
-            .iter()
-            .any(|v| v["clientId"] == "antigravity" && v["revision"] == "a1"));
-
-        let drained_again = pending.drain();
-        assert!(drained_again.app_event.is_none());
-        assert!(drained_again.notification_state.is_none());
-        assert!(!drained_again.provider_tests);
-        assert!(!drained_again.pricing_state);
-        assert!(!drained_again.usage_state);
-        assert!(drained_again.config_states.is_empty());
-    }
-
-    #[test]
-    fn hidden_main_window_buffers_notification_state_without_leaking_to_quick_window() {
-        let pending = PendingMainEvents::default();
-        pending.record_notification_state(crate::notifications::State {
-            permission: "granted".into(),
-            error: None,
-            delivery: crate::notifications::delivery::Status::Pending,
-        });
-        pending.record_notification_state(crate::notifications::State {
-            permission: "denied".into(),
-            error: Some("请在系统设置开启通知".into()),
-            delivery: crate::notifications::delivery::Status::Failed,
-        });
-        pending.record_app_event(&events::Change {
-            record: None,
-            error: Some("background-notice".into()),
-            notify: true,
-        });
-
-        // Showing the quick window must not consume notification_state or app_event buffered for main.
-        assert!(pending.drain_for_window("quick").is_none());
-
-        // Showing the main window replays the latest notification_state and strips notify=true on app_event.
-        let main_drained = pending
-            .drain_for_window("main")
-            .expect("main window should drain pending notifications");
-        assert_eq!(
-            main_drained.notification_state,
-            Some(crate::notifications::State {
-                permission: "denied".into(),
-                error: Some("请在系统设置开启通知".into()),
-                delivery: crate::notifications::delivery::Status::Failed,
-            })
-        );
-        let replayed_event = main_drained
-            .app_event
-            .expect("app_event should be replayed");
-        assert_eq!(replayed_event.error.as_deref(), Some("background-notice"));
-        assert!(
-            !replayed_event.notify,
-            "replayed hidden app_event must not re-trigger system notifications"
-        );
-        assert!(pending
-            .drain_for_window("main")
-            .unwrap()
-            .notification_state
-            .is_none());
-    }
-
-    #[test]
-    fn an_exit_request_goes_through_quit_only_before_the_app_leaves() {
-        let restart = Some(tauri::RESTART_EXIT_CODE);
-        // An update stops the gateways, marks the app as leaving and then
-        // restarts it: that must not turn into a second quit.
-        assert_eq!(exit_request(true, false, restart), ExitRequest::Allow);
-        assert_eq!(exit_request(true, false, Some(0)), ExitRequest::Allow);
-        assert_eq!(exit_request(true, false, None), ExitRequest::Allow);
-        assert_eq!(exit_request(false, false, restart), ExitRequest::Allow);
-        assert_eq!(exit_request(false, false, Some(0)), ExitRequest::Quit);
-        assert_eq!(exit_request(false, false, None), ExitRequest::Stay);
-        // While it installs, only its restart ends the app.
-        assert_eq!(exit_request(true, true, None), ExitRequest::Stay);
-        assert_eq!(exit_request(true, true, Some(0)), ExitRequest::Stay);
-        assert_eq!(exit_request(true, true, restart), ExitRequest::Allow);
-    }
-
-    #[test]
-    fn window_background_color_prioritizes_saved_theme_over_system() {
-        let dark = tauri::window::Color(0x07, 0x0B, 0x14, 0xFF);
-        let light = tauri::window::Color(0xF3, 0xF6, 0xFC, 0xFF);
-        assert_eq!(resolve_window_background_color("dark", false), dark);
-        assert_eq!(resolve_window_background_color("light", true), light);
-        assert_eq!(resolve_window_background_color("system", true), dark);
-        assert_eq!(resolve_window_background_color("system", false), light);
-    }
-
-    #[test]
-    fn main_window_state_machine_preserves_target_and_blocks_recreate_until_destroyed() {
-        let mut st = MainWindowState::default();
-        let target = MainTarget::ProviderSettings {
-            id: "p1".into(),
-            client_id: gateway::ClientId::Claude,
-            action: ProviderAction::Testing,
-        };
-        assert_eq!(
-            st.request_open(Some(target.clone())),
-            MainWindowPhase::Absent
-        );
-        let gen1 = st.begin_creating().expect("should enter Creating");
-        assert_eq!(gen1, 1);
-        assert_eq!(st.phase, MainWindowPhase::Creating);
-
-        // A bare show(app, None) (e.g. Dock Reopen) while Creating must NOT overwrite target!
-        assert_eq!(st.request_open(None), MainWindowPhase::Creating);
-        assert_eq!(
-            st.finish_ready(),
-            Some((true, Some(target))),
-            "frontend_ready must receive preserved ProviderSettings target"
-        );
-        assert_eq!(st.phase, MainWindowPhase::Ready);
-        // The pages rebuilt in a window already shown do not present it again.
-        assert_eq!(st.finish_ready(), None);
-        assert_eq!(st.phase, MainWindowPhase::Ready);
-
-        // Destroy and request reopen before WindowEvent::Destroyed completes.
-        assert!(st.begin_destroying());
-        assert_eq!(st.phase, MainWindowPhase::Destroying);
-        let log_target = MainTarget::EventLog {
-            id: "00000000-0000-4000-8000-000000000099".into(),
-            client_id: gateway::ClientId::Codex,
-            provider_id: Some("p1".into()),
-        };
-        assert_eq!(
-            st.request_open(Some(log_target.clone())),
-            MainWindowPhase::Destroying
-        );
-        assert!(
-            st.begin_creating().is_none(),
-            "must not build second main WebView before Destroyed"
-        );
-        assert_eq!(
-            st.on_destroyed(),
-            Some(true),
-            "Destroyed must report queued reopen request"
-        );
-        assert_eq!(st.phase, MainWindowPhase::Absent);
-        let gen2 = st
-            .begin_creating()
-            .expect("should recreate after Destroyed");
-        assert_eq!(gen2, 2);
-        // A late Destroyed event from the previous window must not reset the new one.
-        assert_eq!(st.on_destroyed(), None);
-        assert_eq!(st.phase, MainWindowPhase::Creating);
-        assert_eq!(st.finish_ready(), Some((true, Some(log_target))));
-
-        // Buffered switch_error drains once for main and never leaks to quick.
-        let pending = PendingMainEvents::default();
-        pending.record_switch_error(AppError::new("CONFLICT", "恢复冲突"));
-        assert!(pending.drain_for_window("quick").is_none());
-        let drained = pending.drain_for_window("main").unwrap();
-        assert_eq!(
-            drained.switch_error.as_ref().map(|e| e.message.as_str()),
-            Some("恢复冲突")
-        );
-        assert!(pending
-            .drain_for_window("main")
-            .unwrap()
-            .switch_error
-            .is_none());
-    }
 }

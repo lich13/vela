@@ -18,7 +18,7 @@ pub const QUICK_IDLE_DESTROY_DELAY: Duration = Duration::from_secs(60);
 #[cfg(not(target_os = "macos"))]
 pub const QUICK_READY_FALLBACK: Duration = Duration::from_millis(400);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "Stored")]
 pub struct Preferences {
     pub pinned: bool,
@@ -30,6 +30,9 @@ pub struct Preferences {
     pub hidden_clients_by_instance: BTreeMap<String, Vec<crate::gateway::ClientId>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_client: Option<crate::gateway::ClientId>,
+    /// Where the main window was left.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) main_window: Option<crate::main_window::Bounds>,
 }
 
 /// The preferences as they are read. A later version may have named a
@@ -44,6 +47,10 @@ struct Stored {
     hidden_clients_by_instance: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     selected_client: Option<String>,
+    /// Taken as whatever it is: a place that makes no sense is no reason to
+    /// lose the rest.
+    #[serde(default)]
+    main_window: serde_json::Value,
 }
 impl From<Stored> for Preferences {
     fn from(stored: Stored) -> Self {
@@ -64,6 +71,7 @@ impl From<Stored> for Preferences {
                 .map(|(instance, names)| (instance, clients(names)))
                 .collect(),
             selected_client: stored.selected_client.and_then(client),
+            main_window: serde_json::from_value(stored.main_window).ok(),
         }
     }
 }
@@ -240,18 +248,39 @@ impl Panel {
         if let Some(selected) = selected_client {
             next.selected_client = Some(selected);
         }
-        storage::atomic_write(
-            &self.path,
-            &serde_json::to_vec(&next)
-                .map_err(|_| AppError::new(code::PANEL, "无法保存快捷设置"))?,
-            None,
-        )?;
+        self.write(&next)?;
         *prefs = next.clone();
         drop(prefs);
         let _ = app.emit("quick-state", &next);
         #[cfg(target_os = "macos")]
         crate::quick_macos::notify_state_changed(app);
         Ok(next)
+    }
+
+    fn write(&self, preferences: &Preferences) -> Result<()> {
+        storage::atomic_write(
+            &self.path,
+            &serde_json::to_vec(preferences)
+                .map_err(|_| AppError::new(code::PANEL, "无法保存快捷设置"))?,
+            None,
+        )
+        .map(drop)
+    }
+
+    /// Keeps where the main window was left. It is nothing the panel shows,
+    /// and not being able to keep it is nothing to stop a window closing for.
+    pub(crate) fn remember_main_window(&self, bounds: crate::main_window::Bounds) {
+        let mut prefs = self.preferences.lock();
+        if prefs.main_window == Some(bounds) {
+            return;
+        }
+        let next = Preferences {
+            main_window: Some(bounds),
+            ..prefs.clone()
+        };
+        if self.write(&next).is_ok() {
+            *prefs = next;
+        }
     }
 
     pub fn is_ready(&self) -> bool {
@@ -347,7 +376,7 @@ impl Panel {
                 let _ = tokio::time::timeout(Duration::from_millis(50), notified).await;
             };
 
-            let bg = crate::window_background_color(&app);
+            let bg = crate::main_window::window_background_color(&app);
             let build_app = app.clone();
             let built = tauri::async_runtime::spawn_blocking(move || {
                 tauri::WebviewWindowBuilder::new(
@@ -661,6 +690,21 @@ pub fn hide_quick(app: tauri::AppHandle) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_window_place_that_makes_no_sense_loses_nothing_else() {
+        let read = |raw: &str| serde_json::from_str::<Preferences>(raw).unwrap();
+        let kept = read(
+            r#"{"pinned":true,"mainWindow":{"x":12.0,"y":30.0,"width":1160.0,"height":780.0}}"#,
+        );
+        assert!(kept.pinned && kept.main_window.is_some());
+        let written = serde_json::to_string(&kept).unwrap();
+        assert_eq!(read(&written), kept);
+        for bad in ["7", "null", r#"{"x":"left"}"#] {
+            let read = read(&format!(r#"{{"pinned":true,"mainWindow":{bad}}}"#));
+            assert!(read.pinned && read.main_window.is_none(), "{bad}");
+        }
+    }
+
     #[test]
     fn panel_fits_secondary_and_scaled_taskbars() {
         for anchor in [

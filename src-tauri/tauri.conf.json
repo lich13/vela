@@ -15,10 +15,10 @@
         "label": "main",
         "create": false,
         "title": "Vela",
-        "width": 960,
-        "height": 680,
-        "minWidth": 760,
-        "minHeight": 540,
+        "width": 1160,
+        "height": 780,
+        "minWidth": 880,
+        "minHeight": 600,
         "center": true,
         "visible": false
       }
