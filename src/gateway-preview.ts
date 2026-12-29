@@ -304,8 +304,9 @@ for (const gw of gateways)
     p.abilities ??= abilities();
   }
 // One seen not to serve an endpoint, for half an hour yet.
-gatewayDemo.providers[0].abilities!.images!.learnedUnsupportedUntil =
-  Date.now() + 1_800_000;
+if (gatewayDemo.providers.length)
+  gatewayDemo.providers[0].abilities!.images!.learnedUnsupportedUntil =
+    Date.now() + 1_800_000;
 claudeGatewayDemo.officialLogin = false;
 /**
  * Claude's settings.json as the gateway leaves it while it does not hold the
