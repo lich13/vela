@@ -143,9 +143,6 @@ pub async fn serve(
         }
     }
 }
-pub(super) fn capacity_delay(settings: &Settings, retry: Option<Duration>) -> Duration {
-    retry.unwrap_or(Duration::from_secs(settings.capacity_retry_seconds))
-}
 /// How a request comes to a provider of the queue for its kind.
 #[derive(Clone, Copy, PartialEq)]
 enum Turn {
@@ -1196,114 +1193,67 @@ impl Exchange<'_> {
     /// The queue is empty: waits out a pending capacity cooldown and rebuilds
     /// the queue, or stops.
     async fn await_capacity(&mut self) -> End {
-        if self.trail.capacity.pending && self.trail.ordinary_attempts <= self.settings.max_retries
+        if !self.trail.capacity.pending || self.trail.ordinary_attempts > self.settings.max_retries
         {
-            let delay = capacity_delay(self.settings, self.trail.capacity.retry_after);
-            self.trail.failover.wait(
-                if self.trail.capacity.retry_after.is_some() {
-                    super::failover::WaitKind::RetryAfter
-                } else {
-                    super::failover::WaitKind::CapacityRetry
-                },
-                Some(delay.as_secs()),
-            );
-            let owner_route = self
-                .trail
-                .capacity
-                .owner
-                .as_deref()
-                .or_else(|| {
-                    self.trail
-                        .last_error
-                        .as_ref()
-                        .and_then(|e| e.provider_id.as_deref())
-                })
-                .and_then(|id| self.trail.routes.get(id));
-            self.request_budget
-                .describe(None, self.plan.model.as_deref(), "capacity");
-            let waited = self
-                .gateway
-                .wait_capacity_checked(
-                    &self.trail.capacity.sources,
-                    delay,
-                    self.max_waiting(),
-                    self.trail.capacity.owner.is_some(),
-                    owner_route,
-                    self.trail.last_error.as_deref(),
-                )
-                .await;
-            match waited {
-                Ok(true) => {
-                    if let Some(route) = owner_route {
-                        self.trail
-                            .hard_denied
-                            .insert((route.provider.id.clone(), route.provider.version.clone()));
-                    }
-                    self.trail.capacity.owner = None;
-                    self.trail
-                        .failover
-                        .failure(super::failover::Failure::AccountRejected);
-                }
-                Ok(false) => {}
-                Err(Rejected::Stopped) => {
-                    self.trail.failover.finish(super::failover::Exit::Stopped);
-                    return End::reply(stopped());
-                }
-                Err(_) => return End::Stop,
-            }
-
-            if self.plan.cursor_pinned.is_some()
-                || (self.plan.unknown_affinity && self.total_attempted > 0)
-            {
-                if let Some(bound) = self
-                    .plan
-                    .cursor_pinned
-                    .clone()
-                    .or_else(|| self.trail.previous_provider.clone())
-                {
-                    if !self.gateway.is_mode_eligible(&bound) {
-                        self.release(&bound);
-                        return End::Stop;
-                    }
-                }
-            } else if self.reselects() {
-                let next_mode = self.gateway.request_state().store.mode.clone();
-                let next_pinned = (next_mode == "manual")
-                    .then(|| self.gateway.routing_ids(None).into_iter().next())
-                    .flatten();
-                if self.mode != next_mode || self.plan.pinned != next_pinned {
-                    self.mode = next_mode;
-                    self.plan.pinned = next_pinned;
-                    self.trail.budget = admission_budget(self.settings, &self.traffic, &self.plan);
-                    if self.trail.capacity.protected {
-                        self.trail.budget.protect_capacity();
-                    }
-                }
-            } else if self
-                .plan
-                .pinned
-                .as_deref()
-                .is_some_and(|id| !self.eligible(id))
-            {
-                return End::Stop;
-            }
-            self.requeue();
-            if self.plan.unknown_affinity && self.trail.attempted == 0 {
-                self.trail.ids.truncate(1);
-            }
-            if self.trail.ids.is_empty() {
-                return End::Stop;
-            }
-            self.trail.retry_owner = self
-                .trail
-                .capacity
-                .owner
-                .take()
-                .filter(|owner| self.trail.ids.contains(owner));
-            self.trail.capacity.clear();
-            return End::Again;
+            return End::Stop;
         }
-        End::Stop
+        let wait = self.trail.await_capacity(self.settings);
+        self.request_budget
+            .describe(None, self.plan.model.as_deref(), "capacity");
+        match wait.run(self.gateway, self.max_waiting()).await {
+            Ok(true) => self.trail.spent(&wait),
+            Ok(false) => {}
+            Err(Rejected::Stopped) => {
+                self.trail.failover.finish(super::failover::Exit::Stopped);
+                return End::reply(stopped());
+            }
+            Err(_) => return End::Stop,
+        }
+
+        if self.plan.cursor_pinned.is_some()
+            || (self.plan.unknown_affinity && self.total_attempted > 0)
+        {
+            if let Some(bound) = self
+                .plan
+                .cursor_pinned
+                .clone()
+                .or_else(|| self.trail.previous_provider.clone())
+            {
+                if !self.gateway.is_mode_eligible(&bound) {
+                    self.release(&bound);
+                    return End::Stop;
+                }
+            }
+        } else if self.reselects() {
+            let next_mode = self.gateway.request_state().store.mode.clone();
+            let next_pinned = (next_mode == "manual")
+                .then(|| self.gateway.routing_ids(None).into_iter().next())
+                .flatten();
+            if self.mode != next_mode || self.plan.pinned != next_pinned {
+                self.mode = next_mode;
+                self.plan.pinned = next_pinned;
+                self.trail.budget = admission_budget(self.settings, &self.traffic, &self.plan);
+                if self.trail.capacity.protected {
+                    self.trail.budget.protect_capacity();
+                }
+            }
+        } else if self
+            .plan
+            .pinned
+            .as_deref()
+            .is_some_and(|id| !self.eligible(id))
+        {
+            return End::Stop;
+        }
+        self.requeue();
+        if self.plan.unknown_affinity && self.trail.attempted == 0 {
+            self.trail.ids.truncate(1);
+        }
+        if self.trail.ids.is_empty() {
+            return End::Stop;
+        }
+        self.trail.resume();
+        End::Again
     }
     /// The providers this attempt may be admitted to, and whether a provider
     /// that takes new threads was passed over for not serving the model.
@@ -1357,60 +1307,32 @@ impl Exchange<'_> {
         let unbounded = self.claude_owner.is_some()
             || (!candidates.is_empty() && candidates.iter().all(|r| r.endless()));
         self.set_unbounded(unbounded);
-        // A second request entering during its owner's capacity cooldown must
-        // wait as well. Read the reset generation before the health snapshot.
-        if self.trail.attempted == 0 && candidates.len() == 1 {
-            let owner = &candidates[0];
-            let source = self.gateway.0.admission.capacity_source(&owner.provider.id);
-            let health = owner.health_for(&self.plan.requirement);
-            if let Some(seconds) = routing::owner_wait(
-                self.plan.established_capacity_owner.as_deref(),
-                &owner.provider.id,
-                &health,
-            ) {
-                self.trail.budget.protect_capacity();
-                self.trail
-                    .failover
-                    .wait(super::failover::WaitKind::CapacityRetry, Some(seconds));
-                let cause = self.gateway.capacity_cause(
-                    &owner.provider.id,
-                    self.plan.model.as_deref(),
-                    &health,
-                );
-                match self
-                    .gateway
-                    .wait_capacity_checked(
-                        &[source],
-                        Duration::from_secs(seconds),
-                        self.max_waiting(),
-                        true,
-                        Some(owner),
-                        cause.as_ref(),
-                    )
-                    .await
-                {
-                    Ok(true) => {
-                        self.trail.turned_away(&owner.provider);
-                        self.trail
-                            .failover
-                            .failure(super::failover::Failure::AccountRejected);
-                        self.last = Some(quota_spent());
-                        self.last_category = code::HTTP;
-                        self.trail.last_error = cause.map(Into::into);
-                    }
-                    Ok(false) => {}
-                    Err(Rejected::Stopped) => return Err(End::reply(stopped())),
-                    Err(_) => {
-                        return Err(End::reply(error(
-                            StatusCode::TOO_MANY_REQUESTS,
-                            code::CAPACITY,
-                            "等待队列已满",
-                        )))
-                    }
+        if let Some(wait) = self.trail.await_owner(
+            self.gateway,
+            &candidates,
+            self.plan.established_capacity_owner.as_deref(),
+            &self.plan.requirement,
+            self.plan.model.as_deref(),
+        ) {
+            match wait.run(self.gateway, self.max_waiting()).await {
+                Ok(true) => {
+                    self.trail.spent(&wait);
+                    self.last = Some(quota_spent());
+                    self.last_category = code::HTTP;
+                    self.trail.last_error = wait.cause.map(Into::into);
                 }
-                self.requeue();
-                return Err(End::Again);
+                Ok(false) => {}
+                Err(Rejected::Stopped) => return Err(End::reply(stopped())),
+                Err(_) => {
+                    return Err(End::reply(error(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        code::CAPACITY,
+                        "等待队列已满",
+                    )))
+                }
             }
+            self.requeue();
+            return Err(End::Again);
         }
         let stage = if self.ordinary.is_some() {
             super::failover::Stage::Delegated

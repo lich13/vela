@@ -1078,7 +1078,7 @@ async fn connect(
                 } else {
                     super::failover::WaitKind::CapacityRetry
                 },
-                Some(forward::capacity_delay(cfg, trail.capacity.retry_after).as_secs()),
+                Some(super::attempt::capacity_delay(cfg, trail.capacity.retry_after).as_secs()),
             );
             let owner_route = trail
                 .capacity
@@ -1095,7 +1095,7 @@ async fn connect(
                 client,
                 g.wait_capacity_checked(
                     &trail.capacity.sources,
-                    forward::capacity_delay(cfg, trail.capacity.retry_after),
+                    super::attempt::capacity_delay(cfg, trail.capacity.retry_after),
                     cfg.max_waiting,
                     trail.capacity.owner.is_some(),
                     owner_route,
@@ -1536,7 +1536,7 @@ async fn connect(
                     retryable && fallback_action(trail) == crate::events::Action::TryingNext;
                 let mut failure = failure;
                 failure.details.wait_seconds = if wait_same {
-                    Some(forward::capacity_delay(cfg, failure.retry).as_secs())
+                    Some(super::attempt::capacity_delay(cfg, failure.retry).as_secs())
                 } else {
                     retry_delay.map(|delay| delay.as_secs())
                 };
@@ -3891,7 +3891,7 @@ impl<'a> Session<'a> {
         };
         if wait_same {
             failure.details.wait_seconds =
-                Some(forward::capacity_delay(self.cfg, failure.retry).as_secs());
+                Some(super::attempt::capacity_delay(self.cfg, failure.retry).as_secs());
         }
         wait_same
     }
