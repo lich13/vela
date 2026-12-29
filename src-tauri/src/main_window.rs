@@ -399,22 +399,37 @@ pub(crate) fn sync_window_on_show(app: &tauri::AppHandle, label: &str) {
     if let Ok(state) = r.state() {
         let _ = window.emit("switch-state", &state);
     }
-    for g in [&r.gateway, &r.claude, &r.agy, &r.grok, &r.dsh, &r.pi] {
-        if let Ok(view) = g.try_view() {
-            let _ = window.emit("gateway-state", &view);
-            let client_id = g.client_id();
-            for quota in view.providers.iter().filter_map(|p| p.quota.as_ref()) {
-                let _ = window.emit(
-                    "provider-quota",
-                    serde_json::json!({"clientId": client_id, "quota": quota}),
-                );
-            }
-        }
-    }
     if label == "main" {
         let _ = window.emit("usage-state", ());
         let _ = window.emit("pricing-state", ());
     }
+    tell_shown(r.gateways(), move |client_id, view| {
+        let _ = window.emit("gateway-state", view);
+        for quota in view.providers.iter().filter_map(|p| p.quota.as_ref()) {
+            let _ = window.emit(
+                "provider-quota",
+                serde_json::json!({"clientId": client_id, "quota": quota}),
+            );
+        }
+    });
+}
+
+/// Has `tell` tell a window just shown of each of `gateways`, in its turn
+/// among whoever tells of it. On a thread apart: who has the turn may be
+/// waiting for the windows' own, which this is called on.
+fn tell_shown(
+    gateways: Vec<gateway::Gateway>,
+    tell: impl Fn(gateway::ClientId, &gateway::View) + Send + 'static,
+) {
+    tauri::async_runtime::spawn_blocking(move || {
+        for gateway in gateways {
+            gateway.tell_view(|view| {
+                if let Ok(view) = view {
+                    tell(gateway.client_id(), &view);
+                }
+            });
+        }
+    });
 }
 
 pub(crate) const fn resolve_window_background_color(
@@ -747,7 +762,7 @@ fn build(
     let bounds = app
         .try_state::<quick::Panel>()
         .and_then(|panel| panel.snapshot().main_window);
-    let (width, height, at) = place(bounds, &areas);
+    let (width, height, at) = place(bounds, &areas, unit::TITLE_BAR);
     let builder =
         tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
             .title("Vela")
@@ -807,6 +822,8 @@ struct Area {
 
 #[cfg(target_os = "macos")]
 mod unit {
+    /// The pages reach under it.
+    pub(super) const TITLE_BAR: f64 = 0.;
     pub(super) const fn per_point(_scale: f64) -> f64 {
         1.
     }
@@ -816,6 +833,9 @@ mod unit {
 }
 #[cfg(not(target_os = "macos"))]
 mod unit {
+    /// What Windows draws above the pages, 31 points, and what the scales in
+    /// between round it up by.
+    pub(super) const TITLE_BAR: f64 = 32.;
     pub(super) const fn per_point(scale: f64) -> f64 {
         scale
     }
@@ -849,32 +869,38 @@ impl Area {
     }
 }
 
-/// The size to make the window, and its place unless it goes to the middle.
-fn place(last: Option<Bounds>, areas: &[Area]) -> (f64, f64, Option<(f64, f64)>) {
-    let sane = last
-        .filter(|b| [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite()))
-        .map(|b| Bounds {
-            width: b.width.max(MIN_SIZE.0),
-            height: b.height.max(MIN_SIZE.1),
-            ..b
-        });
-    let on = sane.and_then(|b| areas.iter().find(|a| a.holds(&b)));
-    let (width, height) = sane.map_or(DEFAULT_SIZE, |b| (b.width, b.height));
-    // The display it goes to, or the smallest there is where that is not known.
-    let room = on.copied().or_else(|| {
-        areas
-            .iter()
-            .copied()
-            .min_by(|a, b| (a.width / a.per_point).total_cmp(&(b.width / b.per_point)))
-    });
-    let fit = |size: f64, least: f64, room: Option<f64>| {
-        size.min(room.unwrap_or(f64::INFINITY)).max(least)
+/// The size to make the window's pages, under a title bar of `title_bar`
+/// points, and the window's place unless it goes to the middle.
+fn place(last: Option<Bounds>, areas: &[Area], title_bar: f64) -> (f64, f64, Option<(f64, f64)>) {
+    let room = |a: &Area| (a.width / a.per_point, a.height / a.per_point - title_bar);
+    let fit = |width: f64, height: f64, room: (f64, f64)| {
+        (
+            width.min(room.0).max(MIN_SIZE.0),
+            height.min(room.1).max(MIN_SIZE.1),
+        )
     };
-    (
-        fit(width, MIN_SIZE.0, room.map(|a| a.width / a.per_point)),
-        fit(height, MIN_SIZE.1, room.map(|a| a.height / a.per_point)),
-        on.and(sane).map(|b| (b.x, b.y)),
-    )
+    let sane = last.filter(|b| [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite()));
+    // Whether a display still shows the place is asked of the window as it
+    // would be made there.
+    let back = sane.and_then(|b| {
+        areas.iter().find_map(|a| {
+            let (width, height) = fit(b.width, b.height, room(a));
+            let there = a.holds(&Bounds { width, height, ..b });
+            there.then_some((width, height, Some((b.x, b.y))))
+        })
+    });
+    back.unwrap_or_else(|| {
+        // Which display the middle is of is not known: it is to fit any.
+        let any = areas
+            .iter()
+            .map(room)
+            .fold((f64::INFINITY, f64::INFINITY), |a, b| {
+                (a.0.min(b.0), a.1.min(b.1))
+            });
+        let size = sane.map_or(DEFAULT_SIZE, |b| (b.width, b.height));
+        let (width, height) = fit(size.0, size.1, any);
+        (width, height, None)
+    })
 }
 
 /// Keeps where the window stands for the next time it is made. One that fills
@@ -1356,7 +1382,7 @@ mod tests {
             per_point: 1.,
         };
         let side = Area { x: 1512., ..main };
-        assert_eq!(place(None, &[main]), (1160., 780., None));
+        assert_eq!(place(None, &[main], 0.), (1160., 780., None));
         let last = Bounds {
             x: 1700.,
             y: 60.,
@@ -1364,32 +1390,36 @@ mod tests {
             height: 800.,
         };
         assert_eq!(
-            place(Some(last), &[main, side]),
+            place(Some(last), &[main, side], 0.),
             (1200., 800., Some((1700., 60.)))
         );
         // The display it was on is gone: the size stays, in the middle.
-        assert_eq!(place(Some(last), &[main]), (1200., 800., None));
+        assert_eq!(place(Some(last), &[main], 0.), (1200., 800., None));
         // No larger than the display, and no smaller than it can be used at.
         let small = Area {
             width: 1024.,
             height: 640.,
             ..main
         };
-        assert_eq!(place(None, &[small]), (1024., 640., None));
+        assert_eq!(place(None, &[small], 0.), (1024., 640., None));
         let tiny = Bounds {
             x: 10.,
             y: 40.,
             width: 10.,
             height: 10.,
         };
-        assert_eq!(place(Some(tiny), &[main]), (880., 600., Some((10., 40.))));
+        assert_eq!(
+            place(Some(tiny), &[main], 0.),
+            (880., 600., Some((10., 40.)))
+        );
         assert_eq!(
             place(
                 Some(Bounds {
                     x: f64::NAN,
                     ..last
                 }),
-                &[main]
+                &[main],
+                0.
             ),
             (1160., 780., None)
         );
@@ -1401,7 +1431,99 @@ mod tests {
             height: 1600.,
             per_point: 2.,
         };
-        assert_eq!(place(None, &[dense]), (1160., 780., None));
+        assert_eq!(place(None, &[dense], 0.), (1160., 780., None));
+    }
+
+    #[test]
+    fn a_window_shown_is_told_of_a_gateway_after_what_is_being_told_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let gateway = gateway::Gateway::new(dir.path().join("data")).unwrap();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (done, was_told) = std::sync::mpsc::channel();
+        let older = gateway.revision();
+        gateway.tell_view(|view| {
+            let told_shown = told.clone();
+            tell_shown(vec![gateway.clone()], move |_, view| {
+                told_shown.lock().push(view.revision.clone());
+                done.send(()).unwrap();
+            });
+            // As long as the window could be told ahead of this.
+            let _ = was_told.recv_timeout(std::time::Duration::from_millis(100));
+            let added = gateway::form(serde_json::json!({
+                "baseUrl": "https://a.example.invalid", "token": "fixture-token",
+            }));
+            gateway.edit(added, &older, dir.path()).unwrap();
+            told.lock().push(view.unwrap().revision);
+        });
+        let _ = was_told.recv_timeout(std::time::Duration::from_secs(10));
+        assert_ne!(gateway.revision(), older);
+        assert_eq!(*told.lock(), [older, gateway.revision()]);
+    }
+
+    #[test]
+    fn a_window_made_smaller_for_its_display_is_still_shown_by_it() {
+        let left = Area {
+            x: -1920.,
+            y: 0.,
+            width: 1920.,
+            height: 1040.,
+            per_point: 1.,
+        };
+        let main = Area {
+            x: 0.,
+            width: 1280.,
+            ..left
+        };
+        let last = Bounds {
+            x: -1800.,
+            y: 60.,
+            width: 2200.,
+            height: 800.,
+        };
+        assert_eq!(
+            place(Some(last), &[main, left], 0.),
+            (1920., 800., Some((-1800., 60.)))
+        );
+        // Only as wide as it was would it have reached the display left.
+        assert_eq!(place(Some(last), &[main], 0.), (1280., 800., None));
+    }
+
+    #[test]
+    fn the_title_bar_has_its_part_of_the_display() {
+        let area = Area {
+            x: 0.,
+            y: 0.,
+            width: 1366.,
+            height: 728.,
+            per_point: 1.,
+        };
+        assert_eq!(place(None, &[area], 32.), (1160., 696., None));
+        // Beside a display that stands on end, it is still this one's middle.
+        let upright = Area {
+            x: 1366.,
+            width: 1080.,
+            height: 1880.,
+            ..area
+        };
+        assert_eq!(place(None, &[area, upright], 32.), (1080., 696., None));
+        let last = Bounds {
+            x: 40.,
+            y: 0.,
+            width: 1200.,
+            height: 728.,
+        };
+        assert_eq!(
+            place(Some(last), &[area], 32.),
+            (1200., 696., Some((40., 0.)))
+        );
+        // It is of points, as the window is, where the display is in pixels.
+        let dense = Area {
+            width: 2732.,
+            height: 1456.,
+            per_point: 2.,
+            ..area
+        };
+        assert_eq!(place(None, &[dense], 32.), (1160., 696., None));
     }
 
     #[test]

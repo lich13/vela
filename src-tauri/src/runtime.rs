@@ -282,6 +282,7 @@ impl Runtime {
     /// keeping model lists and endpoints fresh, and reporting every change to
     /// the sink. Call once, on a thread that has entered the tokio runtime.
     pub(crate) fn start(self: &Arc<Self>) -> Result<()> {
+        let started = storage::now_ms();
         let state = self.state()?;
         self.agy.observe_home(&self.home(gateway::ClientId::Agy)?);
         self.grok.observe_home(&self.home(gateway::ClientId::Grok)?);
@@ -291,7 +292,6 @@ impl Runtime {
         // Told, round after round of the polling below, that someone is
         // watching: whatever rests for want of a watcher goes on.
         let watched = Arc::new(tokio::sync::Notify::new());
-        self.keep_usage(watched.clone());
         {
             let r = self.clone();
             tokio::spawn(async move { r.resume_clients().await });
@@ -419,14 +419,20 @@ impl Runtime {
             let mut config_cache = std::collections::HashMap::new();
             let mut agy_config_version: Option<String> = None;
             let mut agy_config_cache = auth_cache::Cache::default();
-            let mut agy_auth_stamp: Option<String> = None;
-            let mut agy_auth_revision: Option<String> = None;
-            let mut agy_auth_failure = PollFailure::default();
+            let mut antigravity_watch = AntigravityWatch::default();
             let mut account_failure = PollFailure::default();
             let mut config_failure = PollFailure::default();
             let mut claude_auth_watch = claude_auth::Watch::default();
             let mut pi_auth_watch = crate::pi_auth::Watch::default();
             let mut dsh_watch = gateway::dsh::Watch::default();
+            // Antigravity may have been signed in to another account while
+            // Vela was not running. What is read of its use goes to the
+            // account then known to be in use, and stays with it: so this
+            // is looked at first, however it turns out.
+            runtime
+                .poll_antigravity(&mut antigravity_watch, false, Some(started))
+                .await;
+            runtime.keep_usage(watched.clone());
             loop {
                 let attentive = runtime.sink.attentive();
                 wait_next_background_poll(attentive, &runtime.poll_wake).await;
@@ -561,43 +567,9 @@ impl Runtime {
                 }
                 // Like the Codex account, a new Antigravity login is picked
                 // up whether or not anyone is watching.
-                let paths = runtime.antigravity_paths();
-                let mut stamp = agy_auth_stamp.take();
-                let polled = tokio::task::spawn_blocking(move || {
-                    let result =
-                        antigravity::auth::poll_state_attentive(&paths, &mut stamp, attentive);
-                    (stamp, result)
-                })
-                .await;
-                let result = match polled {
-                    Ok((stamp, result)) => {
-                        agy_auth_stamp = stamp;
-                        result
-                    }
-                    Err(_) => Err(AppError::new(
-                        code::PROCESS,
-                        "读取 Antigravity 账号任务异常中断",
-                    )),
-                };
-                match result {
-                    Ok(state) => {
-                        agy_auth_failure.over();
-                        if let Some(auth_state) = state {
-                            if agy_auth_revision.as_ref() != Some(&auth_state.revision) {
-                                agy_auth_revision = Some(auth_state.revision.clone());
-                                runtime.sink.emit(Event::AntigravityAuth(&auth_state));
-                            }
-                        }
-                    }
-                    Err(error) => agy_auth_failure.tell(
-                        &runtime.diagnostics,
-                        Some(events::JournalClient::External(
-                            events::ExternalClient::Antigravity,
-                        )),
-                        events::Reason::AccountSync,
-                        error,
-                    ),
-                }
+                runtime
+                    .poll_antigravity(&mut antigravity_watch, attentive, None)
+                    .await;
                 // So is a new Claude Code login.
                 claude_auth::poll(&runtime, &mut claude_auth_watch, attentive).await;
                 // And a new pi login.
@@ -614,6 +586,53 @@ impl Runtime {
             }
         });
         Ok(())
+    }
+
+    /// One round of the poll of Antigravity's login. One newly found in use is
+    /// taken to have been so since `since`, or since now.
+    async fn poll_antigravity(
+        &self,
+        watch: &mut AntigravityWatch,
+        attentive: bool,
+        since: Option<i64>,
+    ) {
+        let paths = self.antigravity_paths();
+        let mut stamp = watch.stamp.take();
+        let polled = tokio::task::spawn_blocking(move || {
+            let result =
+                antigravity::auth::poll_state_attentive(&paths, &mut stamp, attentive, since);
+            (stamp, result)
+        })
+        .await;
+        let result = match polled {
+            Ok((stamp, result)) => {
+                watch.stamp = stamp;
+                result
+            }
+            Err(_) => Err(AppError::new(
+                code::PROCESS,
+                "读取 Antigravity 账号任务异常中断",
+            )),
+        };
+        match result {
+            Ok(state) => {
+                watch.failure.over();
+                if let Some(state) = state {
+                    if watch.told.as_ref() != Some(&state.revision) {
+                        watch.told = Some(state.revision.clone());
+                        self.sink.emit(Event::AntigravityAuth(&state));
+                    }
+                }
+            }
+            Err(error) => watch.failure.tell(
+                &self.diagnostics,
+                Some(events::JournalClient::External(
+                    events::ExternalClient::Antigravity,
+                )),
+                events::Reason::AccountSync,
+                error,
+            ),
+        }
     }
 
     /// Brings each client's gateway back as it was left when Vela last ran.
@@ -849,7 +868,7 @@ impl Runtime {
         });
     }
 
-    fn gateways(&self) -> Vec<gateway::Gateway> {
+    pub(crate) fn gateways(&self) -> Vec<gateway::Gateway> {
         vec![
             self.gateway.clone(),
             self.claude.clone(),
@@ -1219,6 +1238,15 @@ impl PollFailure {
     }
 }
 
+/// What the poll of Antigravity's login keeps between rounds.
+#[derive(Default)]
+struct AntigravityWatch {
+    stamp: Option<String>,
+    /// The revision whoever watches was last told.
+    told: Option<String>,
+    failure: PollFailure,
+}
+
 enum PollStateUpdate {
     Unchanged,
     StateChanged(ViewState),
@@ -1584,6 +1612,75 @@ mod poll_tests {
         assert!(should_poll_editor_configs(false, true));
     }
 
+    /// Has a usage store hold its reading as soon as Antigravity's accounts
+    /// are told, and tells whether there was any before and when that was.
+    struct FirstLook {
+        usage: std::sync::OnceLock<usage::Service>,
+        told: tokio::sync::mpsc::UnboundedSender<(bool, tokio::time::Instant)>,
+    }
+    impl Sink for FirstLook {
+        fn emit(&self, event: Event<'_>) {
+            if let Event::AntigravityAuth(_) = event {
+                let usage = self.usage.get().unwrap();
+                let read = !usage.state().reports.is_empty();
+                let mut settings = usage.settings();
+                settings.auto_sync = false;
+                usage.configure(settings).unwrap();
+                let _ = self.told.send((read, tokio::time::Instant::now()));
+            }
+        }
+        fn attentive(&self) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_antigravity_login_is_seen_before_any_use_is_read_and_as_of_the_start() {
+        use antigravity::auth;
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join(".vela");
+        let paths = auth::Paths::from_roots(root.path(), &data);
+        let sign_in = |email: &str| {
+            let login = serde_json::json!({"email": email, "access_token": "fixture-token"});
+            auth::write_private_file(&paths.oauth_file(), login.to_string().as_bytes()).unwrap();
+        };
+        let prices = data.join("usage");
+        std::fs::create_dir_all(&prices).unwrap();
+        // Fresh already, or not to be renewed: nobody is asked for any.
+        let index = serde_json::json!({
+            "schema": 1,
+            "updated_at": storage::now_ms(),
+            "providers": {"fixture": {"name": "Fixture", "models": {}}},
+        });
+        let config = serde_json::json!({"autoUpdate": false});
+        std::fs::write(prices.join("models-dev-index.json"), index.to_string()).unwrap();
+        std::fs::write(prices.join("pricing.json"), config.to_string()).unwrap();
+        sign_in("before@example.invalid");
+        auth::state_at(&paths).unwrap();
+        // While Vela is not running.
+        sign_in("after@example.invalid");
+
+        let (told, mut look) = tokio::sync::mpsc::unbounded_channel();
+        let sink = Arc::new(FirstLook {
+            usage: Default::default(),
+            told,
+        });
+        let runtime = super::release_tests::telling(root.path(), sink.clone());
+        assert!(sink.usage.set(runtime.usage.clone()).is_ok());
+        let prices = runtime.usage.prices().unwrap();
+        assert!(!prices.auto_update_enabled() && prices.models_dev.view().version.is_some());
+        let begun = tokio::time::Instant::now();
+        runtime.start().unwrap();
+        let started = storage::now_ms();
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(look.recv().await, Some((false, begun)));
+        let now = auth::state_at(&paths).unwrap();
+        let after = auth::active_account_id(&now).unwrap();
+        assert_eq!(now.accounts.len(), 2);
+        let timeline = auth::provider_timeline(&data, Some(&paths.gemini_home));
+        assert_eq!(timeline.provider_at(started), Some(after.as_str()));
+    }
+
     #[test]
     fn a_poll_that_keeps_failing_is_told_of_once_and_again_after_it_went_well() {
         let dir = tempfile::tempdir().unwrap();
@@ -1714,8 +1811,11 @@ mod release_tests {
     use crate::gateway::{form, Edit, Settings};
     use serde_json::json;
 
-    /// A runtime whose every directory is under `root`.
     fn runtime(root: &std::path::Path) -> Arc<Runtime> {
+        telling(root, Arc::new(Silent))
+    }
+    /// A runtime whose every directory is under `root`, telling `sink`.
+    pub(super) fn telling(root: &std::path::Path, sink: Arc<dyn Sink>) -> Arc<Runtime> {
         let client = |name: &str| root.join(name).to_string_lossy().into_owned();
         std::fs::create_dir_all(root.join(".vela")).unwrap();
         std::fs::write(
@@ -1736,7 +1836,7 @@ mod release_tests {
             .to_string(),
         )
         .unwrap();
-        Runtime::at(Arc::new(Silent), root.to_path_buf(), root.join(".codex")).unwrap()
+        Runtime::at(sink, root.to_path_buf(), root.join(".codex")).unwrap()
     }
 
     #[tokio::test]

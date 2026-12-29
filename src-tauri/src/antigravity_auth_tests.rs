@@ -224,7 +224,8 @@ fn oauth_validation_requires_access_or_refresh_token_and_disk_read_tolerates_cor
 
     // Half-written OAuth file marks clean = false so polling retries on next tick.
     write_private_file(&paths.oauth_file(), b"{\"access_token\":\"half").unwrap();
-    let (state, clean) = state_with_oauth(&paths, read_oauth(&paths, false).unwrap()).unwrap();
+    let (state, clean) =
+        state_with_oauth(&paths, read_oauth(&paths, false).unwrap(), now_ms()).unwrap();
     assert!(!clean);
     assert!(!state.oauth_present);
     assert!(state.accounts.is_empty());
@@ -236,7 +237,8 @@ fn oauth_validation_requires_access_or_refresh_token_and_disk_read_tolerates_cor
         br#"{"id_token_email":"only-email@example.invalid"}"#,
     )
     .unwrap();
-    let (state2, clean2) = state_with_oauth(&paths, read_oauth(&paths, false).unwrap()).unwrap();
+    let (state2, clean2) =
+        state_with_oauth(&paths, read_oauth(&paths, false).unwrap(), now_ms()).unwrap();
     assert!(clean2);
     assert!(!state2.oauth_present);
     assert!(state2.accounts.is_empty());
@@ -998,7 +1000,7 @@ fn captured_keychain_login_never_falls_back_to_the_legacy_file() {
     let legacy = r#"{"auth_method":"google-oauth","id_token_email":"old@example.invalid","token":{"access_token":"fixture-old","refresh_token":"fixture-old"}}"#;
     fs::write(paths.oauth_file(), legacy).unwrap();
     for value in ["", "go-keyring-base64:", "go-keyring-base64:***"] {
-        let (state, clean) = state_with_oauth(&paths, decode_keyring(value)).unwrap();
+        let (state, clean) = state_with_oauth(&paths, decode_keyring(value), now_ms()).unwrap();
         assert!(clean);
         assert!(!state.oauth_present);
         assert!(state.accounts.is_empty());
@@ -1007,13 +1009,14 @@ fn captured_keychain_login_never_falls_back_to_the_legacy_file() {
     let current = legacy
         .replace("old@example.invalid", "new@example.invalid")
         .replace("fixture-old", "fixture-new");
-    let (state, _) = state_with_oauth(&paths, decode_keyring(&encode_keyring(&current))).unwrap();
+    let (state, _) =
+        state_with_oauth(&paths, decode_keyring(&encode_keyring(&current)), now_ms()).unwrap();
     assert_eq!(state.oauth_email.as_deref(), Some("new@example.invalid"));
     let before = load_vault(&paths).unwrap().0.activations;
     let refreshed = current.replace("fixture-new", "fixture-refreshed");
-    state_with_oauth(&paths, Some(refreshed)).unwrap();
+    state_with_oauth(&paths, Some(refreshed), now_ms()).unwrap();
     assert_eq!(load_vault(&paths).unwrap().0.activations, before);
-    let (logged_out, _) = state_with_oauth(&paths, None).unwrap();
+    let (logged_out, _) = state_with_oauth(&paths, None, now_ms()).unwrap();
     assert!(!logged_out.oauth_present);
     assert!(logged_out.accounts.iter().all(|a| !a.current));
     assert_eq!(logged_out.accounts.len(), 1);
@@ -1043,7 +1046,7 @@ fn credential_read_failure_keeps_the_saved_account_and_can_be_retried() {
 #[test]
 fn new_oauth_notice_survives_hidden_updates_and_is_drained_once() {
     let (_tmp, paths) = setup_paths();
-    let state = state_with_oauth(&paths, Some(serde_json::json!({"auth_method":"google-oauth","user":{"email":"fixture@example.invalid"},"token":{"access_token":"fixture","refresh_token":"fixture"}}).to_string())).unwrap().0;
+    let state = state_with_oauth(&paths, Some(serde_json::json!({"auth_method":"google-oauth","user":{"email":"fixture@example.invalid"},"token":{"access_token":"fixture","refresh_token":"fixture"}}).to_string()), now_ms()).unwrap().0;
     assert!(state.oauth_added);
     let pending = crate::PendingMainEvents::default();
     pending.record_antigravity_auth(&state);
