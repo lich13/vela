@@ -44,6 +44,8 @@ import { useOwnPreferences } from "./own-preferences";
 import { preferClient } from "./preferred-client";
 import { flushTestPrompt } from "./provider-test-prompt";
 import ProviderImports from "./ProviderImports";
+import QuickJump from "./QuickJump";
+import { shortcut, useShortcuts } from "./shortcuts";
 import { subscriptions } from "./subscriptions";
 import { useTransientError } from "./transient-error";
 import {
@@ -76,6 +78,14 @@ const NAV = [
   ["config", "配置", FileCode2],
 ] as const satisfies readonly (readonly [string, string, LucideIcon])[];
 export type Page = (typeof NAV)[number][0];
+/** Where the window can be sent by name, and the shortcut that goes there. */
+const PLACES = [
+  ...NAV.map(
+    ([page, name, icon], index) =>
+      [page, name, icon, shortcut(String(index + 1))] as const,
+  ),
+  ["settings", "设置", Settings, shortcut(",")] as const,
+];
 const isPage = (name: string): name is Page =>
   NAV.some(([page]) => page === name);
 
@@ -215,6 +225,7 @@ function Shell({
     dialog?: GatewayDialog;
     sequence: number;
   } | null>(null);
+  const [jumping, setJumping] = useState(false);
   const notify = useCallback((s: string) => setMessage(s), []);
   const failed = useCallback(
     (e: unknown) => setError(errorOf(e).message),
@@ -316,6 +327,15 @@ function Shell({
     },
     [leave, navigate, openSettings, show],
   );
+  useShortcuts({
+    page: (number) => {
+      const target = NAV[number - 1];
+      if (target) void navigate(target[0]);
+      return !!target;
+    },
+    settings: () => void openSettings(),
+    jump: () => setJumping(true),
+  });
   // The gateway or config page under the settings may move to another
   // platform as this instance's platforms change, and lose its draft.
   const confirmPlatformChange = useCallback(
@@ -535,13 +555,14 @@ function Shell({
           onDirtyChange={draftChanged.instance}
         />
         <nav aria-label="主导航">
-          {NAV.map(([id, name, Icon]) => (
+          {NAV.map(([id, name, Icon], index) => (
             <button
               key={id}
               type="button"
               data-nav={id}
               className={page === id ? "nav-item active" : "nav-item"}
               aria-current={page === id ? "page" : undefined}
+              title={shortcut(String(index + 1))}
               onClick={() => void navigate(id)}
             >
               <Icon size={16} />
@@ -556,6 +577,7 @@ function Shell({
             data-nav="settings"
             data-open={settings ? "true" : undefined}
             className="nav-item"
+            title={shortcut(",")}
             onClick={() => void openSettings()}
           >
             <Settings size={16} />
@@ -624,6 +646,14 @@ function Shell({
         blocked={configDirty}
         onDirtyChange={draftChanged.imports}
       />
+      {jumping && (
+        <QuickJump
+          pages={PLACES}
+          clients={enabled}
+          go={(to) => void go(to)}
+          close={() => setJumping(false)}
+        />
+      )}
       {settings && state && (
         <Suspense fallback={null}>
           <AppModal

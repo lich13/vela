@@ -1617,6 +1617,15 @@ describe("user workflows", () => {
       ),
     );
     expect(screen.getByLabelText("TOML 编辑器")).toHaveValue('model="draft"');
+    // Going there by its shortcut asks the same.
+    fireEvent.keyDown(document.body, { key: "1", ctrlKey: true });
+    await u.click(
+      within(await screen.findByRole("dialog", { name: "确认操作" })).getByRole(
+        "button",
+        { name: "取消" },
+      ),
+    );
+    expect(screen.getByLabelText("TOML 编辑器")).toHaveValue('model="draft"');
   });
   it("shows the config page the platforms this instance has on, and asks before they change under its draft", async () => {
     const u = userEvent.setup();
