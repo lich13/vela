@@ -11,6 +11,7 @@ import type {
 import type { DshPreview } from "./bridge-contracts";
 import { hasDrafts } from "./drafts";
 import { forgetLive } from "./live-cache";
+import { refreshPage } from "./page-refresh";
 import { answer, calls, mock } from "./test-bridge";
 import { menuItems, menuOf, pick } from "./test-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
@@ -1190,6 +1191,25 @@ describe("what is open beside the list", () => {
     await user.click(back);
     await answerDraft("放弃修改");
     await waitFor(() => expect(view()).toBe("list"));
+  });
+
+  it("is read again with the page, and no provider's service with it", async () => {
+    render(<Gateway notify={() => {}} />);
+    await openPane(state.providers[0].name);
+    await waitFor(() =>
+      expect(calls("query_provider_quota")).toHaveLength(
+        state.providers.length,
+      ),
+    );
+    const read = ["get_gateway", "get_usage_dashboard", "get_app_events"];
+    const before = read.map((name) => calls(name).length);
+    act(() => refreshPage());
+    await waitFor(() =>
+      expect(read.map((name) => calls(name).length)).toEqual(
+        before.map((n) => n + 1),
+      ),
+    );
+    expect(calls("query_provider_quota")).toHaveLength(state.providers.length);
   });
 
   it("is how a first provider is added where there is none", async () => {

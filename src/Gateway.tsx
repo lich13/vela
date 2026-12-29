@@ -28,8 +28,8 @@ import ProviderPane, {
 import ProviderRow from "./GatewayProviderRow";
 import GatewaySettingsPane from "./GatewaySettings";
 import { otherInstances, useInstance } from "./instance";
-import { held } from "./live-cache";
 import LoadFailure from "./LoadFailure";
+import { useKept } from "./page-memory";
 import { usePageRefresh } from "./page-refresh";
 import PageBar from "./PageBar";
 import { usePreferredClient } from "./preferred-client";
@@ -119,8 +119,6 @@ export default function Gateway({
 /** What lies beside the list: a provider, by its id, or the gateway's own settings. */
 const SETTINGS = "settings";
 type Shown = { provider: string } | typeof SETTINGS;
-/** What was open beside each platform's list as the page was left. */
-const lastShown = (clientId: ClientId) => `gateway-shown:${clientId}`;
 
 /** The provider a platform's page opens on: the one it sends to. */
 const firstShown = (state: GatewayState): Shown | null => {
@@ -173,8 +171,10 @@ function GatewayContent({
     setError,
   );
 
-  const [shown, setShown] = useState(
-    () => (held.get(lastShown(clientId)) as Shown | undefined) ?? null,
+  // Coming back to the page finds open what was open as it was left.
+  const [shown, show] = useKept<Shown | null>(
+    `gateway-shown:${clientId}`,
+    () => null,
   );
   const [tab, setTab] = useState<ProviderTab>("overview");
   // Whether the pane stands in the list's place, where there is room for one.
@@ -182,14 +182,6 @@ function GatewayContent({
   // Coming back to a pane is a new look at it: what was shown on request in
   // it, as a token, is not shown still.
   const [visit, setVisit] = useState(0);
-  const show = useCallback(
-    (next: Shown | null) => {
-      setShown(next);
-      if (next) held.set(lastShown(clientId), next);
-      else held.delete(lastShown(clientId));
-    },
-    [clientId],
-  );
   const heading = useRef<HTMLHeadingElement>(null);
   const list = useRef<HTMLDivElement>(null);
 
