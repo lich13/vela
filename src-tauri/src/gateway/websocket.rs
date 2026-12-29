@@ -3471,19 +3471,17 @@ impl<'a> Session<'a> {
             ) {
                 self.confirmed_model = self.current_model.clone();
             }
-            if self.protocol.as_ref().map_or_else(
-                || {
-                    matches!(
-                        kind,
-                        "response.completed"
-                            | "response.done"
-                            | "response.failed"
-                            | "response.incomplete"
-                            | "response.cancelled"
-                            | "response.canceled"
-                            | "error"
-                    )
-                },
+            if self.protocol.as_ref().map_or(
+                matches!(
+                    kind,
+                    "response.completed"
+                        | "response.done"
+                        | "response.failed"
+                        | "response.incomplete"
+                        | "response.cancelled"
+                        | "response.canceled"
+                        | "error"
+                ),
                 |u| u.terminal().is_some(),
             ) {
                 self.traffic.finishing();
