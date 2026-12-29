@@ -1104,6 +1104,7 @@ async fn connect(
                 return Ok(None);
             }
             let wait = trail.await_capacity(cfg);
+            request_budget.describe(None, current_model.as_deref(), "capacity");
             if while_connecting(client, wait.run(g, cfg.max_waiting))
                 .await?
                 .map_err(rejected)?
@@ -1536,6 +1537,7 @@ async fn connect(
                         super::failover::WaitKind::TransientRetry,
                         Some(delay.as_secs()),
                     );
+                    request_budget.describe(None, current_model.as_deref(), "retry");
                     let provider_id = route.provider.id.clone();
                     let source = CapacitySource {
                         provider_id: provider_id.clone(),

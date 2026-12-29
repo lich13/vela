@@ -433,21 +433,40 @@ fn evidence(record: &crate::usage::model::Record) -> Value {
 }
 
 #[tokio::test]
-async fn the_wait_for_a_threads_owner_is_named_over_http_and_not_over_a_socket() {
-    for (refusal, phase) in [(CAPACITY, "capacity"), (BROKEN, "retry")] {
+async fn the_wait_for_a_threads_owner_is_named_and_counted_as_one() {
+    for (frozen, (refusal, phase)) in [false, true]
+        .into_iter()
+        .flat_map(|frozen| [(CAPACITY, "capacity"), (BROKEN, "retry")].map(|wait| (frozen, wait)))
+    {
         for wire in WIRES {
             let owner = upstream([Step::Serve, refusal.clone(), Step::Serve]).await;
             let backup = upstream([Step::Serve]).await;
-            let rig = Rig::new(&[&owner, &backup], |_| {}).await;
+            let rig = Rig::new(&[&owner, &backup], |s| s.retry_budget_seconds = 30).await;
             rig.owned().await;
+            let freeze = &rig.gateway.0.registry.freeze;
+            let counted = || {
+                let codex = freeze.view().clients.swap_remove(0).status;
+                (codex.waiting, codex.queued, codex.draining)
+            };
             let pending = rig.asking(wire, followup());
             until(|| rig.waits() == 1).await;
-            assert_eq!(
-                rig.phase(),
-                if wire == Wire::Http { phase } else { "headers" }
-            );
+            assert_eq!(rig.phase(), phase, "{wire:?}");
+            assert_eq!(counted(), (1, 0, 0), "{wire:?} {phase}");
+            // The wait is taken from the request's own time as before.
+            let shown = rig.gateway.view().pending_requests.swap_remove(0);
+            assert!(matches!(shown.remaining_seconds, Some(26..=30)), "{wire:?}");
+            if frozen {
+                freeze.set_selected(Some(ClientId::Codex), true).unwrap();
+                assert_eq!(counted(), (0, 1, 0), "{wire:?} {phase}");
+                until(|| rig.waits() == 0).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert_eq!(owner.hits(), 2, "{wire:?} {phase}");
+                freeze.set_selected(Some(ClientId::Codex), false).unwrap();
+            }
             assert!(pending.await.unwrap().served());
             assert_eq!((owner.hits(), backup.hits()), (3, 0), "{wire:?} {phase}");
+            settled(&rig.gateway).await;
+            assert_eq!(counted(), (0, 0, 0), "{wire:?} {phase}");
         }
     }
 }
