@@ -1,6 +1,6 @@
 use super::{
     admission::{Admission, CapacitySource, Rejected},
-    attempt::{Selection, Trail},
+    attempt::{follows, Selection, Trail},
     circuit,
     connector::{self, BoxError},
     health_settlement::observe_protocol,
@@ -1100,13 +1100,8 @@ impl Exchange<'_> {
                 .permits
                 .policy(self.settings, status, &details, retry_after);
         }
-        self.trail.last_error = Some(
-            self.trail
-                .failover
-                .report_failure(Some(&attempt.protocol), || {
-                    super::health_settlement::publish(self.gateway, event)
-                }),
-        );
+        self.trail
+            .report(self.gateway, &attempt.protocol, event, None);
         self.last_category = kind;
         drop(attempt);
         // Where the request stops here the failure answers it, unless an
@@ -1759,7 +1754,7 @@ impl Exchange<'_> {
         // Endless mode counts no failure against its provider, also for a
         // request it does not ask for again.
         let counted = replayable || !route.endless();
-        let mut event = admission.permits.prepare_report(
+        let event = admission.permits.prepare_report(
             self.gateway,
             &route,
             self.plan.model.as_deref(),
@@ -1792,13 +1787,8 @@ impl Exchange<'_> {
         // With nowhere else to go, a request whose network is down is held
         // rather than answered with the failure.
         let stranded = event.action == Action::Returned;
-        if let Some(delay) = retry_delay {
-            event.action = Action::RetryingSame;
-            event.details.wait_seconds = Some(delay.as_secs());
-        }
-        self.trail.last_error = Some(self.trail.failover.report_failure(Some(&protocol), || {
-            super::health_settlement::publish(self.gateway, event)
-        }));
+        self.trail
+            .report(self.gateway, &protocol, event, retry_delay);
         let mut retry_delay = retry_delay;
         drop(admission);
         if !replayable {
@@ -2101,9 +2091,7 @@ impl Exchange<'_> {
         self.trail
             .failover
             .failure(super::failover::Failure::Protocol);
-        self.trail.last_error = Some(self.trail.failover.report_failure(Some(protocol), || {
-            super::health_settlement::publish(self.gateway, event)
-        }));
+        self.trail.report(self.gateway, protocol, event, None);
         self.last = Some(error(
             StatusCode::SERVICE_UNAVAILABLE,
             code::NO_PROVIDER,
@@ -2189,13 +2177,8 @@ impl Exchange<'_> {
         self.trail
             .failover
             .failure(super::failover::Failure::Protocol);
-        self.trail.last_error = Some(
-            self.trail
-                .failover
-                .report_failure(Some(&attempt.protocol), || {
-                    super::health_settlement::publish(self.gateway, event)
-                }),
-        );
+        self.trail
+            .report(self.gateway, &attempt.protocol, event, None);
         if !self.unpin(false) {
             self.trail.ordinary_attempts = self.trail.ordinary_attempts.saturating_sub(1);
         }
@@ -2306,22 +2289,14 @@ impl Exchange<'_> {
             &decoded,
             &self.settings.custom_failure_rules,
         );
-        let mut cooldown = cooldown
+        let cooldown = cooldown
             .max(server_retry)
             .max(protocol.observation.retry_after);
         let compact_error = self.plan.ownership.as_ref().is_some_and(|lease| {
             lease.handoff && lease.owner.as_deref() != Some(&route.provider.id)
         }) && protocol.observation.compaction_incompatible;
         if compact_error {
-            if let Some(owner) = self
-                .plan
-                .ownership
-                .as_ref()
-                .and_then(|lease| lease.owner.as_ref())
-                .filter(|owner| self.trail.ids.contains(owner))
-            {
-                self.trail.retry_owner = Some(owner.clone());
-            }
+            self.trail.return_to_owner(self.plan.ownership.as_deref());
         }
         let model_error = protocol.observation.terminal
             == Some(super::protocol::Terminal::ModelUnavailable)
@@ -2422,9 +2397,7 @@ impl Exchange<'_> {
         let wait_same =
             capacity && self.plan.established_capacity_owner.as_deref() == Some(&route.provider.id);
         if capacity && !self.websocket {
-            self.trail.ordinary_attempts = self.trail.ordinary_attempts.saturating_sub(1);
-            self.trail.capacity.protected = true;
-            self.trail.budget.protect_capacity();
+            self.trail.uncount();
         }
         let retryable = compact_error || model_error || hard_rejection || policy.retryable;
         let retry_same = circuit::is_server_error(status.as_u16())
@@ -2461,7 +2434,7 @@ impl Exchange<'_> {
                 Err(e) => unread(e, code::STREAM_INTERRUPTED),
             },
         );
-        let mut event = admission.permits.prepare_report(
+        let event = admission.permits.prepare_report(
             self.gateway,
             &route,
             self.plan.model.as_deref(),
@@ -2469,15 +2442,7 @@ impl Exchange<'_> {
             if request_fault {
                 Action::Returned
             } else {
-                self.after(if wait_same {
-                    Action::RetryingSame
-                } else if will_retry {
-                    Action::TryingNext
-                } else if capacity {
-                    Action::Waiting
-                } else {
-                    Action::Returned
-                })
+                self.after(follows(wait_same, will_retry, capacity))
             },
             Some(status.as_u16()),
             self.trail.attempted,
@@ -2502,18 +2467,8 @@ impl Exchange<'_> {
             &mut self.trail.transient_retries,
             cooldown,
         );
-        if let Some(delay) = retry_delay {
-            event.action = Action::RetryingSame;
-            event.details.wait_seconds = Some(delay.as_secs());
-        }
-        self.trail.last_error = Some(self.trail.failover.report_failure(Some(&protocol), || {
-            super::health_settlement::publish(self.gateway, event)
-        }));
-        if capacity {
-            cooldown = cooldown.max(Some(Duration::from_secs(
-                route.health_for(&self.plan.requirement).retry_in,
-            )));
-        }
+        self.trail
+            .report(self.gateway, &protocol, event, retry_delay);
         if !retryable {
             self.trail.ids.clear();
         }
@@ -2546,16 +2501,13 @@ impl Exchange<'_> {
             }
         }
         if capacity {
-            if wait_same {
-                self.trail.capacity.owner = Some(route.provider.id.clone());
-                self.trail.ids.clear();
-            }
-            self.trail.capacity.pending = true;
-            self.trail.capacity.sources.push(CapacitySource {
-                provider_id: route.provider.id.clone(),
+            self.trail.wait_for(
+                &route,
                 reset_generation,
-            });
-            self.trail.capacity.retry_after = self.trail.capacity.retry_after.max(cooldown);
+                &self.plan.requirement,
+                cooldown,
+                wait_same,
+            );
         }
         End::Again
     }
@@ -2962,9 +2914,7 @@ impl Exchange<'_> {
             },
         );
         admission.permits.neutral(self.settings);
-        self.trail.last_error = Some(self.trail.failover.report_failure(Some(&protocol), || {
-            super::health_settlement::publish(self.gateway, event)
-        }));
+        self.trail.report(self.gateway, &protocol, event, None);
         self.last_category = code::STORE;
         End::reply(error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -3015,7 +2965,7 @@ impl Exchange<'_> {
         } else {
             self.fallback(&route.provider.id, true)
         };
-        let mut event = admission.permits.prepare_report(
+        let event = admission.permits.prepare_report(
             self.gateway,
             &route,
             self.plan.model.as_deref(),
@@ -3046,13 +2996,8 @@ impl Exchange<'_> {
         } else {
             None
         };
-        if let Some(delay) = retry_delay {
-            event.action = Action::RetryingSame;
-            event.details.wait_seconds = Some(delay.as_secs());
-        }
-        self.trail.last_error = Some(self.trail.failover.report_failure(Some(&protocol), || {
-            super::health_settlement::publish(self.gateway, event)
-        }));
+        self.trail
+            .report(self.gateway, &protocol, event, retry_delay);
         self.last_category = failure_kind;
         if let Some(delay) = retry_delay {
             drop(admission);
@@ -3196,15 +3141,7 @@ impl Exchange<'_> {
                 lease.handoff && lease.owner.as_deref() != Some(&route.provider.id)
             });
         if initial_compact_error {
-            if let Some(owner) = self
-                .plan
-                .ownership
-                .as_ref()
-                .and_then(|lease| lease.owner.as_ref())
-                .filter(|owner| self.trail.ids.contains(owner))
-            {
-                self.trail.retry_owner = Some(owner.clone());
-            }
+            self.trail.return_to_owner(self.plan.ownership.as_deref());
         }
         let policy =
             super::failure_policy::decision(Some(status.as_u16()), &protocol.observation.error);
@@ -3244,7 +3181,7 @@ impl Exchange<'_> {
             } else {
                 super::failover::Failure::Protocol
             });
-            let mut cooldown = opening
+            let cooldown = opening
                 .parts
                 .headers
                 .get(header::RETRY_AFTER)
@@ -3252,20 +3189,7 @@ impl Exchange<'_> {
                 .and_then(circuit::retry_after)
                 .max(protocol.observation.retry_after);
             if initial_capacity {
-                if wait_same {
-                    self.trail.capacity.owner = Some(route.provider.id.clone());
-                    self.trail.ids.clear();
-                }
-                self.trail.ordinary_attempts = self.trail.ordinary_attempts.saturating_sub(1);
-                self.trail.capacity.protected = true;
-                self.trail.budget.protect_capacity();
-
-                self.trail.capacity.pending = true;
-                self.trail.capacity.sources.push(CapacitySource {
-                    provider_id: route.provider.id.clone(),
-                    reset_generation,
-                });
-                self.trail.capacity.retry_after = self.trail.capacity.retry_after.max(cooldown);
+                self.trail.uncount();
             }
             protocol.finish(Some(status.as_u16()), code::HTTP);
             let retry_same = initial_service_error && self.stays(&route);
@@ -3276,7 +3200,7 @@ impl Exchange<'_> {
             details.counted_failure = Some(!initial_compact_error && policy.counted_failure);
             details.wait_seconds =
                 cooldown.map(|d| d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0)));
-            let mut event = admission.permits.prepare_report(
+            let event = admission.permits.prepare_report(
                 self.gateway,
                 &route,
                 self.plan.model.as_deref(),
@@ -3285,15 +3209,7 @@ impl Exchange<'_> {
                 } else {
                     policy.reason
                 },
-                self.after(if wait_same {
-                    Action::RetryingSame
-                } else if will_retry {
-                    Action::TryingNext
-                } else if initial_capacity {
-                    Action::Waiting
-                } else {
-                    Action::Returned
-                }),
+                self.after(follows(wait_same, will_retry, initial_capacity)),
                 Some(status.as_u16()),
                 self.trail.attempted,
                 details,
@@ -3311,19 +3227,16 @@ impl Exchange<'_> {
                 &mut self.trail.transient_retries,
                 cooldown,
             );
-            if let Some(delay) = retry_delay {
-                event.action = Action::RetryingSame;
-                event.details.wait_seconds = Some(delay.as_secs());
-            }
-            self.trail.last_error =
-                Some(self.trail.failover.report_failure(Some(&protocol), || {
-                    super::health_settlement::publish(self.gateway, event)
-                }));
+            self.trail
+                .report(self.gateway, &protocol, event, retry_delay);
             if initial_capacity {
-                cooldown = cooldown.max(Some(Duration::from_secs(
-                    route.health_for(&self.plan.requirement).retry_in,
-                )));
-                self.trail.capacity.retry_after = self.trail.capacity.retry_after.max(cooldown);
+                self.trail.wait_for(
+                    &route,
+                    reset_generation,
+                    &self.plan.requirement,
+                    cooldown,
+                    wait_same,
+                );
             }
             // Rejected initialization frames are never a successful client response.
             // The upstream payload remains available in the error log.

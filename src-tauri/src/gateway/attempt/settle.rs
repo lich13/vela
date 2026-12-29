@@ -2,8 +2,11 @@
 //! it says of the provider's health, each transport reads in its own answer.
 use super::Trail;
 use crate::{
-    events::Action,
-    gateway::{admission::CapacitySource, compaction::Lease, routing::Requirement, Route},
+    events::{Action, Record},
+    gateway::{
+        admission::CapacitySource, compaction::Lease, health_settlement, protocol::Protocol,
+        routing::Requirement, Gateway, Route,
+    },
 };
 use std::time::Duration;
 
@@ -50,6 +53,24 @@ impl Trail {
         });
         let rest = Duration::from_secs(route.health_for(requirement).retry_in);
         self.capacity.retry_after = self.capacity.retry_after.max(retry_after).max(Some(rest));
+    }
+    /// Reports the failure `event` was made of, once its slot is settled.
+    /// `again` is how long the request then waits to ask the provider again,
+    /// where it does.
+    pub fn report(
+        &mut self,
+        gateway: &Gateway,
+        protocol: &Protocol,
+        mut event: Record,
+        again: Option<Duration>,
+    ) {
+        if let Some(delay) = again {
+            event.action = Action::RetryingSame;
+            event.details.wait_seconds = Some(delay.as_secs());
+        }
+        self.last_error = Some(self.failover.report_failure(Some(protocol), || {
+            health_settlement::publish(gateway, event)
+        }));
     }
     /// The provider a compacted conversation was handed to cannot read it:
     /// its owner has the next attempt, while it is still in the queue. Says
