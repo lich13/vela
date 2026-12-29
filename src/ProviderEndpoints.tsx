@@ -1,10 +1,8 @@
-import type { GatewayEdit } from "./bridge-contracts";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { ArrowUpDown, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { command } from "./bridge";
-import { useBusyReport, useDirtyReport } from "./draft-report";
-import { confirmAction } from "./confirmation";
-import type { EditRevision } from "./gateway-edit";
+import EditBar from "./EditBar";
+import type { EditRevision, SaveProvider } from "./gateway-edit";
 import {
   errorOf,
   type ClientId,
@@ -12,75 +10,83 @@ import {
   type Provider,
 } from "./types";
 import { useTransientError } from "./transient-error";
+import { useEdit } from "./use-edit";
 
+const same = (a: string[], b: string[]) =>
+  JSON.stringify(a) === JSON.stringify(b);
+/** Whether an address can be asked at: no credential, query or fragment. */
+const askable = (value: string) => {
+  try {
+    const url = new URL(value);
+    return (
+      /^https?:$/.test(url.protocol) &&
+      !(url.username || url.password || url.search || url.hash) &&
+      !/[\x00-\x1f\x7f]/.test(value) &&
+      value.length <= 2048
+    );
+  } catch {
+    return false;
+  }
+};
+
+/** The addresses a provider is reached at, how fast each answers, and which is asked first. */
 export default function ProviderEndpoints({
   provider,
-  runtime,
   clientId,
   revision,
+  disabled,
   save,
   update,
-  close,
-  onDirtyChange,
-  onBusyChange,
 }: {
   provider: Provider;
-  runtime: Provider;
   clientId: ClientId;
   revision: string;
-  save: (edit: GatewayEdit, revision: EditRevision) => Promise<void>;
+  disabled?: boolean;
+  save: SaveProvider;
   update: (state: GatewayState) => void;
-  close: () => void;
-  onDirtyChange?: (dirty: boolean) => void;
-  onBusyChange?: (busy: boolean) => void;
 }) {
-  // The list as the user changed it; without changes it is the gateway's own.
-  const [draft, setDraft] = useState<string[] | null>(null);
-  const [busy, setBusy] = useState(false);
+  const edit = useEdit({
+    saved: provider.extraBaseUrls,
+    revision,
+    same,
+    problem: (urls) =>
+      urls.every((url) => askable(url.trim()))
+        ? ""
+        : "请输入有效的 HTTP 或 HTTPS base_url，不含凭据、查询或片段",
+    save: ({ value, revision }) =>
+      save(
+        {
+          op: "endpointsProvider",
+          id: provider.id,
+          baseUrls: value.map((url) => url.trim()),
+        },
+        revision,
+        "端点已保存",
+      ),
+  });
+  const { value: urls, dirty } = edit;
   const [probing, setProbing] = useState(false);
   const [error, setError] = useTransientError();
-  const [notice, setNotice] = useState("");
-  const [failedSwap, setFailedSwap] = useState<string | null>(null);
-  const baseline = useRef<EditRevision>(revision);
-  const dirty = draft !== null;
-  const urls = draft ?? runtime.extraBaseUrls;
-  // A list put back as the gateway has it is no longer a draft.
-  const setUrls = (next: string[]) =>
-    setDraft(
-      JSON.stringify(next) === JSON.stringify(runtime.extraBaseUrls)
-        ? null
-        : next,
-    );
-  useDirtyReport(dirty, onDirtyChange);
-  useBusyReport(busy, onBusyChange);
-  useEffect(() => {
-    if (!dirty && !busy && !error) {
-      baseline.current = revision;
-      setFailedSwap(null);
-    }
-  }, [revision, dirty, busy, error]);
-  const leave = async () => {
-    if (!busy && (!dirty || (await confirmAction("放弃未保存的端点修改？"))))
-      close();
-  };
-  const submit = async (edit: GatewayEdit, closing: boolean) => {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
+  const [swapping, setSwapping] = useState(false);
+  // A swap that failed can be asked for again for as long as that is told.
+  const [failed, setFailed] = useTransientError<{
+    url: string;
+    message: string;
+  } | null>(null);
+  const busy = edit.busy || swapping;
+  const swap = async (baseUrl: string, revision: EditRevision) => {
+    setSwapping(true);
+    setFailed(null);
     try {
-      await save(edit, baseline.current);
-      setFailedSwap(null);
-      if (closing) {
-        setDraft(null);
-        close();
-      } else setNotice("主副端点已互换");
+      await save(
+        { op: "swapEndpoint", id: provider.id, baseUrl },
+        revision,
+        "主副端点已互换",
+      );
     } catch (e) {
-      baseline.current = null;
-      setFailedSwap(edit.op === "swapEndpoint" ? String(edit.baseUrl) : null);
-      setError(errorOf(e).message);
+      setFailed({ url: baseUrl, message: errorOf(e).message });
     } finally {
-      setBusy(false);
+      setSwapping(false);
     }
   };
   const measure = async () => {
@@ -99,7 +105,7 @@ export default function ProviderEndpoints({
     }
   };
   const result = (url: string) => {
-    const row = runtime.endpointMeasurements.find(
+    const row = provider.endpointMeasurements.find(
       (v) => v.baseUrl.replace(/\/$/, "") === url.replace(/\/$/, ""),
     );
     if (!row) return <span className="endpoint-result">—</span>;
@@ -125,39 +131,9 @@ export default function ProviderEndpoints({
   return (
     <form
       className="gateway-form endpoint-form"
-      data-provider-draft={dirty || undefined}
       onSubmit={(e) => {
         e.preventDefault();
-        if (failedSwap !== null && !dirty) {
-          void submit(
-            { op: "swapEndpoint", id: provider.id, baseUrl: failedSwap },
-            false,
-          );
-          return;
-        }
-        const values = urls.map((v) => v.trim());
-        try {
-          values.forEach((value) => {
-            const parsed = new URL(value);
-            if (
-              !/^https?:$/.test(parsed.protocol) ||
-              parsed.username ||
-              parsed.password ||
-              parsed.search ||
-              parsed.hash ||
-              /[\x00-\x1f\x7f]/.test(value) ||
-              value.length > 2048
-            )
-              throw new Error();
-          });
-        } catch {
-          setError("请输入有效的 HTTP 或 HTTPS base_url，不含凭据、查询或片段");
-          return;
-        }
-        void submit(
-          { op: "endpointsProvider", id: provider.id, baseUrls: values },
-          true,
-        );
+        void edit.submit();
       }}
     >
       <div className="endpoint-toolbar">
@@ -173,8 +149,8 @@ export default function ProviderEndpoints({
         </button>
       </div>
       <div className="endpoint-primary">
-        <span title={runtime.baseUrl}>{runtime.baseUrl}</span>
-        {result(runtime.baseUrl)}
+        <span title={provider.baseUrl}>{provider.baseUrl}</span>
+        {result(provider.baseUrl)}
       </div>
       <div className="endpoint-toolbar">
         <strong>辅助 base_url</strong>
@@ -182,7 +158,7 @@ export default function ProviderEndpoints({
           type="button"
           className="text-button"
           disabled={busy || urls.length >= 8}
-          onClick={() => setUrls([...urls, ""])}
+          onClick={() => edit.change((urls) => [...urls, ""])}
         >
           <Plus size={14} />
           添加
@@ -199,7 +175,9 @@ export default function ProviderEndpoints({
               value={url}
               disabled={busy}
               onChange={(e) =>
-                setUrls(urls.map((v, i) => (i === index ? e.target.value : v)))
+                edit.change((urls) =>
+                  urls.map((v, i) => (i === index ? e.target.value : v)),
+                )
               }
             />
             <div className="endpoint-row-actions">
@@ -210,12 +188,7 @@ export default function ProviderEndpoints({
                 aria-label={`辅助端点 ${index + 1} 设为主端点`}
                 title="与主端点互换"
                 disabled={busy || dirty}
-                onClick={() =>
-                  void submit(
-                    { op: "swapEndpoint", id: provider.id, baseUrl: url },
-                    false,
-                  )
-                }
+                onClick={() => void swap(url, revision)}
               >
                 <ArrowUpDown size={15} />
               </button>
@@ -225,7 +198,9 @@ export default function ProviderEndpoints({
                 aria-label={`删除辅助端点 ${index + 1}`}
                 title="删除"
                 disabled={busy}
-                onClick={() => setUrls(urls.filter((_, i) => i !== index))}
+                onClick={() =>
+                  edit.change((urls) => urls.filter((_, i) => i !== index))
+                }
               >
                 <Trash2 size={15} />
               </button>
@@ -233,11 +208,11 @@ export default function ProviderEndpoints({
           </div>
         ))}
       </div>
-      {runtime.endpointMeasurements.length ? (
+      {provider.endpointMeasurements.length ? (
         <div className="endpoint-preferred">
           <span>新连接优选</span>
-          <span title={runtime.preferredBaseUrl}>
-            {runtime.preferredBaseUrl}
+          <span title={provider.preferredBaseUrl}>
+            {provider.preferredBaseUrl}
           </span>
         </div>
       ) : null}
@@ -246,20 +221,20 @@ export default function ProviderEndpoints({
           {error}
         </div>
       )}
-      {notice && <div role="status">{notice}</div>}
-      <div className="dialog-actions">
-        <button
-          type="button"
-          className="secondary"
-          disabled={busy}
-          onClick={() => void leave()}
-        >
-          取消
-        </button>
-        <button className="primary" disabled={busy}>
-          {busy ? "保存中…" : baseline.current === null ? "重试" : "保存"}
-        </button>
-      </div>
+      {failed && (
+        <div className="form-error" role="alert">
+          {failed.message}
+          <button
+            type="button"
+            className="text-button"
+            disabled={busy || dirty}
+            onClick={() => void swap(failed.url, null)}
+          >
+            重试
+          </button>
+        </div>
+      )}
+      <EditBar edit={edit} disabled={disabled || swapping} />
     </form>
   );
 }

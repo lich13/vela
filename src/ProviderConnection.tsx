@@ -106,6 +106,7 @@ function SecretField({
   secret,
   value,
   required,
+  disabled,
   placeholder,
   kept,
   onChange,
@@ -117,6 +118,7 @@ function SecretField({
   secret: ReturnType<typeof useReveal>;
   value: string;
   required?: boolean;
+  disabled: boolean;
   placeholder: string;
   /** It stands for one saved on another machine, which is not shown here. */
   kept: boolean;
@@ -133,6 +135,7 @@ function SecretField({
         busy={secret.busy}
         locked={kept ? `服务器上保存的${name}不能在本机显示` : undefined}
         required={required}
+        disabled={disabled}
         value={secret.value ?? value}
         onChange={(e) => {
           secret.edited();
@@ -267,6 +270,7 @@ export default function ProviderConnection({
           maxLength={120}
           required={!!item}
           value={values.name}
+          disabled={busy}
           onChange={(e) => change({ name: e.target.value })}
           placeholder={item ? undefined : "可选"}
         />
@@ -305,6 +309,7 @@ export default function ProviderConnection({
           API 协议
           <select
             value={protocol}
+            disabled={busy}
             onChange={(e) =>
               change({ protocol: e.target.value as typeof protocol })
             }
@@ -428,6 +433,7 @@ export default function ProviderConnection({
             autoFocus={!item}
             readOnly={!!vertex || !!followed}
             value={values.baseUrl}
+            disabled={busy}
             onChange={(e) => change({ baseUrl: e.target.value })}
             placeholder={ADDRESS_LIKE[clientId] ?? "https://api.example.com/v1"}
           />
@@ -457,6 +463,7 @@ export default function ProviderConnection({
           secret={secret}
           value={token}
           required={!item}
+          disabled={busy}
           placeholder={item ? "留空保留当前 Token" : "输入 Token"}
           // A saved token is revealed from this machine's store only.
           kept={remote && !token && !!item}
@@ -486,6 +493,7 @@ export default function ProviderConnection({
           name="访问令牌"
           secret={access}
           value={quotaAccessToken ?? ""}
+          disabled={busy}
           placeholder={
             quotaAccessToken === ""
               ? "保存后清除"

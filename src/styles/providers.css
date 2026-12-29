@@ -1,115 +1,61 @@
 /* A provider and its quota, as the gateway page and the quick panel both show
    them. */
 @layer base {
-.quota-subscription {
-  max-width: 92px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
-  border: 1px solid color-mix(in srgb, var(--purple) 26%, var(--line));
-  background: color-mix(in srgb, var(--purple) 13%, transparent);
-  color: var(--purple);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  line-height: 16px;
-}
-
-/* Shared Quota Compact, Provider Name Editor, Sortable Providers & Provider Controls */
+/* The name of a plan and what is left of it: words, the second in the colour
+   of how much that is. */
 .quota-compact {
   display: flex;
   gap: 6px;
   align-items: center;
-  font-size: var(--text-sm);
   min-width: 0;
+  font-size: var(--text-sm);
 }
 
-.quota-compact .quota-value {
+.quota-subscription {
+  max-width: 92px;
   min-width: 0;
   overflow: hidden;
+  color: var(--muted);
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 1px 8px;
-  border-radius: var(--radius-pill);
-  border: 1px solid transparent;
-  line-height: 18px;
+}
+
+.quota-value {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .quota-compact[data-tone="neutral"] .quota-value {
   color: var(--muted);
-  padding: 1px 4px;
 }
 
-/* A healthy capsule wears its client's accent; one that names no client keeps
-   the tone's own colour. */
 .quota-compact[data-tone="good"] .quota-value {
-  color: var(--client-tone, var(--success));
-  background: var(--client-soft, var(--success-soft));
-  border-color: color-mix(
-    in srgb,
-    var(--client-tone, var(--success)) 30%,
-    var(--line)
-  );
-}
-
-.quota-compact[data-tone="normal"] .quota-value {
-  color: var(--client-tone, var(--accent));
-  background: var(--client-soft, var(--accent-soft));
-  border-color: color-mix(
-    in srgb,
-    var(--client-tone, var(--accent)) 28%,
-    var(--line)
-  );
+  color: var(--success);
 }
 
 .quota-compact[data-tone="warn"] .quota-value {
   color: var(--warning);
-  background: var(--warning-soft);
-  border-color: color-mix(in srgb, var(--warning) 34%, var(--line));
 }
 
 .quota-compact[data-tone="critical"] .quota-value {
   color: var(--error);
-  background: var(--error-soft);
-  border-color: color-mix(in srgb, var(--error) 36%, var(--line));
 }
 
-.quota-compact[data-tone]:not([data-tone="neutral"]) .quota-value:not(:disabled):hover {
-  filter: brightness(1.06);
-  border-color: currentColor;
-}
-
-.quota-value {
-  border: 0;
-  background: none;
-  color: var(--ink);
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-  padding: 0;
-  white-space: nowrap;
-}
-
-/* A toned capsule keeps its own colour under the pointer. */
-.quota-compact[data-tone="neutral"] .quota-value:not(:disabled):hover {
-  color: var(--accent);
+.quota-value:not(:disabled):hover {
+  text-decoration: underline;
 }
 
 .quota-value:disabled {
   opacity: 1;
 }
 
-.quota-summary .icon-button {
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-pill);
-}
-
 .quota-compact .icon-button {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-pill);
+  width: var(--control-sm);
+  height: var(--control-sm);
 }
 
 .quota-area {
@@ -122,12 +68,10 @@
   margin-bottom: 10px;
   padding: 6px 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--line);
   background: var(--surface-subtle);
   color: var(--muted);
   font-size: var(--text-sm);
 }
-
 
 .modal .quota-area {
   margin: 0;
@@ -301,11 +245,9 @@
   font-weight: 600;
 }
 
-.provider-reset,
 .quick-provider-reset {
   width: 26px;
   height: 26px;
-  border-radius: var(--radius-pill);
 }
 
 .provider-alert,
@@ -317,24 +259,14 @@
 
 .provider-binding {
   font-size: var(--text-sm);
-  color: var(--purple);
+  color: var(--muted);
   white-space: nowrap;
 }
 
 .provider-handoff {
   display: inline-flex;
-  align-items: center;
   margin-top: 5px;
-  padding: 2px 9px;
-  border-radius: var(--radius-pill);
   color: var(--accent);
-  background: linear-gradient(
-    135deg,
-    var(--accent-soft) 0%,
-    var(--accent-soft) 100%
-  );
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
-  font-weight: 600;
 }
 
 .sortable-providers {
@@ -395,8 +327,7 @@
   gap: 4px;
   height: 26px;
   padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: var(--surface-subtle);
   color: var(--muted);
   font-size: var(--text-sm);
@@ -407,16 +338,15 @@
 .provider-concurrency:hover:not(:disabled),
 .provider-rpm:hover:not(:disabled),
 .provider-takeover:hover:not(:disabled) {
-  border-color: var(--line-strong);
+  background: var(--elevated);
   color: var(--ink);
 }
 
 .provider-concurrency[aria-expanded="true"],
 .provider-rpm[aria-expanded="true"],
 .provider-takeover[aria-pressed="true"] {
-  color: var(--ink);
+  color: var(--accent);
   background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
 }
 
 .policy-dot {
@@ -435,7 +365,7 @@
   position: fixed;
   z-index: 100;
   width: 224px;
-  padding: 14px;
+  padding: 12px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
   background: var(--surface);
@@ -451,7 +381,6 @@
 
 .concurrency-popover input {
   width: 100%;
-  height: 32px;
 }
 
 .concurrency-popover .form-error {
@@ -463,11 +392,5 @@
   justify-content: flex-end;
   gap: 8px;
   margin-top: 12px;
-}
-
-.concurrency-actions button {
-  min-height: 32px;
-  padding: 4px 10px;
-  font-size: var(--text-sm);
 }
 }

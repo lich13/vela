@@ -380,17 +380,17 @@ export function QuotaInfo({
   refresh,
   compact = false,
   terse = false,
+  named = true,
   details,
-  clientId,
 }: {
   provider: Provider;
   quota?: ProviderQuota;
   refresh: () => void;
   compact?: boolean;
   terse?: boolean;
+  /** Says the plan's name before what is left of it. */
+  named?: boolean;
   details?: () => void;
-  // Colours a healthy capsule with its client's accent.
-  clientId?: ClientId;
 }) {
   const [showDetails, setShowDetails] = useState(false);
   const [, updateRetry] = useState(0);
@@ -471,10 +471,9 @@ export function QuotaInfo({
       <div
         className="quota-compact"
         data-tone={tone}
-        data-client={clientId}
         aria-label={`${provider.name} 额度`}
       >
-        {subscriptionLabel && <span className="quota-subscription" title={subscriptionLabel}>{subscriptionLabel}</span>}
+        {named && subscriptionLabel && <span className="quota-subscription" title={subscriptionLabel}>{subscriptionLabel}</span>}
           <button className="quota-value" title={headline} onClick={details ?? (() => setShowDetails(true))}>
             {quota?.plans.length ? compactHeadline : (keyStatus ?? "—")}
           </button>

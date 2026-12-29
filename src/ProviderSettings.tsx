@@ -1,99 +1,94 @@
-import DshModelMapping from "./DshModelMapping";
-import type { GatewayEdit } from "./bridge-contracts";
 import { useMemo, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
-import type { EditRevision } from "./gateway-edit";
-import { confirmAction } from "./confirmation";
-import { useBusyReport, useDirtyReport } from "./draft-report";
+import EditBar from "./EditBar";
+import type { SaveProvider } from "./gateway-edit";
 import { useProviderModels } from "./provider-models";
-import { errorOf, isInvalidModelId, sortEfforts } from "./types";
-import { useTransientError } from "./transient-error";
-import type { ClientId, Provider } from "./types";
+import {
+  isInvalidModelId,
+  sortEfforts,
+  type ClientId,
+  type Provider,
+} from "./types";
+import { useEdit } from "./use-edit";
 
-type Rule = { limited: boolean; selected: string[] };
+/** A rule as it is edited, with the models still being typed. */
+type Rule = { limited: boolean; selected: string[]; custom: string };
 
-function StandardProviderSettings({
+const ruleOf = ({ limited, selected }: Rule) =>
+  JSON.stringify(limited ? selected : null);
+const same = (a: Rule, b: Rule) => !b.custom && ruleOf(a) === ruleOf(b);
+
+/** Which models a provider is sent: every one, or those picked. */
+export default function ProviderSettings({
   provider,
-  runtime,
   clientId,
   revision,
   disabled = false,
   save,
-  close,
-  onDirtyChange,
-  onBusyChange,
 }: {
   provider: Provider;
-  runtime: Provider;
   clientId: ClientId;
   revision: string;
   disabled?: boolean;
-  save: (edit: GatewayEdit, revision: EditRevision) => Promise<void>;
-  close: () => void;
-  onDirtyChange?: (dirty: boolean) => void;
-  onBusyChange?: (busy: boolean) => void;
+  save: SaveProvider;
 }) {
-  const [draft, setDraft] = useState<
-    | (Rule & {
-        /** The saved rule the draft was begun from. */
-        saved: string;
-        /** Its revision then; none once a save failed, so the next reads the latest. */
-        revision: EditRevision;
-      })
-    | null
-  >(null);
-  const [custom, setCustom] = useState("");
+  const { allowedModels } = provider;
+  const saved = useMemo(
+    (): Rule => ({
+      limited: allowedModels != null,
+      selected: allowedModels ?? [],
+      custom: "",
+    }),
+    [allowedModels],
+  );
+  const edit = useEdit({
+    saved,
+    revision,
+    same,
+    problem: ({ limited, selected, custom }) =>
+      custom.trim()
+        ? "请先添加手填模型，或清空输入"
+        : limited && !selected.length
+          ? "白名单至少选择一个模型"
+          : "",
+    save: ({ value: { limited, selected }, revision }) =>
+      save(
+        {
+          op: "policyProvider",
+          id: provider.id,
+          allowedModels: limited ? selected : null,
+        },
+        revision,
+        "白名单已保存",
+      ),
+  });
+  const { limited, selected, custom } = edit.value;
+  const change = (patch: Partial<Rule>) =>
+    edit.change((rule) => ({ ...rule, ...patch }));
+  const saving = edit.busy;
   const [query, setQuery] = useState("");
   const {
     catalog,
     loading,
     error: catalogError,
     load,
-  } = useProviderModels(clientId, provider.id, runtime.quotaVersion);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useTransientError();
-  const snapshot = (models: string[] | null) => JSON.stringify(models);
-  const savedBase = draft?.saved ?? snapshot(runtime.allowedModels);
-  const limited = draft ? draft.limited : runtime.allowedModels != null;
-  const selected = draft ? draft.selected : (runtime.allowedModels ?? []);
-  const dirty = !!custom || savedBase !== snapshot(limited ? selected : null);
-  // A rule put back as it was saved is no longer a draft, unless a model is
-  // still being typed.
-  const applyDraft = (next: Rule, nextCustom = custom) =>
-    setDraft(
-      !nextCustom && snapshot(next.limited ? next.selected : null) === savedBase
-        ? null
-        : {
-            saved: savedBase,
-            revision: draft ? draft.revision : revision,
-            ...next,
-          },
-    );
+  } = useProviderModels(clientId, provider.id, provider.quotaVersion);
   const selectedSet = useMemo(() => new Set(selected), [selected]);
-  useDirtyReport(dirty, onDirtyChange);
-  useBusyReport(saving, onBusyChange);
-  const leave = async () => {
-    if (!saving && (!dirty || (await confirmAction("放弃未保存的修改？"))))
-      close();
-  };
   const add = () => {
     const values = custom
       .split(/[\n,，]/)
       .map((v) => v.trim())
       .filter(Boolean);
     if (values.some(isInvalidModelId)) {
-      setError("请输入完整模型 ID，不支持通配符");
+      edit.setError("请输入完整模型 ID，不支持通配符");
       return;
     }
-    applyDraft(
-      {
-        limited: true,
-        selected: [...new Set([...selected, ...values])],
-      },
-      "",
-    );
-    setCustom("");
-    setError("");
+    change({
+      limited: true,
+      selected: [...new Set([...selected, ...values])],
+      custom: "",
+    });
+    edit.setError("");
   };
   const models = [...new Set([...selected, ...(catalog?.models ?? [])])].filter(
     (v) => v.toLowerCase().includes(query.toLowerCase()),
@@ -103,54 +98,23 @@ function StandardProviderSettings({
       className="gateway-form provider-settings"
       onSubmit={(e) => {
         e.preventDefault();
-        if (custom.trim()) {
-          setError("请先添加手填模型，或清空输入");
-          return;
-        }
-        if (limited && !selected.length) {
-          setError("白名单至少选择一个模型");
-          return;
-        }
-        setSaving(true);
-        setError("");
-        void save(
-          {
-            op: "policyProvider",
-            id: provider.id,
-            allowedModels: limited ? selected : null,
-          },
-          draft ? draft.revision : revision,
-        )
-          .then(() => {
-            setDraft(null);
-            close();
-          })
-          .catch((e) => {
-            setDraft((prev) => ({
-              ...(prev ?? { limited, selected, saved: savedBase }),
-              revision: null,
-            }));
-            setError(errorOf(e).message);
-          })
-          .finally(() => setSaving(false));
+        void edit.submit();
       }}
     >
       <div className="segmented" role="group" aria-label="模型规则">
         <button
           type="button"
           aria-pressed={!limited}
-          className={!limited ? "active" : ""}
           disabled={saving}
-          onClick={() => applyDraft({ limited: false, selected })}
+          onClick={() => change({ limited: false })}
         >
           不限模型
         </button>
         <button
           type="button"
           aria-pressed={limited}
-          className={limited ? "active" : ""}
           disabled={saving}
-          onClick={() => applyDraft({ limited: true, selected })}
+          onClick={() => change({ limited: true })}
         >
           白名单
         </button>
@@ -223,7 +187,7 @@ function StandardProviderSettings({
               disabled={saving}
               checked={selectedSet.has(model)}
               onChange={(e) => {
-                applyDraft({
+                change({
                   limited: true,
                   selected: e.target.checked
                     ? [...selected, model]
@@ -241,10 +205,7 @@ function StandardProviderSettings({
           rows={2}
           value={custom}
           disabled={saving}
-          onChange={(e) => {
-            setCustom(e.target.value);
-            applyDraft({ limited, selected }, e.target.value);
-          }}
+          onChange={(e) => change({ custom: e.target.value })}
         />
       </label>
       <button
@@ -255,34 +216,7 @@ function StandardProviderSettings({
       >
         添加到白名单
       </button>
-      {error && (
-        <div className="form-error" role="alert">
-          {error}
-        </div>
-      )}
-      <div className="dialog-actions">
-        <button
-          type="button"
-          className="secondary"
-          disabled={saving}
-          onClick={() => void leave()}
-        >
-          取消
-        </button>
-        <button className="primary" disabled={disabled || saving}>
-          {saving ? "保存中…" : draft?.revision === null ? "重试" : "保存"}
-        </button>
-      </div>
+      <EditBar edit={edit} disabled={disabled} />
     </form>
-  );
-}
-
-export default function ProviderSettings(
-  props: Parameters<typeof StandardProviderSettings>[0],
-) {
-  return props.clientId === "dsh" ? (
-    <DshModelMapping {...props} />
-  ) : (
-    <StandardProviderSettings {...props} />
   );
 }

@@ -23,12 +23,12 @@ export function useClientSelection(
   (next: ConfigClientId, dirty?: boolean) => Promise<boolean>,
 ];
 export function useClientSelection(
-  surface: "main" | "quick",
+  surface: "quick",
 ): readonly [
   ClientId,
   (next: ConfigClientId, dirty?: boolean) => Promise<boolean>,
 ];
-export function useClientSelection(surface: "main" | "quick" | "config") {
+export function useClientSelection(surface: "quick" | "config") {
   const key = `vela.${surface}.client`;
   const [client, setClient] = useState<ConfigClientId>(() => {
     try {

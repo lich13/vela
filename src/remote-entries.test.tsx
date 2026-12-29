@@ -13,6 +13,7 @@ import QuickPanel from "./QuickPanel";
 import type { InstanceState } from "./bridge-contracts";
 import { gatewayDemo, instanceState, tokyo } from "./test-fixtures";
 import { setInstanceState } from "./instance";
+import { openSettings } from "./test-provider";
 import { demo } from "./preview";
 
 const instances = (active: "local" | "m1"): InstanceState => ({
@@ -258,13 +259,13 @@ it("a server's gateway hands keys out unless it cannot be taken over", async () 
   localStorage.setItem("vela.main.client", "codex");
   const { unmount } = render(<Gateway notify={() => {}} />);
   await screen.findByRole("button", { name: "启用" });
-  expect(screen.getByText("访问 Key")).toBeInTheDocument();
+  expect((await openSettings()).getByText("访问 Key")).toBeInTheDocument();
   unmount();
 
   localStorage.setItem("vela.main.client", "agy");
   render(<Gateway notify={() => {}} />);
   await screen.findByText("服务器版暂不支持接管 agy");
-  expect(screen.queryByText("访问 Key")).not.toBeInTheDocument();
+  expect((await openSettings()).queryByText("访问 Key")).toBeNull();
 });
 
 it("the quick panel of a server offers the instances and drops the controls of this machine", async () => {

@@ -22,6 +22,7 @@ import {
   piGatewayDemo,
   tokyo,
 } from "./test-fixtures";
+import { openSettings } from "./test-provider";
 import type {
   PiLinkInfo,
   PiWebBackend,
@@ -108,7 +109,7 @@ it("offers pi's page, and no other, an import among the ways to add a provider",
       { name: "Codex" },
     ),
   );
-  await screen.findByLabelText(`${gatewayDemo.providers[0].name} 操作`);
+  await screen.findByRole("button", { name: gatewayDemo.providers[0].name });
   expect(menuItems("添加")).not.toContain("导入");
 });
 
@@ -161,14 +162,17 @@ it("shows pi its own providers and node state, and turns its gateway on and off 
   );
   // pi's own providers, none of them Codex's.
   for (const provider of piGatewayDemo.providers)
-    expect(screen.getByLabelText(`${provider.name} 操作`)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: provider.name }),
+    ).toBeInTheDocument();
   expect(
-    screen.queryByLabelText(`${gatewayDemo.providers[0].name} 操作`),
+    screen.queryByRole("button", { name: gatewayDemo.providers[0].name }),
   ).toBeNull();
   expect(screen.getByText(/已写入 models\.json$/)).toBeInTheDocument();
   // No import step, no model list takeover: those are Grok's, DSH's and Codex's.
   expect(menuItems("添加")).toEqual(["手动填写", "导入"]);
-  expect(screen.queryByRole("switch", { name: /接管模型列表/ })).toBeNull();
+  const settings = await openSettings();
+  expect(settings.queryByRole("switch", { name: /接管模型列表/ })).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "停用" }));
   await waitFor(() => expect(notify).toHaveBeenLastCalledWith("已停用"));
@@ -254,11 +258,8 @@ it("sets pi's default model from the node's models and takes it back", async () 
   const user = userEvent.setup();
   const notify = vi.fn();
   render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+  await openSettings();
   const select = await screen.findByRole("combobox", { name: "pi 默认模型" });
-  // Beside the links whose models it lists.
-  expect(select.closest("details")).toBe(
-    screen.getByText("接入其他平台").closest("details"),
-  );
   expect(select).toHaveDisplayValue("claude-example");
   expect(
     within(select)
@@ -302,6 +303,7 @@ it("keeps a default no node has any more in the list, marked, until it is change
   const user = userEvent.setup();
   pi.pi = info({ defaultProvider: "vela-codex", defaultModel: "gpt-example" });
   render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
+  await openSettings();
   const select = await screen.findByRole("combobox", { name: "pi 默认模型" });
   // pi's own model of that id is another: the node tells them apart.
   expect(select).toHaveDisplayValue("vela-codex/gpt-example（已失效）");
@@ -418,11 +420,11 @@ it("links pi to another platform's gateway and takes the link back", async () =>
     },
   );
   render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-  const block = within(
-    (await screen.findByText("接入其他平台")).closest("details")!,
-  );
+  const block = await openSettings();
   expect(
-    block.getAllByRole("checkbox").map((box) => box.getAttribute("aria-label")),
+    within(block.getByRole("region", { name: "接入其他平台" }))
+      .getAllByRole("switch")
+      .map((box) => box.getAttribute("aria-label")),
   ).toEqual([
     "接入 Codex",
     "接入 Claude Code",
@@ -430,7 +432,7 @@ it("links pi to another platform's gateway and takes the link back", async () =>
     "接入 Grok Build",
     "接入 DSH",
   ]);
-  const codex = block.getByRole("checkbox", { name: "接入 Codex" });
+  const codex = block.getByRole("switch", { name: "接入 Codex" });
   expect(codex).not.toBeChecked();
   await user.click(codex);
   await waitFor(() =>
@@ -483,6 +485,7 @@ it("sets a model of a link's node as pi's default by its node", async () => {
     ),
   });
   render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+  await openSettings();
   const select = await screen.findByRole("combobox", { name: "pi 默认模型" });
   await user.selectOptions(select, "vela-codex/gpt-example");
   await waitFor(() =>
@@ -555,6 +558,7 @@ it("tells pi's own model whose id reads as a link's apart from it", async () => 
     },
   );
   render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+  await openSettings();
   const select = await screen.findByRole("combobox", { name: "pi 默认模型" });
   const options = within(select).getAllByRole("option") as HTMLOptionElement[];
   expect(options.map((o) => o.textContent)).toEqual([
@@ -602,7 +606,8 @@ it("writes every node changed outside again, pi's own and a link's", async () =>
     links: withLinks(linkOf("claude", { enabled: true, node: "modified" })),
   });
   render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
-  expect(await screen.findByText("vela-claude 节点被外部修改")).toBeInTheDocument();
+  const settings = await openSettings();
+  expect(settings.getByText("vela-claude 节点被外部修改")).toBeInTheDocument();
   mock.confirm.mockResolvedValueOnce(false);
   await pick(user, "pi 更多操作", "重新写入");
   expect(mock.confirm).toHaveBeenCalledWith(
@@ -618,11 +623,9 @@ it("hides Antigravity from the links of a server", async () => {
     links: piGatewayDemo.pi!.links!.filter((l) => l.clientId !== "agy"),
   });
   render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
-  const block = within(
-    (await screen.findByText("接入其他平台")).closest("details")!,
-  );
-  expect(block.queryByRole("checkbox", { name: "接入 Antigravity" })).toBeNull();
-  expect(block.getByRole("checkbox", { name: "接入 Codex" })).toBeEnabled();
+  const block = await openSettings();
+  expect(block.queryByRole("switch", { name: "接入 Antigravity" })).toBeNull();
+  expect(block.getByRole("switch", { name: "接入 Codex" })).toBeEnabled();
   setInstanceState(instanceState());
 });
 
@@ -759,10 +762,8 @@ it("sends pi's web search through the linked gateways with a model for each prov
     },
   );
   render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-  const block = within(
-    (await screen.findByText("接入其他平台")).closest("details")!,
-  );
-  const toggle = block.getByRole("checkbox", { name: "pi 网络搜索走 Vela" });
+  const block = await openSettings();
+  const toggle = block.getByRole("switch", { name: "pi 网络搜索走 Vela" });
   expect(toggle).not.toBeChecked();
   expect(
     block.getByText(/写入 ~\/\.pi\/agent\/web-search\.json，关闭、断开平台或停用 pi 网关时还原/),
@@ -854,9 +855,7 @@ it("tells of a variable in place of what was written, and of a link that changes
     },
   );
   render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-  const block = within(
-    (await screen.findByText("接入其他平台")).closest("details")!,
-  );
+  const block = await openSettings();
   expect(
     block.getByText("环境变量 OPENAI_API_KEY 会覆盖 Vela 写入的配置"),
   ).toBeInTheDocument();
@@ -868,7 +867,7 @@ it("tells of a variable in place of what was written, and of a link that changes
     ),
   ).toBeInTheDocument();
   // A link made while the search goes through the gateway changes it too.
-  await user.click(block.getByRole("checkbox", { name: "接入 Grok Build" }));
+  await user.click(block.getByRole("switch", { name: "接入 Grok Build" }));
   await waitFor(() =>
     expect(notify).toHaveBeenLastCalledWith(
       "已接入 Grok Build，在 pi 的 /model 选择 vela-grok 模型；网络搜索设置重新加载 pi 后生效",
@@ -884,8 +883,9 @@ it("writes web-search.json again once changed outside, and hides the search with
     web: webOf({ enabled: true, file: "modified", revision: "fixture-web-rev" }),
   });
   render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+  const settings = await openSettings();
   expect(
-    await screen.findByText("web-search.json 被外部修改，已停止写入"),
+    settings.getByText("web-search.json 被外部修改，已停止写入"),
   ).toBeInTheDocument();
   mock.confirm.mockResolvedValueOnce(true);
   await pick(user, "pi 更多操作", "重新写入");
@@ -927,7 +927,7 @@ it("writes web-search.json again once changed outside, and hides the search with
   );
   await waitFor(() =>
     expect(
-      screen.queryByRole("checkbox", { name: "pi 网络搜索走 Vela" }),
+      screen.queryByRole("switch", { name: "pi 网络搜索走 Vela" }),
     ).toBeNull(),
   );
   expect(screen.getByText("接入其他平台")).toBeInTheDocument();

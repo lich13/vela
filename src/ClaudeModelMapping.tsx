@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
   ArrowRight,
   ChevronDown,
@@ -8,13 +8,11 @@ import {
   Trash2,
 } from "lucide-react";
 import { command } from "./bridge";
-import { useBusyReport, useDirtyReport } from "./draft-report";
-import type { GatewayEdit } from "./bridge-contracts";
-import { confirmAction } from "./confirmation";
-import type { EditRevision } from "./gateway-edit";
-import { errorOf, isInvalidModelId, type Provider } from "./types";
-import { useTransientError } from "./transient-error";
+import EditBar from "./EditBar";
+import type { SaveProvider } from "./gateway-edit";
 import { useProviderModels } from "./provider-models";
+import { isInvalidModelId, type Provider } from "./types";
+import { useEdit } from "./use-edit";
 
 const MANUAL = "__manual_model__";
 const FAMILY_PREFIX = "family:";
@@ -50,38 +48,80 @@ function problem(families: [string, string][], pairs: [string, string][]) {
 
 const familyKey = (family: Family) => `${FAMILY_PREFIX}${family}`;
 
+type Mapping = { families: Record<Family, Target>; rows: Row[] };
+const mappingOf = (map: Provider["modelMap"]): Mapping => ({
+  families: Object.fromEntries(
+    FAMILIES.map(([family]) => [
+      family,
+      { to: map[familyKey(family)] ?? "", manual: false },
+    ]),
+  ) as Record<Family, Target>,
+  rows: Object.entries(map)
+    .filter(([from]) => !FAMILIES.some(([family]) => from === familyKey(family)))
+    .map(([from, to], key) => ({ key, from, to, manual: false })),
+});
+/** What is mapped, whichever way it was filled in. */
+const mapped = ({ families, rows }: Mapping) =>
+  JSON.stringify([
+    FAMILIES.map(([family]) => families[family].to),
+    rows.map(({ from, to }) => [from, to]),
+  ]);
+const same = (a: Mapping, b: Mapping) => mapped(a) === mapped(b);
+/** The mapping as it is written: what is filled in, by its trimmed names. */
+const filled = ({ families, rows }: Mapping) => ({
+  chosen: FAMILIES.map(
+    ([family, label]) => [family, label, families[family].to.trim()] as const,
+  ).filter(([, , to]) => to),
+  pairs: rows.map((row) => [row.from.trim(), row.to.trim()] as [string, string]),
+});
+
+/** Which upstream model each model Claude Code asks for is sent as. */
 export default function ClaudeModelMapping({
   provider,
   revision,
+  disabled,
   save,
-  close,
-  onDirtyChange,
-  onBusyChange,
 }: {
   provider: Provider;
   revision: string;
-  save: (edit: GatewayEdit, revision: EditRevision) => Promise<void>;
-  close: () => void;
-  onDirtyChange?: (dirty: boolean) => void;
-  onBusyChange?: (busy: boolean) => void;
+  disabled?: boolean;
+  save: SaveProvider;
 }) {
-  const [families, setFamilies] = useState(
-    () =>
-      Object.fromEntries(
-        FAMILIES.map(([family]) => [
-          family,
-          { to: provider.modelMap[familyKey(family)] ?? "", manual: false },
-        ]),
-      ) as Record<Family, Target>,
+  const saved = useMemo(
+    () => mappingOf(provider.modelMap),
+    [provider.modelMap],
   );
-  const [rows, setRows] = useState<Row[]>(() =>
-    Object.entries(provider.modelMap)
-      .filter(
-        ([from]) => !FAMILIES.some(([family]) => from === familyKey(family)),
-      )
-      .map(([from, to], key) => ({ key, from, to, manual: false })),
-  );
-  const nextKey = useRef(rows.length);
+  const edit = useEdit({
+    saved,
+    revision,
+    same,
+    problem: (value) => {
+      const { chosen, pairs } = filled(value);
+      return problem(
+        chosen.map(([, label, to]) => [label, to]),
+        pairs,
+      );
+    },
+    save: ({ value, revision }) => {
+      const { chosen, pairs } = filled(value);
+      return save(
+        {
+          op: "modelMapProvider",
+          id: provider.id,
+          mapping: Object.fromEntries([
+            ...chosen.map(([family, , to]) => [familyKey(family), to]),
+            ...pairs,
+          ]),
+        },
+        revision,
+        "模型映射已保存",
+      );
+    },
+  });
+  const { families, rows } = edit.value;
+  const { busy } = edit;
+  const setRows = (patch: (rows: Row[]) => Row[]) =>
+    edit.change((old) => ({ ...old, rows: patch(old.rows) }));
   const [exactOpen, setExactOpen] = useState(rows.length > 0);
   // The provider's own catalog: what an upstream model is picked from.
   const {
@@ -96,15 +136,6 @@ export default function ClaudeModelMapping({
   const [requested, setRequested] = useState<
     { model: string; count: number; family?: string | null }[] | null
   >(null);
-  const [error, setError] = useTransientError();
-  const [busy, setBusy] = useState(false);
-  const baseline = useRef<EditRevision>(revision);
-  const draft = JSON.stringify([
-    FAMILIES.map(([family]) => families[family].to),
-    rows.map(({ from, to }) => [from, to]),
-  ]);
-  const initial = useRef(draft);
-  const dirty = draft !== initial.current;
   const suggestions = useId();
   const exactPanel = useId();
   useEffect(() => {
@@ -125,17 +156,15 @@ export default function ClaudeModelMapping({
       gone = true;
     };
   }, []);
-  useDirtyReport(dirty, onDirtyChange);
-  useBusyReport(busy, onBusyChange);
-  const leave = async () => {
-    if (!dirty || (await confirmAction("放弃未保存的模型映射？"))) close();
-  };
   const change = (key: number, patch: Partial<Row>) =>
     setRows((old) =>
       old.map((row) => (row.key === key ? { ...row, ...patch } : row)),
     );
   const changeFamily = (family: Family, patch: Partial<Target>) =>
-    setFamilies((old) => ({ ...old, [family]: { ...old[family], ...patch } }));
+    edit.change(({ families, rows }) => ({
+      families: { ...families, [family]: { ...families[family], ...patch } },
+      rows,
+    }));
   const options = (current: string) =>
     [...new Set([current, ...models])].filter(Boolean).map((model) => (
       <option key={model} value={model}>
@@ -147,40 +176,7 @@ export default function ClaudeModelMapping({
       className="gateway-form model-mapping"
       onSubmit={(e) => {
         e.preventDefault();
-        const chosen = FAMILIES.map(
-          ([family, label]) =>
-            [family, label, families[family].to.trim()] as const,
-        ).filter(([, , to]) => to);
-        const pairs = rows.map(
-          (row) => [row.from.trim(), row.to.trim()] as [string, string],
-        );
-        const issue = problem(
-          chosen.map(([, label, to]) => [label, to]),
-          pairs,
-        );
-        if (issue) {
-          setError(issue);
-          return;
-        }
-        setBusy(true);
-        setError("");
-        void save(
-          {
-            op: "modelMapProvider",
-            id: provider.id,
-            mapping: Object.fromEntries([
-              ...chosen.map(([family, , to]) => [familyKey(family), to]),
-              ...pairs,
-            ]),
-          },
-          baseline.current,
-        )
-          .then(close)
-          .catch((e) => {
-            baseline.current = null;
-            setError(errorOf(e).message);
-          })
-          .finally(() => setBusy(false));
+        void edit.submit();
       }}
     >
       <div className="model-mapping-families">
@@ -337,7 +333,12 @@ export default function ClaudeModelMapping({
             setExactOpen(true);
             setRows((old) => [
               ...old,
-              { key: nextKey.current++, from: "", to: "", manual: false },
+              {
+                key: Math.max(-1, ...old.map(({ key }) => key)) + 1,
+                from: "",
+                to: "",
+                manual: false,
+              },
             ]);
           }}
         >
@@ -359,24 +360,7 @@ export default function ClaudeModelMapping({
           {catalogError}
         </p>
       )}
-      {error && (
-        <p className="form-error" role="alert">
-          {error}
-        </p>
-      )}
-      <footer className="modal-actions">
-        <button
-          type="button"
-          className="secondary"
-          disabled={busy}
-          onClick={() => void leave()}
-        >
-          取消
-        </button>
-        <button className="primary" disabled={busy || !dirty}>
-          保存
-        </button>
-      </footer>
+      <EditBar edit={edit} disabled={disabled} />
     </form>
   );
 }

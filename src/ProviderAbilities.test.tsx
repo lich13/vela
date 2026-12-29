@@ -1,8 +1,9 @@
-import { render, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import GatewayProviderDialog from "./GatewayProviderDialog";
+import { hasDrafts } from "./drafts";
 import { claudeGatewayDemo } from "./test-fixtures";
+import { openProvider, touch } from "./test-provider";
 import type {
   ClientId,
   GrokProtocol,
@@ -45,27 +46,15 @@ const open = (
   protocol?: GrokProtocol,
 ) => {
   const save = vi.fn().mockResolvedValue(undefined);
-  const dirty = vi.fn();
-  render(
-    <GatewayProviderDialog
-      update={() => {}}
-      notify={() => {}}
-      clientId={clientId}
-      connectionMode="bearer"
-      dialog={{
-        kind: "provider",
-        tab: "uses",
-        item: item
-          ? { ...claudeGatewayDemo.providers[0], protocol, ...item }
-          : undefined,
-      }}
-      revision="fixture-revision"
-      close={() => {}}
-      save={save}
-      onDirtyChange={dirty}
-    />,
-  );
-  return { save, dirty };
+  openProvider({
+    clientId,
+    tab: "uses",
+    item: item
+      ? { ...claudeGatewayDemo.providers[0], protocol, ...item }
+      : undefined,
+    save,
+  });
+  return save;
 };
 const section = () =>
   screen.queryByText("特殊接口")?.closest("details") ?? null;
@@ -121,10 +110,10 @@ describe("special endpoints of a provider", () => {
 
   it("saves each mode with those not listed as they were", async () => {
     const user = userEvent.setup();
-    const { save, dirty } = open("codex", {
+    const save = open("codex", {
       abilities: abilities({ files: { mode: "off" }, images: { mode: "on" } }),
     });
-    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(hasDrafts()).toBe(false);
     const block = section()!;
     await user.click(within(block).getByText("特殊接口"));
     await user.click(
@@ -146,7 +135,7 @@ describe("special endpoints of a provider", () => {
         { name: "不支持" },
       ),
     );
-    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(hasDrafts()).toBe(true);
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -159,7 +148,8 @@ describe("special endpoints of a provider", () => {
 
   it("sends nothing of abilities to an instance that tells nothing of them", async () => {
     const user = userEvent.setup();
-    const { save } = open("dsh", {});
+    const save = open("dsh", {});
+    touch();
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save.mock.calls[0][0]).not.toHaveProperty("abilities");
   });

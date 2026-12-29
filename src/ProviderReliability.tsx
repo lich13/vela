@@ -9,8 +9,17 @@ import {
 } from "./provider-draft";
 import type { ClientId, Provider } from "./types";
 
-/** A cap on what a provider is sent, as the gateway takes it; 0 is none. */
-const CAP = { min: "0", max: "100000", unit: "0 不限" };
+type Switches =
+  | "bufferCompleteResponse"
+  | "endOnMessageStop"
+  | "filterCountTokens"
+  | "endlessMode";
+type Numbers =
+  | "upstreamRetrySeconds"
+  | "limitRetrySeconds"
+  | "limitRestSeconds"
+  | "normalRetrySeconds"
+  | "retryIntensity";
 type Met = { status: number; count: number; basis: string | null };
 
 /** How a provider's responses are handed over, and how it is tried again. */
@@ -72,7 +81,6 @@ export default function ProviderReliability({
         : [],
     [met, listed],
   );
-  type Switches = "bufferCompleteResponse" | "endOnMessageStop" | "filterCountTokens" | "endlessMode";
   const option = (label: string, field: Switches, title?: string) => (
     <label className="provider-option" title={title}>
       <input
@@ -84,7 +92,6 @@ export default function ProviderReliability({
       <span>{label}</span>
     </label>
   );
-  type Numbers = "upstreamRetrySeconds" | "limitRetrySeconds" | "limitRestSeconds" | "normalRetrySeconds" | "retryIntensity" | "maxConcurrency" | "maxRpm";
   const numberField = (
     name: string,
     title: string,
@@ -112,20 +119,6 @@ export default function ProviderReliability({
   );
   return (
     <>
-      <div className="provider-retry-settings">
-        {numberField(
-          "并发上限",
-          "同时交给本供应商的请求数上限，超出的排队等待；0 为不限",
-          "maxConcurrency",
-          CAP,
-        )}
-        {numberField(
-          "RPM 上限",
-          "每分钟交给本供应商的请求数上限，超出的排队等待；0 为不限",
-          "maxRpm",
-          CAP,
-        )}
-      </div>
       {option(
         "完整响应后发送",
         "bufferCompleteResponse",

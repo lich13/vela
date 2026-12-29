@@ -1,5 +1,5 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import type { GatewayState } from "./types";
@@ -8,6 +8,7 @@ vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway from "./Gateway";
 import { gatewayDemo, instanceState, tokyo } from "./test-fixtures";
 import { setInstanceState } from "./instance";
+import { openSettings } from "./test-provider";
 
 const instances = (active: "local" | "m1"): InstanceState => ({
   ...instanceState(active),
@@ -16,14 +17,11 @@ const instances = (active: "local" | "m1"): InstanceState => ({
 let state: GatewayState;
 const notify = vi.fn();
 const writes = () => calls("update_gateway").map(([, args]) => args);
-/** The page with the block opened: it starts out closed. */
-const open = async (user: UserEvent) => {
+/** The page opened on its keys. */
+const open = async () => {
   render(<Gateway notify={notify} />);
-  await screen.findByText("添加");
-  const block = screen.getByText("访问 Key").closest("details")!;
-  expect(block).not.toHaveAttribute("open");
-  await user.click(screen.getByText("访问 Key"));
-  return within(block);
+  const settings = await openSettings();
+  return within(settings.getByRole("region", { name: "访问 Key" }));
 };
 beforeEach(() => {
   localStorage.clear();
@@ -68,9 +66,9 @@ beforeEach(() => {
 afterEach(() => localStorage.clear());
 
 it("lists the client's own key without actions, then every key handed out", async () => {
-  const block = await open(userEvent.setup());
+  const block = await open();
   const rows = Array.from(
-    block.getByText("本机 Key").closest(".policy-parameters")!.children,
+    block.getByText("本机 Key").closest(".group")!.children,
   ) as HTMLElement[];
   expect(rows.map((row) => row.textContent)).toEqual([
     "本机 Key默认",
@@ -88,7 +86,7 @@ it("lists the client's own key without actions, then every key handed out", asyn
 
 it("adds a key under the name typed, against the revision the dialog opened on", async () => {
   const user = userEvent.setup();
-  const block = await open(user);
+  const block = await open();
   await user.click(block.getByRole("button", { name: "添加 Key" }));
   const dialog = within(screen.getByRole("dialog", { name: "添加 Key" }));
   await user.click(dialog.getByRole("button", { name: "保存" }));
@@ -112,7 +110,7 @@ it("adds a key under the name typed, against the revision the dialog opened on",
 
 it("renames a key by its id, and writes nothing for a name left as it was", async () => {
   const user = userEvent.setup();
-  const block = await open(user);
+  const block = await open();
   await user.click(block.getByRole("button", { name: "重命名 团队" }));
   await user.click(
     within(screen.getByRole("dialog", { name: "重命名 Key" })).getByRole(
@@ -149,7 +147,7 @@ it("renames a key by its id, and writes nothing for a name left as it was", asyn
 
 it("deletes a key only once the warning is confirmed", async () => {
   const user = userEvent.setup();
-  const block = await open(user);
+  const block = await open();
   await user.click(block.getByRole("button", { name: "删除 团队" }));
   let dialog = await screen.findByRole("dialog", { name: "确认操作" });
   expect(dialog).toHaveTextContent(
@@ -182,7 +180,7 @@ it.each(["local", "m1"] as const)(
   async (active) => {
     setInstanceState(instances(active));
     const user = userEvent.setup();
-    const block = await open(user);
+    const block = await open();
     await user.click(block.getByRole("button", { name: "复制 外部工具" }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith("Key 已复制"));
     expect(mock.command).toHaveBeenCalledWith("copy_gateway_key", {
@@ -196,7 +194,7 @@ it.each(["local", "m1"] as const)(
 
 it("says why a copy failed and reports nothing copied", async () => {
   const user = userEvent.setup();
-  const block = await open(user);
+  const block = await open();
   answer("copy_gateway_key", () => {
     throw new Error("无法写入剪贴板");
   });
@@ -207,7 +205,7 @@ it("says why a copy failed and reports nothing copied", async () => {
 
 it("keeps the name on a conflict and retries against the latest revision", async () => {
   const user = userEvent.setup();
-  const block = await open(user);
+  const block = await open();
   await user.click(block.getByRole("button", { name: "添加 Key" }));
   const dialog = within(screen.getByRole("dialog", { name: "添加 Key" }));
   await user.type(dialog.getByLabelText("名称"), "CI");
@@ -241,15 +239,14 @@ it("marks the key of pi's link and leaves it to the link alone", async () => {
     ...state.entryKeys!,
     { id: "pi-link-codex-fixture", name: "pi 接入", origin: "pi" },
   ];
-  const block = await open(userEvent.setup());
+  const block = await open();
   const row = block
-    .getByText("pi 接入", { selector: ".gateway-key-name" })
-    .closest(".policy-parameter") as HTMLElement;
+    .getByText("pi 接入", { selector: ".row-copy" })
+    .closest(".group-row") as HTMLElement;
   expect(row.textContent).toBe("pi 接入pi 接入");
-  expect(within(row).getByText("pi 接入", { selector: ".policy-unit" })).toHaveAttribute(
-    "title",
-    "由 pi 接入管理，请在 pi 网关页断开",
-  );
+  expect(
+    within(row).getByText("pi 接入", { selector: ".muted" }),
+  ).toHaveAttribute("title", "由 pi 接入管理，请在 pi 网关页断开");
   expect(within(row).queryByRole("button")).not.toBeInTheDocument();
   // The others keep their actions.
   expect(block.getByRole("button", { name: "删除 团队" })).toBeEnabled();

@@ -7,6 +7,7 @@ import { deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
+import { hasDrafts } from "./drafts";
 import ProviderSettings from "./ProviderSettings";
 import { gatewayDemo } from "./test-fixtures";
 
@@ -14,12 +15,9 @@ function props() {
   const provider = structuredClone(gatewayDemo.providers[0]);
   return {
     provider,
-    runtime: provider,
     clientId: "codex" as const,
     revision: "fixture-open-revision",
     save: vi.fn().mockResolvedValue(undefined),
-    close: vi.fn(),
-    onDirtyChange: vi.fn(),
   };
 }
 
@@ -72,10 +70,11 @@ it("saves an exact model whitelist without transport or takeover controls", asyn
   expect(whitelist).toHaveAttribute("aria-pressed", "true");
 
   await press("保存");
-  await waitFor(() => expect(p.close).toHaveBeenCalledOnce());
+  await waitFor(() => expect(hasDrafts()).toBe(false));
   expect(p.save).toHaveBeenCalledExactlyOnceWith(
     policy(["fixture-listed", "fixture-custom"]),
     "fixture-open-revision",
+    "白名单已保存",
   );
 });
 
@@ -90,7 +89,7 @@ it("keeps the draft and the focus through a failed catalog and a conflict, and r
   rerender(
     <ProviderSettings
       {...p}
-      runtime={{
+      provider={{
         ...p.provider,
         activeRequests: 3,
         quotaVersion: "fixture-new-catalog",
@@ -108,17 +107,20 @@ it("keeps the draft and the focus through a failed catalog and a conflict, and r
   await press("添加到白名单");
   await press("保存");
   expect(await screen.findByRole("alert")).toHaveTextContent("网关设置已变化");
-  expect(p.close).not.toHaveBeenCalled();
+  expect(hasDrafts()).toBe(true);
   const kept = policy(["fixture-listed", "fixture-manual"]);
-  expect(p.save).toHaveBeenLastCalledWith(kept, "fixture-open-revision");
+  expect(p.save).toHaveBeenLastCalledWith(
+    kept,
+    "fixture-open-revision",
+    "白名单已保存",
+  );
 
   rerender(<ProviderSettings {...p} revision="fixture-latest-revision" />);
   expect(model("fixture-manual")).toBeChecked();
   await press("重试");
-  expect(p.save).toHaveBeenLastCalledWith(kept, null);
-  await waitFor(() => expect(p.close).toHaveBeenCalledOnce());
+  expect(p.save).toHaveBeenLastCalledWith(kept, null, "白名单已保存");
+  await waitFor(() => expect(hasDrafts()).toBe(false));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  expect(p.onDirtyChange).toHaveBeenLastCalledWith(false);
 });
 
 it("keeps a draft when abandoning is cancelled and validates pending or wildcard models", async () => {
@@ -130,7 +132,6 @@ it("keeps a draft when abandoning is cancelled and validates pending or wildcard
   expect(manual()).toHaveValue("fixture-*");
   await press("取消");
   expect(mock.confirm).toHaveBeenCalledOnce();
-  expect(p.close).not.toHaveBeenCalled();
   expect(manual()).toHaveValue("fixture-*");
 
   await userEvent.clear(manual());
@@ -164,12 +165,13 @@ it("saves Claude model restrictions once, and takes nothing in while it does", a
   expect(p.save).toHaveBeenCalledExactlyOnceWith(
     policy(null),
     "fixture-open-revision",
+    "白名单已保存",
   );
-  expect(screen.getByRole("button", { name: "保存中…" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
   expect(listed).toBeDisabled();
   expect(manual()).toBeDisabled();
   await act(async () => finish());
-  expect(p.close).toHaveBeenCalledOnce();
+  expect(hasDrafts()).toBe(false);
 });
 
 it("reverting a model selection back to saved state clears the draft and resumes syncing external updates", async () => {
@@ -185,15 +187,17 @@ it("reverting a model selection back to saved state clears the draft and resumes
   rerender(
     <ProviderSettings
       {...p}
-      runtime={{ ...p.provider, allowedModels: ["fixture-other"] }}
+      provider={{ ...p.provider, allowedModels: ["fixture-other"] }}
       revision="fixture-synced-revision"
     />,
   );
   expect(model("fixture-other")).toBeChecked();
   expect(model("fixture-listed")).not.toBeChecked();
+  await userEvent.click(model("fixture-listed"));
   await press("保存");
   expect(p.save).toHaveBeenCalledWith(
-    policy(["fixture-other"]),
+    policy(["fixture-other", "fixture-listed"]),
     "fixture-synced-revision",
+    "白名单已保存",
   );
 });

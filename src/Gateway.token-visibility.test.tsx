@@ -3,7 +3,6 @@ import {
   fireEvent,
   render,
   screen,
-  within,
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -15,6 +14,7 @@ import { pick } from "./test-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 import Gateway from "./Gateway";
+import { hasDrafts } from "./drafts";
 import {
   claudeGatewayDemo,
   gatewayDemo,
@@ -22,6 +22,7 @@ import {
   piGatewayDemo,
   showDocument,
 } from "./test-fixtures";
+import { openPane, touch } from "./test-provider";
 
 type CommandArgs = {
   clientId?: ClientId;
@@ -45,18 +46,9 @@ function emit(name: string, value: unknown) {
   });
 }
 
-async function openProviderEditor(
-  user: ReturnType<typeof userEvent.setup>,
-  clientId: ClientId,
-) {
+async function openConnection(clientId: ClientId) {
   const provider = gateways[clientId].providers[0];
-  await screen.findByText("添加");
-  await user.click(
-    within(screen.getByLabelText(`${provider.name} 操作`)).getByRole("button", {
-      name: `${provider.name} 编辑`,
-    }),
-  );
-  await screen.findByRole("dialog", { name: /^编辑供应商/ });
+  await openPane(provider.name, "连接");
   return provider;
 }
 
@@ -184,9 +176,8 @@ describe("gateway provider token visibility", () => {
     async (clientId) => {
       selectInitialClient(clientId);
       const user = userEvent.setup();
-      const dirty = vi.fn();
-      render(<Gateway notify={() => {}} onDirtyChange={dirty} />);
-      const provider = await openProviderEditor(user, clientId);
+      render(<Gateway notify={() => {}} />);
+      const provider = await openConnection(clientId);
       const token = screen.getByLabelText(tokenLabel(clientId));
       expect(token).toHaveAttribute("type", "password");
       expect(token).toHaveValue("");
@@ -202,11 +193,12 @@ describe("gateway provider token visibility", () => {
         providerId: provider.id,
         expectedRevision: gateways[clientId].revision,
       });
-      expect(dirty).not.toHaveBeenCalledWith(true);
-      expect(
-        mock.command.mock.calls.some(([name]) => name === "update_gateway"),
-      ).toBe(false);
+      // Looking at it is no edit: there is nothing to save.
+      expect(hasDrafts()).toBe(false);
+      expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+      expect(calls("update_gateway")).toHaveLength(0);
 
+      touch();
       await user.click(screen.getByRole("button", { name: "保存" }));
       await waitFor(() =>
         expect(mock.command).toHaveBeenCalledWith(
@@ -234,7 +226,7 @@ describe("gateway provider token visibility", () => {
     };
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    const provider = await openProviderEditor(user, "codex");
+    const provider = await openConnection("codex");
     const token = screen.getByLabelText(tokenLabel("codex"));
 
     await user.click(screen.getByRole("button", { name: "显示 Token" }));
@@ -250,11 +242,10 @@ describe("gateway provider token visibility", () => {
     );
     expect(token).toHaveValue("fixture-user-replacement-token");
     await user.click(screen.getByRole("button", { name: "重试" }));
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: /^编辑供应商/ }),
-      ).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(hasDrafts()).toBe(false));
+    // Saved, it is as any saved token: neither shown nor held here.
+    expect(token).toHaveAttribute("type", "password");
+    expect(token).toHaveValue("");
 
     const updates = calls("update_gateway");
     expect(updates).toHaveLength(2);
@@ -286,7 +277,7 @@ describe("gateway provider token visibility", () => {
     };
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await openProviderEditor(user, "codex");
+    await openConnection("codex");
     const token = screen.getByLabelText(tokenLabel("codex"));
 
     await user.click(screen.getByRole("button", { name: "显示 Token" }));
@@ -304,7 +295,7 @@ describe("gateway provider token visibility", () => {
       selectInitialClient("codex");
       const user = userEvent.setup();
       render(<Gateway notify={() => {}} />);
-      await openProviderEditor(user, "codex");
+      await openConnection("codex");
       const token = screen.getByLabelText(tokenLabel("codex"));
       await user.click(screen.getByRole("button", { name: "显示 Token" }));
       await waitFor(() =>
@@ -329,7 +320,7 @@ describe("gateway provider token visibility", () => {
     selectInitialClient("codex");
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await openProviderEditor(user, "codex");
+    await openConnection("codex");
     const token = screen.getByLabelText(tokenLabel("codex"));
 
     await user.click(screen.getByRole("button", { name: "显示 Token" }));
@@ -365,7 +356,7 @@ describe("gateway provider token visibility", () => {
     );
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    const provider = await openProviderEditor(user, "codex");
+    const provider = await openConnection("codex");
     const access = screen.getByLabelText(/^账号访问令牌/);
     expect(access).toHaveAttribute("type", "password");
 
@@ -396,15 +387,15 @@ describe("gateway provider token visibility", () => {
     ).toHaveLength(1);
   });
 
-  it.each(["close", "client switch"] as const)(
-    "ignores a late reveal response after %s",
-    async (exitAction) => {
+  it.each(["another provider", "the list", "another client"] as const)(
+    "ignores a late reveal response after leaving for %s",
+    async (left) => {
       selectInitialClient("codex");
       const pending = deferred<string>();
       revealToken = () => pending.promise;
       const user = userEvent.setup();
       render(<Gateway notify={() => {}} />);
-      await openProviderEditor(user, "codex");
+      await openConnection("codex");
       await user.click(screen.getByRole("button", { name: "显示 Token" }));
       await waitFor(() =>
         expect(mock.command).toHaveBeenCalledWith(
@@ -413,18 +404,21 @@ describe("gateway provider token visibility", () => {
         ),
       );
 
-      if (exitAction === "close") {
-        await user.click(screen.getByRole("button", { name: "关闭" }));
-        await waitFor(() =>
-          expect(
-            screen.queryByRole("dialog", { name: /^编辑供应商/ }),
-          ).not.toBeInTheDocument(),
+      if (left === "another provider")
+        await openPane(gateways.codex.providers[1].name);
+      else if (left === "the list") {
+        const before = screen.getByLabelText(tokenLabel("codex"));
+        fireEvent.click(
+          screen.getByRole("button", { name: "返回供应商列表" }),
         );
+        await waitFor(() => expect(before).not.toBeInTheDocument());
       } else {
         fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
-        await screen.findByText("添加");
-        expect(mock.confirm).not.toHaveBeenCalled();
+        await screen.findByRole("button", {
+          name: gateways.claude.providers[0].name,
+        });
       }
+      expect(mock.confirm).not.toHaveBeenCalled();
 
       await act(async () => {
         pending.resolve("fixture-late-codex-token");
@@ -434,13 +428,9 @@ describe("gateway provider token visibility", () => {
         screen.queryByDisplayValue("fixture-late-codex-token"),
       ).not.toBeInTheDocument();
 
-      if (exitAction === "close") {
-        await pick(user, "添加", "手动填写");
-        await screen.findByRole("dialog", { name: "添加供应商" });
-      } else {
+      if (left === "another client")
         await user.click(screen.getByRole("button", { name: "Codex" }));
-        await openProviderEditor(user, "codex");
-      }
+      await openConnection("codex");
       const token = screen.getByLabelText(tokenLabel("codex"));
       expect(token).toHaveAttribute("type", "password");
       expect(token).toHaveValue("");

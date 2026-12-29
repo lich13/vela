@@ -1,16 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
-import { useDirtyReport } from "./draft-report";
+import { useDraft } from "./drafts";
+import EditBar from "./EditBar";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
 
-export default function QuotaRefreshSettings({
-  seconds,
-  onDirtyChange,
-}: {
-  seconds: number;
-  onDirtyChange?: (dirty: boolean) => void;
-}) {
+/** How often every provider's quota is asked for, or that it is not. */
+export default function QuotaRefreshSettings({ seconds }: { seconds: number }) {
   const [draft, setDraft] = useState<{
     enabled: boolean;
     input: string;
@@ -31,7 +27,6 @@ export default function QuotaRefreshSettings({
   useEffect(() => {
     if (!editing && !busy && !retry && !error) baseline.current = savedSeconds;
   }, [editing, busy, retry, error, savedSeconds]);
-  useDirtyReport(editing, onDirtyChange);
   const updateDraft = (next: { enabled: boolean; input: string }) => {
     if (!retry && error) setError("");
     if (
@@ -49,7 +44,7 @@ export default function QuotaRefreshSettings({
     const value = enabled ? Number(input) : 0;
     if (enabled && (!Number.isInteger(value) || value < 10 || value > 86400)) {
       setError("额度刷新间隔需为 10–86400 秒");
-      return;
+      return false;
     }
     const submitFrom = seconds;
     setBusy(true);
@@ -63,17 +58,25 @@ export default function QuotaRefreshSettings({
       setCommitted({ fromSeconds: submitFrom, value });
       setRetry(false);
       setDraft(null);
+      return true;
     } catch (e) {
       setDraft((prev) => prev ?? { enabled, input });
       setError(errorOf(e).message);
       setRetry(true);
+      return false;
     } finally {
       setBusy(false);
     }
   };
+  const discard = () => {
+    setDraft(null);
+    setRetry(false);
+    setError("");
+  };
+  useDraft({ dirty: () => editing, save, discard });
   return (
     <form
-      className="quota-refresh-settings"
+      className="policy-parameters quota-refresh-settings"
       onSubmit={(e) => {
         e.preventDefault();
         void save();
@@ -104,14 +107,7 @@ export default function QuotaRefreshSettings({
           <span className="policy-unit">秒</span>
         </label>
       )}
-      {error && (
-        <div role="alert" className="form-error">
-          {error}
-        </div>
-      )}
-      <button className="secondary" disabled={busy}>
-        {busy ? "保存中…" : retry ? "重试" : "保存刷新设置"}
-      </button>
+      <EditBar edit={{ dirty: editing, busy, failed: retry, error, discard }} />
     </form>
   );
 }

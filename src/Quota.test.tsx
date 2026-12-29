@@ -747,29 +747,25 @@ describe("quota display and refresh", () => {
     ).toBeDisabled();
   });
 
-  it("assigns semantic health tones on compact quota capsules while keeping unknown states neutral", () => {
+  it("tells how much is left by its tone, and one unknown by none", () => {
     const view = render(
       <QuotaInfo provider={provider} compact refresh={() => {}} />,
     );
-    const capsule = () =>
-      screen.getByLabelText(`${provider.name} 额度`);
+    const shown = () => screen.getByLabelText(`${provider.name} 额度`);
 
-    expect(capsule()).toHaveAttribute("data-tone", "neutral");
-    expect(capsule()).not.toHaveAttribute("data-client");
+    expect(shown()).toHaveAttribute("data-tone", "neutral");
 
     view.rerender(
       <QuotaInfo
         provider={provider}
         compact
-        clientId="claude"
         quota={quotaFixture(provider, {
           plans: [quotaPlan({ remaining: 8, used: 2, total: 10 })],
         })}
         refresh={() => {}}
       />,
     );
-    expect(capsule()).toHaveAttribute("data-tone", "good");
-    expect(capsule()).toHaveAttribute("data-client", "claude");
+    expect(shown()).toHaveAttribute("data-tone", "good");
 
     view.rerender(
       <QuotaInfo
@@ -781,7 +777,7 @@ describe("quota display and refresh", () => {
         refresh={() => {}}
       />,
     );
-    expect(capsule()).toHaveAttribute("data-tone", "warn");
+    expect(shown()).toHaveAttribute("data-tone", "warn");
 
     view.rerender(
       <QuotaInfo
@@ -793,7 +789,7 @@ describe("quota display and refresh", () => {
         refresh={() => {}}
       />,
     );
-    expect(capsule()).toHaveAttribute("data-tone", "critical");
+    expect(shown()).toHaveAttribute("data-tone", "critical");
   });
 });
 

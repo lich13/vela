@@ -613,7 +613,6 @@ function QuickContent({
                             <QuotaInfo
                               compact
                               terse
-                              clientId={clientId}
                               provider={p}
                               quota={quota.quotaFor(p)}
                               refresh={() => void quota.refresh(p.id)}

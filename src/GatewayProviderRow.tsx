@@ -1,49 +1,46 @@
-import { memo, type ReactNode } from "react";
-import {
-  Check,
-  CircleDot,
-  Copy,
-  Ellipsis,
-  ListMinus,
-  ListPlus,
-  Plus,
-  RotateCcw,
-  SquarePen,
-  Trash2,
-} from "lucide-react";
-import ConnectionTestIcon from "./ConnectionTestIcon";
-import DetailsMenu, { MenuItem } from "./DetailsMenu";
-import {
-  ACCOUNT_KIND_NAMES,
-  accountSummary,
-  followedKey,
-} from "./AccountProviderFields";
-import { QuotaInfo } from "./Quota";
-import { idleTakeover, providerUses } from "./gateway-routing";
+import { Check, Plus } from "lucide-react";
+import { memo } from "react";
+import { accountSummary, followedKey } from "./AccountProviderFields";
+import type { ProviderAct } from "./GatewayProviderPane";
+import { idleTakeover } from "./gateway-routing";
 import { circuitTripped } from "./provider-status";
+import { QuotaInfo } from "./Quota";
 import type { ClientId, GatewayState, Provider, ProviderQuota } from "./types";
 
-/** What a row asks of the page. */
-export type RowAction =
-  | "choose"
-  | "queue"
-  | "reset"
-  | "testing"
-  | "edit"
-  | "uses"
-  | "duplicate"
-  | "delete"
-  | "log"
-  | "quota"
-  | "refreshQuota";
+/** So much of a cap is taken up; nothing where there is none and none is sent. */
+const load = (name: string, used: number, cap: number) =>
+  used || cap ? [`${name} ${used}${cap ? `/${cap}` : ""}`] : [];
 
-type Shown = {
+/**
+ * One provider in the list: what is said of it at a glance, and the one thing
+ * most often done to it. In auto mode that is joining the queue, in manual
+ * mode being the one chosen; one kept for what it takes over goes by the
+ * queue in either. The rest of it opens beside the list.
+ */
+function ProviderRow({
+  clientId,
+  provider: p,
+  priority,
+  mode,
+  selected,
+  shown,
+  configured,
+  lastUsed,
+  status,
+  handoff,
+  quota,
+  disabled,
+  act,
+  openLog,
+}: {
   clientId: ClientId;
   provider: Provider;
   /** Its place in the queue; null where it has none, or none that counts. */
   priority: number | null;
   mode: GatewayState["mode"];
   selected: GatewayState["selected"];
+  /** Its pane is open beside the list. */
+  shown: boolean;
   /** The client's own file names it. */
   configured: boolean;
   lastUsed: boolean;
@@ -51,118 +48,46 @@ type Shown = {
   handoff: string;
   quota: ProviderQuota | undefined;
   disabled: boolean;
-};
-
-const host = (raw: string) => {
-  try {
-    return new URL(raw).host || raw;
-  } catch {
-    return raw;
-  }
-};
-
-/**
- * One provider: what is said of it, and the one thing most often done to it.
- * In auto mode that is joining the queue, in manual mode being the one
- * chosen; one kept for what it takes over goes by the queue in either.
- */
-function ProviderRow({
-  shown,
-  act,
-}: {
-  shown: Shown;
-  act: (action: RowAction, id: string) => void;
+  act: (action: ProviderAct, id: string) => void;
+  openLog: (id: string) => void;
 }) {
-  const { clientId, provider: p, mode, disabled, status } = shown;
-  const auto = mode === "auto";
-  const chosen = !auto && shown.selected === p.id;
-  const uses = providerUses(clientId, p, shown).join(" · ") || "未设置用途";
-  const idle = idleTakeover(clientId, p, shown);
+  const queues = mode === "auto" || p.specialOnly;
+  const chosen = mode === "manual" && selected === p.id;
   const followed = followedKey(p);
-  const limits = [
-    ...(p.maxConcurrency || p.activeRequests
-      ? [
-          `并发 ${p.activeRequests}${p.maxConcurrency ? `/${p.maxConcurrency}` : ""}`,
-        ]
-      : []),
-    ...(p.maxRpm || p.rpmUsed
-      ? [`RPM ${p.rpmUsed}${p.maxRpm ? `/${p.maxRpm}` : ""}`]
-      : []),
+  const notes = [
+    ...load("并发", p.activeRequests, p.maxConcurrency),
+    ...load("RPM", p.rpmUsed, p.maxRpm),
+    ...(lastUsed ? ["最近使用"] : []),
+    ...(configured && !chosen ? ["配置使用"] : []),
   ].join(" · ");
-  const pick = (action: RowAction) => () => act(action, p.id);
-  const icon = (name: string, action: RowAction, content: ReactNode) => (
-    <button
-      type="button"
-      className="icon-button"
-      aria-label={`${p.name} ${name}`}
-      title={name}
-      disabled={disabled}
-      onClick={pick(action)}
-    >
-      {content}
-    </button>
-  );
+  const troubles = [
+    ...(p.kind && p.account && !p.account.available
+      ? [accountSummary(p)]
+      : []),
+    ...(followed?.failing ? [followed.text] : []),
+    idleTakeover(clientId, p, { mode, selected }),
+    handoff,
+  ].filter(Boolean);
+  const pick = (action: ProviderAct) => () => act(action, p.id);
   return (
     <div className="provider-content">
       <div className="provider-main">
-        {shown.priority && <span className="priority">P{shown.priority}</span>}
-        <span className="provider-title" title={p.name}>
+        {priority && <span className="priority">P{priority}</span>}
+        <button
+          type="button"
+          className="provider-open"
+          aria-current={shown || undefined}
+          title={p.name}
+          onClick={pick("open")}
+        >
           {p.name}
-        </span>
-        {p.kind && (
-          <span className="provider-binding">{ACCOUNT_KIND_NAMES[p.kind]}</span>
-        )}
+        </button>
         {p.specialOnly && (
-          <span
-            className="provider-binding provider-special"
-            title="仅承接特殊请求，不处理普通对话"
-          >
+          <span className="tag" title="仅承接特殊请求，不处理普通对话">
             仅特殊请求
           </span>
         )}
-        {p.quotaOff ? (
-          // Its quota is switched off: no capsule and nothing to refresh,
-          // and what follows stays on the right.
-          <span className="provider-spacer" />
-        ) : (
-          <QuotaInfo
-            compact
-            clientId={clientId}
-            provider={p}
-            quota={shown.quota}
-            refresh={pick("refreshQuota")}
-            details={pick("quota")}
-          />
-        )}
-        {status && (
-          <span className="provider-trouble">
-            <button
-              type="button"
-              className="provider-alert"
-              title={status}
-              onClick={pick("log")}
-            >
-              {status}
-            </button>
-            {circuitTripped(p) && (
-              <button
-                type="button"
-                className="provider-reset"
-                aria-label={`${p.name} 重置`}
-                title="重置熔断"
-                disabled={disabled}
-                onClick={pick("reset")}
-              >
-                重置
-              </button>
-            )}
-          </span>
-        )}
-        {shown.configured && !chosen && (
-          <span className="provider-binding">配置使用</span>
-        )}
-        {shown.lastUsed && <span className="provider-binding">最近使用</span>}
-        {auto || p.specialOnly ? (
+        {queues ? (
           <button
             type="button"
             className="provider-act"
@@ -190,99 +115,57 @@ function ProviderRow({
         )}
       </div>
       <div className="provider-secondary">
-        <span
-          className="provider-domain"
-          title={p.kind ? accountSummary(p) : p.baseUrl}
-        >
-          {p.kind ? accountSummary(p) : host(p.baseUrl)}
+        {/* One whose quota is switched off has none to show or to refresh. */}
+        {!p.quotaOff && (
+          <QuotaInfo
+            compact
+            named={false}
+            provider={p}
+            quota={quota}
+            refresh={pick("refreshQuota")}
+            details={pick("open")}
+          />
+        )}
+        <span className="provider-limits" title={notes}>
+          {notes}
         </span>
-        {followed && (
-          <span
-            className={`provider-key${followed.failing ? " warning" : ""}`}
-            title={followed.text}
-          >
-            {followed.text}
-          </span>
-        )}
-        <button
-          type="button"
-          className="provider-purpose"
-          aria-label={`${p.name} 用途：${uses}`}
-          title={`用途：${uses}`}
-          disabled={disabled}
-          onClick={pick("uses")}
-        >
-          {uses}
-        </button>
-        {idle && <span className="provider-idle warning">{idle}</span>}
-        {shown.handoff && (
-          <span className="provider-binding provider-handoff">
-            {shown.handoff}
-          </span>
-        )}
-        <span className="provider-limits">{limits}</span>
-        <div
-          className="provider-actions"
-          role="group"
-          aria-label={`${p.name} 操作`}
-        >
-          {icon("连接测试", "testing", <ConnectionTestIcon />)}
-          {icon("编辑", "edit", <SquarePen size={15} />)}
-          <DetailsMenu
-            label={`${p.name} 更多操作`}
-            summary={<Ellipsis size={16} />}
-          >
-            {!p.specialOnly &&
-              (auto ? (
-                <MenuItem
-                  icon={CircleDot}
-                  disabled={disabled}
-                  onPick={pick("choose")}
-                >
-                  只用这家（切到手动）
-                </MenuItem>
-              ) : (
-                <MenuItem
-                  icon={p.queued ? ListMinus : ListPlus}
-                  disabled={disabled}
-                  onPick={pick("queue")}
-                >
-                  {p.queued ? "移出自动队列" : "加入自动队列"}
-                </MenuItem>
-              ))}
-            <MenuItem
-              icon={RotateCcw}
-              disabled={disabled}
-              onPick={pick("reset")}
-            >
-              重置熔断
-            </MenuItem>
-            <MenuItem
-              icon={Copy}
-              disabled={disabled}
-              onPick={pick("duplicate")}
-            >
-              创建副本
-            </MenuItem>
-            <MenuItem
-              icon={Trash2}
-              danger
-              disabled={disabled}
-              onPick={pick("delete")}
-            >
-              删除
-            </MenuItem>
-          </DetailsMenu>
-        </div>
       </div>
+      {(status || troubles.length > 0) && (
+        <div className="provider-trouble">
+          {status && (
+            <button
+              type="button"
+              className="provider-alert"
+              title={`${status}，查看日志`}
+              onClick={() => openLog(p.id)}
+            >
+              {status}
+            </button>
+          )}
+          {troubles.map((text) => (
+            <span key={text} title={text}>
+              {text}
+            </span>
+          ))}
+          {status && circuitTripped(p) && (
+            <button
+              type="button"
+              className="provider-reset"
+              aria-label={`${p.name} 重置`}
+              title="重置熔断"
+              disabled={disabled}
+              onClick={pick("reset")}
+            >
+              重置
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
 
-// The gateway tells its whole state anew with every request it serves: a row
-// is drawn again only where something it shows is another.
-export default memo(
-  ProviderRow,
-  (a, b) =>
-    a.act === b.act && JSON.stringify(a.shown) === JSON.stringify(b.shown),
-);
+// The gateway tells its whole state anew with every request it serves, and
+// what has not changed in it is the very same as before: a row is drawn again
+// only where something it shows is another.
+export default memo(ProviderRow);

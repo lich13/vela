@@ -11,7 +11,8 @@ export function dshRouteLabel(current: CurrentConnection): string {
   if (current.kind === "official") return "官方 Key";
   if (current.kind === "officialAccount") return "官方账号";
   const name = current.providerName || current.host;
-  return name ? `其他（${name}）` : "其他";
+  if (name) return `其他（${name}）`;
+  return current.kind === "unknown" ? "无法判断" : "其他";
 }
 export function preferredDshProfile() {
   try {

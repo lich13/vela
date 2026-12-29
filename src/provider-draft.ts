@@ -38,8 +38,6 @@ export type ProviderValues = {
   messagesAuth: Provider["messagesAuth"];
   ordinary: boolean;
   receiving: Receiving;
-  maxConcurrency: string;
-  maxRpm: string;
   takeCompaction: boolean;
   compactionModel: string;
   compactionEffort: string;
@@ -134,8 +132,6 @@ export function providerValues(
     messagesAuth: item?.messagesAuth ?? null,
     ordinary: !item?.specialOnly,
     receiving: item ? receivingOf(item) : "all",
-    maxConcurrency: String(item?.maxConcurrency ?? 0),
-    maxRpm: String(item?.maxRpm ?? 0),
     // A new provider takes every kind its client hands over.
     takeCompaction: item ? Boolean(item.takeCompaction) : true,
     compactionModel: item?.compactionModel ?? "",
@@ -217,18 +213,11 @@ const chosenModes = ({ abilities }: ProviderValues) =>
   ) as ProviderValues["abilities"];
 
 /**
- * What the form itself writes, as one comparable string; its caps, and the
- * conversations it takes except pi's, are written on their own.
+ * What the form itself writes, as one comparable string; the conversations a
+ * provider takes are written on their own, except pi's.
  */
 export function formFields(clientId: ClientId, values: ProviderValues): string {
-  const {
-    vertex,
-    checkedCodes,
-    receiving,
-    maxConcurrency,
-    maxRpm,
-    ...fields
-  } = values;
+  const { vertex, checkedCodes, receiving, ...fields } = values;
   const codes = allRiskCodes(values);
   const { search, fetch } = webTools(values);
   return JSON.stringify([

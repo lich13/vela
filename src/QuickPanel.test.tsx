@@ -146,7 +146,6 @@ it("omits the provider/account tab row, hides wallet placeholder badges, and com
     name: "87,495 USD",
   });
   expect(valueButton).toHaveAttribute("title", "剩余 87,495.917 USD");
-  expect(quota).toHaveAttribute("data-client", "codex");
 });
 
 it("refreshes the waiting budget once on freeze and thaw", async () => {

@@ -6,10 +6,12 @@ import type { GatewaySettings, GatewayState, ViewState } from "./types";
 import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 
+import { hasDrafts } from "./drafts";
 import Gateway from "./Gateway";
 import Advanced from "./GatewayAdvanced";
 import QuotaRefreshSettings from "./QuotaRefreshSettings";
 import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
+import { openSettings } from "./test-provider";
 
 let codexState: GatewayState;
 let claudeState: GatewayState;
@@ -67,7 +69,6 @@ describe("gateway advanced settings", () => {
       save,
     };
     const { rerender } = render(<Advanced {...props} />);
-    await user.click(screen.getByText("故障策略"));
     const cooldown = screen.getByRole("spinbutton", {
       name: "额度／认证冷却 / 秒",
     });
@@ -84,7 +85,7 @@ describe("gateway advanced settings", () => {
         revision="external"
       />,
     );
-    await user.click(screen.getByRole("button", { name: "保存参数" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("版本冲突");
     expect(save).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -109,7 +110,6 @@ describe("gateway advanced settings", () => {
 
   it("offers to save only while something is changed, and still to retry once a save failed", async () => {
     const user = userEvent.setup();
-    const dirty = vi.fn();
     const save = vi
       .fn()
       .mockRejectedValueOnce(new Error("版本冲突"))
@@ -117,7 +117,6 @@ describe("gateway advanced settings", () => {
     render(
       <Advanced
         clientId="codex"
-        onDirtyChange={dirty}
         settings={codexState.settings}
         listener={codexState.listener}
         revision="clean-rev"
@@ -125,20 +124,19 @@ describe("gateway advanced settings", () => {
         save={save}
       />,
     );
-    const offered = (name = "保存参数") =>
+    const offered = (name = "保存") =>
       screen.queryByRole("button", { name });
-    await user.click(screen.getByText("故障策略"));
     const cooldown = screen.getByRole("spinbutton", {
       name: "额度／认证冷却 / 秒",
     });
     expect(offered()).toBeNull();
     await user.clear(cooldown);
     await user.type(cooldown, "420");
-    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(hasDrafts()).toBe(true);
     expect(offered()).toBeInTheDocument();
     await user.clear(cooldown);
     await user.type(cooldown, "300");
-    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(hasDrafts()).toBe(false);
     expect(offered()).toBeNull();
 
     await user.clear(cooldown);
@@ -152,12 +150,12 @@ describe("gateway advanced settings", () => {
     // Put back as it was, the failed save is not forgotten.
     await user.clear(cooldown);
     await user.type(cooldown, "300");
-    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(hasDrafts()).toBe(true);
     await user.click(offered("重试")!);
     await waitFor(() =>
       expect(save).toHaveBeenLastCalledWith(codexState.settings, null),
     );
-    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(hasDrafts()).toBe(false);
     expect(offered("重试")).toBeNull();
   });
 
@@ -174,18 +172,18 @@ describe("gateway advanced settings", () => {
         save={save}
       />,
     );
-    const policy = within(screen.getByText("故障策略").closest("details")!),
-      basic = within(screen.getByText("高级设置").closest("details")!);
+    const policy = within(screen.getByRole("region", { name: "故障策略" })),
+      basic = within(screen.getByRole("region", { name: "高级设置" }));
     const type = async (name: string, value: string) => {
       const field = screen.getByRole("spinbutton", { name });
       await user.clear(field);
       await user.type(field, value);
     };
     await type("共享本地端口", "15723");
-    expect(basic.getByRole("button", { name: "保存参数" })).toBeInTheDocument();
-    expect(policy.queryByRole("button", { name: "保存参数" })).toBeNull();
+    expect(basic.getByRole("button", { name: "保存" })).toBeInTheDocument();
+    expect(policy.queryByRole("button", { name: "保存" })).toBeNull();
     await type("首字节 / 秒", "45");
-    await user.click(policy.getByRole("button", { name: "保存参数" }));
+    await user.click(policy.getByRole("button", { name: "保存" }));
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith(
         { ...codexState.settings, port: 15723, firstByteSeconds: 45 },
@@ -207,8 +205,7 @@ describe("gateway advanced settings", () => {
     );
     const all = screen.getByText("全部参数").closest("details")!;
     const open = screen
-      .getByText("故障策略")
-      .closest("details")!
+      .getByRole("region", { name: "故障策略" })
       .querySelectorAll<HTMLInputElement>("input");
     expect(
       [...open]
@@ -262,7 +259,6 @@ describe("gateway advanced settings", () => {
       },
     );
     const { rerender } = render(<Advanced {...props} />);
-    await user.click(screen.getByText("故障策略"));
     const cooldown = screen.getByRole("spinbutton", {
       name: "额度／认证冷却 / 秒",
     });
@@ -287,7 +283,7 @@ describe("gateway advanced settings", () => {
       <Advanced {...props} settings={codexState.settings} revision="after-add" />,
     );
 
-    await user.click(screen.getByRole("button", { name: "保存参数" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() =>
       expect(save).toHaveBeenLastCalledWith(
         expect.objectContaining({ hardFailureCooldownSeconds: 420 }),
@@ -315,7 +311,6 @@ describe("gateway advanced settings", () => {
     };
     mock.command.mockResolvedValue({ ...codexState, revision: "after-delete" });
     const { rerender } = render(<Advanced {...props} />);
-    await user.click(screen.getByText("故障策略"));
     const cooldown = screen.getByRole("spinbutton", {
       name: "额度／认证冷却 / 秒",
     });
@@ -339,7 +334,7 @@ describe("gateway advanced settings", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "保存参数" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() =>
       expect(save).toHaveBeenLastCalledWith(
         expect.objectContaining({ hardFailureCooldownSeconds: 420 }),
@@ -351,8 +346,7 @@ describe("gateway advanced settings", () => {
     localStorage.setItem("vela.main.client", "codex");
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await screen.findByText("添加");
-    await user.click(screen.getByText("故障策略"));
+    await openSettings();
 
     expect(
       screen.queryByRole("checkbox", { name: "压缩后接管" }),
@@ -376,7 +370,7 @@ describe("gateway advanced settings", () => {
     await user.type(retry, "75");
     await user.clear(transient);
     await user.type(transient, "9");
-    await user.click(screen.getByRole("button", { name: "保存参数" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() => {
       expect(mock.command).toHaveBeenCalledWith(
@@ -403,8 +397,7 @@ describe("gateway advanced settings", () => {
     localStorage.setItem("vela.main.client", "claude");
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await screen.findByText("添加");
-    await user.click(screen.getByText("故障策略"));
+    await openSettings();
 
     expect(
       screen.queryByLabelText("WebSocket 断开等待 / 秒"),
@@ -423,7 +416,7 @@ describe("gateway advanced settings", () => {
         name: "收到 message_stop 后立即结束响应",
       }),
     ).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "保存参数" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() =>
       expect(mock.command).toHaveBeenCalledWith(
         "update_gateway",
@@ -444,8 +437,7 @@ describe("gateway advanced settings", () => {
     localStorage.setItem("vela.main.client", "claude");
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await screen.findByText("添加");
-    await user.click(screen.getByText("故障策略"));
+    await openSettings();
 
     const probe = screen.getByRole("checkbox", { name: "断网探测与暂存" });
     expect(probe).toBeChecked();
@@ -466,7 +458,7 @@ describe("gateway advanced settings", () => {
     expect(
       screen.queryByRole("spinbutton", { name: "断网时静默 / 秒" }),
     ).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "保存参数" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() =>
       expect(mock.command).toHaveBeenCalledWith(
         "update_gateway",
@@ -491,9 +483,8 @@ describe("gateway advanced settings", () => {
       localStorage.setItem("vela.main.client", clientId);
       const user = userEvent.setup();
       render(<Gateway notify={() => {}} />);
-      await screen.findByText("添加");
-      await user.click(screen.getByText("故障策略"));
-      expect(
+      await openSettings();
+        expect(
         screen.getByRole("spinbutton", { name: "流静默 / 秒" }),
       ).toBeInTheDocument();
       const stall = screen.queryByRole("spinbutton", {
@@ -508,7 +499,7 @@ describe("gateway advanced settings", () => {
       expect(stall).toHaveAttribute("max", "86400");
       await user.clear(stall!);
       await user.type(stall!, "90");
-      await user.click(screen.getByRole("button", { name: "保存参数" }));
+      await user.click(screen.getByRole("button", { name: "保存" }));
       await waitFor(() =>
         expect(mock.command).toHaveBeenCalledWith(
           "update_gateway",
@@ -536,7 +527,7 @@ describe("quota refresh settings", () => {
     expect(interval).toHaveValue(60);
     await user.clear(interval);
     await user.type(interval, "120");
-    await user.click(screen.getByRole("button", { name: "保存刷新设置" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() => {
       expect(mock.command).toHaveBeenCalledWith("set_quota_refresh", {
@@ -549,7 +540,7 @@ describe("quota refresh settings", () => {
 
     await user.clear(interval);
     await user.type(interval, "180");
-    await user.click(screen.getByRole("button", { name: "保存刷新设置" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => {
       expect(mock.command).toHaveBeenLastCalledWith("set_quota_refresh", {
         seconds: 180,
@@ -564,7 +555,7 @@ describe("quota refresh settings", () => {
     render(<QuotaRefreshSettings seconds={120} />);
 
     await user.click(screen.getByRole("checkbox", { name: "额度自动刷新" }));
-    await user.click(screen.getByRole("button", { name: "保存刷新设置" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() => {
       expect(mock.command).toHaveBeenCalledWith("set_quota_refresh", {
@@ -583,47 +574,46 @@ describe("quota refresh settings", () => {
       const interval = screen.getByRole("spinbutton", { name: "额度刷新间隔" });
       await user.clear(interval);
       await user.type(interval, value);
-      await user.click(screen.getByRole("button", { name: "保存刷新设置" }));
+      await user.click(screen.getByRole("button", { name: "保存" }));
 
       expect(interval).toBeInvalid();
       expect(mock.command).not.toHaveBeenCalled();
     },
   );
 
-  it("pins unedited input on save failure across external prop updates until retry succeeds", async () => {
+  it("keeps the interval typed over what is told meanwhile, until its retry succeeds", async () => {
     const user = userEvent.setup();
-    const dirty = vi.fn();
     mock.command
       .mockRejectedValueOnce(new Error("额度刷新设置已变化，请重试"))
       .mockResolvedValueOnce({
-        preferences: { quotaRefreshSeconds: 60 },
+        preferences: { quotaRefreshSeconds: 90 },
       } as ViewState);
 
-    const { rerender } = render(
-      <QuotaRefreshSettings seconds={60} onDirtyChange={dirty} />,
-    );
-    await user.click(screen.getByRole("button", { name: "保存刷新设置" }));
+    const { rerender } = render(<QuotaRefreshSettings seconds={60} />);
+    const interval = screen.getByRole("spinbutton", { name: "额度刷新间隔" });
+    await user.clear(interval);
+    await user.type(interval, "90");
+    await user.click(screen.getByRole("button", { name: "保存" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "额度刷新设置已变化，请重试",
     );
-    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(hasDrafts()).toBe(true);
 
-    rerender(<QuotaRefreshSettings seconds={180} onDirtyChange={dirty} />);
-    const interval = screen.getByRole("spinbutton", { name: "额度刷新间隔" });
-    expect(interval).toHaveValue(60);
+    rerender(<QuotaRefreshSettings seconds={180} />);
+    expect(interval).toHaveValue(90);
 
     await user.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => {
       expect(mock.command).toHaveBeenLastCalledWith("set_quota_refresh", {
-        seconds: 60,
+        seconds: 90,
         expectedSeconds: 180,
       });
     });
-    expect(dirty).toHaveBeenLastCalledWith(false);
-    expect(interval).toHaveValue(60);
+    expect(hasDrafts()).toBe(false);
+    expect(interval).toHaveValue(90);
 
-    rerender(<QuotaRefreshSettings seconds={240} onDirtyChange={dirty} />);
+    rerender(<QuotaRefreshSettings seconds={240} />);
     expect(
       screen.getByRole("spinbutton", { name: "额度刷新间隔" }),
     ).toHaveValue(240);
@@ -631,61 +621,59 @@ describe("quota refresh settings", () => {
 
   it("clears draft and dirty state when edits revert to the saved seconds, unless retry is pending", async () => {
     const user = userEvent.setup();
-    const dirty = vi.fn();
     const { rerender } = render(
-      <QuotaRefreshSettings seconds={60} onDirtyChange={dirty} />,
+      <QuotaRefreshSettings seconds={60} />,
     );
 
     const interval = screen.getByRole("spinbutton", { name: "额度刷新间隔" });
     await user.clear(interval);
     await user.type(interval, "120");
-    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(hasDrafts()).toBe(true);
 
     await user.clear(interval);
     await user.type(interval, "60");
-    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(hasDrafts()).toBe(false);
 
-    rerender(<QuotaRefreshSettings seconds={90} onDirtyChange={dirty} />);
+    rerender(<QuotaRefreshSettings seconds={90} />);
     expect(interval).toHaveValue(90);
 
     const toggle = screen.getByRole("checkbox", { name: "额度自动刷新" });
     await user.click(toggle);
-    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(hasDrafts()).toBe(true);
     await user.click(toggle);
-    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(hasDrafts()).toBe(false);
 
-    rerender(<QuotaRefreshSettings seconds={0} onDirtyChange={dirty} />);
+    rerender(<QuotaRefreshSettings seconds={0} />);
     await user.click(toggle);
-    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(hasDrafts()).toBe(true);
     const reopened = screen.getByRole("spinbutton", { name: "额度刷新间隔" });
     await user.clear(reopened);
     await user.type(reopened, "120");
     await user.click(toggle);
-    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(hasDrafts()).toBe(false);
 
-    rerender(<QuotaRefreshSettings seconds={90} onDirtyChange={dirty} />);
+    rerender(<QuotaRefreshSettings seconds={90} />);
     const restored = screen.getByRole("spinbutton", { name: "额度刷新间隔" });
     expect(restored).toHaveValue(90);
 
     await user.clear(restored);
-    await user.click(screen.getByRole("button", { name: "保存刷新设置" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "额度刷新间隔需为 10–86400 秒",
     );
     await user.type(restored, "90");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(hasDrafts()).toBe(false);
 
     mock.command.mockRejectedValueOnce(new Error("版本冲突"));
     await user.clear(restored);
     await user.type(restored, "150");
-    await user.click(screen.getByRole("button", { name: "保存刷新设置" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("版本冲突");
 
-    dirty.mockClear();
     await user.clear(restored);
     await user.type(restored, "90");
-    expect(dirty).not.toHaveBeenCalledWith(false);
+    expect(hasDrafts()).toBe(true);
     expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
   });
 });

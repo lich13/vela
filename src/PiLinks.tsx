@@ -1,10 +1,11 @@
-import { clientName } from "./usage-types";
 import {
   piLinkNotes,
   piWebBackendNotes,
   piWebNotes,
   piWebProviderNames,
 } from "./pi-gateway";
+import Switch from "./Switch";
+import { clientName } from "./usage-types";
 import type {
   ClientId,
   PiGatewayInfo,
@@ -54,7 +55,6 @@ function DefaultModel({
   const stale =
     current && !choices.some((c) => optionOf(c) === optionOf(current));
   if (stale) choices.unshift(current);
-  if (!choices.length) return null;
   const labels = choices.map(label);
   // Two that read alike are named by their nodes in full.
   const names = choices.map((c, i) =>
@@ -63,30 +63,28 @@ function DefaultModel({
       : labels[i],
   );
   return (
-    <div className="policy-parameter">
-      <div className="pi-link-name">
-        <span>pi 默认模型</span>
-        <span className="muted">pi 新会话使用的供应商与模型</span>
+    <div className="group-row">
+      <div className="row-copy">
+        pi 默认模型
+        <small>pi 新会话使用的供应商与模型</small>
       </div>
-      <div className="gateway-key-side">
-        <select
-          className="pi-web-model"
-          aria-label="pi 默认模型"
-          value={current ? optionOf(current) : ""}
-          disabled={busy}
-          onChange={(e) => {
-            const at = choices.findIndex((c) => optionOf(c) === e.target.value);
-            set(choices[at] ?? null, names[at] ?? null);
-          }}
-        >
-          <option value="">不设置</option>
-          {choices.map((choice, i) => (
-            <option key={optionOf(choice)} value={optionOf(choice)}>
-              {stale && i === 0 ? `${names[i]}（已失效）` : names[i]}
-            </option>
-          ))}
-        </select>
-      </div>
+      <select
+        className="pi-model"
+        aria-label="pi 默认模型"
+        value={current ? optionOf(current) : ""}
+        disabled={busy}
+        onChange={(e) => {
+          const at = choices.findIndex((c) => optionOf(c) === e.target.value);
+          set(choices[at] ?? null, names[at] ?? null);
+        }}
+      >
+        <option value="">不设置</option>
+        {choices.map((choice, i) => (
+          <option key={optionOf(choice)} value={optionOf(choice)}>
+            {stale && i === 0 ? `${names[i]}（已失效）` : names[i]}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }
@@ -119,6 +117,12 @@ export default function PiLinks({
 }) {
   if (!links.length) return null;
   const { web } = pi;
+  // There is a model for pi to start on, or one it was set to.
+  const starts =
+    running &&
+    (!!pi.defaultModel ||
+      pi.models.length > 0 ||
+      pi.links.some((link) => link.models.length > 0));
   const models: PiWebModels = Object.fromEntries(
     (web?.backends ?? []).flatMap((b) => (b.model ? [[b.backend, b.model]] : [])),
   );
@@ -127,108 +131,106 @@ export default function PiLinks({
     .filter((l) => l.clientId !== "claude")
     .map((l) => clientName(l.clientId));
   return (
-    <details className="advanced gateway-keys pi-links" open>
-      <summary>接入其他平台</summary>
-      <p className="muted pi-links-hint">
-        在 pi 的 /model 选择 vela-codex 等节点的模型，请求经该平台的网关、以该平台客户端记下的身份转发。
-      </p>
-      <div className="policy-parameters">
-        {links.map((item) => {
-          const name = clientName(item.clientId);
-          const notes = piLinkNotes(item);
-          return (
-            <div className="policy-parameter" key={item.clientId}>
-              <div className="pi-link-name">
-                <span>{name}</span>
-                {notes.map((note) => (
-                  <span key={note} className="muted">
-                    {note}
-                  </span>
-                ))}
-              </div>
-              <div className="gateway-key-side">
+    <>
+      <section className="gateway-section" aria-label="接入其他平台">
+        <div className="group-heading">
+          <h3>接入其他平台</h3>
+        </div>
+        <div className="group">
+          {links.map((item) => {
+            const name = clientName(item.clientId);
+            return (
+              <div className="group-row" key={item.clientId}>
+                <div className="row-copy">
+                  {name}
+                  {piLinkNotes(item).map((note) => (
+                    <small key={note}>{note}</small>
+                  ))}
+                </div>
                 {item.enabled && item.node === "managed" && (
                   <span className="muted">{`${item.models.length} 个模型`}</span>
                 )}
-                <input
-                  type="checkbox"
-                  aria-label={`接入 ${name}`}
+                <Switch
+                  label={`接入 ${name}`}
                   checked={item.enabled}
                   disabled={busy}
-                  onChange={(e) => link(item.clientId, e.target.checked)}
+                  onChange={(enabled) => link(item.clientId, enabled)}
                 />
-              </div>
-            </div>
-          );
-        })}
-        {running && <DefaultModel pi={pi} busy={busy} set={setDefault} />}
-        {web && (
-          <div className="policy-parameter">
-            <div className="pi-link-name">
-              <span>pi 网络搜索走 Vela</span>
-              <span className="muted">
-                {`pi-web-access 经已接入平台的官方原生搜索，排在原有搜索源之前；写入 ${web.path}，关闭、断开平台或停用 pi 网关时还原`}
-              </span>
-              <span className="muted">
-                DeepSeek 网页抓取、Gemini 视频与网页读取等共用这组设置的功能也会改走 Vela
-              </span>
-              {piWebNotes(web, running, platforms).map((note) => (
-                <span key={note} className="muted">
-                  {note}
-                </span>
-              ))}
-            </div>
-            <div className="gateway-key-side">
-              <input
-                type="checkbox"
-                aria-label="pi 网络搜索走 Vela"
-                checked={web.enabled}
-                disabled={busy}
-                onChange={(e) => search(e.target.checked, models)}
-              />
-            </div>
-          </div>
-        )}
-        {web?.enabled &&
-          web.backends.map((backend) => {
-            const name = `${piWebProviderNames[backend.backend]} 搜索`;
-            return (
-              <div className="policy-parameter" key={backend.backend}>
-                <div className="pi-link-name">
-                  <span>{name}</span>
-                  {piWebBackendNotes(backend).map((note) => (
-                    <span key={note} className="muted">
-                      {note}
-                    </span>
-                  ))}
-                </div>
-                <div className="gateway-key-side">
-                  {backend.models.length > 0 && (
-                    <select
-                      className="pi-web-model"
-                      aria-label={`${name}模型`}
-                      value={backend.model ?? backend.models[0]}
-                      disabled={busy}
-                      onChange={(e) =>
-                        search(
-                          true,
-                          { ...models, [backend.backend]: e.target.value },
-                          true,
-                        )
-                      }
-                    >
-                      {backend.models.map((model) => (
-                        <option key={model} value={model}>
-                          {model}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
               </div>
             );
           })}
-      </div>
-    </details>
+        </div>
+        <p className="muted section-note">
+          在 pi 的 /model 选择 vela-codex 等节点的模型，请求经该平台的网关、以该平台客户端记下的身份转发。
+        </p>
+      </section>
+      {(starts || web) && (
+        <section className="gateway-section" aria-label="默认模型与网络搜索">
+          <div className="group-heading">
+            <h3>默认模型与网络搜索</h3>
+          </div>
+          <div className="group">
+            {starts && <DefaultModel pi={pi} busy={busy} set={setDefault} />}
+            {web && (
+              <div className="group-row">
+                <div className="row-copy">
+                  pi 网络搜索走 Vela
+                  <small>
+                    {`pi-web-access 经已接入平台的官方原生搜索，排在原有搜索源之前；写入 ${web.path}，关闭、断开平台或停用 pi 网关时还原`}
+                  </small>
+                  <small>
+                    DeepSeek 网页抓取、Gemini 视频与网页读取等共用这组设置的功能也会改走 Vela
+                  </small>
+                  {piWebNotes(web, running, platforms).map((note) => (
+                    <small key={note}>{note}</small>
+                  ))}
+                </div>
+                <Switch
+                  label="pi 网络搜索走 Vela"
+                  checked={web.enabled}
+                  disabled={busy}
+                  onChange={(enabled) => search(enabled, models)}
+                />
+              </div>
+            )}
+            {web?.enabled &&
+              web.backends.map((backend) => {
+                const name = `${piWebProviderNames[backend.backend]} 搜索`;
+                return (
+                  <div className="group-row" key={backend.backend}>
+                    <div className="row-copy">
+                      {name}
+                      {piWebBackendNotes(backend).map((note) => (
+                        <small key={note}>{note}</small>
+                      ))}
+                    </div>
+                    {backend.models.length > 0 && (
+                      <select
+                        className="pi-model"
+                        aria-label={`${name}模型`}
+                        value={backend.model ?? backend.models[0]}
+                        disabled={busy}
+                        onChange={(e) =>
+                          search(
+                            true,
+                            { ...models, [backend.backend]: e.target.value },
+                            true,
+                          )
+                        }
+                      >
+                        {backend.models.map((model) => (
+                          <option key={model} value={model}>
+                            {model}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
+        </section>
+      )}
+    </>
   );
 }

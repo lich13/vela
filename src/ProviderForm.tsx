@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import type { GatewayEdit } from "./bridge-contracts";
 import { useBusyReport, useDirtyReport } from "./draft-report";
-import type { EditRevision } from "./gateway-edit";
+import EditBar from "./EditBar";
+import type { SaveProvider } from "./gateway-edit";
 import ProviderConnection from "./ProviderConnection";
 import {
   formEdit,
@@ -18,14 +19,22 @@ import {
 } from "./provider-draft";
 import ProviderReliability from "./ProviderReliability";
 import ProviderUses from "./ProviderUses";
-import { useTransientError } from "./transient-error";
 import {
   errorOf,
   type ClientId,
   type GatewayAccounts,
-  type GatewayState,
   type Provider,
 } from "./types";
+import { useEdit, type Writing } from "./use-edit";
+
+/** The dialog a provider is added in, which stays until it is answered. */
+export type AddDialog = {
+  cancel: () => void;
+  /** Everything is saved. */
+  added: (id: string | undefined) => void;
+  onDirtyChange: (dirty: boolean) => void;
+  onBusyChange: (busy: boolean) => void;
+};
 
 /**
  * What a provider is reached by, used for and tried again by: one form over
@@ -34,17 +43,14 @@ import {
 export default function ProviderForm({
   clientId,
   connectionMode,
-  item,
+  item: given,
   tab,
   onTab,
   accounts,
   revision,
-  saved,
-  close,
-  cancel,
+  disabled = false,
   save,
-  onDirtyChange,
-  onBusyChange,
+  dialog,
 }: {
   clientId: ClientId;
   connectionMode: "bearer" | "apiKey";
@@ -55,47 +61,110 @@ export default function ProviderForm({
   onTab: (tab: FormTab) => void;
   /** What the instance offers to add as an account. */
   accounts?: GatewayAccounts;
-  /** Takes the provider as a write of this form left it. */
-  saved: (provider: Provider) => void;
-  /** Closes the dialog once everything is saved. */
-  close: () => void;
-  cancel: () => void;
   revision: string;
-  save: (
-    p: GatewayEdit,
-    revision: EditRevision,
-  ) => Promise<GatewayState | undefined>;
-  onDirtyChange?: (dirty: boolean) => void;
-  onBusyChange: (busy: boolean) => void;
+  disabled?: boolean;
+  save: SaveProvider;
+  dialog?: AddDialog;
 }) {
-  const baseline = useRef<EditRevision>(revision);
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useTransientError();
-  useBusyReport(busy, onBusyChange);
-  // A save failed: the button says so, and saves again.
-  const [failed, setFailed] = useState(false);
-  const [values, setValues] = useState(() => providerValues(clientId, item));
-  const change: ChangeValues = useCallback(
-    (patch) =>
-      setValues((old) => ({
-        ...old,
-        ...(typeof patch === "function" ? patch(old) : patch),
-      })),
-    [],
+  // One just added whose conversations were not saved with it: from here on
+  // it is edited, and no second is added.
+  const [added, setAdded] = useState<Provider>();
+  const item = given ?? added;
+  const saved = useMemo(
+    () => providerValues(clientId, item),
+    [clientId, item],
   );
-  const draftOf = (values: ProviderValues) =>
-    JSON.stringify([
-      formFields(clientId, values),
-      values.receiving,
-      values.maxConcurrency,
-      values.maxRpm,
-    ]);
-  const draft = draftOf(values);
-  const initialDraft = useRef(draft);
-  useDirtyReport(draft !== initialDraft.current, onDirtyChange);
+  const { takeover } = offered(clientId, saved.protocol);
+  const fieldsDiffer = (a: ProviderValues, b: ProviderValues) =>
+    formFields(clientId, a) !== formFields(clientId, b);
+  // pi's are among its form's own fields.
+  const receivingDiffers = (a: ProviderValues, b: ProviderValues) =>
+    takeover && a.receiving !== b.receiving;
+  /** Writes what changed, each against the revision the one before left. */
+  const write = async ({
+    value,
+    base,
+    revision,
+    wrote,
+  }: Writing<ProviderValues>) => {
+    let id = item?.id;
+    const send = async (edit: GatewayEdit, done?: string) => {
+      const next = await save(edit, revision, done);
+      if (!next) return;
+      revision = next.revision;
+      // A provider just added stands last.
+      const provider = id
+        ? next.providers.find((p) => p.id === id)
+        : next.providers.at(-1);
+      id = provider?.id;
+      return provider;
+    };
+    const receives = receivingDiffers(base, value);
+    if (!item || fieldsDiffer(base, value)) {
+      const provider = await send(
+        formEdit(clientId, value, item),
+        !item || receives ? undefined : "供应商已保存",
+      );
+      // One added without a name goes by its host's from here on.
+      if (!value.name.trim() && provider)
+        value = { ...value, name: provider.name };
+      wrote({
+        value,
+        base: { ...value, receiving: base.receiving },
+        revision,
+      });
+      if (!item && receives) setAdded(provider);
+    }
+    if (receives && id)
+      try {
+        await send(
+          {
+            op: "takeoverProvider",
+            id,
+            handoffAfterCompaction: takesCompacted(value.receiving),
+            takeNewThreads: takesNew(value.receiving),
+          },
+          item ? "供应商已保存" : undefined,
+        );
+      } catch (e) {
+        const { code, message } = errorOf(e);
+        throw { code, message: `接收范围未保存，其余设置已保存：${message}` };
+      }
+    dialog?.added(id);
+  };
   const form = useRef<HTMLFormElement>(null);
   // The rarer waits of endless mode, folded until one of them is wrong.
   const [moreWaits, setMoreWaits] = useState(false);
+  const edit = useEdit({
+    saved,
+    revision,
+    same: (a, b) => !fieldsDiffer(a, b) && !receivingDiffers(a, b),
+    problem: (values) => {
+      const problem = formProblem(clientId, values, item);
+      if (!problem) return "";
+      // What is wrong is said where it is typed.
+      if (problem.tab === "reliability") setMoreWaits(true);
+      onTab(problem.tab);
+      return problem.message;
+    },
+    save: write,
+    // After any other failure nothing was written, and a change made
+    // elsewhere since is still a conflict.
+    retryOver: "conflict",
+    form,
+    settled: !dialog,
+  });
+  const { value: values, busy, failed, error, setError } = edit;
+  const change: ChangeValues = useCallback(
+    (patch) =>
+      edit.change((old) => ({
+        ...old,
+        ...(typeof patch === "function" ? patch(old) : patch),
+      })),
+    [edit.change],
+  );
+  useDirtyReport(edit.dirty, dialog?.onDirtyChange);
+  useBusyReport(busy, dialog?.onBusyChange);
   // A field the browser finds wrong where it is not shown cannot be pointed
   // at: it is shown first, and the browser asked again.
   const asking = useRef(false);
@@ -118,97 +187,6 @@ export default function ProviderForm({
     asking.current = false;
     form.current?.reportValidity();
   }, [tab, moreWaits]);
-  // What was written so far, or stood as the form opened: a save that fails
-  // on the way leaves the rest alone for the next.
-  const written = useRef({
-    fields: null as string | null,
-    receiving: values.receiving,
-    maxConcurrency: Number(values.maxConcurrency),
-    maxRpm: Number(values.maxRpm),
-  });
-  /** Writes what changed, each against the revision the one before left. */
-  const write = async (payload: GatewayEdit) => {
-    const done = written.current;
-    let id = item?.id;
-    let step = "";
-    const send = async (edit: GatewayEdit) => {
-      const next = await save(edit, baseline.current);
-      if (!next) return;
-      baseline.current = next.revision;
-      // A provider just added stands last.
-      const provider = id
-        ? next.providers.find((p) => p.id === id)
-        : next.providers.at(-1);
-      if (!provider) return;
-      id = provider.id;
-      saved(provider);
-      return provider;
-    };
-    const { receiving } = values,
-      maxConcurrency = Number(values.maxConcurrency),
-      maxRpm = Number(values.maxRpm);
-    try {
-      if (done.fields !== formFields(clientId, values)) {
-        const provider = await send(payload);
-        // One added without a name goes by its host's from here on.
-        const name = values.name.trim()
-          ? values.name
-          : (provider?.name ?? values.name);
-        change({ name });
-        done.fields = formFields(clientId, { ...values, name });
-      }
-      // pi's are among its form's own fields.
-      if (
-        offered(clientId, values.protocol).takeover &&
-        receiving !== done.receiving &&
-        id
-      ) {
-        step = "接收范围";
-        await send({
-          op: "takeoverProvider",
-          id,
-          handoffAfterCompaction: takesCompacted(receiving),
-          takeNewThreads: takesNew(receiving),
-        });
-        done.receiving = receiving;
-      }
-      if (maxConcurrency !== done.maxConcurrency && id) {
-        step = "并发上限";
-        await send({ op: "concurrencyProvider", id, maxConcurrency });
-        done.maxConcurrency = maxConcurrency;
-      }
-      if (maxRpm !== done.maxRpm && id) {
-        step = "RPM 上限";
-        await send({ op: "rpmProvider", id, maxRpm });
-        done.maxRpm = maxRpm;
-      }
-    } catch (e) {
-      const { code, message } = errorOf(e);
-      // Told of the conflict, a retry writes over what is there by then.
-      // After any other failure nothing was written, and a change made
-      // elsewhere since is still a conflict.
-      if (code === "CONFLICT") baseline.current = null;
-      setFailed(true);
-      setError(
-        step ? `${step}未保存，其余设置已保存：${message}` : message,
-      );
-      return;
-    }
-    close();
-  };
-  const submit = () => {
-    const problem = formProblem(clientId, values, item);
-    if (problem) {
-      // What is wrong is said where it is typed.
-      if (problem.tab === "reliability") setMoreWaits(true);
-      onTab(problem.tab);
-      setError(problem.message);
-      return;
-    }
-    setError("");
-    setBusy(true);
-    void write(formEdit(clientId, values, item)).finally(() => setBusy(false));
-  };
   const fields = { clientId, item, values, change, busy };
   return (
     <form
@@ -216,7 +194,7 @@ export default function ProviderForm({
       className="gateway-form provider-form"
       onSubmit={(e) => {
         e.preventDefault();
-        submit();
+        void edit.submit();
       }}
       onInvalid={(e) => {
         if (showInvalid(e.target as HTMLElement)) e.preventDefault();
@@ -242,7 +220,7 @@ export default function ProviderForm({
       >
         <ProviderUses {...fields} />
       </section>
-      {item && (
+      {given && (
         <section
           className="provider-section provider-reliability"
           data-tab="reliability"
@@ -250,31 +228,37 @@ export default function ProviderForm({
         >
           <ProviderReliability
             {...fields}
-            item={item}
+            item={given}
             moreWaits={moreWaits}
             setMoreWaits={setMoreWaits}
           />
         </section>
       )}
-      {error && (
-        <div className="banner error" role="alert">
-          {error}
-        </div>
+      {dialog ? (
+        <>
+          {error && (
+            <div className="banner error" role="alert">
+              {error}
+            </div>
+          )}
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={dialog.cancel}
+            >
+              取消
+            </button>
+            <button className="primary" disabled={busy}>
+              {busy && <LoaderCircle size={15} className="spin" />}
+              {failed ? "重试" : "保存"}
+            </button>
+          </div>
+        </>
+      ) : (
+        <EditBar edit={edit} disabled={disabled} />
       )}
-      <div className="modal-actions">
-        <button
-          type="button"
-          className="secondary"
-          disabled={busy}
-          onClick={cancel}
-        >
-          取消
-        </button>
-        <button className="primary" disabled={busy}>
-          {busy && <LoaderCircle size={15} className="spin" />}
-          {failed ? "重试" : "保存"}
-        </button>
-      </div>
     </form>
   );
 }
