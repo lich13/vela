@@ -167,6 +167,13 @@ pub struct DirectoryClientView {
     pub entry_keys: Vec<EntryKeyView>,
 }
 type CachedConfigPair = Result<(String, takeover::Pair)>;
+/// What the file that names a client's address and token tells.
+struct ConnectionFile {
+    connection: CachedConfigPair,
+    /// It names no address of anyone's: the client talks to its own vendor.
+    official: bool,
+    warning: Option<String>,
+}
 struct GrokStatusCache {
     home: PathBuf,
     ports: [u16; 2],
@@ -269,185 +276,52 @@ impl Gateway {
             "网关配置已变化，请重新读取后再操作",
         ))
     }
+    /// The view as the gateway's own state has it, with what the client's
+    /// files are read for once that state is let go.
     fn view_snapshot(&self) -> (View, Option<PathBuf>, Store) {
         self.follow_keys();
         let listener = self.0.registry.listener.view();
         let s = self.request_state();
         let admission::ViewData {
-            active: occupied,
-            waiting,
-            rpm: rpm_rows,
+            active,
+            waiting: waiting_requests,
+            rpm,
             capacity: capacity_retries,
             websocket: websocket_retries,
             transient: transient_retries,
         } = self.0.admission.view_data(&s.store.providers);
-        let quota_keys: Vec<(String, String)> = s
-            .store
-            .providers
-            .iter()
-            .map(|p| (p.id.clone(), s.cached_quota_version(p)))
-            .collect();
-        let quota_rows = self.0.quota.view_batch(&quota_keys);
-        let endpoint_inputs: Vec<(&Provider, Vec<String>)> = s
-            .store
-            .providers
-            .iter()
-            .map(|p| (p, Self::endpoint_urls(&s.store, p)))
-            .collect();
-        let endpoint_rows = self.0.endpoints.view_batch(&endpoint_inputs);
-        let health = |key: &str| s.circuits.get(key).cloned().unwrap_or_default().health();
         let official = self.0.official.lock().clone();
+        let store = &s.store;
         let mut view = View {
-            listener: listener.clone(),
-            grok_managed: s.store.grok_api_model.is_some(),
-            dsh_profile: s.store.dsh.as_ref().map(|d| d.options.clone()),
-            dsh_web_tools: dsh::web::view(s.store.dsh.as_ref()),
-            agy_shell: self.agy_shell(s.taken_over()),
-            pi: self.pi_info(),
+            revision: self.view_revision_with_listener(&s, &listener.revision),
             client_id: self.0.client,
-            config_revision: None,
-            config_provider: None,
-            config_error: None,
-            connection_mode: match &s.store.connection {
+            running: s.taken_over(),
+            pi_only: s.pi_only(),
+            address: self.shown_address(store, listener.port),
+            mode: store.mode.clone(),
+            selected: store.selected.clone(),
+            last_successful: s.last_successful.clone(),
+            connection_mode: match &store.connection {
                 codex_api::Connection::Bearer => "bearer",
                 _ => "apiKey",
             }
             .into(),
-            config_warning: None,
-            current: current::Current::unknown("尚未找到客户端配置"),
-            last_successful: s.last_successful.clone(),
-            revision: self.view_revision_with_listener(&s, &listener.revision),
-            running: s.taken_over(),
-            pi_only: s.pi_only(),
-            address: if self.0.client == ClientId::Dsh
-                && s.store
-                    .dsh
-                    .as_ref()
-                    .is_some_and(|d| d.options.protocol == grok_config::Protocol::Messages)
-            {
-                format!("http://127.0.0.1:{}", listener.port)
-            } else {
-                self.0.client.address(listener.port)
-            },
-            mode: s.store.mode.clone(),
-            selected: s.store.selected.clone(),
             settings: Settings {
                 port: listener.port,
-                ..s.store.settings.clone()
+                ..store.settings.clone()
             },
-            providers: s
-                .store
-                .providers
-                .iter()
-                .enumerate()
-                .map(|(idx, p)| {
-                    let (rpm_used, rpm_retry_in, rpm_limited) = rpm_rows[idx];
-                    let quota_version = quota_keys[idx].1.clone();
-                    let key = pkey(p);
-                    let (quota, quota_checking, quota_check) = quota_rows[idx].clone();
-                    let (endpoint_measurements, preferred_base_url) = endpoint_rows[idx].clone();
-                    let delegate = s.store.delegates.get(&p.id).cloned().unwrap_or_default();
-                    let connection = s.store.connection(self.0.client, &p.id);
-                    ProviderView {
-                        protocol: connection.as_ref().map(|c| c.protocol),
-                        messages_auth: connection
-                            .filter(|_| matches!(self.0.client, ClientId::Grok | ClientId::Pi))
-                            .and_then(|c| c.messages_auth),
-                        id: p.id.clone(),
-                        has_quota_access_token: s.store.quota_access_tokens.contains_key(&p.id),
-                        name: p.name.clone(),
-                        base_url: p.base_url.clone(),
-                        extra_base_urls: s
-                            .store
-                            .provider_endpoints
-                            .get(&p.id)
-                            .cloned()
-                            .unwrap_or_default(),
-                        endpoint_measurements,
-                        preferred_base_url,
-                        queued: p.queued,
-                        health: health(&key),
-                        model_health: s
-                            .model_circuits
-                            .get(&key)
-                            .map(|m| m.states())
-                            .unwrap_or_default(),
-                        quota_version,
-                        max_concurrency: p.max_concurrency,
-                        max_rpm: p.max_rpm,
-                        allowed_models: p.allowed_models.clone(),
-                        dsh_models: (self.0.client == ClientId::Dsh)
-                            .then(|| s.store.dsh_models.get(&p.id).cloned().unwrap_or_default()),
-                        model_map: s.store.model_maps.get(&p.id).cloned().unwrap_or_default(),
-                        handoff_after_compaction: p.handoff_after_compaction,
-                        take_new_threads: p.take_new_threads,
-                        take_compaction: delegate.compaction,
-                        compaction_model: delegate.compaction_model.unwrap_or_default(),
-                        compaction_effort: delegate.compaction_effort.unwrap_or_default(),
-                        take_auxiliary: delegate.auxiliary,
-                        auxiliary_model: delegate.auxiliary_model.unwrap_or_default(),
-                        auxiliary_effort: delegate.auxiliary_effort.unwrap_or_default(),
-                        auxiliary_skips_review: delegate.auxiliary_skips_review,
-                        take_web_search: delegate.web_search,
-                        web_search_model: delegate.web_search_model.unwrap_or_default(),
-                        web_search_effort: delegate.web_search_effort.unwrap_or_default(),
-                        take_web_fetch: delegate.web_fetch,
-                        end_on_message_stop: p.end_on_message_stop,
-                        filter_count_tokens: p.filter_count_tokens,
-                        buffer_complete_response: p.buffer_complete_response,
-                        endless_mode: p.endless_mode,
-                        upstream_retry_seconds: p.upstream_retry_seconds,
-                        normal_retry_seconds: p.normal_retry_seconds,
-                        risk_codes: p
-                            .risk_codes
-                            .clone()
-                            .unwrap_or_else(|| self.0.client.default_risk_codes().to_vec()),
-                        retry_intensity: p.retry_intensity(),
-                        limit_retry_seconds: p.limit_retry_seconds(),
-                        limit_rest_seconds: p.limit_rest_seconds(),
-                        active_requests: occupied.get(&p.id).copied().unwrap_or(0),
-                        quota_checking,
-                        quota_check,
-                        rpm_used,
-                        rpm_retry_in,
-                        rpm_limited,
-                        rpm_wait_reason: rpm_limited
-                            .then_some(crate::events::RpmWaitReason::SendWindow),
-                        quota,
-                        abilities: ability::view(
-                            self.0.admission.learned(),
-                            p,
-                            std::time::SystemTime::now(),
-                        ),
-                        kind: p.kind,
-                        account: None,
-                        key_from: p.key_from,
-                        special_only: p.special_only,
-                        quota_off: p.quota_off,
-                        direct_base_url: p
-                            .kind
-                            .is_none()
-                            .then(|| self.0.client.direct_base(&p.base_url))
-                            .filter(|direct| *direct != p.base_url),
-                    }
-                })
-                .collect(),
+            listener,
+            providers: self.provider_views(&s, &active, &rpm),
+            entry_keys: store.entry_keys.iter().map(EntryKeyView::from).collect(),
             active_connections: self.0.active.load(Ordering::Relaxed),
-            waiting_requests: waiting,
+            waiting_requests,
             pending_requests: self.0.pending_requests.view(),
             capacity_retries,
             websocket_retries,
             transient_retries,
-            handoff_waiting: if self.0.client.hands_over_compacted() && s.store.mode == "auto" {
-                self.0.compaction.waiting_policy(
-                    &s.store
-                        .providers
-                        .iter()
-                        .filter(|p| p.ordinary())
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                    &self.0.admission,
-                )
+            handoff_waiting: if self.0.client.hands_over_compacted() && store.mode == "auto" {
+                let queue: Vec<_> = store.queue().into_iter().cloned().collect();
+                self.0.compaction.waiting_policy(&queue, &self.0.admission)
             } else {
                 vec![]
             },
@@ -458,31 +332,40 @@ impl Gateway {
                 .or_else(|| self.0.endpoints.error()),
             resume_error: s.resume_error().cloned(),
             recovery_pending: s.recovery_error.is_some(),
-            model_catalog: s.store.model_catalog,
-            model_catalog_official: s.store.model_catalog_official,
+            grok_managed: store.grok_api_model.is_some(),
+            dsh_profile: store.dsh.as_ref().map(|d| d.options.clone()),
+            dsh_web_tools: dsh::web::view(store.dsh.as_ref()),
+            agy_shell: self.agy_shell(s.taken_over()),
+            pi: self.pi_info(),
+            official_login: (self.0.client == ClientId::Claude).then_some(store.official_login),
+            model_catalog: store.model_catalog,
+            model_catalog_official: store.model_catalog_official,
             model_catalog_official_status: official.0,
             model_catalog_official_error: official.1,
             model_catalog_error: self.0.catalog_error.lock().clone(),
-            entry_keys: s.store.entry_keys.iter().map(EntryKeyView::from).collect(),
+            // Told by files, read with the state unlocked.
             accounts: None,
-            official_login: (self.0.client == ClientId::Claude).then_some(s.store.official_login),
+            current: current::Current::unknown("尚未找到客户端配置"),
+            config_revision: None,
+            config_provider: None,
+            config_error: None,
+            config_warning: None,
             dsh_routes: None,
         };
         // Selection readers need only connection identity and provider matching data.
         let mut config = Store::view_skeleton(
-            s.store.connection.clone(),
-            s.store.providers.clone(),
-            s.store.local_token.clone(),
-            s.store.settings.clone(),
+            store.connection.clone(),
+            store.providers.clone(),
+            store.local_token.clone(),
+            store.settings.clone(),
         );
         // pi's part of the view is read against what its gateway wrote.
-        config.pi = s.store.pi.clone();
-        config.pi_links = s.store.pi_links.clone();
-        config.pi_web = s.store.pi_web.clone();
+        config.pi = store.pi.clone();
+        config.pi_links = store.pi_links.clone();
+        config.pi_web = store.pi_web.clone();
         let home = s.home.clone();
         drop(s);
-        // The logins are files, read with the state unlocked: for the home
-        // and the providers this view was made of.
+        // For the home and the providers this view was made of.
         view.accounts = account::view(
             self.0.client,
             &self.0.accounts,
@@ -496,6 +379,129 @@ impl Gateway {
             };
         }
         (view, home, config)
+    }
+    /// The address the client is reached at: a DSH whose profile speaks
+    /// Messages is given the bare host, as Claude Code is.
+    fn shown_address(&self, store: &Store, port: u16) -> String {
+        let profile = store
+            .dsh
+            .as_ref()
+            .filter(|_| self.0.client == ClientId::Dsh);
+        if profile.is_some_and(|d| d.options.protocol == grok_config::Protocol::Messages) {
+            format!("http://127.0.0.1:{port}")
+        } else {
+            self.0.client.address(port)
+        }
+    }
+    /// The rows of the providers of `s`, in its order, with how many requests
+    /// each has in flight (`active`) and how each stands by its RPM (`rpm`).
+    fn provider_views(
+        &self,
+        s: &Inner,
+        active: &HashMap<String, usize>,
+        rpm: &[(usize, u64, bool)],
+    ) -> Vec<ProviderView> {
+        let store = &s.store;
+        let versions: Vec<(String, String)> = store
+            .providers
+            .iter()
+            .map(|p| (p.id.clone(), s.cached_quota_version(p)))
+            .collect();
+        let quotas = self.0.quota.view_batch(&versions);
+        let addresses: Vec<(&Provider, Vec<String>)> = store
+            .providers
+            .iter()
+            .map(|p| (p, Self::endpoint_urls(store, p)))
+            .collect();
+        let endpoints = self.0.endpoints.view_batch(&addresses);
+        let now = std::time::SystemTime::now();
+        let mut rows = Vec::with_capacity(store.providers.len());
+        let told = versions.into_iter().zip(quotas).zip(endpoints).zip(rpm);
+        for (p, (((version, quota), endpoint), rpm)) in store.providers.iter().zip(told) {
+            let (_, quota_version) = version;
+            let (quota, quota_checking, quota_check) = quota;
+            let (endpoint_measurements, preferred_base_url) = endpoint;
+            let (rpm_used, rpm_retry_in, rpm_limited) = *rpm;
+            let key = pkey(p);
+            let circuit = s.circuits.get(&key).cloned().unwrap_or_default();
+            let models = s.model_circuits.get(&key);
+            let connection = store.connection(self.0.client, &p.id);
+            let delegate = store.delegates.get(&p.id).cloned().unwrap_or_default();
+            rows.push(ProviderView {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                kind: p.kind,
+                key_from: p.key_from,
+                // Told by files, read with the state unlocked.
+                account: None,
+                protocol: connection.as_ref().map(|c| c.protocol),
+                messages_auth: connection
+                    .filter(|_| matches!(self.0.client, ClientId::Grok | ClientId::Pi))
+                    .and_then(|c| c.messages_auth),
+                base_url: p.base_url.clone(),
+                direct_base_url: p
+                    .kind
+                    .is_none()
+                    .then(|| self.0.client.direct_base(&p.base_url))
+                    .filter(|direct| *direct != p.base_url),
+                extra_base_urls: store
+                    .provider_endpoints
+                    .get(&p.id)
+                    .cloned()
+                    .unwrap_or_default(),
+                endpoint_measurements,
+                preferred_base_url,
+                queued: p.queued,
+                special_only: p.special_only,
+                health: circuit.health(),
+                model_health: models.map(|m| m.states()).unwrap_or_default(),
+                has_quota_access_token: store.quota_access_tokens.contains_key(&p.id),
+                quota_off: p.quota_off,
+                quota_version,
+                quota,
+                quota_checking,
+                quota_check,
+                max_concurrency: p.max_concurrency,
+                active_requests: active.get(&p.id).copied().unwrap_or(0),
+                max_rpm: p.max_rpm,
+                rpm_used,
+                rpm_retry_in,
+                rpm_limited,
+                rpm_wait_reason: rpm_limited.then_some(crate::events::RpmWaitReason::SendWindow),
+                allowed_models: p.allowed_models.clone(),
+                dsh_models: (self.0.client == ClientId::Dsh)
+                    .then(|| store.dsh_models.get(&p.id).cloned().unwrap_or_default()),
+                model_map: store.model_maps.get(&p.id).cloned().unwrap_or_default(),
+                abilities: ability::view(self.0.admission.learned(), p, now),
+                handoff_after_compaction: p.handoff_after_compaction,
+                take_new_threads: p.take_new_threads,
+                take_compaction: delegate.compaction,
+                compaction_model: delegate.compaction_model.unwrap_or_default(),
+                compaction_effort: delegate.compaction_effort.unwrap_or_default(),
+                take_auxiliary: delegate.auxiliary,
+                auxiliary_model: delegate.auxiliary_model.unwrap_or_default(),
+                auxiliary_effort: delegate.auxiliary_effort.unwrap_or_default(),
+                auxiliary_skips_review: delegate.auxiliary_skips_review,
+                take_web_search: delegate.web_search,
+                web_search_model: delegate.web_search_model.unwrap_or_default(),
+                web_search_effort: delegate.web_search_effort.unwrap_or_default(),
+                take_web_fetch: delegate.web_fetch,
+                end_on_message_stop: p.end_on_message_stop,
+                filter_count_tokens: p.filter_count_tokens,
+                buffer_complete_response: p.buffer_complete_response,
+                endless_mode: p.endless_mode,
+                upstream_retry_seconds: p.upstream_retry_seconds,
+                normal_retry_seconds: p.normal_retry_seconds,
+                risk_codes: p
+                    .risk_codes
+                    .clone()
+                    .unwrap_or_else(|| self.0.client.default_risk_codes().to_vec()),
+                retry_intensity: p.retry_intensity(),
+                limit_retry_seconds: p.limit_retry_seconds(),
+                limit_rest_seconds: p.limit_rest_seconds(),
+            });
+        }
+        rows
     }
     pub(super) fn read_view_config(&self, view: &mut View, home: Option<&Path>, store: &Store) {
         let current = self.read_current(view, home, store);
@@ -519,175 +525,17 @@ impl Gateway {
         home: Option<&Path>,
         store: &Store,
     ) -> current::Current {
-        let resolve = |name: &str| std::env::var(name).ok();
         let ports = [view.listener.port, store.settings.port];
-        if let (ClientId::Grok, Some(home)) = (self.0.client, home) {
-            let mut grok_paths = vec![
-                home.join("config.toml"),
-                home.join("endpoint.env"),
-                home.join("managed_config.toml"),
-                home.join("requirements.toml"),
-            ];
-            if cfg!(all(unix, not(test))) {
-                let sys = Path::new("/etc/grok");
-                grok_paths.push(sys.join("managed_config.toml"));
-                grok_paths.push(sys.join("requirements.toml"));
-            }
-            let before_stamps = Self::collect_path_stamps(&grok_paths);
-            if let Some(stamps) = &before_stamps {
-                let cache_guard = self.0.view_config_cache.lock();
-                if let Some(hit) = cache_guard.grok_status.as_ref().filter(|c| {
-                    c.home == home
-                        && c.ports == ports
-                        && c.store_key == view.revision
-                        && c.stamps == *stamps
-                        && c.envs
-                            .iter()
-                            .all(|(k, v)| resolve(k).as_ref() == v.as_ref())
-                }) {
-                    view.config_revision = hit.config_revision.clone();
-                    return hit.current.clone();
-                }
-            }
-            let tracked_envs = std::cell::RefCell::new(Vec::<(String, Option<String>)>::new());
-            let tracking_resolve = |name: &str| {
-                let val = resolve(name);
-                let mut log = tracked_envs.borrow_mut();
-                if !log.iter().any(|(k, _)| k == name) {
-                    log.push((name.to_owned(), val.clone()));
-                }
-                val
-            };
-            let grok_raw = {
-                let mut cache_guard = self.0.view_config_cache.lock();
-                cache_guard
-                    .grok
-                    .read_user(&self.0.client.config(home), |bytes| {
-                        let parsed = takeover::read_raw(ClientId::Grok, bytes.as_deref());
-                        (bytes, parsed)
-                    })
-            };
-            view.config_revision = grok_raw
-                .as_ref()
-                .ok()
-                .and_then(|entry| entry.1.as_ref().ok())
-                .map(|(r, _)| r.clone());
-            let effective = grok_raw
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|entry| grok_layers::read_with_config(home, &tracking_resolve, &entry.0));
-            let current = match effective {
-                Ok(effective) => {
-                    current::grok_effective(&effective, store, &ports, &tracking_resolve)
-                }
-                Err(error) => current::Current::unknown(&error.message),
-            };
-            if let Some(before) = before_stamps {
-                if Self::collect_path_stamps(&grok_paths).as_ref() == Some(&before) {
-                    self.0.view_config_cache.lock().grok_status = Some(GrokStatusCache {
-                        home: home.to_owned(),
-                        ports,
-                        store_key: view.revision.clone(),
-                        stamps: before,
-                        envs: tracked_envs.into_inner(),
-                        config_revision: view.config_revision.clone(),
-                        current: current.clone(),
-                    });
-                }
-            }
-            return current;
+        match (self.0.client, home) {
+            (ClientId::Grok, Some(home)) => return self.read_grok(view, home, store, ports),
+            (ClientId::Dsh, Some(home)) => return self.read_dsh(view, home, store, ports),
+            _ => {}
         }
-        if let (ClientId::Dsh, Some(home)) = (self.0.client, home) {
-            let names = dsh::profile_names(home);
-            {
-                let cache_guard = self.0.view_config_cache.lock();
-                if let Some(hit) = cache_guard.dsh_status.as_ref().filter(|c| {
-                    c.home == home
-                        && c.ports == ports
-                        && c.store_key == view.revision
-                        && c.profiles == names
-                        && c.stamps
-                            .iter()
-                            .all(|(p, saved)| crate::auth_cache::user_path_state(p) == Some(*saved))
-                        && c.envs
-                            .iter()
-                            .all(|(k, v)| resolve(k).as_ref() == v.as_ref())
-                }) {
-                    view.dsh_routes = Some(hit.states.clone());
-                    return hit.current.clone();
-                }
-            }
-            let watched = dsh::watched_status(home, store, &ports, &resolve);
-            if watched.cacheable {
-                if let Some(stamps) = Self::collect_path_stamps(&watched.paths) {
-                    self.0.view_config_cache.lock().dsh_status = Some(DshStatusCache {
-                        home: home.to_owned(),
-                        ports,
-                        store_key: view.revision.clone(),
-                        profiles: watched.profiles,
-                        stamps,
-                        envs: watched.envs,
-                        current: watched.current.clone(),
-                        states: watched.states.clone(),
-                    });
-                }
-            }
-            view.dsh_routes = Some(watched.states);
-            return watched.current;
-        }
-        let mut lacks_custom = false;
-        let (config, claude_warning) = {
-            let mut cache_guard = self.0.view_config_cache.lock();
-            let cache = &mut *cache_guard;
-            match (self.0.client, home) {
-                (ClientId::Claude, Some(home)) => {
-                    match cache
-                        .claude
-                        .read_user(&self.0.client.config(home), |bytes| {
-                            (
-                                takeover::read_raw(ClientId::Claude, bytes.as_deref()),
-                                bytes.as_deref().and_then(claude_config::warning),
-                            )
-                        }) {
-                        Ok(entry) => (Some(entry.0.clone()), entry.1.clone()),
-                        Err(e) => (Some(Err(e)), None),
-                    }
-                }
-                (ClientId::Codex, Some(home)) => {
-                    let parsed = match &store.connection {
-                        codex_api::Connection::ApiKey { provider } => codex_api::read_cached(
-                            home,
-                            provider,
-                            &mut cache.codex_api_toml,
-                            &mut cache.codex_api_auth,
-                        ),
-                        codex_api::Connection::Bearer => {
-                            match cache.codex_bearer.read_user(
-                                &self.0.client.config(home),
-                                |bytes| {
-                                    (
-                                        takeover::read_raw(ClientId::Codex, bytes.as_deref()),
-                                        takeover::lacks_custom(bytes.as_deref()),
-                                    )
-                                },
-                            ) {
-                                Ok(entry) => {
-                                    lacks_custom = entry.1;
-                                    entry.0.clone()
-                                }
-                                Err(e) => Err(e),
-                            }
-                        }
-                    };
-                    (Some(parsed), None)
-                }
-                _ => (None, None),
-            }
-        };
-        view.config_revision = config
+        let file = home.and_then(|home| self.read_connection_file(home, store));
+        view.config_revision = file
             .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .map(|(r, _)| r.clone());
+            .and_then(|file| file.connection.as_ref().ok())
+            .map(|(revision, _)| revision.clone());
         if let (Some(shell), Some(home)) = (view.agy_shell.as_mut(), home) {
             // A file of `agy`'s is read: here no lock of the gateway's is held.
             self.agy_saved_model(shell, home);
@@ -708,44 +556,220 @@ impl Gateway {
                 None => info.links = self.links_view(&store.pi_links, |_| Default::default()),
             }
         }
-        let mut current = match (self.0.client, home) {
+        let mut current = match (self.0.client, &file) {
             (ClientId::Agy, _) => agy::current(view.running),
             (ClientId::Pi, _) => pi::current(view.running),
-            // Without a `custom` connection Codex talks to its built-in provider.
-            // While the gateway runs that means its values were removed, which
-            // stays an error.
-            _ if lacks_custom && !view.running => current::Current::new(current::Kind::Official),
-            _ => match &config {
-                // Claude Code whose settings name no address, or that has no
-                // settings yet, talks to Anthropic, under the same rule.
-                Some(Ok((_, pair)))
-                    if self.0.client == ClientId::Claude
-                        && !view.running
-                        && pair.base_url.is_none() =>
-                {
-                    current::Current::new(current::Kind::Official)
-                }
-                Some(Ok((_, pair))) => current::pair(self.0.client, pair, store, &ports),
-                Some(Err(e)) => current::Current::unknown(&e.message),
-                None => current::Current::unknown("尚未找到客户端配置"),
+            (_, None) => current::Current::unknown("尚未找到客户端配置"),
+            // While the gateway runs the client's file names it: where it
+            // does not, its values were removed, and that stays an error.
+            (_, Some(file)) if file.official && !view.running => {
+                current::Current::new(current::Kind::Official)
+            }
+            (_, Some(file)) => match &file.connection {
+                Ok((_, pair)) => current::pair(self.0.client, pair, store, &ports),
+                Err(e) => current::Current::unknown(&e.message),
             },
         };
         if self.0.client == ClientId::Claude {
-            current.warning = claude_warning;
+            current.warning = file.and_then(|file| file.warning);
         }
         if self.0.client == ClientId::Pi {
             current.warning = pi_warning;
         }
         current
     }
+    /// The file Codex or Claude Code is told its address and token in, read
+    /// again only once it has changed.
+    fn read_connection_file(&self, home: &Path, store: &Store) -> Option<ConnectionFile> {
+        let path = self.0.client.config(home);
+        let mut cache = self.0.view_config_cache.lock();
+        let cache = &mut *cache;
+        let (connection, official, warning) = match (self.0.client, &store.connection) {
+            (ClientId::Claude, _) => {
+                let read = cache.claude.read_user(&path, |bytes| {
+                    (
+                        takeover::read_raw(ClientId::Claude, bytes.as_deref()),
+                        bytes.as_deref().and_then(claude_config::warning),
+                    )
+                });
+                match read {
+                    // Claude Code whose settings name no address, or that has
+                    // no settings yet, talks to Anthropic.
+                    Ok(entry) => {
+                        let (connection, warning) = &*entry;
+                        let official = connection
+                            .as_ref()
+                            .is_ok_and(|(_, pair)| pair.base_url.is_none());
+                        (connection.clone(), official, warning.clone())
+                    }
+                    Err(e) => (Err(e), false, None),
+                }
+            }
+            (ClientId::Codex, codex_api::Connection::ApiKey { provider }) => {
+                let connection = codex_api::read_cached(
+                    home,
+                    provider,
+                    &mut cache.codex_api_toml,
+                    &mut cache.codex_api_auth,
+                );
+                (connection, false, None)
+            }
+            (ClientId::Codex, codex_api::Connection::Bearer) => {
+                let read = cache.codex_bearer.read_user(&path, |bytes| {
+                    (
+                        takeover::read_raw(ClientId::Codex, bytes.as_deref()),
+                        takeover::lacks_custom(bytes.as_deref()),
+                    )
+                });
+                match read {
+                    // Without a `custom` connection Codex talks to its
+                    // built-in provider.
+                    Ok(entry) => (entry.0.clone(), entry.1, None),
+                    Err(e) => (Err(e), false, None),
+                }
+            }
+            _ => return None,
+        };
+        Some(ConnectionFile {
+            connection,
+            official,
+            warning,
+        })
+    }
+    /// `read_current` for Grok, whose connection is laid over several files
+    /// and variables: read again once any of them has changed.
+    fn read_grok(
+        &self,
+        view: &mut View,
+        home: &Path,
+        store: &Store,
+        ports: [u16; 2],
+    ) -> current::Current {
+        let resolve = |name: &str| std::env::var(name).ok();
+        let mut paths = vec![
+            home.join("config.toml"),
+            home.join("endpoint.env"),
+            home.join("managed_config.toml"),
+            home.join("requirements.toml"),
+        ];
+        if cfg!(all(unix, not(test))) {
+            let sys = Path::new("/etc/grok");
+            paths.push(sys.join("managed_config.toml"));
+            paths.push(sys.join("requirements.toml"));
+        }
+        let before = Self::collect_path_stamps(&paths);
+        if let Some(stamps) = &before {
+            let cache = self.0.view_config_cache.lock();
+            if let Some(hit) = cache.grok_status.as_ref().filter(|c| {
+                c.home == home
+                    && c.ports == ports
+                    && c.store_key == view.revision
+                    && c.stamps == *stamps
+                    && c.envs.iter().all(|(name, value)| resolve(name) == *value)
+            }) {
+                view.config_revision = hit.config_revision.clone();
+                return hit.current.clone();
+            }
+        }
+        let asked = std::cell::RefCell::new(Vec::<(String, Option<String>)>::new());
+        let tracking = |name: &str| {
+            let value = resolve(name);
+            let mut asked = asked.borrow_mut();
+            if !asked.iter().any(|(known, _)| known == name) {
+                asked.push((name.to_owned(), value.clone()));
+            }
+            value
+        };
+        let raw =
+            self.0
+                .view_config_cache
+                .lock()
+                .grok
+                .read_user(&self.0.client.config(home), |bytes| {
+                    let parsed = takeover::read_raw(ClientId::Grok, bytes.as_deref());
+                    (bytes, parsed)
+                });
+        view.config_revision = raw
+            .as_ref()
+            .ok()
+            .and_then(|entry| entry.1.as_ref().ok())
+            .map(|(revision, _)| revision.clone());
+        let effective = raw
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|entry| grok_layers::read_with_config(home, &tracking, &entry.0));
+        let current = match effective {
+            Ok(effective) => current::grok_effective(&effective, store, &ports, &tracking),
+            Err(error) => current::Current::unknown(&error.message),
+        };
+        if let Some(stamps) = before {
+            // Changed while it was read: the next view reads it again.
+            if Self::collect_path_stamps(&paths).as_ref() == Some(&stamps) {
+                self.0.view_config_cache.lock().grok_status = Some(GrokStatusCache {
+                    home: home.to_owned(),
+                    ports,
+                    store_key: view.revision.clone(),
+                    stamps,
+                    envs: asked.into_inner(),
+                    config_revision: view.config_revision.clone(),
+                    current: current.clone(),
+                });
+            }
+        }
+        current
+    }
+    /// `read_current` for DeepSeek Harness, each of whose profiles is read
+    /// again once a file or variable it was told by has changed.
+    fn read_dsh(
+        &self,
+        view: &mut View,
+        home: &Path,
+        store: &Store,
+        ports: [u16; 2],
+    ) -> current::Current {
+        let resolve = |name: &str| std::env::var(name).ok();
+        let names = dsh::profile_names(home);
+        {
+            let cache = self.0.view_config_cache.lock();
+            if let Some(hit) = cache.dsh_status.as_ref().filter(|c| {
+                c.home == home
+                    && c.ports == ports
+                    && c.store_key == view.revision
+                    && c.profiles == names
+                    && c.stamps.iter().all(|(path, saved)| {
+                        crate::auth_cache::user_path_state(path) == Some(*saved)
+                    })
+                    && c.envs.iter().all(|(name, value)| resolve(name) == *value)
+            }) {
+                view.dsh_routes = Some(hit.states.clone());
+                return hit.current.clone();
+            }
+        }
+        let watched = dsh::watched_status(home, store, &ports, &resolve);
+        if watched.cacheable {
+            if let Some(stamps) = Self::collect_path_stamps(&watched.paths) {
+                self.0.view_config_cache.lock().dsh_status = Some(DshStatusCache {
+                    home: home.to_owned(),
+                    ports,
+                    store_key: view.revision.clone(),
+                    profiles: watched.profiles,
+                    stamps,
+                    envs: watched.envs,
+                    current: watched.current.clone(),
+                    states: watched.states.clone(),
+                });
+            }
+        }
+        view.dsh_routes = Some(watched.states);
+        watched.current
+    }
     fn collect_path_stamps(
         paths: &[PathBuf],
     ) -> Option<Vec<(PathBuf, crate::auth_cache::PathState)>> {
-        let mut out = Vec::with_capacity(paths.len());
-        for path in paths {
-            out.push((path.clone(), crate::auth_cache::user_path_state(path)?));
-        }
-        Some(out)
+        paths
+            .iter()
+            .map(|path| Some((path.clone(), crate::auth_cache::user_path_state(path)?)))
+            .collect()
     }
     pub fn directory_view(&self) -> DirectoryClientView {
         let s = self.0.inner.lock();
