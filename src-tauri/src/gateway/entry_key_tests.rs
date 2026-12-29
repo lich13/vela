@@ -424,3 +424,18 @@ fn routed_to(g: &Gateway, key: &str) -> Option<ClientId> {
         .ok()
         .map(|(client, _)| client)
 }
+
+#[test]
+fn gateways_are_gone_through_in_one_order_whichever_was_opened_first() {
+    let root = tempfile::tempdir().unwrap();
+    let codex = Gateway::new(root.path().join("codex")).unwrap();
+    let _dsh = codex.dsh_companion(root.path().join("dsh")).unwrap();
+    let _claude = codex.companion(root.path().join("claude")).unwrap();
+    let clients = |entries: Vec<ClientId>| {
+        assert_eq!(entries, [ClientId::Codex, ClientId::Claude, ClientId::Dsh]);
+    };
+    let registry = &codex.0.registry;
+    clients(registry.gateways().iter().map(|g| g.client).collect());
+    let tokens = registry.tokens_snapshot();
+    clients(tokens.iter().map(|entry| entry.client).collect());
+}

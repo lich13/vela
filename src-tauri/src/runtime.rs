@@ -201,17 +201,31 @@ impl Runtime {
         cleanup_spool::clean(&data);
         official::recover_interrupted(&data);
         let core = Core::new(data.clone(), home)?;
-        let gateway = gateway::Gateway::new(data.clone())?;
-        let claude = gateway.companion(data.join("claude"))?;
-        let agy = gateway.agy_companion(data.join("antigravity"))?;
-        let grok = gateway.grok_companion(data.join("grok"))?;
-        let dsh = gateway.dsh_companion(data.join("dsh"))?;
-        let pi = gateway.pi_companion(data.join("pi"))?;
         let antigravity_paths = antigravity::auth::Paths::from_roots(&user_home, &data);
         let antigravity_migration_error =
             migrations::antigravity_accounts(&antigravity_paths).err();
-        let _ = antigravity::auth::poll_state(&antigravity_paths, &mut None);
-        let usage = usage::Service::new(&data);
+        // Codex's comes first: the others share the listener and the tokens
+        // it opens. Each of what follows reads files of its own.
+        let gateway = gateway::Gateway::new(data.clone())?;
+        let (claude, agy, grok, dsh, usage, diagnostics) = std::thread::scope(|scope| {
+            let claude = scope.spawn(|| gateway.companion(data.join("claude")));
+            let agy = scope.spawn(|| gateway.agy_companion(data.join("antigravity")));
+            let grok = scope.spawn(|| gateway.grok_companion(data.join("grok")));
+            let dsh = scope.spawn(|| gateway.dsh_companion(data.join("dsh")));
+            let usage = scope.spawn(|| usage::Service::new(&data));
+            let diagnostics = events::Service::new(&data);
+            (
+                joined(claude),
+                joined(agy),
+                joined(grok),
+                joined(dsh),
+                joined(usage),
+                diagnostics,
+            )
+        });
+        let (claude, agy, grok, dsh) = (claude?, agy?, grok?, dsh?);
+        // pi's settles the keys it holds of the others.
+        let pi = gateway.pi_companion(data.join("pi"))?;
         let all = [&gateway, &claude, &agy, &grok, &dsh, &pi].map(Clone::clone);
         for each in &all {
             each.set_usage(usage.clone());
@@ -223,7 +237,6 @@ impl Runtime {
         let grok_import_error = grok
             .import_initial(&PathBuf::from(core.preferences().grok_home))
             .err();
-        let diagnostics = events::Service::new(&data);
         for each in &all {
             each.set_quota_interval(core.preferences().quota_refresh_seconds);
             each.set_diagnostics(diagnostics.clone());
@@ -1023,6 +1036,13 @@ impl Runtime {
             self.sink.emit(Event::StartupError(&error));
         }
     }
+}
+
+/// What a thread of the startup answers; one that panicked panics the startup.
+fn joined<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    thread
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 const VISIBLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
