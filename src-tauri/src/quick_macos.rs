@@ -865,6 +865,10 @@ impl Host {
             (_, None) => derive_freeze_card(None),
         };
         freeze.disabled |= st.freeze_busy || st.instance_busy;
+        let there = reached(st.instances.as_ref());
+        if !there {
+            freeze.label = "未连接".into();
+        }
         let clients = visible_clients
             .iter()
             .map(|&id| ClientTabModel {
@@ -902,7 +906,6 @@ impl Host {
         let (gateway, error) = cards.map_or((None, None), |cards| (cards.gateway, cards.error));
         let error = error.or(lasting);
         // A server that is away says so whatever is shown of it.
-        let there = reached(st.instances.as_ref());
         let (absent, standing_error) = match (&gateway, selected_client) {
             (None, client) if client.is_some() || !there => {
                 (Some(absence(st.instances.as_ref(), error)), None)
