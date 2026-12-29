@@ -703,12 +703,11 @@ fn the_instances_are_there_with_a_server_and_what_is_absent_says_why() {
         );
     }
 
-    // This machine tells how fast it spends, and so does a server that
-    // is connected.
-    assert!(speed_supported(None));
-    assert!(speed_supported(Some(&alone)));
-    assert!(speed_supported(Some(&connected)));
-    assert!(!speed_supported(Some(&connecting)));
+    // This machine is always there, and a server once it is connected.
+    assert!(reached(None));
+    assert!(reached(Some(&alone)));
+    assert!(reached(Some(&connected)));
+    assert!(!reached(Some(&connecting)));
 }
 
 #[test]
@@ -1485,4 +1484,56 @@ fn same_id_host_change_clears_remote_snapshot_and_speed() {
     assert!(st.server.is_none());
     assert!(st.speed.is_none());
     assert!(st.messages.said(&Speaker::Limit, Instant::now()).is_none());
+}
+
+#[test]
+fn what_a_server_told_goes_with_its_connection_and_comes_back_only_when_it_is_asked_anew() {
+    let there = |status| InstanceState {
+        active: "srv-a".into(),
+        machines: vec![instances::Machine {
+            id: "srv-a".into(),
+            name: "Prod".into(),
+            kind: instances::Kind::Linux,
+            ssh_host: "example.invalid".into(),
+            fallback_host: None,
+            use_sudo: true,
+        }],
+        connection: instances::Connection {
+            status,
+            version: Some("0.67.0".into()),
+            unsupported: vec![],
+            error: None,
+        },
+        revision: "rev-1".into(),
+    };
+    // The channel stays the same through a loss.
+    let answer = || Answer {
+        place: Place::Server {
+            id: "srv-a".into(),
+            channel: 1,
+        },
+        client: ClientId::Codex,
+        snapshot: serde_json::from_value(server_answer()).unwrap(),
+    };
+    let mut st = EphemeralState::default();
+    apply_instances_transition(&mut st, &there(instances::Status::Connected));
+    st.keep_answer(answer());
+    // Told again and still there, it keeps what it answered.
+    apply_instances_transition(&mut st, &there(instances::Status::Connected));
+    assert!(st.server.is_some());
+
+    apply_instances_transition(&mut st, &there(instances::Status::Connecting));
+    assert!(st.server.is_none());
+    // An answer that came just before the loss is not kept after it, and why
+    // the next could not be had is not said of the connection that follows.
+    st.keep_answer(answer());
+    assert!(st.server.is_none());
+    st.server_error = Some("连接已断开".into());
+    apply_instances_transition(&mut st, &there(instances::Status::Offline));
+    assert!(st.server.is_none());
+
+    apply_instances_transition(&mut st, &there(instances::Status::Connected));
+    assert!(st.server.is_none() && st.server_error.is_none());
+    st.keep_answer(answer());
+    assert!(st.server.is_some());
 }

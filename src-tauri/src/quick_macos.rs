@@ -352,9 +352,9 @@ pub const SPEED_INTERVAL: Duration = Duration::from_secs(2);
 /// before the panel was last hidden, and the dials rest until the next.
 pub const SPEED_TTL: Duration = Duration::from_secs(6);
 
-/// Whether the shown instance tells how fast it is spending: this machine
-/// does, and a server that is connected.
-pub fn speed_supported(state: Option<&InstanceState>) -> bool {
+/// Whether the shown instance is there to tell anything: this machine is, and
+/// a server that is connected.
+pub fn reached(state: Option<&InstanceState>) -> bool {
     state.is_none_or(|state| {
         state.active == instances::LOCAL || state.connection.status == instances::Status::Connected
     })
@@ -495,10 +495,13 @@ fn active_target(state: &InstanceState) -> Option<Target> {
 }
 
 fn apply_instances_transition(st: &mut EphemeralState, state: &InstanceState) {
-    let before_active = st.instances.as_ref().map(|prev| prev.active.as_str());
-    let before_target = st.instances.as_ref().and_then(active_target);
-    let next_target = active_target(state);
-    if before_active != Some(state.active.as_str()) || before_target != next_target {
+    // What a server told is of the connection it came by: once that is lost
+    // there is nothing to show, and nothing until it is asked over the next.
+    let before = st.instances.as_ref();
+    if before.is_none_or(|before| before.active != state.active)
+        || before.and_then(active_target) != active_target(state)
+        || reached(before) != reached(Some(state))
+    {
         st.server = None;
         st.server_error = None;
         st.cancelling_waits.clear();
@@ -545,6 +548,16 @@ struct EphemeralState {
     /// How this machine's gateways stand, by client.
     platforms: HashMap<ClientId, &'static str>,
     speed: Option<SpeedRead>,
+}
+
+impl EphemeralState {
+    /// Keeps what a server answered, unless its connection was lost since.
+    fn keep_answer(&mut self, answer: Answer) {
+        if reached(self.instances.as_ref()) {
+            self.server_error = None;
+            self.server = Some(answer);
+        }
+    }
 }
 
 /// How fast an instance was spending when it was last asked.
@@ -731,13 +744,12 @@ impl Host {
             Ok((channel, snapshot)) => {
                 let place = Place::Server { id, channel };
                 if self.shows(&place) {
-                    let mut st = self.state.lock();
-                    st.server_error = None;
-                    st.server = Some(Answer {
+                    let answer = Answer {
                         place,
                         client,
                         snapshot,
-                    });
+                    };
+                    self.state.lock().keep_answer(answer);
                 }
             }
             Err(e) if e.code != crate::errors::code::STALE && self.server() == Some(id) => {
@@ -889,12 +901,16 @@ impl Host {
         };
         let (gateway, error) = cards.map_or((None, None), |cards| (cards.gateway, cards.error));
         let error = error.or(lasting);
+        // A server that is away says so whatever is shown of it.
+        let there = reached(st.instances.as_ref());
         let (absent, standing_error) = match (&gateway, selected_client) {
-            (None, Some(_)) => (Some(absence(st.instances.as_ref(), error)), None),
+            (None, client) if client.is_some() || !there => {
+                (Some(absence(st.instances.as_ref(), error)), None)
+            }
             _ => (None, error),
         };
         // The dials rest until the shown instance has been read.
-        let speed = speed_supported(st.instances.as_ref()).then(|| {
+        let speed = there.then(|| {
             let read = st.speed.as_ref().filter(|read| {
                 Some(&read.place) == place.as_ref()
                     && now_inst.saturating_duration_since(read.at) < SPEED_TTL
@@ -1179,7 +1195,7 @@ impl Host {
                 (Place::Here, speed.ok().and_then(Result::ok))
             }
             Some(id) => {
-                if !speed_supported(self.state.lock().instances.as_ref()) {
+                if !reached(self.state.lock().instances.as_ref()) {
                     return;
                 }
                 let name = "get_usage_speed";
@@ -1217,10 +1233,7 @@ impl Host {
                     continue;
                 }
                 let _ = wake_rx.borrow_and_update();
-                let target = (
-                    self.server(),
-                    speed_supported(self.state.lock().instances.as_ref()),
-                );
+                let target = (self.server(), reached(self.state.lock().instances.as_ref()));
                 self.read_speed().await;
                 let deadline = tokio::time::Instant::now() + SPEED_INTERVAL;
                 loop {
@@ -1234,7 +1247,7 @@ impl Host {
                             }
                             let now_target = (
                                 self.server(),
-                                speed_supported(self.state.lock().instances.as_ref()),
+                                reached(self.state.lock().instances.as_ref()),
                             );
                             if now_target != target {
                                 break;
