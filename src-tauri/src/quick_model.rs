@@ -32,7 +32,6 @@ pub struct FreezeCardModel {
     pub frozen: bool,
     pub disabled: bool,
     pub stages: Vec<FreezeStageModel>,
-    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -168,16 +167,9 @@ pub struct GatewayCardModel {
     pub providers: Vec<ProviderCardModel>,
 }
 
-pub(crate) fn derive_freeze_card(
-    view: Option<&freeze::View>,
-    error: Option<&str>,
-    busy: bool,
-) -> FreezeCardModel {
-    let err = error.filter(|s| !s.is_empty()).map(str::to_owned);
+pub(crate) fn derive_freeze_card(view: Option<&freeze::View>, busy: bool) -> FreezeCardModel {
     let draining = view.is_some_and(|v| v.frozen && v.draining > 0);
-    let (tone, label) = if err.is_some() {
-        ("red", "状态异常")
-    } else if let Some(v) = view {
+    let (tone, label) = if let Some(v) = view {
         if v.partial {
             ("yellow", "部分冻结")
         } else if !v.frozen {
@@ -191,13 +183,7 @@ pub(crate) fn derive_freeze_card(
         ("neutral", "读取状态")
     };
     let frozen = view.is_some_and(|v| v.frozen);
-    let button_label = if err.is_some() {
-        "重试"
-    } else if frozen {
-        "解冻"
-    } else {
-        "全局冻结"
-    };
+    let button_label = if frozen { "解冻" } else { "全局冻结" };
     let stages = view
         .map(|v| {
             [
@@ -222,9 +208,8 @@ pub(crate) fn derive_freeze_card(
         label: label.into(),
         button_label: button_label.into(),
         frozen,
-        disabled: (view.is_none() && err.is_none()) || busy || draining,
+        disabled: view.is_none() || busy || draining,
         stages,
-        error: err,
     }
 }
 
@@ -1197,7 +1182,7 @@ pub(crate) fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<Stri
     if let Ok(home) = rt.home(client) {
         rt.gateway(client).observe_home(&home);
     }
-    let freeze = derive_freeze_card(Some(&rt.gateway.freeze_gate().view()), None, false);
+    let freeze = derive_freeze_card(Some(&rt.gateway.freeze_gate().view()), false);
     match rt.gateway(client).try_view() {
         Ok(view) => Snapshot {
             freeze,

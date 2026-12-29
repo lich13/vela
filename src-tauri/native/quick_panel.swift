@@ -16,7 +16,6 @@ struct FreezeCardModel: Codable, Equatable {
     let frozen: Bool
     let disabled: Bool
     let stages: [FreezeStageModel]
-    let error: String?
 }
 
 struct ClientTabModel: Codable, Equatable, Identifiable {
@@ -198,8 +197,7 @@ struct QuickPanelViewModel: Codable, Equatable {
             buttonLabel: "全局冻结",
             frozen: false,
             disabled: true,
-            stages: [],
-            error: nil
+            stages: []
         ),
         clients: [],
         selectedClient: nil,
@@ -237,7 +235,7 @@ extension FreezeStageModel {
 
 extension FreezeCardModel {
     private enum CodingKeys: String, CodingKey {
-        case tone, label, buttonLabel, frozen, disabled, stages, error
+        case tone, label, buttonLabel, frozen, disabled, stages
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -247,7 +245,6 @@ extension FreezeCardModel {
         frozen = try c.decodeIfPresent(Bool.self, forKey: .frozen) ?? false
         disabled = try c.decodeIfPresent(Bool.self, forKey: .disabled) ?? true
         stages = try c.decodeIfPresent([FreezeStageModel].self, forKey: .stages) ?? []
-        error = try c.decodeIfPresent(String.self, forKey: .error)
     }
 }
 
@@ -902,7 +899,6 @@ struct QuickFreezeCardView: View {
 
     private var toneColor: Color {
         switch freeze.tone {
-        case "red": return palette.error
         case "yellow": return palette.warning
         case "green": return palette.success
         case "ice": return palette.iceAccent
@@ -983,13 +979,6 @@ struct QuickFreezeCardView: View {
                         stageWidth = width
                     }
                 }
-            }
-
-            if let err = freeze.error, !err.isEmpty {
-                Text(err)
-                    .font(.system(size: 12))
-                    .foregroundColor(palette.error)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 13)
