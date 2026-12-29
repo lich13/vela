@@ -2009,6 +2009,45 @@ async fn a_servers_event_goes_out_under_its_machine() {
     );
 }
 
+/// Whoever hears a server's event may ask the service about it.
+#[derive(Default)]
+struct Asks {
+    service: std::sync::OnceLock<Weak<Service>>,
+    /// Whether the service was free to be asked, of each event.
+    free: Mutex<Vec<bool>>,
+}
+
+impl Sink for Asks {
+    fn state(&self, _: &InstanceState) {}
+    fn remote(&self, _: &RemoteEvent<'_>) {
+        let service = self.service.get().unwrap().upgrade().unwrap();
+        let free = service.inner.try_lock().is_some();
+        self.free.lock().push(free);
+    }
+    fn journal(&self, _: Record) {}
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_servers_event_is_told_with_the_service_free_to_be_asked() {
+    let folder = tempdir().unwrap();
+    let (fleet, sink) = (Fleet::new(), Arc::new(Asks::default()));
+    let service = Service::new(
+        folder.path().to_path_buf(),
+        COMMANDS,
+        fleet.dialer(),
+        sink.clone(),
+    );
+    sink.service.set(Arc::downgrade(&service)).unwrap();
+    let revision = service.state().unwrap().revision;
+    let added = service.save(&revision, input(None, "Tokyo", HOST)).await;
+    let added = added.unwrap();
+    let id = &added.machines[0].id;
+    service.select(&added.revision, id).await.unwrap();
+    fleet.event("switch-notice", json!("fixture")).await;
+    settle().await;
+    assert_eq!(*sink.free.lock(), [true]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn switching_back_to_a_server_takes_up_its_parked_connection() {
     let bench = Bench::new();
