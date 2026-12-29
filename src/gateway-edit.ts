@@ -13,7 +13,10 @@ export type SaveProvider = (
   done?: string,
 ) => Promise<GatewayState | undefined>;
 
-/** Writes one edit; what comes back holds the revision the next is written against. */
+/**
+ * Writes one edit; what comes back holds the revision the next is written
+ * against. `command` asks the instance the edit was begun on, and no other.
+ */
 export async function saveGatewayEdit(
   clientId: ClientId,
   current: GatewayState,

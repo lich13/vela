@@ -59,7 +59,7 @@ export const currentShowing = () => snapshot.switches;
 /** How often the server shown came back after it was lost. */
 export const currentReturns = () => snapshot.returns;
 /** Changes whenever everything has to be read again: another instance, or one that was lost and is back. */
-export const instanceKey = () =>
+const instanceKey = () =>
   `${snapshot.state.active}#${snapshot.switches + snapshot.returns}`;
 export function setInstanceState(state: InstanceState) {
   const status = state.connection.status;
