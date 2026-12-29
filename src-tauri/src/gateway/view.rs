@@ -794,3 +794,39 @@ impl Gateway {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_view_is_not_told_after_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let gateway = Gateway::new(dir.path().join("data")).unwrap();
+        let mode = |mode: &str| {
+            gateway.request_state().editable_mut().store.mode = mode.to_owned();
+        };
+        let told = Mutex::new(Vec::new());
+        let (gateway, tell) = (&gateway, &|view: Result<View>| {
+            told.lock().push(view.unwrap().mode);
+        });
+        mode("manual");
+        std::thread::scope(|scope| {
+            let (read, was_read) = std::sync::mpsc::channel();
+            let (newer, was_told) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                gateway.tell_view(|view| {
+                    read.send(()).unwrap();
+                    // As long as a newer view could overtake it.
+                    let _ = was_told.recv_timeout(Duration::from_millis(100));
+                    tell(view);
+                });
+            });
+            was_read.recv().unwrap();
+            mode("auto");
+            gateway.tell_view(tell);
+            let _ = newer.send(());
+        });
+        assert_eq!(*told.lock(), ["manual", "auto"]);
+    }
+}
