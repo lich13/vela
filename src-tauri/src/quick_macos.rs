@@ -79,7 +79,7 @@ pub struct AbsentModel {
     pub detail: Option<String>,
     /// It is on its way.
     pub busy: bool,
-    /// The instance can be dialled again.
+    /// It can be asked for again.
     pub retry: bool,
 }
 
@@ -143,6 +143,8 @@ pub struct QuickPanelViewModel {
     pub appearance_mode: String,
     pub pinned: bool,
     pub busy: bool,
+    /// Another instance is being reached: nothing is done to the one shown.
+    pub switching: bool,
     pub freeze: FreezeCardModel,
     pub clients: Vec<ClientTabModel>,
     /// None while every platform is hidden.
@@ -325,25 +327,19 @@ pub fn absence(state: Option<&InstanceState>, error: Option<String>) -> AbsentMo
     let connection = state
         .filter(|state| state.active != instances::LOCAL)
         .map(|state| &state.connection);
-    let (title, detail) = match connection.map(|c| c.status) {
+    let (title, detail, retry) = match connection.map(|c| c.status) {
         Some(instances::Status::Offline) => {
-            let error = connection.and_then(|c| c.error.clone());
-            return AbsentModel {
-                title: "离线".into(),
-                detail: error,
-                busy: false,
-                retry: true,
-            };
+            ("离线", connection.and_then(|c| c.error.clone()), true)
         }
-        Some(instances::Status::Connecting) => ("连接中…", None),
-        _ if error.is_some() => ("无法读取供应商", error),
-        _ => ("正在读取供应商…", None),
+        Some(instances::Status::Connecting) => ("连接中…", None, false),
+        _ if error.is_some() => ("无法读取供应商", error, true),
+        _ => ("正在读取供应商…", None, false),
     };
     AbsentModel {
         title: title.into(),
-        busy: detail.is_none(),
+        busy: !retry,
         detail,
-        retry: false,
+        retry,
     }
 }
 
@@ -868,7 +864,7 @@ impl Host {
             (_, Some(answer)) => answer.snapshot.freeze.clone(),
             (_, None) => derive_freeze_card(None),
         };
-        freeze.disabled |= st.freeze_busy;
+        freeze.disabled |= st.freeze_busy || st.instance_busy;
         let clients = visible_clients
             .iter()
             .map(|&id| ClientTabModel {
@@ -939,6 +935,7 @@ impl Host {
             appearance_mode,
             pinned: prefs.pinned,
             busy: st.busy || st.instance_busy,
+            switching: st.instance_busy,
             freeze,
             clients,
             selected_client,

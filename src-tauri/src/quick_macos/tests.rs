@@ -698,7 +698,7 @@ fn the_instances_are_there_with_a_server_and_what_is_absent_says_why() {
                 "无法读取供应商".into(),
                 Some("读取失败".into()),
                 false,
-                false
+                true
             )
         );
     }
