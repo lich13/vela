@@ -1450,35 +1450,26 @@ async fn connect(
                 };
                 let fallback =
                     retryable && fallback_action(trail) == crate::events::Action::TryingNext;
-                let mut failure = failure;
-                failure.details.wait_seconds = if wait_same {
-                    Some(super::attempt::capacity_delay(cfg, failure.retry).as_secs())
-                } else {
-                    retry_delay.map(|delay| delay.as_secs())
-                };
-                trail.last_error =
-                    Some(trail.failover.report_failure(Some(&attempt_protocol), || {
-                        record_failure(
-                            &mut admission.permits,
-                            g,
-                            &admission.route,
-                            current_model.as_deref(),
-                            &failure,
-                            super::attempt::follows(
-                                retry_delay.is_some() || wait_same,
-                                fallback,
-                                failure.capacity,
-                            ),
-                            trail.attempted,
-                        )
-                    }));
+                let event = prepare_failure(
+                    &mut admission.permits,
+                    g,
+                    &admission.route,
+                    current_model.as_deref(),
+                    &failure,
+                    super::attempt::follows(wait_same, fallback, failure.capacity),
+                    trail.attempted,
+                );
                 if failure.model_unavailable {
                     admission.permits.neutral(cfg);
+                } else {
+                    settle_failure(&mut admission.permits, cfg, &failure);
+                }
+                trail.report(g, &attempt_protocol, event, retry_delay);
+                if failure.model_unavailable {
                     last_model_payload = failure.model_payload;
                     continue;
                 }
                 last_model_payload = None;
-                settle_failure(&mut admission.permits, cfg, &failure);
                 // The slot is another's from here on: a wait may be a long one.
                 let route = admission.route.clone();
                 let reset_generation = admission.reset_generation;

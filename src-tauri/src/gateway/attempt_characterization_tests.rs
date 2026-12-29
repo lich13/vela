@@ -700,14 +700,25 @@ async fn a_circuit_its_owner_opened_moves_an_http_request_on_and_is_waited_on_ov
 }
 
 #[tokio::test]
-async fn an_event_of_a_retry_in_passing_tells_its_wait_over_http_and_not_over_a_socket() {
+async fn an_event_of_a_retry_tells_its_wait_and_leaves_the_provider_its_own() {
+    let later = Step::RefuseFor(503, r#"{"error":{"message":"fixture 503"}}"#, "2");
     for wire in WIRES {
-        let owner = upstream([Step::Serve, BROKEN, BROKEN, CAPACITY, Step::Serve]).await;
+        let owner = upstream([Step::Serve, later.clone(), BROKEN, CAPACITY, Step::Serve]).await;
         let backup = upstream([Step::Serve]).await;
         let rig = Rig::new(&[&owner, &backup], |_| {}).await;
         rig.owned().await;
         let (_usage, diagnostics) = attach_observers(&rig.dir, &rig.gateway);
-        assert!(rig.ask(wire, followup()).await.served());
+        let pending = rig.asking(wire, followup());
+        // What each failure rests the provider for, whatever is told of it.
+        for (hits, rests) in [(2, 1..=2), (3, 0..=0), (4, 1..=1)] {
+            until(|| owner.hits() == hits && rig.waits() == 1).await;
+            let route = rig.gateway.route(&rig.id(0)).unwrap();
+            let rest = route
+                .health_for(&super::routing::Requirement::Model(MODEL.into()))
+                .retry_in;
+            assert!(rests.contains(&rest), "{wire:?}, hit {hits}: {rest}");
+        }
+        assert!(pending.await.unwrap().served());
         assert_eq!((owner.hits(), backup.hits()), (5, 0));
         let told: Vec<_> = rig
             .events(&diagnostics)
@@ -717,11 +728,8 @@ async fn an_event_of_a_retry_in_passing_tells_its_wait_over_http_and_not_over_a_
             .collect();
         assert_eq!(
             told,
-            match wire {
-                Wire::Http => [Some(1), Some(2), Some(1)],
-                Wire::Socket => [None, None, Some(1)],
-            }
-            .map(|seconds| (Action::RetryingSame, seconds))
+            [2, 2, 1].map(|seconds| (Action::RetryingSame, Some(seconds))),
+            "{wire:?}"
         );
     }
 }
@@ -888,6 +896,7 @@ async fn a_thread_that_goes_on_asks_an_owner_that_fails_in_passing_twice_more() 
                 (3, 0),
                 &[3],
             ),
+            case("out of capacity", &[CAPACITY, Step::Serve], (3, 0), &[1]),
             case("turned away for good", &[SPENT], (2, 1), &[]),
             Case {
                 adjust: |s| s.transient_failure_threshold = 1,
