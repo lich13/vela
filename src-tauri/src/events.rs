@@ -31,6 +31,9 @@ const MAX_ROWS: usize = 10_000;
 /// How many rows more a storm may add before the rewrite that removes them.
 const ROW_BATCH: usize = 1_000;
 const MERGE: u64 = 300;
+const WRITE_FAILED: &str = "日志写入失败，请检查文件权限与空间";
+const RAW_SAVE_FAILED: &str = "错误原文保存失败，请检查文件权限与空间";
+const RAW_PRUNE_FAILED: &str = "日志原文清理失败，请重试";
 use crate::storage::now_secs as now;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1152,6 +1155,35 @@ struct ClearMark {
     at: u64,
     files: std::collections::BTreeMap<String, u64>,
 }
+impl ClearMark {
+    /// Marks the journal as cleared now, with what the files in `read` and
+    /// those of the applications in `sources` hold by now.
+    fn here(mut read: Vec<std::path::PathBuf>, sources: ClearSources) -> Self {
+        let cutoff = now().saturating_sub(RETENTION);
+        if let Some(home) = sources.home {
+            let (transcripts, logs) = antigravity_files(&home, cutoff);
+            let files = transcripts.into_iter().chain(logs.into_iter().flatten());
+            read.extend(files.map(|(_, _, path)| path));
+        }
+        if let Some(home) = sources.claude_home {
+            let mut sessions = Vec::new();
+            session_files(&home.join("projects"), 0, cutoff, &mut sessions);
+            read.extend(sessions.into_iter().map(|(_, _, path)| path));
+        }
+        if let Some(home) = sources.pi_home {
+            read.extend(pi_files(&home, cutoff).into_iter().map(|(_, _, p)| p));
+        }
+        let held = |path: std::path::PathBuf| {
+            let meta = std::fs::metadata(&path).ok()?;
+            meta.is_file()
+                .then(|| (source_identity(&path, &meta), meta.len()))
+        };
+        Self {
+            at: now(),
+            files: read.into_iter().filter_map(held).collect(),
+        }
+    }
+}
 struct JournalSnapshot {
     cleared: Option<Arc<ClearMark>>,
     records: Vec<Arc<Record>>,
@@ -1184,6 +1216,40 @@ impl Journal {
     fn push_record(&mut self, record: Arc<Record>) {
         self.known_ids.insert(record.id.clone());
         self.records.push_back(record);
+    }
+    /// Merges `r` into the row it repeats, if that began less than the merge
+    /// window before, and answers the row as it is then.
+    fn merge(&mut self, r: &Record) -> Option<Record> {
+        let window = r.merge_seconds();
+        let mut matched = None;
+        for old in self.records.iter_mut().rev() {
+            if old.same(r) && r.last_at.saturating_sub(old.first_at) < window {
+                matched = Some(old);
+                break;
+            }
+            if old.client_id.is_none_or(|c| c.active().is_some())
+                && r.last_at.saturating_sub(old.last_at) >= window
+                && r.last_at.saturating_sub(old.first_at) >= window
+            {
+                break;
+            }
+        }
+        let row = Arc::make_mut(matched?);
+        row.last_at = r.last_at;
+        row.count = row.count.saturating_add(1);
+        row.status = r.status;
+        row.action = r.action;
+        row.attempt = r.attempt;
+        if r.reason == Reason::RequestInterrupted {
+            row.details.delivery.clone_from(&r.details.delivery);
+            row.details.last_progress_ms = r.details.last_progress_ms;
+        }
+        let row = row.clone();
+        self.aliases.push_back((r.id.clone(), row.id.clone()));
+        while self.aliases.len() > 4096 {
+            self.aliases.pop_front();
+        }
+        Some(row)
     }
     fn has_older_than(&self, cutoff: u64) -> bool {
         self.records.iter().any(|r| r.last_at < cutoff)
@@ -1272,9 +1338,9 @@ impl Journal {
         // A source import can mark the journal dirty while this snapshot is written.
         if written.is_err() {
             self.dirty = true;
-            self.error = Some("日志写入失败，请检查文件权限与空间".into());
+            self.error = Some(WRITE_FAILED.into());
         } else if pruned.is_err() {
-            self.error = Some("日志原文清理失败，请重试".into());
+            self.error = Some(RAW_PRUNE_FAILED.into());
         }
     }
     fn retained_raw_ids(&self) -> HashSet<String> {
@@ -1586,7 +1652,7 @@ fn append_lines<'a>(path: &Path, rows: impl Iterator<Item = &'a Record>) -> Resu
     let mut buf = Vec::new();
     for record in rows {
         serde_json::to_writer(&mut buf, record)
-            .map_err(|_| AppError::new(code::LOG_WRITE, "日志写入失败，请检查文件权限与空间"))?;
+            .map_err(|_| AppError::new(code::LOG_WRITE, WRITE_FAILED))?;
         buf.push(b'\n');
     }
     if buf.is_empty() {
@@ -1655,6 +1721,339 @@ fn write_records_stream(path: &Path, snapshot: &JournalSnapshot) -> Result<()> {
         Ok(())
     })
 }
+/// What a batch of jobs changed that is not in the file yet.
+#[derive(Default)]
+struct Batch {
+    /// Each row added, merged into or acknowledged as it is now, and whether
+    /// it is to raise a notification.
+    changes: Vec<(Option<Record>, bool)>,
+    /// How many of them replace a line already in the file.
+    superseded: usize,
+    /// The rows whose raw errors were handed to the store and not lost since.
+    saved_raw: Vec<String>,
+    /// A raw error could not be saved.
+    raw_failed: bool,
+}
+impl Batch {
+    fn changed(&mut self, row: Record, notify: bool) {
+        self.changes.push((Some(row), notify));
+    }
+}
+/// What the journal's one writing thread holds. It alone writes the file and
+/// the raw errors beside it, one job after another, and tells of each change
+/// once that is done.
+struct Writer {
+    path: std::path::PathBuf,
+    journal: Arc<Mutex<Journal>>,
+    raw: crate::event_raw::StoreWriter,
+    /// The store may hold raw errors of rows the journal no longer has.
+    raw_dirty: bool,
+    cursors: Arc<Mutex<FileCursors>>,
+    events: broadcast::Sender<Change>,
+}
+impl Writer {
+    /// Retention also runs after a restart, before any job is taken.
+    fn start(&mut self) {
+        let startup = {
+            let mut journal = self.journal.lock();
+            (journal.error.is_none() && self.path.exists()).then(|| {
+                let snapshot = journal.prepare_rewrite(&self.path, false);
+                (snapshot, journal.retained_raw_ids())
+            })
+        };
+        let Some((snapshot, retained)) = startup else {
+            return;
+        };
+        let written = match &snapshot {
+            Some(snapshot) => write_records_stream(&self.path, snapshot),
+            None => Ok(()),
+        };
+        let pruned = match &written {
+            Ok(()) => self.retain_raw(&retained),
+            Err(_) => Ok(()),
+        };
+        self.raw.close();
+        self.journal.lock().finish_write(written, pruned);
+    }
+    fn run(&mut self, receiver: mpsc::Receiver<Job>) {
+        let mut pending = None;
+        loop {
+            let job = match pending.take() {
+                Some(job) => job,
+                None => match receiver.recv_timeout(std::time::Duration::from_secs(3600)) {
+                    Ok(job) => job,
+                    Err(mpsc::RecvTimeoutError::Timeout) => Job::IdlePrune,
+                    Err(_) => break,
+                },
+            };
+            match job {
+                Job::Append(record) => {
+                    let mut records = vec![*record];
+                    while records.len() < 64 {
+                        match receiver.try_recv() {
+                            Ok(Job::Append(record)) => records.push(*record),
+                            Ok(barrier) => {
+                                pending = Some(barrier);
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    self.append(records);
+                }
+                Job::Clear(sources, tx) => {
+                    let _ = tx.send(self.clear(*sources));
+                }
+                Job::Prune => self.prune(false),
+                Job::IdlePrune => self.prune(true),
+                #[cfg(any(feature = "desktop", test))]
+                Job::NotificationAccepted(id) => self.notification_accepted(&id),
+            }
+        }
+    }
+    fn append(&mut self, records: Vec<Record>) {
+        let mut batch = Batch::default();
+        for record in records {
+            self.add(record, &mut batch);
+        }
+        if !batch.saved_raw.is_empty() && self.raw.commit().is_err() {
+            batch.raw_failed = true;
+            self.lose_raw(&mut batch);
+        }
+        self.write(batch, false);
+    }
+    /// Merges `r` into the row it repeats, else makes a row of it. Only a row
+    /// of its own keeps its raw error.
+    fn add(&mut self, mut r: Record, batch: &mut Batch) {
+        let raw = r.details.raw.take();
+        if let Some(raw) = &raw {
+            r.details.raw_error = Some(raw.reference(&r.id));
+            // Only the list preview is shortened. Matching and the drawer read the attachment.
+            for value in [
+                &mut r.details.message,
+                &mut r.details.upstream_code,
+                &mut r.details.upstream_reason,
+                &mut r.details.upstream_type,
+                &mut r.details.parameter,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                *value = value.chars().take(512).collect();
+            }
+        }
+        let notify = r.reason.notifiable(r.action);
+        let raw = {
+            let mut journal = self.journal.lock();
+            resolve_cause_id(
+                &mut r,
+                &journal.aliases,
+                journal.records.iter().map(Arc::as_ref),
+            );
+            if let Some(row) = journal.merge(&r) {
+                batch.superseded += 1;
+                return batch.changed(row, notify);
+            }
+            let Some(raw) = raw else {
+                batch.changed(r.clone(), notify);
+                return journal.push_record(Arc::new(r));
+            };
+            raw
+        };
+        let lost = self.raw.save_in_batch(&raw, &r.id).is_err();
+        if lost {
+            batch.raw_failed = true;
+            // The rows before it lost theirs where the store gave up the lot.
+            if !self.raw.in_transaction() && !batch.saved_raw.is_empty() {
+                self.lose_raw(batch);
+            }
+            mark_raw_incomplete(&mut r);
+        } else {
+            batch.saved_raw.push(r.id.clone());
+        }
+        batch.changed(r.clone(), notify);
+        let mut journal = self.journal.lock();
+        if lost {
+            journal.error = Some(RAW_SAVE_FAILED.into());
+        }
+        journal.push_record(Arc::new(r));
+    }
+    /// Marks the rows of `batch` whose raw errors did not reach the store
+    /// after all.
+    fn lose_raw(&self, batch: &mut Batch) {
+        let lost: HashSet<String> = batch.saved_raw.drain(..).collect();
+        let mut journal = self.journal.lock();
+        journal.error = Some(RAW_SAVE_FAILED.into());
+        for row in &mut journal.records {
+            if lost.contains(&row.id) {
+                mark_raw_incomplete(Arc::make_mut(row));
+            }
+        }
+        for row in batch.changes.iter_mut().filter_map(|(row, _)| row.as_mut()) {
+            if lost.contains(&row.id) {
+                mark_raw_incomplete(row);
+            }
+        }
+    }
+    #[cfg(any(feature = "desktop", test))]
+    fn notification_accepted(&mut self, id: &str) {
+        let row = {
+            let mut journal = self.journal.lock();
+            let row = journal.records.iter_mut().find(|r| r.id == id);
+            row.map(|row| {
+                let row = Arc::make_mut(row);
+                row.notified_at = now();
+                row.clone()
+            })
+        };
+        let batch = Batch {
+            superseded: usize::from(row.is_some()),
+            changes: vec![(row, false)],
+            ..Batch::default()
+        };
+        self.write(batch, false);
+    }
+    /// Removes the rows whose time is over and the raw errors of rows that
+    /// are gone. An `idle` round, which nobody asked for, is told of only
+    /// where it wrote the file or something is or was wrong.
+    fn prune(&mut self, idle: bool) {
+        let mut journal = self.journal.lock();
+        if journal.needs_write(&self.path) {
+            drop(journal);
+            let batch = Batch {
+                changes: vec![(None, false)],
+                ..Batch::default()
+            };
+            return self.write(batch, true);
+        }
+        let had_error = journal.error.is_some();
+        if self.raw_dirty || had_error {
+            if self.raw.retain(&journal.retained_raw_ids()).is_err() {
+                journal.error = Some(RAW_PRUNE_FAILED.into());
+            } else {
+                self.raw_dirty = false;
+                // The file needs no write and the raw errors match it, so the
+                // failure is over.
+                journal.error = None;
+            }
+        }
+        self.raw.close();
+        if !idle || had_error || journal.error.is_some() {
+            self.tell(None, journal.error.clone(), false);
+        }
+    }
+    fn clear(&mut self, sources: ClearSources) -> Result<()> {
+        // Scans keep this lock until their discovered rows are added.
+        // Clear therefore cannot race with an in-flight import.
+        let cursors = self.cursors.clone();
+        let mut cursors = cursors.lock();
+        let read = cursors.keys().cloned().collect();
+        let snapshot = JournalSnapshot {
+            cleared: Some(Arc::new(ClearMark::here(read, sources))),
+            records: Vec::new(),
+        };
+        let written = write_records_stream(&self.path, &snapshot);
+        let pruned = if written.is_ok() {
+            self.raw_dirty = true;
+            self.retain_raw(&HashSet::new())
+        } else {
+            Ok(())
+        };
+        self.raw.close();
+        let error = {
+            let mut journal = self.journal.lock();
+            if written.is_ok() {
+                cursors.clear();
+                *journal = Journal {
+                    cleared: snapshot.cleared,
+                    error: pruned.err().map(|_| RAW_PRUNE_FAILED.into()),
+                    ..Journal::default()
+                };
+            } else {
+                journal.finish_write(written.clone(), pruned);
+            }
+            journal.error.clone()
+        };
+        self.tell(None, error, false);
+        written
+    }
+    /// Writes what `batch` changed and tells of it: at the end of the file,
+    /// or with the whole file where that has to be written again. A merged or
+    /// acknowledged row is written again at the end; reading keeps the last
+    /// line of each id. To `prune` is to write the whole file or nothing.
+    fn write(&mut self, batch: Batch, prune: bool) {
+        let (snapshot, evicted, retained) = {
+            let mut journal = self.journal.lock();
+            journal.superseded += batch.superseded;
+            let rewrite = if prune || journal.needs_rewrite(&self.path) {
+                journal.prepare_rewrite_evicted(&self.path, !prune)
+            } else {
+                None
+            };
+            let (snapshot, evicted) = rewrite.unzip();
+            let retained = (!batch.raw_failed && self.raw_dirty && (snapshot.is_some() || prune))
+                .then(|| journal.retained_raw_ids());
+            (snapshot, evicted.unwrap_or_default(), retained)
+        };
+        let written = match &snapshot {
+            Some(snapshot) => write_records_stream(&self.path, snapshot),
+            None if prune => Ok(()),
+            None => {
+                let rows = batch.changes.iter().filter_map(|(row, _)| row.as_ref());
+                append_lines(&self.path, rows)
+            }
+        };
+        let pruned = if written.is_err() {
+            self.raw_dirty |= !batch.saved_raw.is_empty() || !evicted.is_empty();
+            Ok(())
+        } else if let Some(retained) = &retained {
+            self.retain_raw(retained)
+        } else if !evicted.is_empty() {
+            let deleted = self.raw.delete_ids(&evicted);
+            self.raw_dirty |= deleted.is_err();
+            deleted
+        } else {
+            Ok(())
+        };
+        self.raw.close();
+        // The whole file written and the raw errors kept being those of
+        // its rows leaves nothing an earlier failure described. A raw
+        // error this batch could not save is news, not settled.
+        let settled = snapshot.is_some()
+            && written.is_ok()
+            && pruned.is_ok()
+            && !self.raw_dirty
+            && !batch.raw_failed;
+        let error = {
+            let mut journal = self.journal.lock();
+            journal.finish_write(written, pruned);
+            if settled {
+                journal.error = None;
+            }
+            journal.error.clone()
+        };
+        for (record, notify) in batch.changes {
+            self.tell(record, error.clone(), notify);
+        }
+    }
+    fn retain_raw(&mut self, ids: &HashSet<String>) -> Result<()> {
+        self.raw.retain(ids)?;
+        self.raw_dirty = false;
+        Ok(())
+    }
+    fn tell(&self, record: Option<Record>, error: Option<String>, notify: bool) {
+        let _ = self.events.send(Change {
+            record,
+            error,
+            notify,
+        });
+    }
+}
+fn mark_raw_incomplete(row: &mut Record) {
+    if let Some(reference) = &mut row.details.raw_error {
+        reference.incomplete = Some("错误原文保存失败".into());
+    }
+}
 impl Service {
     pub fn new(data: &Path) -> Self {
         let path = data.join("diagnostics.jsonl");
@@ -1665,409 +2064,24 @@ impl Service {
         let journal = Arc::new(Mutex::new(load(&path)));
         let (events, _) = broadcast::channel(128);
         let (sender, receiver) = mpsc::sync_channel(256);
-        let j = journal.clone();
-        let events_copy = events.clone();
         let file_cursors = Arc::new(Mutex::new(FileCursors::new()));
-        let writer_cursors = file_cursors.clone();
+        let mut writer = Writer {
+            path,
+            journal: journal.clone(),
+            raw: crate::event_raw::StoreWriter::new((*raw_store).clone()),
+            raw_dirty: true,
+            cursors: file_cursors.clone(),
+            events: events.clone(),
+        };
         std::thread::spawn(move || {
             // Errors an earlier version kept as files move into the store
             // first, so the retention below covers them too.
             let adopted = crate::event_raw::adopt(&raw_path, &raw_files);
-            let mut raw_writer = crate::event_raw::StoreWriter::new((*raw_path).clone());
-            let mut raw_dirty = true;
-            // Retention also runs after restart, before processing queued writes.
-            {
-                let startup = {
-                    let mut initial = j.lock();
-                    (initial.error.is_none() && path.exists()).then(|| {
-                        let snapshot = initial.prepare_rewrite(&path, false);
-                        let retained = initial.retained_raw_ids();
-                        (snapshot, retained)
-                    })
-                };
-                if let Some((snapshot, retained)) = startup {
-                    let written = match &snapshot {
-                        Some(records) => write_records_stream(&path, records),
-                        None => Ok(()),
-                    };
-                    let pruned = if written.is_ok() {
-                        let res = raw_writer.retain(&retained);
-                        if res.is_ok() {
-                            raw_dirty = false;
-                        }
-                        res
-                    } else {
-                        Ok(())
-                    };
-                    raw_writer.close();
-                    j.lock().finish_write(written, pruned);
-                }
-            }
+            writer.start();
             if adopted.is_err() {
-                j.lock().error = Some("错误原文保存失败，请检查文件权限与空间".into());
+                writer.journal.lock().error = Some(RAW_SAVE_FAILED.into());
             }
-            let mut pending = None;
-            loop {
-                let job = match pending.take() {
-                    Some(job) => job,
-                    None => match receiver.recv_timeout(std::time::Duration::from_secs(3600)) {
-                        Ok(v) => v,
-                        Err(mpsc::RecvTimeoutError::Timeout) => Job::IdlePrune,
-                        Err(_) => break,
-                    },
-                };
-                if matches!(&job, Job::Prune | Job::IdlePrune) {
-                    let idle = matches!(&job, Job::IdlePrune);
-                    let mut current = j.lock();
-                    if !current.needs_write(&path) {
-                        let had_error = current.error.is_some();
-                        if raw_dirty || had_error {
-                            if raw_writer.retain(&current.retained_raw_ids()).is_err() {
-                                current.error = Some("日志原文清理失败，请重试".into());
-                            } else {
-                                raw_dirty = false;
-                                // The file needs no write and the raw errors
-                                // match it, so the failure is over.
-                                current.error = None;
-                            }
-                        }
-                        raw_writer.close();
-                        if !idle || had_error || current.error.is_some() {
-                            let _ = events_copy.send(Change {
-                                record: None,
-                                error: current.error.clone(),
-                                notify: false,
-                            });
-                        }
-                        continue;
-                    }
-                }
-                if let Job::Clear(sources_of, tx) = job {
-                    let ClearSources {
-                        home,
-                        claude_home,
-                        pi_home,
-                    } = *sources_of;
-                    // Scans keep this lock until their discovered rows are added.
-                    // Clear therefore cannot race with an in-flight import.
-                    let mut cursors = writer_cursors.lock();
-                    let mut sources: Vec<_> = cursors.keys().cloned().collect();
-                    let cutoff = now().saturating_sub(RETENTION);
-                    if let Some(home) = home {
-                        let (transcripts, logs) = antigravity_files(&home, cutoff);
-                        sources.extend(
-                            transcripts
-                                .into_iter()
-                                .chain(logs.into_iter().flatten())
-                                .map(|(_, _, path)| path),
-                        );
-                    }
-                    if let Some(home) = claude_home {
-                        let mut sessions = Vec::new();
-                        session_files(&home.join("projects"), 0, cutoff, &mut sessions);
-                        sources.extend(sessions.into_iter().map(|(_, _, path)| path));
-                    }
-                    if let Some(home) = pi_home {
-                        sources.extend(pi_files(&home, cutoff).into_iter().map(|(_, _, p)| p));
-                    }
-                    let cleared = ClearMark {
-                        at: now(),
-                        files: sources
-                            .into_iter()
-                            .filter_map(|path| {
-                                let meta = std::fs::metadata(&path).ok()?;
-                                meta.is_file()
-                                    .then(|| (source_identity(&path, &meta), meta.len()))
-                            })
-                            .collect(),
-                    };
-                    let snapshot = JournalSnapshot {
-                        cleared: Some(Arc::new(cleared)),
-                        records: Vec::new(),
-                    };
-                    let result = write_records_stream(&path, &snapshot);
-                    let raw_pruned = if result.is_ok() {
-                        let res = raw_writer.retain(&HashSet::new());
-                        raw_dirty = res.is_err();
-                        res
-                    } else {
-                        Ok(())
-                    };
-                    raw_writer.close();
-                    let error = {
-                        let mut current = j.lock();
-                        if result.is_ok() {
-                            current.cleared = snapshot.cleared;
-                            cursors.clear();
-                            current.sync_times.clear();
-                            current.records.clear();
-                            current.known_ids.clear();
-                            current.aliases.clear();
-                            current.dirty = false;
-                            current.superseded = 0;
-                            current.error =
-                                raw_pruned.err().map(|_| "日志原文清理失败，请重试".into());
-                        } else {
-                            current.dirty = true;
-                            current.error = Some("日志写入失败，请检查文件权限与空间".into());
-                        }
-                        current.error.clone()
-                    };
-                    let _ = events_copy.send(Change {
-                        record: None,
-                        error,
-                        notify: false,
-                    });
-                    let _ = tx.send(result);
-                    continue;
-                }
-                let cleanup = matches!(&job, Job::Prune | Job::IdlePrune);
-                let prune_only = matches!(&job, Job::Prune | Job::IdlePrune);
-                let append = matches!(&job, Job::Append(_));
-                let mut jobs = vec![job];
-                if append {
-                    while jobs.len() < 64 {
-                        match receiver.try_recv() {
-                            Ok(job @ Job::Append(_)) => jobs.push(job),
-                            Ok(barrier) => {
-                                pending = Some(barrier);
-                                break;
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                }
-                // Lines of this batch that replace one already in the file.
-                let mut superseded = 0;
-                let mut changes = Vec::with_capacity(jobs.len());
-                let mut saved_raw_ids = Vec::new();
-                let mut batch_raw_failed = false;
-                let mark_raw_incomplete =
-                    |ids: &[String],
-                     changes: &mut Vec<(Option<Record>, bool)>,
-                     j: &Mutex<Journal>| {
-                        let failed_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
-                        let mut journal = j.lock();
-                        journal.error = Some("错误原文保存失败，请检查文件权限与空间".into());
-                        for rec in &mut journal.records {
-                            if failed_set.contains(rec.id.as_str()) {
-                                let r = Arc::make_mut(rec);
-                                if let Some(reference) = &mut r.details.raw_error {
-                                    reference.incomplete = Some("错误原文保存失败".into());
-                                }
-                            }
-                        }
-                        for (changed, _) in changes.iter_mut() {
-                            if let Some(r) = changed {
-                                if failed_set.contains(r.id.as_str()) {
-                                    if let Some(reference) = &mut r.details.raw_error {
-                                        reference.incomplete = Some("错误原文保存失败".into());
-                                    }
-                                }
-                            }
-                        }
-                    };
-                for job in jobs {
-                    let mut changed = None;
-                    let mut notify = false;
-                    match job {
-                        Job::Append(r) => {
-                            let mut r = *r;
-                            let raw = r.details.raw.take();
-                            if let Some(raw) = &raw {
-                                r.details.raw_error = Some(raw.reference(&r.id));
-                                // Only the list preview is shortened. Matching and the drawer read the attachment.
-                                for value in [
-                                    &mut r.details.message,
-                                    &mut r.details.upstream_code,
-                                    &mut r.details.upstream_reason,
-                                    &mut r.details.upstream_type,
-                                    &mut r.details.parameter,
-                                ]
-                                .into_iter()
-                                .flatten()
-                                {
-                                    *value = value.chars().take(512).collect();
-                                }
-                            }
-                            notify = r.reason.notifiable(r.action);
-                            let outcome = {
-                                let mut journal = j.lock();
-                                resolve_cause_id(
-                                    &mut r,
-                                    &journal.aliases,
-                                    journal.records.iter().map(Arc::as_ref),
-                                );
-                                let merge_window = r.merge_seconds();
-                                let mut matched = None;
-                                for old in journal.records.iter_mut().rev() {
-                                    if old.same(&r)
-                                        && r.last_at.saturating_sub(old.first_at) < merge_window
-                                    {
-                                        matched = Some(old);
-                                        break;
-                                    }
-                                    if old.client_id.is_none_or(|c| c.active().is_some())
-                                        && r.last_at.saturating_sub(old.last_at) >= merge_window
-                                        && r.last_at.saturating_sub(old.first_at) >= merge_window
-                                    {
-                                        break;
-                                    }
-                                }
-                                if let Some(old_arc) = matched {
-                                    superseded += 1;
-                                    let old = Arc::make_mut(old_arc);
-                                    old.last_at = r.last_at;
-                                    old.count = old.count.saturating_add(1);
-                                    old.status = r.status;
-                                    old.action = r.action;
-                                    old.attempt = r.attempt;
-                                    if r.reason == Reason::RequestInterrupted {
-                                        old.details.delivery = r.details.delivery;
-                                        old.details.last_progress_ms = r.details.last_progress_ms;
-                                    }
-                                    let snapshot = old.clone();
-                                    let target = snapshot.id.clone();
-                                    journal.aliases.push_back((r.id, target));
-                                    while journal.aliases.len() > 4096 {
-                                        journal.aliases.pop_front();
-                                    }
-                                    Ok(snapshot)
-                                } else if raw.is_none() {
-                                    let snapshot = r.clone();
-                                    journal.push_record(Arc::new(r));
-                                    Ok(snapshot)
-                                } else {
-                                    Err(r)
-                                }
-                            };
-                            match outcome {
-                                Ok(snapshot) => {
-                                    changed = Some(snapshot);
-                                }
-                                Err(mut r) => {
-                                    let raw_failed = raw.as_ref().is_some_and(|raw| {
-                                        raw_writer.save_in_batch(raw, &r.id).is_err()
-                                    });
-                                    if !raw_failed && raw.is_some() {
-                                        saved_raw_ids.push(r.id.clone());
-                                    }
-                                    if raw_failed {
-                                        batch_raw_failed = true;
-                                        if !raw_writer.in_transaction() && !saved_raw_ids.is_empty()
-                                        {
-                                            let rolled_back = std::mem::take(&mut saved_raw_ids);
-                                            mark_raw_incomplete(&rolled_back, &mut changes, &j);
-                                        }
-                                        if let Some(reference) = &mut r.details.raw_error {
-                                            reference.incomplete = Some("错误原文保存失败".into());
-                                        }
-                                    }
-                                    let mut journal = j.lock();
-                                    if raw_failed {
-                                        journal.error =
-                                            Some("错误原文保存失败，请检查文件权限与空间".into());
-                                    }
-                                    changed = Some(r.clone());
-                                    journal.push_record(Arc::new(r));
-                                }
-                            }
-                        }
-                        #[cfg(any(feature = "desktop", test))]
-                        Job::NotificationAccepted(id) => {
-                            let mut journal = j.lock();
-                            if let Some(r_arc) = journal.records.iter_mut().find(|r| r.id == id) {
-                                let r = Arc::make_mut(r_arc);
-                                r.notified_at = now();
-                                changed = Some(r.clone());
-                                superseded += 1;
-                            }
-                        }
-                        Job::Clear(..) | Job::Prune | Job::IdlePrune => (),
-                    }
-                    changes.push((changed, notify));
-                }
-                if !saved_raw_ids.is_empty() && raw_writer.commit().is_err() {
-                    batch_raw_failed = true;
-                    let uncommitted = std::mem::take(&mut saved_raw_ids);
-                    mark_raw_incomplete(&uncommitted, &mut changes, &j);
-                }
-                let (snapshot, evicted_raw_ids, retained_raw_ids) = {
-                    let mut journal = j.lock();
-                    journal.superseded += superseded;
-                    let rewrite = if prune_only {
-                        journal.prepare_rewrite_evicted(&path, false)
-                    } else if journal.needs_rewrite(&path) {
-                        journal.prepare_rewrite_evicted(&path, true)
-                    } else {
-                        None
-                    };
-                    let (snapshot, evicted_raw) = match rewrite {
-                        Some((s, evicted)) => (Some(s), evicted),
-                        None => (None, Vec::new()),
-                    };
-                    let retained_raw =
-                        (!batch_raw_failed && raw_dirty && (snapshot.is_some() || cleanup))
-                            .then(|| journal.retained_raw_ids());
-                    (snapshot, evicted_raw, retained_raw)
-                };
-                // A merged or acknowledged row is written again at the end;
-                // reading keeps the last line of each id.
-                let result = match &snapshot {
-                    Some(records) => write_records_stream(&path, records),
-                    None if prune_only => Ok(()),
-                    None => append_lines(
-                        &path,
-                        changes.iter().filter_map(|(record, _)| record.as_ref()),
-                    ),
-                };
-                let raw_pruned = if result.is_ok() {
-                    if let Some(retained) = &retained_raw_ids {
-                        let res = raw_writer.retain(retained);
-                        if res.is_ok() {
-                            raw_dirty = false;
-                        }
-                        res
-                    } else if !evicted_raw_ids.is_empty() {
-                        let res = raw_writer.delete_ids(&evicted_raw_ids);
-                        if res.is_err() {
-                            raw_dirty = true;
-                        }
-                        res
-                    } else {
-                        Ok(())
-                    }
-                } else {
-                    if !saved_raw_ids.is_empty() || !evicted_raw_ids.is_empty() {
-                        raw_dirty = true;
-                    }
-                    Ok(())
-                };
-                raw_writer.close();
-                // The whole file written and the raw errors kept being those of
-                // its rows leaves nothing an earlier failure described. A raw
-                // error this batch could not save is news, not settled.
-                let settled = snapshot.is_some()
-                    && result.is_ok()
-                    && raw_pruned.is_ok()
-                    && !raw_dirty
-                    && !batch_raw_failed;
-                let error = {
-                    let mut journal = j.lock();
-                    journal.finish_write(result, raw_pruned);
-                    if settled {
-                        journal.error = None;
-                    }
-                    journal.error.clone()
-                };
-                for (record, notify) in changes {
-                    let _ = events_copy.send(Change {
-                        record,
-                        error: error.clone(),
-                        notify,
-                    });
-                }
-            }
+            writer.run(receiver);
         });
         Self {
             sender,
