@@ -1,18 +1,92 @@
 //! What a Codex session file tells of its use: counters that run on through
 //! the file, and through the session it was forked from.
-use super::{base, has_counters, identity, line, tail, timestamp, Cursor, SessionTiming};
+use super::{
+    base, files, has_counters, identity, line, tail, timestamp, Cursor, Scan, SessionTiming, Source,
+};
 use crate::{
     storage::{self, Result},
     usage::model::*,
 };
 use serde_json::Value;
-use std::{fs::File, io::BufReader, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::BufReader,
+    path::{Path, PathBuf},
+};
 
+#[derive(Default)]
+pub(super) struct Sessions {
+    /// The file of each session, by the session's id.
+    parents: BTreeMap<String, PathBuf>,
+    /// Where the session of each file starts from, by the file's key.
+    origins: BTreeMap<String, Origin>,
+    /// The counters each session a fork starts from stood at, up to the fork.
+    prefixes: BTreeMap<(String, i64), Vec<String>>,
+    /// Those of the session the file being read was forked from.
+    prefix: Vec<String>,
+}
+impl Source for Sessions {
+    fn files(&self, home: &Path) -> Result<Vec<PathBuf>> {
+        kept(home)
+    }
+    fn linked(&self) -> bool {
+        true
+    }
+    fn locate(&mut self, path: &Path, key: &str, scan: &Scan) -> Result<()> {
+        let start = match scan {
+            Scan::Settled(seen) if seen.meta_loaded => {
+                (seen.session.clone(), seen.parent.clone(), seen.fork_at)
+            }
+            Scan::Read(_, saved) => origin(path, saved.as_ref().as_ref())?,
+            _ => origin(path, None)?,
+        };
+        if let Some(id) = &start.0 {
+            self.parents.insert(id.clone(), path.to_owned());
+        }
+        self.origins.insert(key.to_owned(), start);
+        Ok(())
+    }
+    fn open(&mut self, key: &str, c: &mut Cursor) -> Result<()> {
+        if c.offset == 0 {
+            c.meta_loaded = true;
+            (c.session, c.parent, c.fork_at) = self.origins.get(key).cloned().unwrap_or_default();
+            c.replay = c.parent.is_some();
+        }
+        self.prefix.clear();
+        if !c.replay {
+            return Ok(());
+        }
+        let (Some(parent), Some(at)) = (&c.parent, c.fork_at) else {
+            return Err(failure("分叉会话缺少可靠时间"));
+        };
+        let fork = (parent.clone(), at);
+        if !self.prefixes.contains_key(&fork) {
+            let path = self
+                .parents
+                .get(parent)
+                .ok_or_else(|| failure("分叉父会话暂不可用"))?;
+            self.prefixes.insert(fork.clone(), parent_prefix(path, at)?);
+        }
+        self.prefix.clone_from(&self.prefixes[&fork]);
+        Ok(())
+    }
+    fn read(&mut self, v: &Value, c: &mut Cursor, at: i64) -> Vec<Record> {
+        parse(v, c, at, &self.prefix).into_iter().collect()
+    }
+}
+/// The session files in `home`, those put away among them.
+pub(super) fn kept(home: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    files(&home.join("sessions"), 0, &mut out)?;
+    files(&home.join("archived_sessions"), 0, &mut out)?;
+    Ok(out)
+}
 /// A Codex session's id, the session it was forked from, and when.
-pub(super) type Origin = (Option<String>, Option<String>, Option<i64>);
+type Origin = (Option<String>, Option<String>, Option<i64>);
 /// Where the session of a Codex file starts from: as its cursor has it where
 /// the file only grew, or else as the file begins.
-pub(super) fn origin(path: &Path, saved: Option<&Cursor>) -> Result<Origin> {
+fn origin(path: &Path, saved: Option<&Cursor>) -> Result<Origin> {
     let mut file = File::open(path).map_err(storage::io_error)?;
     let id = identity(&file)?;
     let size = file.metadata().map_err(storage::io_error)?.len();
@@ -48,7 +122,7 @@ fn meta(path: &Path) -> Result<Origin> {
     }
     Ok((None, None, None))
 }
-pub(super) fn parent_prefix(path: &Path, cutoff: i64) -> Result<Vec<String>> {
+fn parent_prefix(path: &Path, cutoff: i64) -> Result<Vec<String>> {
     let mut reader = BufReader::new(File::open(path).map_err(storage::io_error)?);
     let mut signatures = Vec::new();
     while let Some((value, _)) = line(&mut reader)? {
@@ -91,7 +165,7 @@ fn raw(v: &Value) -> Tokens {
         ..Tokens::default()
     }
 }
-pub(super) fn codex(v: &Value, c: &mut Cursor, at: i64, prefix: &[String]) -> Option<Record> {
+fn parse(v: &Value, c: &mut Cursor, at: i64, prefix: &[String]) -> Option<Record> {
     let p = &v["payload"];
     let typ = v["type"].as_str()?;
     if typ == "turn_context" {

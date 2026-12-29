@@ -1,14 +1,40 @@
 //! What a Claude Code session file tells of its use: every line of an answer
 //! repeats its usage, and an API error stands where an answer would.
-use super::{base, has_counters, Cursor, SessionTiming};
-use crate::{storage, usage::model::*};
+use super::{base, files, has_counters, Cursor, Round, SessionTiming, Source};
+use crate::{
+    storage::{self, Result},
+    usage::model::*,
+};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+pub(super) struct Sessions;
+impl Source for Sessions {
+    fn files(&self, home: &Path) -> Result<Vec<PathBuf>> {
+        let mut out = Vec::new();
+        files(&home.join("projects"), 0, &mut out)?;
+        Ok(out)
+    }
+    fn read(&mut self, v: &Value, c: &mut Cursor, at: i64) -> Vec<Record> {
+        parse(v, c, at).into_iter().collect()
+    }
+    fn finish(&mut self, round: &mut Round) {
+        // Every file that is left has been read by now, and tells of its
+        // errors itself; what is left of those whose files are gone is
+        // mended from the rest of their sessions.
+        if !round.rebuild {
+            if let Err(error) = round.store.repair_claude_errors(round.pricing) {
+                round.report.failed(&error);
+            }
+        }
+    }
+}
 
 /// The efforts a Claude Code session line may name, weakest first.
 pub(in crate::usage) const EFFORTS: [&str; 8] = [
     "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];
-pub(super) fn claude(v: &Value, c: &mut Cursor, at: i64) -> Option<Record> {
+fn parse(v: &Value, c: &mut Cursor, at: i64) -> Option<Record> {
     if c.session.is_none() {
         c.session = v["sessionId"].as_str().map(safe_id);
     }
@@ -54,7 +80,7 @@ pub(super) fn claude(v: &Value, c: &mut Cursor, at: i64) -> Option<Record> {
         return None;
     }
     if v["isApiErrorMessage"] == true {
-        return claude_error(v, c, parent, at);
+        return error(v, c, parent, at);
     }
     let m = &v["message"];
     // A line Claude Code made up itself, with no request behind it, names
@@ -207,7 +233,7 @@ pub(super) fn claude(v: &Value, c: &mut Cursor, at: i64) -> Option<Record> {
 /// line names no model, so the request is taken to have asked for the one
 /// the answer before it came from; no model answered it. A file with no
 /// answer before the line leaves the model unknown.
-fn claude_error(v: &Value, c: &Cursor, parent: Option<String>, at: i64) -> Option<Record> {
+fn error(v: &Value, c: &Cursor, parent: Option<String>, at: i64) -> Option<Record> {
     let id = safe_id(&format!(
         "claude:error:{}:{}",
         v["sessionId"].as_str()?,

@@ -2,7 +2,7 @@
 //! the request it answers. These read such files as a sync does and say how
 //! long each message took and when its first block began.
 use super::super::{model::*, pricing::Pricing, store::Store, test_support::fixture};
-use super::{claude, line, sync, timestamp, Cursor, Report};
+use super::{claude, line, sync, timestamp, Cursor, Report, Source};
 use serde_json::{json, Value};
 use std::{
     fs::{self, File, OpenOptions},
@@ -494,7 +494,9 @@ fn a_cursor_keeps_the_latest_requests_and_messages_only() {
     let mut cursor = Cursor::default();
     for i in 0..200i64 {
         let (sent, id) = (i * 1000, format!("fixture-request-{i}"));
-        assert!(claude(&request(&id, sent), &mut cursor, BASE + sent).is_none());
+        assert!(claude::Sessions
+            .read(&request(&id, sent), &mut cursor, BASE + sent)
+            .is_empty());
         let line = first(
             &format!("fixture-message-{i}"),
             "fixture-user",
@@ -503,8 +505,8 @@ fn a_cursor_keeps_the_latest_requests_and_messages_only() {
             thinking(),
             json!({"thinkingDurationMs": 500}),
         );
-        let record = claude(&line, &mut cursor, BASE + sent + 900).unwrap();
-        assert_eq!(timing(&record), (sent, sent + 900, 900, Some(400)));
+        let records = claude::Sessions.read(&line, &mut cursor, BASE + sent + 900);
+        assert_eq!(timing(&records[0]), (sent, sent + 900, 900, Some(400)));
     }
     assert_eq!(cursor.requests.len(), 128);
     assert_eq!(cursor.messages.len(), 128);
