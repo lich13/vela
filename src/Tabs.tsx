@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from "react";
 
-/** A tab: its id, its name and the accent it is told by, where it has one. */
-export type Tab<Id extends string> = readonly [id: Id, name: string, tone?: string];
+/** A tab: its id and its name. */
+export type Tab<Id extends string> = readonly [id: Id, name: string];
 
 /**
  * The tabs of a page or a dialog. One of them is in the tab order; the arrow
@@ -43,14 +43,13 @@ export default function Tabs<Id extends string>({
       role="tablist"
       aria-label={label}
     >
-      {tabs.map(([id, name, tone], index) => (
+      {tabs.map(([id, name], index) => (
         <button
           key={id}
           type="button"
           role="tab"
           id={ids && `${ids}-${id}`}
           data-tab={id}
-          data-tone={tone}
           aria-selected={shown === id}
           aria-controls={ids && `${ids}-panel`}
           tabIndex={shown === id ? 0 : -1}

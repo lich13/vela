@@ -331,14 +331,13 @@ textarea:focus {
 }
 
 /* --- What a page, a dialog or a form shows one at a time. */
-.tabs,
-.settings-tabs {
+.tabs {
   display: flex;
   align-items: center;
   gap: 2px;
 }
 
-:is(.tabs, .settings-tabs) button {
+.tabs button {
   flex-shrink: 0;
   height: var(--control);
   padding: 0 10px;
@@ -349,14 +348,13 @@ textarea:focus {
   white-space: nowrap;
 }
 
-:is(.tabs, .settings-tabs)
+.tabs
   button:hover:not(:disabled, [aria-selected="true"], [aria-pressed="true"]) {
   color: var(--ink);
   background: var(--hover);
 }
 
-:is(.tabs, .settings-tabs)
-  button:is([aria-selected="true"], [aria-pressed="true"]) {
+.tabs button:is([aria-selected="true"], [aria-pressed="true"]) {
   color: var(--accent);
   background: var(--accent-soft);
 }
@@ -913,9 +911,5 @@ details > summary {
     color: var(--error);
     background: var(--error-soft);
     border-color: transparent;
-  }
-
-  .auth-sync.warning {
-    color: var(--warning);
   }
 }

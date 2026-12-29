@@ -580,7 +580,7 @@ private extension View {
 
 /// How high the panel is to be.
 enum PanelFit {
-    static let least: CGFloat = 300
+    static let least: CGFloat = 200
     static let leastWithDetail: CGFloat = 440
     static let most: CGFloat = 860
 

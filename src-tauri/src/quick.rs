@@ -16,7 +16,7 @@ const WIDTH: f64 = 440.;
 /// What the panel's height is kept within, whatever its page asks for. The
 /// native panel goes by the same.
 #[cfg(any(not(target_os = "macos"), test))]
-const HEIGHTS: (f64, f64) = (300., 860.);
+const HEIGHTS: (f64, f64) = (200., 860.);
 #[cfg(any(not(target_os = "macos"), test))]
 pub const QUICK_IDLE_DESTROY_DELAY: Duration = Duration::from_secs(60);
 #[cfg(not(target_os = "macos"))]
@@ -771,7 +771,7 @@ mod tests {
         let large = (0., 24., 1440., 900.);
         assert_eq!(bounds(anchor, large, 1., 1000.).3, 860.);
         assert_eq!(bounds(anchor, large, 1., 412.).3, 412.);
-        assert_eq!(bounds(anchor, large, 1., 0.).3, 300.);
+        assert_eq!(bounds(anchor, large, 1., 0.).3, 200.);
         assert_eq!(bounds(anchor, large, 1.5, 412.).3, 618.);
         let (x, y, w, h) = bounds(anchor, (0., 24., 760., 480.), 1., 720.);
         assert_eq!(h, 480.);

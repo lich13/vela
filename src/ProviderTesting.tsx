@@ -27,10 +27,10 @@ import "./styles/provider-testing.css";
 
 const tabs = [
   ["connection", "连接测试"],
-  ["fingerprint", "模型指纹", "violet"],
-  ["history", "测试结果", "blue"],
-  ["detection", "定时检测", "emerald"],
-  ["bank", "指纹库", "amber"],
+  ["fingerprint", "模型指纹"],
+  ["history", "测试结果"],
+  ["detection", "定时检测"],
+  ["bank", "指纹库"],
 ] as const;
 const DEFAULT_DEGRADED_MODEL = "gpt-5.6-luna";
 type BankRun = { busy: boolean; error?: string };
