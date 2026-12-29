@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { answer, calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-import { hasDrafts } from "./drafts";
+import { hasDrafts, settleDrafts } from "./drafts";
 import type { EventRecord } from "./EventLog";
 import ProviderOverview from "./ProviderOverview";
 import {
@@ -236,6 +236,61 @@ it("writes a cap where it is read, by itself, and lets go of it on Escape", asyn
     { op: "concurrencyProvider", id: "provider-1", maxConcurrency: 9 },
     "r1",
     "并发上限已保存",
+  );
+});
+
+it("saves both caps as the page is left, the second over what the first left and over nothing changed elsewhere", async () => {
+  const user = userEvent.setup();
+  render(shown());
+  const type = async (name: string, value: string) => {
+    const cap = screen.getByRole("spinbutton", { name });
+    await user.clear(cap);
+    await user.type(cap, value);
+  };
+  const leave = async () => {
+    let left!: Promise<boolean>;
+    act(() => {
+      left = settleDrafts("离开前要保存吗？");
+    });
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "保存",
+      }),
+    );
+    return act(() => left);
+  };
+  const sent = () =>
+    save.mock.calls.map(([{ op }, revision]) => [op, revision]);
+  // The gateway as it is: a write over any other revision is refused.
+  let revision = "r1";
+  save.mockImplementation(async (_, expected) => {
+    if (expected !== revision)
+      throw { code: "CONFLICT", message: "网关设置已变化" };
+    return { revision: (revision = `${revision}+`) };
+  });
+  await type("并发上限", "8");
+  await type("RPM 上限", "90");
+  expect(await leave()).toBe(true);
+  expect(sent()).toEqual([
+    ["concurrencyProvider", "r1"],
+    ["rpmProvider", "r1+"],
+  ]);
+  expect(hasDrafts()).toBe(false);
+
+  // Changed elsewhere between the two, the second is told of it.
+  revision = "r1";
+  save.mockClear();
+  const usual = save.getMockImplementation()!;
+  save.mockImplementationOnce(async (...args) => {
+    const next = await usual(...args);
+    revision = "elsewhere";
+    return next;
+  });
+  await type("并发上限", "8");
+  await type("RPM 上限", "90");
+  expect(await leave()).toBe(false);
+  expect(part("并发与 RPM").getByRole("alert")).toHaveTextContent(
+    "网关设置已变化",
   );
 });
 
