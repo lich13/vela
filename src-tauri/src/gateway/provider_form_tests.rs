@@ -385,6 +385,8 @@ fn an_account_provider_sends_no_address_and_keeps_none() {
         // The login of DSH's own is the one it is signed in to: none is named.
         assert_eq!(provider.get("account"), account.as_str().map(|_| &account));
         assert_eq!(kept(&store)["dshModels"], Value::Null);
+        // It goes by a version from the start, as any other.
+        assert!(!store.providers[0].version.is_empty() && !store.providers[0].id.is_empty());
     }
 }
 
