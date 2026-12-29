@@ -2,14 +2,14 @@ import { ChevronRight } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
 import { command } from "./bridge";
 import { CAP_NAMES, capEdit, capOf, capProblem, type Cap } from "./cap-edit";
-import type { EventRecord } from "./EventLog";
+import { reasonText } from "./event-text";
 import type { SaveProvider } from "./gateway-edit";
-import { limitLabel } from "./limit-labels";
 import { live } from "./live";
+import { usePageRefresh } from "./page-refresh";
 import { circuitTripped } from "./provider-status";
 import { QuotaInfo } from "./Quota";
+import { shortTime } from "./short-time";
 import type { ClientId, Provider, ProviderQuota } from "./types";
-import { date } from "./usage-format";
 import {
   averageFirstToken,
   compact,
@@ -48,19 +48,6 @@ const usage = live({
   }),
 });
 
-const REASONS: Partial<Record<EventRecord["reason"], string>> = {
-  model_unavailable: "模型不支持",
-  authentication: "认证失败",
-  upstream_service: "上游服务异常",
-  network: "连接失败",
-  rate_limit: "上游限流",
-  capacity: "容量不足",
-  failover_exhausted: "请求未完成",
-  failover: "自动换商",
-  circuit_open: "供应商熔断",
-  protocol_error: "返回了应用错误",
-  request_interrupted: "请求交付提前结束",
-};
 const SHOWN = 5;
 /**
  * A provider's latest errors. The upstream's own words are left to the log,
@@ -69,23 +56,18 @@ const SHOWN = 5;
 const errors = live({
   read: async (key: string) => {
     const { client, provider } = fromKey(key);
-    const { items } = await command("get_app_events", {
+    const { items, error } = await command("get_app_events", {
       filter: { clientId: client, providerId: provider },
     });
+    if (error) throw { message: error };
     return items
       .filter(({ level }) => level !== "info")
       .slice(0, SHOWN)
       .map((e) => ({
         id: e.id,
-        at: e.lastAt,
+        at: e.lastAt * 1000,
         count: e.count,
-        text: [
-          limitLabel(e.details) || REASONS[e.reason] || e.errorCode,
-          e.status,
-          e.model,
-        ]
-          .filter(Boolean)
-          .join(" · "),
+        text: [reasonText(e), e.status, e.model].filter(Boolean).join(" · "),
       }));
   },
   watch: (held) => {
@@ -225,6 +207,10 @@ export default function ProviderOverview({
     if (idle && !wasIdle.current) void today.refresh();
     wasIdle.current = idle;
   }, [idle, today.refresh]);
+  usePageRefresh(() => {
+    void today.refresh();
+    void recent.refresh();
+  });
   const counts = today.value;
   const figures = counts && [
     ["费用", counts.requests ? counts.cost : "—"],
@@ -240,7 +226,7 @@ export default function ProviderOverview({
   return (
     <div className="provider-overview">
       {status && (
-        <div className="banner warning provider-status">
+        <div className="banner warning">
           <span>{status}</span>
           <button
             type="button"
@@ -311,7 +297,7 @@ export default function ProviderOverview({
               className="group-row provider-error"
               onClick={() => openLog(e.id)}
             >
-              <time>{date(e.at * 1000)}</time>
+              <time dateTime={new Date(e.at).toISOString()}>{shortTime(e.at)}</time>
               <span>{e.text}</span>
               {e.count > 1 && <span className="muted">×{e.count}</span>}
               <ChevronRight size={14} aria-hidden />
