@@ -21,11 +21,10 @@ export const reloadInstances = async () =>
  * `select` connects before the store names the new instance; choosing the
  * current one again retries a lost connection.
  */
-function useInstanceSelect(confirm?: () => Promise<boolean>) {
+export function useInstanceSelect(confirm?: () => Promise<boolean>) {
   const { state, remote } = useInstance();
   const [pending, setPending] = useState<string | null>(null);
-  // A failed switch goes after a while; an offline connection's error stays
-  // with the offline status and leaves once it reconnects.
+  // A failed switch goes after a while; why a connection is lost stays with it.
   const [failure, setFailure] = useTransientError();
   const offline = remote && state.connection.status === "offline";
   const select = async (id: string) => {
@@ -65,7 +64,6 @@ function useInstanceSelect(confirm?: () => Promise<boolean>) {
       : remote
         ? state.connection.status
         : ("local" as const),
-    error: failure || (offline ? (state.connection.error ?? "") : ""),
     /** What failed other than the connection itself, where that is told elsewhere. */
     failure: offline && failure === state.connection.error ? "" : failure,
   };
@@ -77,10 +75,10 @@ const statusLabel = {
   local: "",
 };
 
-type Select = ReturnType<typeof useInstanceSelect>;
+export type Select = ReturnType<typeof useInstanceSelect>;
 
 /** The instances as a menu under the current one. */
-function InstanceMenu({
+export function InstanceMenu({
   state,
   remote,
   pending,
@@ -185,39 +183,6 @@ export default function InstanceSwitch({
             onDirtyChange={onDirtyChange}
           />
         </Suspense>
-      )}
-    </div>
-  );
-}
-
-/** Quick panel: the same menu in a row of its own, shown once a server exists. */
-export function QuickInstances() {
-  const instances = useInstanceSelect();
-  const { state, select, status, error } = instances;
-  if (!state.machines.length) return null;
-  return (
-    <div className="quick-instances">
-      <InstanceMenu {...instances} />
-      {status === "connecting" && (
-        <span className="quick-instance-status" role="status">
-          {statusLabel.connecting}…
-        </span>
-      )}
-      {status === "offline" && (
-        <button
-          type="button"
-          className="text-button"
-          onClick={() => void select(state.active)}
-        >
-          重试
-        </button>
-      )}
-      {(error || status === "offline") && (
-        <div className="quick-feedback error" role="alert">
-          {status === "offline"
-            ? [statusLabel.offline, error].filter(Boolean).join("：")
-            : error}
-        </div>
       )}
     </div>
   );

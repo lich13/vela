@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { command } from "./bridge";
 import { errorOf, type ClientId, type GatewayState } from "./types";
+import { refit } from "./quick-height";
 import { formatBytes } from "./usage-format";
+/** How many are listed until all of them are asked for. */
+const FEW = 2;
 const phases: Record<string, string> = {
   admission: "等待准入",
   headers: "等待首字节",
@@ -27,7 +30,8 @@ export default function QuickWaits({
   error: (s: string) => void;
 }) {
   const [now, setNow] = useState(Date.now()),
-    [busy, setBusy] = useState<string[]>([]);
+    [busy, setBusy] = useState<string[]>([]),
+    [all, setAll] = useState(false);
   const receivedAt = useMemo(() => Date.now(), [gateway.pendingRequests]);
   const elapsed = (phase: string) =>
     phase === "frozen" ? 0 : Math.max(0, Math.floor((now - receivedAt) / 1000));
@@ -56,75 +60,92 @@ export default function QuickWaits({
     (r) => r.elapsedSeconds + elapsed(r.phase) >= 60,
   );
   if (!requests.length) return null;
+  const resend = async (requestId: string) => {
+    setBusy((v) => [...v, requestId]);
+    try {
+      const outcome = await command("cancel_gateway_wait", {
+        clientId,
+        requestId,
+      });
+      notify(
+        outcome === "resent"
+          ? "已打断并重发"
+          : outcome === "ended"
+            ? "回应已开始交付，已中止，需由客户端重试"
+            : "等待已结束",
+      );
+    } catch (e) {
+      error(errorOf(e).message);
+    } finally {
+      setBusy((v) => v.filter((id) => id !== requestId));
+    }
+  };
   return (
-    <section className="quick-long-waits" aria-label="长时间等待">
-      {requests.map((r) => (
-        <div className="quick-wait-row" key={r.requestId}>
-          <div className="quick-wait-identity">
-            <strong
-              title={gateway.providers.find((p) => p.id === r.providerId)?.name}
-            >
-              {gateway.providers.find((p) => p.id === r.providerId)?.name ??
-                "等待供应商"}
-            </strong>
-            <span title={r.model ?? undefined}>{r.model ?? "未指定模型"}</span>
-          </div>
-          <button
-            className="secondary"
-            disabled={busy.includes(r.requestId)}
-            onClick={async () => {
-              setBusy((v) => [...v, r.requestId]);
-              try {
-                const outcome = await command("cancel_gateway_wait", {
-                  clientId,
-                  requestId: r.requestId,
-                });
-                notify(
-                  outcome === "resent"
-                    ? "已打断并重发"
-                    : outcome === "ended"
-                      ? "回应已开始交付，已中止，需由客户端重试"
-                      : "等待已结束",
-                );
-              } catch (e) {
-                error(errorOf(e).message);
-              } finally {
-                setBusy((v) => v.filter((id) => id !== r.requestId));
-              }
-            }}
-          >
-            {busy.includes(r.requestId) ? "重发中…" : "重发"}
-          </button>
-          <div className="quick-wait-timing">
-            <time>
-              {new Date(r.startedAt * 1000).toLocaleTimeString("zh-CN", {
-                hour12: false,
-              })}
-            </time>
-            <span>{phases[r.phase] ?? r.phase}</span>
-          </div>
-          <div className="quick-wait-timing">
-            <span>
-              本次 {r.attemptSeconds + elapsed(r.phase)} 秒 · 总计{" "}
-              {r.elapsedSeconds + elapsed(r.phase)} 秒
-              {r.remainingSeconds != null &&
-                ` · 剩余 ${Math.max(0, r.remainingSeconds - elapsed(r.phase))} 秒`}
-            </span>
-          </div>
-          {r.receivedBytes != null && (
-            <div className="quick-wait-transfer">
-              <span>已收 {formatBytes(r.receivedBytes)}</span>
-              <span>
-                {(r.silentSeconds != null
-                  ? r.silentSeconds + elapsed(r.phase)
-                  : 0) >= 5
-                  ? `静默 ${(r.silentSeconds ?? 0) + elapsed(r.phase)} 秒`
-                  : `${formatBytes(r.bytesPerSecond ?? 0)}/s`}
-              </span>
+    <section className="quick-long-waits group" aria-label="长时间等待">
+      {(all ? requests : requests.slice(0, FEW)).map((r) => {
+        const provider =
+          gateway.providers.find((p) => p.id === r.providerId)?.name ??
+          "等待供应商";
+        const silent =
+          r.silentSeconds != null ? r.silentSeconds + elapsed(r.phase) : 0;
+        return (
+          <div className="quick-wait-row" key={r.requestId}>
+            <div className="quick-wait-says">
+              <div className="quick-wait-identity">
+                <strong title={provider}>{provider}</strong>
+                <span title={r.model ?? undefined}>
+                  {r.model ?? "未指定模型"}
+                </span>
+                <time>
+                  {new Date(r.startedAt * 1000).toLocaleTimeString("zh-CN", {
+                    hour12: false,
+                  })}
+                </time>
+              </div>
+              <div className="quick-wait-timing">
+                <span>{phases[r.phase] ?? r.phase}</span>
+                <span>
+                  本次 {r.attemptSeconds + elapsed(r.phase)} 秒 · 总计{" "}
+                  {r.elapsedSeconds + elapsed(r.phase)} 秒
+                  {r.remainingSeconds != null &&
+                    ` · 剩余 ${Math.max(0, r.remainingSeconds - elapsed(r.phase))} 秒`}
+                </span>
+              </div>
+              {r.receivedBytes != null && (
+                <div className="quick-wait-transfer">
+                  <span>已收 {formatBytes(r.receivedBytes)}</span>
+                  <span>
+                    {silent >= 5
+                      ? `静默 ${silent} 秒`
+                      : `${formatBytes(r.bytesPerSecond ?? 0)}/s`}
+                  </span>
+                </div>
+              )}
             </div>
-          )}
-        </div>
-      ))}
+            <button
+              type="button"
+              className="secondary compact"
+              disabled={busy.includes(r.requestId)}
+              onClick={() => void resend(r.requestId)}
+            >
+              {busy.includes(r.requestId) ? "重发中…" : "重发"}
+            </button>
+          </div>
+        );
+      })}
+      {requests.length > FEW && (
+        <button
+          type="button"
+          className="text-button"
+          aria-expanded={all}
+          onClick={() => {
+            setAll(!all);
+            refit();
+          }}
+        >
+          {all ? "收起" : `其余 ${requests.length - FEW} 个请求`}
+        </button>
+      )}
     </section>
   );
 }

@@ -1,37 +1,29 @@
-@layer layout {
-/* Rounded, card-layered QuickPanel & QuickFreeze surface */
+/* The quick panel where a web view draws it: the same arrangement as the
+   native one, a window as high as what is in it. */
+@layer pages {
 html:has(.quick-panel),
 body:has(.quick-panel),
 #root:has(.quick-panel) {
-  height: 100dvh;
+  height: 100%;
   overflow: hidden;
 }
 
+/* Its window gives it its corners and its edge. The ice lies behind what is
+   read and pressed. */
 .quick-panel {
-  height: 100%;
-  max-height: 100dvh;
+  --inset: 12px;
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-lg);
+  height: 100%;
+  padding: 10px var(--inset) 0;
   background: var(--canvas);
-  box-shadow: var(--shadow-lg);
   overflow: hidden;
 }
 
-/* Header pill bar */
-.quick-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 4px 6px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
+.quick-panel > :not(.quick-scroll) {
   flex-shrink: 0;
 }
 
@@ -39,565 +31,658 @@ body:has(.quick-panel),
   flex: 1;
 }
 
-.quick-toolbar .segmented {
-  margin: 0;
+/* What is pressed is filled rather than framed, and one height in a row. */
+.quick-panel :is(.secondary, .instance-menu summary, .quick-select, .provider-controls button) {
   border: 0;
-  padding: 2px;
-  background: var(--surface-subtle);
+  background: var(--hover);
 }
 
-.quick-toolbar .segmented button {
-  padding: 5px 14px;
+.quick-panel :is(.secondary, .instance-menu summary, .quick-select, .provider-controls button):hover:not(:disabled) {
+  background: var(--pressed);
 }
 
-.quick-toolbar .icon-button {
-  border-radius: var(--radius-pill);
+.quick-panel .icon-button {
+  width: var(--control-sm);
+  height: var(--control-sm);
 }
 
-.quick-toolbar .icon-button[aria-pressed="true"] {
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-
-/* Instance row above the toolbar */
-.quick-instances {
+/* --- The head: the freeze, the instance, the pin and the way out. */
+.quick-header {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
+  height: var(--control);
 }
 
-.quick-instances .instance-menu {
-  flex: 1;
+.quick-header > .icon-button + .icon-button {
+  margin: 0 -4px 0 -6px;
+}
+
+.quick-header > .icon-button[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.quick-header .instance-menu {
+  flex: 0 1 auto;
   min-width: 0;
 }
 
-.quick-instances .instance-menu summary {
-  height: 32px;
-}
-
-.quick-instance-status {
+.quick-header .instance-menu summary {
+  gap: 5px;
+  max-width: 124px;
+  height: var(--control-sm);
   font-size: var(--text-sm);
+}
+
+.quick-header .instance-menu .menu-popover {
+  left: auto;
+  right: 0;
+  max-height: min(60vh, 320px);
+}
+
+/* --- How fast it is spending. */
+.quick-speed-line {
   color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
 }
 
-.quick-instances .quick-feedback {
-  flex-basis: 100%;
+.quick-speed-line span {
+  margin-left: 4px;
 }
 
-/* Live rate card: every platform together on the large dial, each on its own */
 .quick-speed {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  flex: 0 0 auto;
-  padding: 6px 10px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--line);
-  background:
-    radial-gradient(
-      120% 150% at 0% 0%,
-      color-mix(in srgb, var(--accent) 10%, transparent),
-      transparent 58%
-    ),
-    radial-gradient(
-      110% 140% at 100% 100%,
-      color-mix(in srgb, var(--purple) 8%, transparent),
-      transparent 60%
-    ),
-    var(--surface);
-  box-shadow: var(--shadow-sm);
+  gap: 6px;
+  padding: 8px 6px 8px 10px;
 }
 
 .quick-speed-clients {
   display: flex;
   flex: 1;
   min-width: 0;
-  padding-left: 8px;
-  border-left: 1px solid var(--line);
+}
+
+.quick-speed-clients:empty {
+  display: none;
 }
 
 .quick-speed-clients .speedometer {
   flex: 1 1 0;
 }
 
-/* With every platform hidden the total stands alone, with no rule beside it. */
-.quick-speed-clients:empty {
-  display: none;
-}
-
-/* Scrollable body */
-.quick-scroll {
-  min-height: 0;
-  min-width: 0;
-  flex: 1;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 0 1px;
-}
-
-.quick-body {
+/* --- The platforms, and how the gateway of each stands. */
+.quick-platforms {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
-.quick-panel .client-selection {
-  display: flex;
+.quick-platforms button {
   flex: 1 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  flex-wrap: wrap;
-  margin: 0;
-  padding: 2px;
-  border-radius: var(--radius-pill);
-  background: var(--surface-subtle);
+  padding: 0 4px;
 }
 
-.quick-panel .client-selection button {
-  flex: 1 1 auto;
-  text-align: center;
-  padding: 5px 8px;
-  border-radius: var(--radius-pill);
-  white-space: nowrap;
+.quick-platforms button[aria-pressed="true"] {
+  font-weight: 600;
 }
 
-/* Gateway status bar card */
-.quick-status {
+.quick-platforms .dot {
+  background: var(--client-tone);
+}
+
+.quick-platforms .dot[data-state="piOnly"] {
+  border: 1.5px solid var(--client-tone);
+  background: none;
+}
+
+.quick-platforms .dot[data-state="stopped"] {
+  background: var(--line-strong);
+}
+
+/* --- The gateway of the platform chosen. */
+.quick-gateway {
   display: flex;
-  gap: 8px;
   align-items: center;
-  padding: 8px 11px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  gap: 8px;
+  height: var(--control);
 }
 
-.quick-status .text-button {
-  padding: 4px 10px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
-  background: var(--surface-subtle);
+.quick-gateway > strong {
+  font-weight: 600;
+}
+
+.quick-gateway > .warning {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-gateway .segmented {
+  height: var(--control-sm);
+}
+
+.quick-standing {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  color: var(--error);
+  font-size: var(--text-sm);
+  line-height: 16px;
+}
+
+.quick-standing svg {
+  margin-top: 1px;
+}
+
+.quick-standing span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* --- What scrolls once the panel can grow no more. */
+.quick-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  margin: 0 calc(var(--inset) * -1);
+  padding: 0 var(--inset);
+  overflow: hidden auto;
+  scrollbar-width: thin;
+}
+
+.quick-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-bottom: var(--inset);
+}
+
+/* With nothing to list, what to do next has the room to itself. */
+.quick-scroll.group {
+  display: grid;
+  align-content: center;
+  margin: 0 0 var(--inset);
+  padding: 0;
+}
+
+.quick-scroll.group .quick-list {
+  padding: 0;
+}
+
+.quick-note {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 22px 24px;
+  text-align: center;
+}
+
+.quick-note strong {
+  font-weight: 500;
+}
+
+.quick-note[role="status"] {
   color: var(--muted);
 }
 
-.quick-status .text-button:hover:not(:disabled) {
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-
-.quick-status .text-button[aria-pressed="true"] {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
-}
-
-.quick-status .icon-button {
-  border-radius: var(--radius-pill);
-  background: var(--surface-subtle);
-  border: 1px solid var(--line);
-}
-
-.quick-waiting {
-  padding: 6px 12px;
-  border-radius: var(--radius-pill);
-  background: var(--warning-soft);
-  border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--line));
-  font-size: var(--text-sm);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--warning);
-}
-
-/* Long waits card */
-.quick-long-waits {
-  max-height: 240px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
+.quick-note p {
+  display: -webkit-box;
   margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
+.quick-note .primary {
+  margin-top: 6px;
+  padding: 0 14px;
+  font-size: var(--text-sm);
+}
+
+/* --- What has waited a minute. */
 .quick-wait-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 5px 8px;
-  padding: 10px 12px;
-  font-size: var(--text-md);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
 }
 
-.quick-wait-row + .quick-wait-row {
+.quick-wait-row + *,
+.quick-long-waits > .text-button {
   border-top: 1px solid var(--line);
 }
 
-.quick-wait-row button {
-  height: 32px;
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  align-self: center;
-  font-size: inherit;
-}
-
-.quick-wait-identity {
+.quick-wait-says {
   display: grid;
-  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
   gap: 2px;
-}
-
-.quick-wait-identity > * {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.quick-wait-identity strong {
-  font-weight: 600;
-}
-
-.quick-wait-identity span {
+  min-width: 0;
   color: var(--muted);
-}
-
-.quick-wait-timing,
-.quick-wait-transfer {
-  grid-column: 1 / -1;
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--muted);
-  font-size: inherit;
+  font-size: var(--text-sm);
+  line-height: 17px;
   font-variant-numeric: tabular-nums;
 }
 
-/* Provider cards */
-.quick-scroll .sortable-providers {
-  gap: 7px;
+.quick-wait-says > div {
+  display: flex;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
+.quick-wait-identity {
+  gap: 6px;
+}
+
+.quick-wait-identity strong {
+  flex: 0 1 auto;
+  max-width: 60%;
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+
+.quick-wait-identity span {
+  flex: 1;
+  min-width: 0;
+}
+
+.quick-wait-identity :is(strong, span) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:is(.quick-wait-timing, .quick-wait-transfer) span + span::before {
+  content: " · ";
+  white-space: pre;
+}
+
+.quick-long-waits > .text-button {
+  justify-content: center;
+  width: 100%;
+  height: var(--control);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+
+/* --- The providers: one box, a row each. */
+.quick-list .sortable-providers {
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
 }
 
 .quick-provider {
   position: relative;
   min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-  transition:
-    border-color 120ms ease,
-    background 120ms ease,
-    box-shadow 120ms ease;
+  padding: 7px 6px;
 }
 
 .quick-provider:hover {
-  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--hover) 50%, transparent);
 }
 
 .quick-provider.selected {
-  background:
-    linear-gradient(
-      135deg,
-      var(--accent-soft) 0%,
-      var(--accent-soft) 100%
-    ),
-    var(--surface);
-  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
-  box-shadow:
-    var(--shadow-sm),
-    var(--shadow-sm);
+  background: var(--accent-soft);
+}
+
+.quick-provider + .quick-provider::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50px;
+  right: 0;
+  height: 1px;
+  background: var(--line);
+}
+
+.quick-provider.is-dragging {
+  border-radius: var(--radius-sm);
+  background: var(--popover);
+  outline: none;
 }
 
 .quick-provider-main {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex-wrap: nowrap;
-  min-width: 0;
+  gap: 6px;
+  height: var(--control-sm);
+}
+
+.quick-provider .provider-drag {
+  flex: none;
+  width: 14px;
+  height: var(--control-sm);
+  opacity: 0.55;
+}
+
+.quick-provider:hover .provider-drag,
+.quick-provider .provider-drag:focus-visible {
+  opacity: 1;
+}
+
+/* Its turn in the queue, or the mark of the one chosen. */
+.quick-place {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  width: 24px;
+  color: var(--accent);
 }
 
 .quick-priority {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: var(--radius-pill);
-  background: var(--surface-subtle);
-  color: var(--accent);
+  color: var(--muted);
   font-size: var(--text-xs);
-  font-weight: 640;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
 }
 
-.quick-name {
-  display: block;
-  min-width: 0;
-  flex: 1;
-  padding: 2px 0;
+.quick-provider .provider-title {
+  font-weight: 500;
 }
 
-.quick-provider-main .quick-name {
-  flex: 1 1 80px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* A balance is plain text until there is something to see to. */
+.quick-provider .quota-compact {
+  flex: none;
+  gap: 0;
 }
 
-/* The capsule's parts lay out in the provider row itself: the name and the
-   plan badge give way, and the amount is never cut short. */
-.quick-provider-main .quota-compact {
-  display: contents;
-  font-size: var(--text-md);
-  white-space: nowrap;
+.quick-provider .quota-subscription {
+  display: none;
 }
 
-.quick-provider-main .quota-compact .quota-value {
-  min-width: calc(5ch + 10px);
-  padding-inline: 4px;
-  flex-shrink: 0;
+.quick-provider .quota-compact .quota-value {
+  height: var(--control-sm);
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--ink);
+  font-weight: 500;
 }
 
-.quick-provider-main .quota-compact .icon-button {
-  flex: 0 0 22px;
-  width: 22px;
-  height: 22px;
+.quick-provider .quota-compact .quota-value:not(:disabled):hover {
+  background: var(--hover);
+  color: var(--ink);
+  filter: none;
 }
 
-.quick-provider-main .quota-subscription {
-  min-width: 0;
-  max-width: 64px;
-  padding-inline: 4px;
-  font-size: inherit;
-  white-space: nowrap;
-  flex-shrink: 1;
+.quick-provider .quota-compact[data-tone="neutral"] .quota-value {
+  color: var(--muted);
+}
+
+.quick-provider .quota-compact[data-tone="warn"] .quota-value {
+  color: var(--warning);
+}
+
+.quick-provider .quota-compact[data-tone="critical"] .quota-value {
+  color: var(--error);
+}
+
+.quick-provider .quota-compact .icon-button,
+.quick-panel .quick-more {
+  width: 20px;
+  border-radius: var(--radius-sm);
+}
+
+.quick-provider .quota-query-error {
+  color: var(--error);
 }
 
 .quick-select {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  flex: 0 0 auto;
-  width: auto;
-  min-width: 42px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
-  background: var(--surface-subtle);
+  flex: none;
+  width: 52px;
+  height: var(--control-sm);
+  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--ink);
-  white-space: nowrap;
+  font-weight: 500;
 }
 
-.quick-select:hover:not(:disabled) {
-  background: var(--elevated);
-  border-color: var(--line-strong);
-}
-
-.quick-select[aria-pressed="true"] {
+.quick-panel .quick-select[aria-pressed="true"],
+.quick-panel .provider-takeover[aria-pressed="true"] {
   background: var(--accent-soft);
   color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 
-.quick-provider-main .icon-button,
-.quick-provider-settings {
-  position: static;
-  flex-shrink: 0;
-  width: 26px;
-  height: 26px;
+.quick-more svg {
+  transition: transform 120ms ease;
+}
+
+.quick-more[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+/* What there is to say of it now: nothing, as a rule. */
+.quick-provider-says {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 16px;
+  margin: 2px 0 0 50px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-provider-says > * {
+  flex: none;
+  margin: 0;
   padding: 0;
-  min-height: 26px;
-  border-radius: var(--radius-pill);
+  border: 0;
+  background: none;
+  font-size: inherit;
+  font-weight: inherit;
 }
 
-.quick-provider-alert {
-  display: block;
-  max-width: calc(100% - 26px);
-  padding: 3px 8px;
-  min-height: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: var(--warning-soft);
-  color: var(--warning);
-  text-align: left;
+.quick-provider-says .provider-binding {
+  color: var(--muted);
+}
+
+.quick-provider-says .quick-provider-alert {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: 2px;
+  min-width: 0;
+}
+
+.quick-provider-alert span {
   overflow: hidden;
   text-overflow: ellipsis;
-  margin: 6px 0 2px 24px;
 }
 
-.quick-provider-alert:hover {
+.quick-provider-says .quick-provider-reset {
+  width: auto;
+  height: auto;
+  color: var(--accent);
+}
+
+.quick-provider-says button:hover:not(:disabled) {
   text-decoration: underline;
 }
 
-.quick-provider-secondary {
+.quick-provider-settings {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-top: 7px;
-  padding-top: 7px;
-  border-top: 1px dashed var(--line);
+  gap: 4px;
+  margin: 6px 0 0 50px;
 }
 
-.quick-provider-secondary .provider-controls {
-  width: 100%;
-  justify-content: flex-start;
+.quick-provider .provider-controls {
+  flex: 1;
   flex-wrap: nowrap;
+  justify-content: flex-start;
   gap: 4px;
 }
 
-.quick-provider-secondary .provider-concurrency,
-.quick-provider-secondary .provider-rpm,
-.quick-provider-secondary .provider-takeover {
-  height: 24px;
-  padding: 0 5px;
-  font-size: var(--text-sm);
+.quick-provider .provider-controls button {
+  height: var(--control-sm);
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  font-weight: 500;
 }
 
-.quick-feedback {
-  padding: 9px 12px;
-  font-size: var(--text-sm);
-  border-radius: var(--radius-md);
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
-  background: var(--selection);
-  overflow-wrap: anywhere;
+.quick-provider .provider-controls svg,
+.quick-provider .policy-dot {
+  display: none;
 }
 
-.quick-empty {
+/* A tick, drawn as two sides of a box. */
+.quick-provider [aria-pressed="true"] .policy-dot {
+  display: block;
+  width: 4px;
+  height: 8px;
+  margin: -2px 2px 0 1px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  border-radius: 0;
+  background: none;
+  transform: rotate(40deg);
+}
+
+/* --- The foot: the main window, and what is this machine's alone. */
+.quick-foot {
+  position: relative;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 2px;
+  height: 36px;
+  /* What scrolls goes under it, with no gap between. */
+  margin: -8px calc(var(--inset) * -1) 0;
+  padding: 0 8px;
+  border-top: 1px solid var(--line);
   color: var(--muted);
-  padding: 28px 14px;
-  border: 1px dashed var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  font-size: var(--text-sm);
 }
 
-/* Bottom controls & footer dock */
-.quick-controls {
-  flex-shrink: 0;
-  padding: 9px 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-  display: grid;
-  gap: 6px;
-}
-
-.quick-controls button {
-  display: flex;
-  gap: 8px;
+.quick-foot > button {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 100%;
-  padding: 6px 10px;
+  gap: 3px;
+  height: var(--control-sm);
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+}
+
+.quick-foot > button:hover {
+  background: var(--hover);
   color: var(--ink);
-  background: var(--surface-subtle);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  text-align: center;
-  font-size: var(--text-sm);
-  font-weight: 600;
 }
 
-.quick-controls button:hover:not(:disabled) {
-  background: var(--elevated);
-  border-color: var(--line-strong);
-}
-
-.quick-quit-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 7px;
-}
-
-.quick-quit-actions button {
-  font-size: var(--text-sm);
-  min-height: 32px;
-  padding: 4px 8px;
-  white-space: nowrap;
+.quick-power {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 6px;
 }
 
 .quick-power .switch {
-  display: flex;
-  gap: 8px;
-  padding: 0 4px;
-  font-size: var(--text-sm);
+  flex-direction: row-reverse;
+  gap: 6px;
+  font-size: inherit;
 }
 
-.quick-power .switch input {
-  order: 1;
-  margin-left: auto;
+.quick-power .switch input[type="checkbox"] {
+  width: 28px;
+  height: 16px;
 }
 
-.quick-power > span {
-  color: var(--error);
-  font-size: var(--text-sm);
+.quick-power .switch input[type="checkbox"]::before {
+  width: 12px;
+  height: 12px;
 }
 
-.quick-force:hover:not(:disabled) {
-  color: var(--error);
-  border-color: color-mix(in srgb, var(--error) 38%, var(--line));
+.quick-power .switch input[type="checkbox"]:checked::before {
+  transform: translateX(12px);
 }
 
-.quick-footer {
-  min-height: 32px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-shrink: 0;
-  padding: 0 6px;
-  color: var(--muted);
-  font-size: var(--text-sm);
+.quick-foot .account-menu summary {
+  height: var(--control-sm);
+  background: var(--hover);
 }
 
-.quick-footer button {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-  padding: 5px 10px;
-  border-radius: var(--radius-pill);
+.quick-foot .account-menu summary:hover {
+  background: var(--pressed);
 }
 
-.quick-footer button:hover {
+.quick-foot .menu-popover {
   color: var(--ink);
-  background: var(--surface);
 }
 
-
-.quick-power-error {
+/* --- What is said for a while, over the foot and in nobody's way. */
+.quick-toasts {
+  position: absolute;
+  right: var(--inset);
+  bottom: calc(100% + 8px);
+  left: var(--inset);
+  z-index: 10;
   display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.quick-power-error span {
-  flex: 1;
-}
-.quick-power-error button {
-  flex: 0 0 auto;
-  width: auto;
-}
+  flex-direction: column;
+  gap: 6px;
+  color: var(--ink);
+  pointer-events: none;
 }
 
-@layer modifiers {
-  .quick-feedback.error {
-    color: var(--error);
-    border-color: color-mix(in srgb, var(--error) 32%, var(--line));
-    background: var(--error-soft);
+.quick-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 6px 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--popover);
+  box-shadow: var(--shadow-md);
+  line-height: 20px;
+  pointer-events: auto;
+  animation: quick-toast-in 160ms ease-out;
+}
+
+.quick-toast[role="status"] {
+  order: 1;
+}
+
+.quick-toast > svg {
+  margin-top: 3px;
+}
+
+.quick-toast > span {
+  display: -webkit-box;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow-wrap: anywhere;
+}
+
+.quick-toast .icon-button {
+  width: 20px;
+  height: 20px;
+}
+
+@keyframes quick-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
   }
+}
+
+.quick-detail {
+  width: 392px;
+}
+
+.quick-detail .modal-heading {
+  padding: 10px 10px 6px 16px;
+}
+
+.quick-detail .modal-body {
+  padding: 4px 16px 14px;
+}
 }

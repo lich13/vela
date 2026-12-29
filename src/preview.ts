@@ -430,7 +430,7 @@ export async function run(
     emit("quick-state", { ...quick });
     return { ...quick };
   }
-  if (name === "quick_ready" || name === "hide_quick" || name === "close_main")
+  if (["quick_ready", "resize_quick", "hide_quick", "close_main"].includes(name))
     return;
   if (name === "open_main") {
     location.search = "";

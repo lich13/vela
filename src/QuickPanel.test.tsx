@@ -153,8 +153,7 @@ it("refreshes the waiting budget once on freeze and thaw", async () => {
   render(<QuickPanel />);
   await screen.findByText("api.example.com");
   await waitFor(() => expect(mock.listeners.has("gateway-freeze")).toBe(true));
-  const reads = () =>
-    calls("get_gateway").length;
+  const reads = () => calls("get_gateway").length;
   const before = reads();
   await act(async () =>
     mock.listeners.get("gateway-freeze")?.({
@@ -219,7 +218,7 @@ it("uses current revisions for quick actions without initializing the main windo
   );
 });
 
-it("renders static provider titles without inline rename and exposes reset in the quick panel", async () => {
+it("renders static provider titles without inline rename and offers the reset where a circuit is open", async () => {
   const user = userEvent.setup();
   render(<QuickPanel />);
   expect(await screen.findByText(gatewayDemo.providers[0].name)).toBeVisible();
@@ -233,6 +232,18 @@ it("renders static provider titles without inline rename and exposes reset in th
       name: `${gatewayDemo.providers[0].name} 名称`,
     }),
   ).not.toBeInTheDocument();
+  // With nothing held back there is nothing to reset.
+  expect(
+    screen.queryByRole("button", { name: /重置熔断/ }),
+  ).not.toBeInTheDocument();
+  const tripped = structuredClone(gatewayDemo);
+  tripped.providers[0].health = {
+    ...tripped.providers[0].health,
+    state: "open",
+    available: false,
+    retryIn: 42,
+  };
+  act(() => mock.listeners.get("gateway-state")!(tripped));
   await user.click(
     screen.getByRole("button", {
       name: `${gatewayDemo.providers[0].name} 重置熔断`,
@@ -416,9 +427,11 @@ it("protects an unsaved quick concurrency draft until a client switch is confirm
   expect(
     screen.getByRole("dialog", { name: "api.example.com 并发上限" }),
   ).toBeInTheDocument();
-  expect(mock.command).not.toHaveBeenCalledWith("get_gateway", {
-    clientId: "claude",
-  });
+  expect(screen.getByRole("button", { name: "Claude" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  expect(localStorage.getItem("vela.quick.client")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Claude" }));
   await user.click(
     within(await screen.findByRole("dialog", { name: "确认操作" })).getByRole(
@@ -492,10 +505,10 @@ it("shows a gateway run for pi alone as such, with its power still taking the cl
       : original(name, args),
   );
   render(<QuickPanel />);
-  const pill = await screen.findByText("仅 pi 运行");
-  expect(pill).toHaveClass("status-pill");
-  expect(pill).not.toHaveClass("online");
-  expect(screen.getByRole("button", { name: "启用网关" })).toBeEnabled();
+  expect(await screen.findByText("仅 pi 运行")).not.toHaveClass("online");
+  const power = screen.getByRole("switch", { name: "启用网关" });
+  expect(power).not.toBeChecked();
+  expect(power).toBeEnabled();
 });
 
 it("lets an operation error go after eight seconds and keeps the gateway's own error until it clears", async () => {
@@ -542,19 +555,22 @@ it("says what stopped a client coming back in its own tab alone, once and for ei
   // Codex's tab is the one shown: it says nothing of Claude, whose failure
   // is in no error of the whole panel either.
   await screen.findByText(gatewayDemo.providers[0].name);
+  claude = stopped;
   act(() => mock.listeners.get("gateway-state")!(structuredClone(stopped)));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  // Its own tab is marked, until the user has been to it and seen to it.
+  expect(screen.getByRole("button", { name: "Claude" })).toHaveAttribute(
+    "title",
+    "需处理",
+  );
 
+  // While the panel is away its time does not run: it is said from when
+  // the panel is there to be read.
+  act(() => mock.listeners.get("panel-visibility")!(false));
   await user.click(screen.getByRole("button", { name: "Claude" }));
   await screen.findByText(claudeGatewayDemo.providers[0].name);
-  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  claude = stopped;
   vi.useFakeTimers();
   try {
-    // While the panel is away its time does not run: it is said from when
-    // the panel is there to be read.
-    act(() => mock.listeners.get("panel-visibility")!(false));
-    act(() => mock.listeners.get("gateway-state")!(structuredClone(stopped)));
     act(() => vi.advanceTimersByTime(20_000));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     act(() => mock.listeners.get("panel-visibility")!(true));
@@ -1101,6 +1117,7 @@ it("puts a provider to use by the queue in automatic mode, turning it into manua
 
 it("marks a provider kept for what it takes over, numbers it among none and queues it where the others are chosen", async () => {
   const gateway = structuredClone(gatewayDemo);
+  gateway.mode = "auto";
   gateway.providers.unshift({
     ...structuredClone(gateway.providers[1]),
     id: "deepseek",
@@ -1126,6 +1143,7 @@ it("marks a provider kept for what it takes over, numbers it among none and queu
       (item) => item.querySelector(".quick-priority")?.textContent ?? null,
     ),
   ).toEqual([null, "P1", "P2"]);
+  act(() => mock.listeners.get("gateway-state")!({ ...gateway, mode: "manual" }));
   expect(special.queryByRole("button", { name: /选择/ })).toBeNull();
   await user.click(special.getByRole("button", { name: "DeepSeek 已入队" }));
   expect(calls("update_gateway").map(([, args]) => args.edit)).toEqual([
@@ -1172,4 +1190,181 @@ it("shows no quota and no refresh for a provider whose quota is switched off, an
       ([, args]) => args.providerId === off.id,
     ),
   ).toBe(false);
+});
+
+it("shows a provider's settings where one of them is set, and by the end of its row where none is", async () => {
+  const gateway = structuredClone(gatewayDemo);
+  const [set, plain] = gateway.providers;
+  Object.assign(set, { maxConcurrency: 4 });
+  Object.assign(plain, {
+    handoffAfterCompaction: false,
+    takeNewThreads: false,
+    maxConcurrency: 0,
+    maxRpm: 0,
+  });
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(async (name, args) =>
+    name === "get_gateway" ? structuredClone(gateway) : original(name, args),
+  );
+  const user = userEvent.setup();
+  render(<QuickPanel />);
+  expect(
+    await screen.findByRole("button", { name: `${set.name} 并发上限` }),
+  ).toBeInTheDocument();
+  const limit = { name: `${plain.name} 并发上限` };
+  expect(screen.queryByRole("button", limit)).not.toBeInTheDocument();
+  await user.click(
+    screen.getByRole("button", { name: `展开 ${plain.name} 的设置` }),
+  );
+  expect(screen.getByRole("button", limit)).toBeInTheDocument();
+  await user.click(
+    screen.getByRole("button", { name: `收起 ${plain.name} 的设置` }),
+  );
+  expect(screen.queryByRole("button", limit)).not.toBeInTheDocument();
+});
+
+it("opens the log at the provider whose trouble is pressed, with an event or without", async () => {
+  const gateway = structuredClone(gatewayDemo);
+  const p = gateway.providers[0];
+  p.health = { ...p.health, state: "open", available: false, retryIn: 42 };
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(async (name, args) =>
+    name === "get_gateway" ? structuredClone(gateway) : original(name, args),
+  );
+  const user = userEvent.setup();
+  render(<QuickPanel />);
+  await user.click(await screen.findByRole("button", { name: "熔断 · 等待42秒" }));
+  expect(mock.command).toHaveBeenCalledWith("open_main", {
+    page: "logs",
+    eventId: null,
+    clientId: "codex",
+    providerId: p.id,
+  });
+});
+
+it.each([
+  ["grok", "Grok", { grokManaged: false }],
+  ["dsh", "DSH", { dshProfile: null }],
+] as const)(
+  "says what %s needs before it can run, and leads there",
+  async (clientId, name, without) => {
+    localStorage.setItem("vela.quick.client", clientId);
+    const gateway = { ...structuredClone(gatewayDemo), clientId, ...without };
+    const original = mock.command.getMockImplementation()!;
+    mock.command.mockImplementation(async (command, args) =>
+      command === "get_gateway"
+        ? structuredClone(gateway)
+        : original(command, args),
+    );
+    const user = userEvent.setup();
+    render(<QuickPanel />);
+    expect(await screen.findByText(`尚未接入 ${name}`)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "导入并接入" }));
+    const there = ["open_main", { page: "gateway", clientId }];
+    expect(calls("open_main")).toEqual([there]);
+    await user.click(screen.getByRole("switch", { name: "启用网关" }));
+    expect(calls("open_main")).toEqual([there, there]);
+    expect(
+      screen.getByText(`请先在主窗口导入并接入 ${name}`, {
+        selector: ".quick-toast *",
+      }),
+    ).toBeInTheDocument();
+    expect(calls("start_gateway")).toHaveLength(0);
+  },
+);
+
+/** The panel on a server, which stands as `connection` says. */
+const shows = (
+  status: InstanceState["connection"]["status"],
+  error: string | null = null,
+  active = "m1",
+): InstanceState => ({
+  ...instanceState(active),
+  revision: "r1",
+  machines: [tokyo],
+  connection: { status, version: null, error, unsupported: [] },
+});
+
+it("tells why a server does not answer where its providers would stand, for as long as it is away, and tries it again", async () => {
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(async (name, args) =>
+    name === "select_instance" ? shows("connected") : original(name, args),
+  );
+  setInstanceState(shows("offline", "与 tokyo 的连接已断开"));
+  try {
+    render(<QuickPanel />);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {});
+      act(() => vi.advanceTimersByTime(20_000));
+      expect(screen.getByText("离线")).toBeInTheDocument();
+      // Once, and with nothing of the gateways to press.
+      expect(screen.getByText("与 tokyo 的连接已断开")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "全局冻结" })).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
+    // Dialed again in the background, it needs nobody to press for it.
+    act(() => setInstanceState(shows("connecting")));
+    expect(screen.getByText("连接中…")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "重试" }),
+    ).not.toBeInTheDocument();
+    act(() => setInstanceState(shows("offline", "与 tokyo 的连接已断开")));
+    await userEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(calls("select_instance")).toEqual([
+      ["select_instance", { id: "m1", expectedRevision: "r1" }],
+    ]);
+    await screen.findByText(gatewayDemo.providers[0].name);
+    expect(screen.queryByText("离线")).not.toBeInTheDocument();
+  } finally {
+    act(() => setInstanceState(instanceState()));
+  }
+});
+
+it("offers the instances only once there is a server, and says for a while why one was not come by", async () => {
+  const original = mock.command.getMockImplementation()!;
+  let refused = true;
+  mock.command.mockImplementation(async (name, args) => {
+    if (name !== "select_instance") return original(name, args);
+    if (refused) throw { code: "SSH", message: "无法连接 tokyo：超时" };
+    return shows("connected");
+  });
+  const user = userEvent.setup();
+  render(<QuickPanel />);
+  await screen.findByText(gatewayDemo.providers[0].name);
+  expect(screen.queryByLabelText(/^当前实例/)).not.toBeInTheDocument();
+  try {
+    act(() => setInstanceState(shows("local", null, "local")));
+    const menu = screen.getByLabelText("当前实例：本机").closest("details")!;
+    await user.click(screen.getByLabelText("当前实例：本机"));
+    // Escape is the menu's own, and the panel's once that is shut.
+    await user.keyboard("{Escape}");
+    expect(menu).not.toHaveAttribute("open");
+    expect(calls("hide_quick")).toHaveLength(0);
+    await user.keyboard("{Escape}");
+    expect(calls("hide_quick")).toHaveLength(1);
+
+    await user.click(screen.getByLabelText("当前实例：本机"));
+    expect(
+      screen.queryByRole("button", { name: "管理实例" }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "东京" }));
+    expect(menu).not.toHaveAttribute("open");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "无法连接 tokyo：超时",
+    );
+    // What was there stays there.
+    expect(screen.getByText(gatewayDemo.providers[0].name)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "关闭提示" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    refused = false;
+    await user.click(screen.getByLabelText("当前实例：本机"));
+    await user.click(screen.getByRole("button", { name: "东京" }));
+    expect(await screen.findByLabelText("当前实例：东京")).toBeInTheDocument();
+  } finally {
+    act(() => setInstanceState(instanceState()));
+  }
 });

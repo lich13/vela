@@ -1,81 +1,71 @@
-import QuickWaits from "./QuickWaits";
-import QuickFreeze from "./QuickFreeze";
-import QuickSpeed from "./QuickSpeed";
-import { subscriptions } from "./subscriptions";
-import type { GatewayEdit } from "./bridge-contracts";
-import ClientSelection, {
-  useClientSelection,
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowUpRight, Loader2, Pin, TriangleAlert, X } from "lucide-react";
+import { command, preview } from "./bridge";
+import type {
+  CommandParams,
+  GatewayEdit,
+  QuickPreferences as Preferences,
+} from "./bridge-contracts";
+import {
   clientName,
   quickClientName,
+  useClientSelection,
 } from "./ClientSelection";
 import { enabledClients } from "./enabled-clients";
-import { saveGatewayEdit, type EditRevision } from "./gateway-edit";
-import type { ClientId } from "./types";
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ArrowUpRight,
-  Check,
-  Pin,
-  Plus,
-  Power,
-  X,
-  SquarePen,
-  RotateCcw,
-} from "lucide-react";
-import { command, preview } from "./bridge";
+import { gatewayActions, gateways, useGateway } from "./gateway-actions";
+import type { EditRevision } from "./gateway-edit";
 import { useInstance } from "./instance";
-import { piToggleNotice } from "./pi-gateway";
+import { InstanceMenu, useInstanceSelect, type Select } from "./InstanceSwitch";
+import { ModalFrame } from "./Modal";
 import { useOwnPreferences } from "./own-preferences";
-import { QuickInstances } from "./InstanceSwitch";
-import { errorOf, type GatewayState, type ViewState } from "./types";
-import { useTransientError } from "./transient-error";
-import { QuotaInfo, useProviderQuota } from "./Quota";
-import {
-  providerRuntimeStatus,
-  providerHandoffStatus,
-  providerFault,
-} from "./provider-status";
+import { follow, refit, useQuickHeight } from "./quick-height";
 import QuickControls from "./QuickControls";
-import ProviderControls from "./ProviderControls";
-import ConnectionTestIcon from "./ConnectionTestIcon";
+import QuickFreeze from "./QuickFreeze";
+import QuickPlatforms from "./QuickPlatforms";
+import QuickProvider, { tuned } from "./QuickProvider";
+import QuickSpeed from "./QuickSpeed";
+import QuickToast, { Toasts } from "./QuickToast";
+import QuickWaits from "./QuickWaits";
+import { QuotaInfo, useProviderQuota } from "./Quota";
 import SortableProviders, { type ProviderCommit } from "./SortableProviders";
-import type { QuickPreferences as Preferences } from "./bridge-contracts";
+import { subscriptions } from "./subscriptions";
+import Switch from "./Switch";
+import { useTransientError } from "./transient-error";
+import { errorOf, type ClientId, type ViewState } from "./types";
 /**
  * The resume notice each client's tab has shown, of this machine and of each
  * server apart: one is shown once. Kept here and not in the panel, which
  * starts over whenever another instance is shown or a server comes back.
  */
 const toldResume = new Map<string, string>();
+/** Where the main window is opened at. */
+type Place = NonNullable<CommandParams<"open_main">[0]>;
 export default function QuickPanel() {
-  const [clientId, select] = useClientSelection("quick");
-  const instance = useInstance().key;
-  useEffect(() => {
+  const { key } = useInstance();
+  const instances = useInstanceSelect();
+  // Told once there is something to see; the native side shows the window
+  // without it where that takes long.
+  const told = useRef(false);
+  const ready = useCallback(() => {
+    if (told.current) return;
+    told.current = true;
     void command("quick_ready").catch(() => {});
   }, []);
   return (
     <div className="quick-panel">
-      <QuickFreeze key={`freeze:${instance}`} />
-      <QuickInstances />
-      {/* Above the platforms and not of any one: choosing one leaves it be. */}
-      <QuickSpeed />
-      <QuickShell
-        key={`shell:${instance}`}
-        instance={instance}
-        clientId={clientId}
-        onClientChange={select}
-      />
+      <QuickShell key={key} instances={instances} ready={ready} />
     </div>
   );
 }
 function QuickShell({
-  instance,
-  clientId,
-  onClientChange,
+  instances,
+  ready,
 }: {
-  instance: string;
-  clientId: ClientId;
-  onClientChange: (id: ClientId) => void;
+  instances: Select;
+  ready: () => void;
 }) {
+  const [clientId, select] = useClientSelection("quick");
+  const { state: instance, remote } = useInstance();
   const [accounts, setAccounts] = useState<ViewState | null>(null);
   const [prefs, setPrefs] = useState<Preferences>({
     pinned: false,
@@ -89,7 +79,9 @@ function QuickShell({
   const [systemDark, setSystemDark] = useState(
     matchMedia("(prefers-color-scheme: dark)").matches,
   );
-  const visibleClients = enabledClients(prefs, useInstance().state.active);
+  const [busy, setBusy] = useState(false);
+  const [toasts, setToasts] = useState<HTMLElement | null>(null);
+  const visibleClients = enabledClients(prefs, instance.active);
   // A choice the instance has off gives way to the first it has on, and is
   // kept: another instance may still show it.
   const shown = visibleClients.includes(clientId)
@@ -156,6 +148,10 @@ function QuickShell({
           : "light"
         : own.theme;
   }, [themeKnown, own?.theme, systemDark]);
+  const { failure } = instances;
+  useEffect(() => {
+    if (failure) setShellError(failure);
+  }, [failure, setShellError]);
   const clearShellError = useCallback(() => setShellError(""), [setShellError]);
   useEffect(() => {
     if (!notice) return;
@@ -199,70 +195,184 @@ function QuickShell({
       document.removeEventListener("keydown", escape);
     };
   }, []);
+  const open = (args: Place) =>
+    void command("open_main", args).catch((e) =>
+      setShellError(errorOf(e).message),
+    );
   return (
-    <QuickContent
-      key={`${instance}:${shown}`}
-      clientId={shown}
-      // The one shown may not be the one stored: choosing it changes nothing.
-      onClientChange={(id) => {
-        if (id !== shown) onClientChange(id);
-      }}
-      accounts={accounts}
-      prefs={prefs}
-      setPrefs={setPrefs}
-      visible={visible}
-      visibleClients={visibleClients}
-      clientVisible={clientVisible}
-      shellError={shellError || (accounts ? "" : loadError)}
-      clearShellError={clearShellError}
-      notice={notice}
-      setNotice={setNotice}
-    />
+    <Toasts value={toasts}>
+      <header className="quick-header">
+        <QuickFreeze />
+        {instance.machines.length > 0 && <InstanceMenu {...instances} />}
+        <button
+          type="button"
+          className="icon-button"
+          aria-label={prefs.pinned ? "取消固定面板" : "固定面板"}
+          aria-pressed={prefs.pinned}
+          title={prefs.pinned ? "取消固定面板" : "固定面板"}
+          onClick={() =>
+            void command("set_quick", { pinned: !prefs.pinned })
+              .then(setPrefs)
+              .catch((e) => setShellError(errorOf(e).message))
+          }
+        >
+          <Pin size={14} fill={prefs.pinned ? "currentColor" : "none"} />
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="关闭快捷面板"
+          title="关闭快捷面板"
+          onClick={() =>
+            void command("hide_quick").catch((e) =>
+              setShellError(errorOf(e).message),
+            )
+          }
+        >
+          <X size={15} />
+        </button>
+      </header>
+      {/* Above the platforms and not of any one: choosing one leaves it be. */}
+      <QuickSpeed />
+      {visibleClients.length > 0 && (
+        <QuickPlatforms
+          client={shown}
+          clients={visibleClients}
+          known={!remote || instance.connection.status === "connected"}
+          disabled={busy}
+          // The one shown may not be the one stored: choosing it changes nothing.
+          select={(id) => {
+            if (id !== shown) void select(id);
+          }}
+        />
+      )}
+      <QuickContent
+        key={shown}
+        clientId={shown}
+        clientVisible={clientVisible}
+        instances={instances}
+        accounts={accounts}
+        visible={visible}
+        shellError={shellError}
+        clearShellError={clearShellError}
+        standingError={accounts ? accounts.error : loadError}
+        onBusy={setBusy}
+        open={open}
+        notify={setNotice}
+        ready={ready}
+      />
+      <footer className="quick-foot">
+        <div className="quick-toasts" ref={setToasts} />
+        <button type="button" onClick={() => open({ page: null })}>
+          打开 Vela <ArrowUpRight size={12} />
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            open({ page: "gateway", ...(clientVisible && { clientId: shown }) })
+          }
+        >
+          管理供应商
+        </button>
+        <span className="quick-spacer" />
+        {/* Quitting clients and the lid setting act on this machine only. */}
+        {!remote && (
+          <QuickControls
+            visible={visible}
+            notify={setNotice}
+            error={setShellError}
+          />
+        )}
+      </footer>
+      {notice && (
+        <QuickToast close={() => setNotice("")}>{notice}</QuickToast>
+      )}
+    </Toasts>
   );
 }
+/** What stands where there is nothing to list, and the one thing to do next. */
+type Note = {
+  title: string;
+  detail?: string | null;
+  busy?: boolean;
+  next?: [string, () => void];
+};
+const QuickNote = ({ title, detail, busy, next }: Note) => (
+  <div className="quick-note" role={busy ? "status" : undefined}>
+    {busy && <Loader2 size={16} className="spin" />}
+    <strong>{title}</strong>
+    {detail && <p title={detail}>{detail}</p>}
+    {next && (
+      <button type="button" className="primary" onClick={next[1]}>
+        {next[0]}
+      </button>
+    )}
+  </div>
+);
 function QuickContent({
   clientId,
-  onClientChange,
-  accounts,
-  prefs,
-  setPrefs,
-  visible,
-  visibleClients,
   clientVisible,
+  instances,
+  accounts,
+  visible,
   shellError,
   clearShellError,
-  notice,
-  setNotice,
+  standingError,
+  onBusy,
+  open,
+  notify,
+  ready,
 }: {
   clientId: ClientId;
-  onClientChange: (id: ClientId) => void;
-  accounts: ViewState | null;
-  prefs: Preferences;
-  setPrefs: (p: Preferences) => void;
-  visible: boolean;
-  visibleClients: ClientId[];
   clientVisible: boolean;
+  instances: Select;
+  accounts: ViewState | null;
+  visible: boolean;
   shellError: string;
   clearShellError: () => void;
-  notice: string;
-  setNotice: (s: string) => void;
+  /** What is wrong with more than this platform, for as long as it is. */
+  standingError: string | null;
+  onBusy: (busy: boolean) => void;
+  open: (args: Place) => void;
+  notify: (text: string) => void;
+  ready: () => void;
 }) {
-  const { state: shownInstance, remote, takeover } = useInstance();
-  const [gateway, setGateway] = useState<GatewayState | null>(null);
-  const [error, setError] = useTransientError();
-  // Without a first gateway state the panel has nothing to act on, so a failed
-  // read stays until a state arrives; later failed reads go after a while.
-  const [readError, setReadError] = useState("");
+  const instance = useInstance();
+  const {
+    state: gateway,
+    readError,
+    refresh,
+    update,
+    busy,
+    error,
+    setError,
+    action,
+    run: act,
+    edit,
+  } = useGateway(clientId);
+  const { fresh } = gateways.use(clientId);
+  useEffect(() => {
+    onBusy(busy);
+    return () => onBusy(false);
+  }, [busy, onBusy]);
+  const { status, select } = instances;
+  const away = status === "offline" || status === "connecting";
+  // A read that fails where there is a state to show is told for a while. Why
+  // a server does not answer stands in its providers' place, and not here too.
+  const known = !!gateway && !away;
+  useEffect(() => {
+    if (known && readError) setError(readError);
+  }, [known, readError, setError]);
   // What stopped this client coming back as it was left is said here, in its
   // own tab while that is shown, once and for a while. Its page in the main
   // window keeps it.
   const [resumeNotice, setResumeNotice] = useTransientError();
   const resumeError = gateway ? (gateway.resumeError ?? "") : null;
-  const resumeTab = `${shownInstance.active}:${clientId}`;
-  // The bar says one thing at a time, and a failure of the panel's own or of
-  // the whole app goes before this. It counts as said, and its time runs,
-  // only from when the panel is there to be read and the bar is its to take;
-  // a showing the other cuts short is none, and it has its time over again.
+  const resumeTab = `${instance.state.active}:${clientId}`;
+  // One thing is said at a time, and a failure of the panel's own or of the
+  // whole app goes before this. It counts as said, and its time runs, only
+  // from when the panel is there to be read and the place is its to take; a
+  // showing the other cuts short is none, and it has its time over again.
   const resumeCovered = !!(error || shellError);
   const resumeTurn = visible && clientVisible && !resumeCovered;
   useEffect(() => {
@@ -282,7 +392,6 @@ function QuickContent({
     resumeNotice,
     setResumeNotice,
   ]);
-  const [busy, setBusy] = useState(false);
   const quota = useProviderQuota(
     gateway?.providers ?? [],
     visible && clientVisible,
@@ -292,470 +401,300 @@ function QuickContent({
     setError,
   );
   useEffect(() => {
-    let disposed = false;
-    let gatewaySequence = 0;
-    let received = false;
-    const readFailed = (e: unknown) =>
-      (received ? setError : setReadError)(errorOf(e).message);
     const events = subscriptions((e) => setError(errorOf(e).message));
-    const watch = events.watch;
-    watch("gateway-state", (s) => {
-      if (s.clientId === clientId) {
-        gatewaySequence++;
-        received = true;
-        setGateway(s);
-      }
-    });
-    // A read counts, whether it answers or fails, only while nothing newer
-    // has come: neither an event nor a later read.
-    const read = () => {
-      const request = ++gatewaySequence;
-      void command("get_gateway", { clientId })
-        .then((next) => {
-          if (!disposed && request === gatewaySequence) {
-            received = true;
-            setGateway(next);
-          }
-        })
-        .catch((e) => {
-          if (!disposed && request === gatewaySequence) readFailed(e);
-        });
-    };
     let frozen: boolean | null = null;
-    watch("gateway-freeze", (state) => {
-      const selectedFrozen =
+    // The time a request may still wait stands still while it is frozen.
+    events.watch("gateway-freeze", (state) => {
+      const next =
         state.clients.find((c) => c.clientId === clientId)?.frozen ?? false;
-      if (frozen === selectedFrozen) return;
-      frozen = selectedFrozen;
-      read();
+      if (frozen === next) return;
+      frozen = next;
+      void refresh();
     });
-    watch("panel-visibility", (value) => {
-      if (value) read();
+    events.watch("panel-visibility", (shown) => {
+      if (shown) void refresh().then(refit);
     });
-    read();
-    return () => {
-      disposed = true;
-      events.dispose();
-    };
-  }, [clientId, setError]);
-  const gatewayRef = useRef(gateway);
-  gatewayRef.current = gateway;
-  const action = useCallback(
-    async (fn: () => Promise<void>, surfaceError = true) => {
-      setBusy(true);
-      setError("");
+    return events.dispose;
+  }, [clientId, refresh, setError]);
+  useEffect(() => {
+    if (visible) refit();
+  }, [visible]);
+  useEffect(() => {
+    // Known from its tab, it is read again as it comes to be shown.
+    if (gateway) void refresh().then(refit);
+  }, []);
+
+  const run = (fn: () => Promise<unknown>) => {
+    clearShellError();
+    act(fn);
+  };
+  const commit: ProviderCommit = useCallback(
+    (payload: GatewayEdit, expected: EditRevision) => {
       clearShellError();
-      try {
-        await fn();
-      } catch (e) {
-        if (surfaceError) setError(errorOf(e).message);
-        throw e;
-      } finally {
-        setBusy(false);
-      }
+      return action(() => edit(payload, expected), false);
     },
-    [clearShellError],
+    [action, clearShellError, edit],
   );
-  const run = (fn: () => Promise<void>) => void action(fn).catch(() => {});
-  const edit = useCallback(
-    async (edit: GatewayEdit, expected?: EditRevision) => {
-      const current = gatewayRef.current;
-      if (!current) return;
-      await saveGatewayEdit(clientId, current, edit, expected, setGateway);
-      if (edit.op === "select")
-        setNotice(
-          current.running || current.piOnly
-            ? "供应商已切换，新请求已生效"
-            : clientId === "dsh"
-              ? "已选择供应商，可在接入面板启用路由"
-              : // None writes a file of its client's until its gateway is on:
-                // Claude Code's is left alone while it keeps its own login.
-                clientId === "agy" || clientId === "pi" || current.officialLogin
-                ? "已选择供应商，启用网关后生效"
-                : `配置已切换，请重新打开 ${clientName(clientId)}`,
-        );
-    },
-    [clientId, setNotice],
-  );
-  const providerEdit: ProviderCommit = useCallback(
-    (payload, expected) => action(() => edit(payload, expected), false),
-    [action, edit],
-  );
-  const resetProvider = (provider: GatewayState["providers"][number]) =>
-    run(async () => {
-      await edit({ op: "reset", id: provider.id });
-      setNotice("已重置熔断");
+  /** The rows the user opened or closed, against what they are by themselves. */
+  const [rows, setRows] = useState<Record<string, boolean>>({});
+  const [detailId, setDetailId] = useState("");
+  const detail = gateway?.providers.find((p) => p.id === detailId);
+  const detailed = !!detail;
+  useEffect(() => {
+    refit();
+    const shown = document.querySelector(".quick-detail .quota-area");
+    if (!detailed || !shown) return;
+    const observer = new ResizeObserver(follow);
+    observer.observe(shown);
+    return () => observer.disconnect();
+  }, [detailed]);
+
+  const state = away || !clientVisible ? undefined : gateway;
+  // Taking in what Grok or DSH is set up with has a page of its own.
+  const importable =
+    !!state &&
+    !state.running &&
+    !state.recoveryPending &&
+    ((clientId === "grok" && !state.grokManaged) ||
+      (clientId === "dsh" && !state.dshProfile));
+  const name = quickClientName(clientId);
+  const attach = () => open({ page: "gateway", clientId });
+  const power = () => {
+    if (!state) return;
+    if (importable) {
+      attach();
+      notify(`请先在主窗口导入并接入 ${name}`);
+      return;
+    }
+    const { turn, stop } = gatewayActions({
+      clientId,
+      state,
+      instance,
+      visibleClients: [],
+      run,
+      edit,
+      update,
+      open: attach,
+      notify,
     });
-  const open = (page?: string) =>
+    if (state.running || state.recoveryPending) stop();
+    else turn("on");
+  };
+  const choose = (id: string) =>
     run(async () => {
-      await command("open_main", { page: page ?? null });
+      if (!state) return;
+      await edit({ op: "select", id });
+      notify(
+        state.running || state.piOnly
+          ? "供应商已切换，新请求已生效"
+          : clientId === "dsh"
+            ? "已选择供应商，可在接入面板启用路由"
+            : // None writes a file of its client's until its gateway is on:
+              // Claude Code's is left alone while it keeps its own login.
+              clientId === "agy" || clientId === "pi" || state.officialLogin
+              ? "已选择供应商，启用网关后生效"
+              : `配置已切换，请重新打开 ${clientName(clientId)}`,
+      );
     });
-  const agyUnwired = (shell: GatewayState["agyShell"]) =>
-    !!shell && !shell.profiles.length && !shell.command;
-  const agyUnwiredText =
-    "未找到 PowerShell 配置文件，agy 仍直连；创建 Microsoft.PowerShell_profile.ps1 后重新启用";
-  const feedbackError =
-    error ||
-    shellError ||
-    (clientVisible && resumeNotice) ||
-    (gateway ? "" : readError) ||
-    gateway?.error ||
-    accounts?.error;
-  return (
-    <>
-      <header className="quick-toolbar">
-        {visibleClients.length > 0 && (
-          <ClientSelection
-            client={clientId}
-            visibleClients={visibleClients}
-            disabled={busy}
-            select={onClientChange}
-            label={quickClientName}
-          />
-        )}
-        <span className="quick-spacer" />
-        <button
-          className="icon-button"
-          aria-label={prefs.pinned ? "取消固定面板" : "固定面板"}
-          aria-pressed={prefs.pinned}
-          onClick={() =>
-            run(async () =>
-              setPrefs(await command("set_quick", { pinned: !prefs.pinned })),
-            )
+
+  const note: Note | null =
+    status === "offline"
+      ? {
+          title: "离线",
+          detail: instance.state.connection.error,
+          next: ["重试", () => void select(instance.state.active)],
+        }
+      : status === "connecting"
+        ? { title: "连接中…", busy: true }
+        : !clientVisible
+          ? {
+              title: "未显示平台",
+              next: ["设置平台", () => open({ page: "settings" })],
+            }
+          : !state
+            ? readError
+              ? {
+                  title: "无法读取供应商",
+                  detail: readError,
+                  next: ["重试", () => void refresh()],
+                }
+              : { title: "正在读取供应商…", busy: true }
+            : importable && !state.piOnly
+              ? {
+                  title: `尚未接入 ${name}`,
+                  detail: `请先在主窗口导入并接入 ${name}`,
+                  next: ["导入并接入", attach],
+                }
+              : !state.providers.length
+                ? { title: "尚无供应商", next: ["添加供应商", attach] }
+                : null;
+  const settled =
+    status === "offline" ||
+    (status !== "connecting" && (!clientVisible || fresh || !!readError));
+  const list = useQuickHeight(settled);
+  useEffect(() => {
+    if (settled) ready();
+  }, [settled, ready]);
+
+  const failure = error || shellError || (clientVisible && resumeNotice);
+  const lost = instance.state.connection.error;
+  const standing = away ? "" : state?.error || standingError;
+  const alone = !!note && !state?.providers.length;
+  let rowsAndNote: ReactNode = note && <QuickNote {...note} />;
+  if (state?.providers.length)
+    rowsAndNote = (
+      <>
+        {rowsAndNote && <div className="group">{rowsAndNote}</div>}
+        <SortableProviders
+          providers={state.providers}
+          revision={state.revision}
+          disabled={busy}
+          visible={visible}
+          commit={commit}
+          report={setError}
+          rowClass={(p) =>
+            `quick-provider${state.mode === "manual" && state.selected === p.id ? " selected" : ""}`
           }
         >
-          <Pin size={15} />
-        </button>
-        <button
-          className="icon-button"
-          aria-label="关闭快捷面板"
-          onClick={() =>
-            void command("hide_quick").catch((e) =>
-              setError(errorOf(e).message),
-            )
-          }
-        >
-          <X size={16} />
-        </button>
-      </header>
-      <div className="quick-scroll">
-        <div className="quick-body">
-          {feedbackError && (
-            <div className="quick-feedback error" role="alert">
-              {feedbackError}
-            </div>
-          )}
-          {notice && (
-            <div className="quick-feedback" role="status">
-              {notice}
-            </div>
-          )}
-          {!clientVisible ? (
-            <div className="quick-empty">
-              未显示平台
-              <button className="text-button" onClick={() => open("settings")}>
-                设置平台
-              </button>
-            </div>
-          ) : (
-            <>
-                <div className="quick-status">
-                  <span
-                    className={`status-pill ${gateway?.running ? "online" : ""}`}
-                  >
-                    <span className="dot" />
-                    {gateway?.running
-                      ? "运行中"
-                      : gateway?.piOnly
-                        ? "仅 pi 运行"
-                        : "已关闭"}
-                  </span>
-                  <span className="quick-spacer" />
-                  <button
-                    className="text-button"
-                    disabled={busy || !gateway}
-                    aria-pressed={gateway?.mode === "auto"}
-                    onClick={() =>
-                      run(() =>
+          {(p, priority, handle, rowBusy) => {
+            const opened = rows[p.id] ?? tuned(p);
+            return (
+              <QuickProvider
+                provider={p}
+                gateway={state}
+                clientId={clientId}
+                priority={priority}
+                handle={handle}
+                busy={rowBusy}
+                visible={visible}
+                open={opened}
+                toggle={() => {
+                  setRows((v) => ({ ...v, [p.id]: !opened }));
+                  refit();
+                }}
+                quota={quota.quotaFor(p)}
+                refreshQuota={() => void quota.refresh(p.id)}
+                showQuota={() => setDetailId(p.id)}
+                use={(by) =>
+                  by === "select"
+                    ? choose(p.id)
+                    : run(() =>
                         edit({
-                          op: "mode",
-                          mode: gateway?.mode === "auto" ? "manual" : "auto",
+                          op: "queueProvider",
+                          id: p.id,
+                          queued: !p.queued,
                         }),
                       )
-                    }
-                  >
-                    {gateway?.mode === "auto" ? "自动" : "手动"}
-                  </button>
-                  <button
-                    className="icon-button"
-                    aria-label={gateway?.running ? "停用网关" : "启用网关"}
-                    title={
-                      takeover(clientId)
-                        ? undefined
-                        : `服务器版暂不支持接管 ${quickClientName(clientId)}`
-                    }
-                    disabled={busy || !gateway || !takeover(clientId)}
-                    onClick={() =>
-                      run(async () => {
-                        if (!gateway) return;
-                        if (
-                          clientId === "grok" &&
-                          !gateway.running &&
-                          !gateway.grokManaged &&
-                          !gateway.recoveryPending
-                        ) {
-                          await command("open_main", {
-                            page: "gateway",
-                            clientId,
-                          });
-                          setNotice("请先在主窗口导入并接入 Grok");
-                          return;
-                        }
-                        if (
-                          clientId === "dsh" &&
-                          !gateway.running &&
-                          !gateway.recoveryPending &&
-                          !gateway.dshProfile
-                        ) {
-                          await command("open_main", {
-                            page: "gateway",
-                            clientId,
-                          });
-                          setNotice("请先在主窗口导入并接入 DSH");
-                          return;
-                        }
-                        const next =
-                          gateway.running || gateway.recoveryPending
-                            ? await command("stop_gateway", {
-                                expectedConfigRevision: gateway.configRevision,
-                                clientId,
-                              })
-                            : await command("start_gateway", {
-                                expectedRevision: gateway.revision,
-                                expectedConfigRevision: gateway.configRevision,
-                                clientId,
-                              });
-                        setGateway(next);
-                        setNotice(
-                          clientId === "pi"
-                            ? piToggleNotice(next.running)
-                            : clientId !== "agy"
-                              ? `配置已切换，请重新打开 ${clientName(clientId)}`
-                              : !next.running
-                                ? "已停用，新运行的 agy 恢复直连"
-                                : agyUnwired(next.agyShell)
-                                  ? agyUnwiredText
-                                  : "已接入，请打开新的终端运行 agy",
-                        );
-                      })
-                    }
-                  >
-                    <Power size={16} />
-                  </button>
-                </div>
-                {Boolean(gateway?.waitingRequests) && (
-                  <div className="quick-waiting">
-                    等待 {gateway?.waitingRequests}
-                  </div>
-                )}
-                {gateway && (
-                  <QuickWaits
-                    gateway={gateway}
-                    clientId={clientId}
-                    visible={visible}
-                    notify={setNotice}
-                    error={setError}
-                  />
-                )}
-                {!gateway ? (
-                  <div className="quick-empty">正在读取供应商…</div>
-                ) : !gateway.providers.length ? (
-                  <div className="quick-empty">
-                    尚无供应商
-                    <button
-                      className="text-button"
-                      onClick={() => open("gateway")}
-                    >
-                      添加供应商
-                    </button>
-                  </div>
-                ) : (
-                  <SortableProviders
-                    providers={gateway.providers}
-                    revision={gateway.revision}
-                    disabled={busy}
-                    visible={visible}
-                    commit={providerEdit}
-                    report={setError}
-                    rowClass={(p) =>
-                      `quick-provider ${gateway.mode === "manual" && gateway.selected === p.id ? "selected" : ""}`
-                    }
-                  >
-                    {(p, priority, handle, rowBusy) => (
-                      <>
-                        <div className="quick-provider-main">
-                          {handle}
-                          {priority && (
-                            <span className="quick-priority">P{priority}</span>
-                          )}
-                          <span
-                            className="provider-title quick-name"
-                            title={p.name}
-                          >
-                            {p.name}
-                          </span>
-                          {p.specialOnly && (
-                            <span className="provider-binding">仅特殊请求</span>
-                          )}
-                          {/* Switched off, its quota has no capsule and
-                              nothing to refresh. */}
-                          {!p.quotaOff && (
-                            <QuotaInfo
-                              compact
-                              terse
-                              clientId={clientId}
-                              provider={p}
-                              quota={quota.quotaFor(p)}
-                              refresh={() => void quota.refresh(p.id)}
-                            />
-                          )}
-
-                          {/* In automatic mode a provider is put to use by
-                              being queued, and one kept for what it takes over
-                              is in either mode; in manual mode one of the
-                              others is chosen. */}
-                          {gateway.mode === "auto" || p.specialOnly ? (
-                            <button
-                              type="button"
-                              className="quick-select"
-                              disabled={rowBusy}
-                              aria-label={`${p.name} ${p.queued ? "已入队" : "未入队"}`}
-                              aria-pressed={p.queued}
-                              title={p.queued ? "移出队列" : "加入队列"}
-                              onClick={() =>
-                                run(() =>
-                                  edit({
-                                    op: "queueProvider",
-                                    id: p.id,
-                                    queued: !p.queued,
-                                  }),
-                                )
-                              }
-                            >
-                              {p.queued ? <Check size={13} /> : <Plus size={13} />}
-                              {p.queued ? "已入队" : "未入队"}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="quick-select"
-                              disabled={rowBusy}
-                              aria-label={`${p.name} ${gateway.selected === p.id ? "已选择" : "选择"}`}
-                              aria-pressed={gateway.selected === p.id}
-                              onClick={() =>
-                                run(() => edit({ op: "select", id: p.id }))
-                              }
-                            >
-                              {gateway.selected === p.id && <Check size={13} />}
-                              {gateway.selected === p.id ? "已选择" : "选择"}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="icon-button compact quick-provider-reset"
-                            aria-label={`${p.name} 重置熔断`}
-                            title="重置熔断"
-                            disabled={rowBusy}
-                            onClick={() => resetProvider(p)}
-                          >
-                            <RotateCcw size={14} />
-                          </button>
-                          <button
-                            className="icon-button quick-provider-settings"
-                            disabled={rowBusy}
-                            aria-label={`${p.name} 编辑 API`}
-                            title="编辑 API"
-                            onClick={() =>
-                              void command("open_main", {
-                                page: "gateway",
-                                providerId: p.id,
-                                clientId,
-                                providerAction: "edit",
-                              }).catch((e) => setError(errorOf(e).message))
-                            }
-                          >
-                            <SquarePen size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-button compact"
-                            aria-label={`${p.name} 连接测试`}
-                            title="连接测试"
-                            disabled={rowBusy}
-                            onClick={() =>
-                              run(() =>
-                                command("open_main", {
-                                  page: "gateway",
-                                  providerId: p.id,
-                                  clientId,
-                                  providerAction: "testing",
-                                }),
-                              )
-                            }
-                          >
-                            <ConnectionTestIcon />
-                          </button>
-                        </div>
-                        {providerHandoffStatus(p, gateway) && (
-                          <span className="provider-binding provider-handoff">
-                            {providerHandoffStatus(p, gateway)}
-                          </span>
-                        )}
-                        {providerRuntimeStatus(p, gateway) && (
-                          <button
-                            type="button"
-                            className="quick-provider-alert"
-                            onClick={() =>
-                              void command("open_main", {
-                                page: "logs",
-                                eventId: providerFault(p)?.eventId ?? null,
-                                providerId: providerFault(p) ? p.id : null,
-                                clientId,
-                              }).catch((e) => setError(errorOf(e).message))
-                            }
-                          >
-                            {providerRuntimeStatus(p, gateway)}
-                          </button>
-                        )}
-                        <div className="quick-provider-secondary">
-                          <ProviderControls
-                            clientId={clientId}
-                            provider={p}
-                            revision={gateway.revision}
-                            disabled={rowBusy}
-                            visible={visible}
-                            commit={providerEdit}
-                            report={setError}
-                          />
-                        </div>
-                      </>
-                    )}
-                  </SortableProviders>
-                )}
-            </>
+                }
+                reset={() =>
+                  run(async () => {
+                    await edit({ op: "reset", id: p.id });
+                    notify("已重置熔断");
+                  })
+                }
+                openMain={(to) => open({ ...to, clientId, providerId: p.id })}
+                commit={commit}
+                report={setError}
+              />
+            );
+          }}
+        </SortableProviders>
+      </>
+    );
+  return (
+    <>
+      {state && (
+        <div className="quick-gateway">
+          <strong className={state.running ? "online" : undefined}>
+            {state.running
+              ? "运行中"
+              : state.piOnly
+                ? "仅 pi 运行"
+                : "已关闭"}
+          </strong>
+          {state.waitingRequests > 0 && (
+            <span className="warning">等待 {state.waitingRequests}</span>
           )}
+          <span className="quick-spacer" />
+          <div className="segmented" role="group" aria-label="路由模式">
+            {(["manual", "auto"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                disabled={busy}
+                aria-pressed={state.mode === mode}
+                onClick={() => {
+                  if (state.mode !== mode)
+                    run(() => edit({ op: "mode", mode }));
+                }}
+              >
+                {mode === "auto" ? "自动" : "手动"}
+              </button>
+            ))}
+          </div>
+          <Switch
+            checked={state.running}
+            disabled={busy || !instance.takeover(clientId)}
+            label={state.running ? "停用网关" : "启用网关"}
+            title={
+              instance.takeover(clientId)
+                ? state.running
+                  ? "停用网关"
+                  : "启用网关"
+                : `服务器版暂不支持接管 ${name}`
+            }
+            onChange={power}
+          />
+        </div>
+      )}
+      {standing && (
+        <p className="quick-standing" role="alert">
+          <TriangleAlert size={13} />
+          <span>{standing}</span>
+        </p>
+      )}
+      <div className={`quick-scroll${alone ? " group" : ""}`}>
+        <div className="quick-list" ref={list}>
+          {state && (
+            <QuickWaits
+              gateway={state}
+              clientId={clientId}
+              visible={visible}
+              notify={notify}
+              error={setError}
+            />
+          )}
+          {rowsAndNote}
         </div>
       </div>
-      {/* Quitting clients and the lid setting act on this machine only. */}
-      {!remote && (
-        <QuickControls visible={visible} notify={setNotice} error={setError} />
+      {failure && failure !== lost && (
+        <QuickToast
+          error
+          close={() => {
+            setError("");
+            clearShellError();
+            setResumeNotice("");
+          }}
+        >
+          {failure}
+        </QuickToast>
       )}
-      <footer className="quick-footer">
-        <button onClick={() => open()}>
-          打开 Vela <ArrowUpRight size={12} />
-        </button>
-        <button onClick={() => open("gateway")}>管理供应商</button>
-      </footer>
+      {detail && (
+        <ModalFrame
+          title={`${detail.name} 额度`}
+          close={() => setDetailId("")}
+          backdrop
+          className="modal compact-modal quick-detail"
+        >
+          <div className="modal-body">
+            <QuotaInfo
+              provider={detail}
+              quota={quota.quotaFor(detail)}
+              refresh={() => void quota.refresh(detail.id)}
+            />
+          </div>
+        </ModalFrame>
+      )}
     </>
   );
 }

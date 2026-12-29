@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Pause, Play } from "lucide-react";
+import { Play, Snowflake } from "lucide-react";
 import { command } from "./bridge";
 import type { GatewayFreeze } from "./bridge-contracts";
+import { useInstance } from "./instance";
+import QuickToast from "./QuickToast";
 import { subscriptions } from "./subscriptions";
 import { errorOf, type ClientId } from "./types";
 import { useTransientError } from "./transient-error";
@@ -163,6 +165,8 @@ export function useGatewayFreeze(surface: "quick" | "main") {
     busy,
     error,
     readError,
+    actionError,
+    dismiss: () => setActionError(""),
     draining,
     tone,
     label,
@@ -184,9 +188,6 @@ export function IceLayer({
   if (!ready && motion !== "thaw") return null;
   return (
     <div className={`freeze-effect freeze-effect-${motion}`} aria-hidden="true">
-      <div className="freeze-pulse" />
-      <div className="freeze-rime freeze-rime-top" />
-      <div className="freeze-rime freeze-rime-bottom" />
       {CORNERS.map((corner, index) => (
         <svg
           key={corner}
@@ -230,65 +231,83 @@ export function IceLayer({
   );
 }
 
+/** Every platform frozen at once, at the head of the quick panel. */
 export default function QuickFreeze() {
+  const { state: instance } = useInstance();
   const {
     state,
     busy,
-    error,
     readError,
+    actionError,
+    dismiss,
     draining,
     tone,
     label,
     toggle,
     motion,
   } = useGatewayFreeze("quick");
-  const stages =
-    state &&
-    [
-      ["接收中", state.receiving],
-      ["等待发送", state.waiting],
-      ["等待响应", state.headers],
-      ["传输中", state.streaming],
-      ["收尾中", state.finishing],
-      ["暂存", state.queued],
-    ].filter(([, count]) => Number(count) > 0);
+  // Why a server does not answer is told where its providers would stand.
+  const away =
+    instance.active !== "local" && instance.connection.status !== "connected";
+  const stages = state
+    ? (
+        [
+          ["接收中", state.receiving],
+          ["等待发送", state.waiting],
+          ["等待响应", state.headers],
+          ["传输中", state.streaming],
+          ["收尾中", state.finishing],
+          ["暂存", state.queued],
+        ] as const
+      )
+        .filter(([, count]) => count > 0)
+        .map(([name, count]) => `${name} ${count}`)
+        .join(" · ")
+    : "";
+  const frozen = !!state?.frozen;
   return (
     <>
-      <IceLayer ready={!!state?.frozen && !draining} motion={motion} />
+      <IceLayer ready={frozen && !draining} motion={motion} />
       <section
-        className={`quick-freeze quick-freeze-${tone}`}
+        className="quick-freeze"
+        data-tone={away ? "neutral" : tone}
         aria-label="全局冻结"
       >
-        <div className="quick-freeze-main">
-          <strong role="status">
-            <span className="quick-freeze-light" aria-hidden="true" />
-            {label}
-          </strong>
-          <button
-            type="button"
-            disabled={(!state && !readError) || busy || draining}
-            onClick={() => void toggle()}
-          >
-            {state?.frozen ? <Play size={16} /> : <Pause size={16} />}
-            {readError ? "重试" : state?.frozen ? "解冻" : "全局冻结"}
-          </button>
-        </div>
-        {!!stages?.length && (
-          <div className="quick-freeze-stages">
-            {stages.map(([name, count]) => (
-              <span key={name}>
-                {name}
-                <b>{count}</b>
-              </span>
-            ))}
-          </div>
+        <i className="dot" />
+        <strong role="status">{away ? "未连接" : label}</strong>
+        {readError && !away ? (
+          <span className="error" role="alert" title={readError}>
+            {readError}
+          </span>
+        ) : (
+          <span title={stages || undefined}>{!away && stages}</span>
         )}
-        {error && (
-          <div className="quick-freeze-error" role="alert">
-            {error}
-          </div>
-        )}
+        <button
+          type="button"
+          className={`compact ${frozen && !readError ? "primary" : "secondary"}`}
+          disabled={away || (!state && !readError) || busy || draining}
+          title={
+            draining
+              ? "进行中的请求收尾后才能解冻"
+              : frozen || readError
+                ? undefined
+                : "暂存所有平台的新请求，等进行中的请求收尾"
+          }
+          onClick={() => void toggle()}
+        >
+          {readError && !away ? null : frozen ? (
+            <Play size={12} fill="currentColor" />
+          ) : (
+            <Snowflake size={13} />
+          )}
+          {readError && !away ? "重试" : frozen ? "解冻" : "全局冻结"}
+        </button>
       </section>
+      {actionError && (
+        <QuickToast error close={dismiss}>
+          {actionError}
+        </QuickToast>
+      )}
     </>
   );
 }

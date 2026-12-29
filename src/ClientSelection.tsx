@@ -52,27 +52,23 @@ export default function ClientSelection(props: {
   select: (id: ClientId) => void;
   disabled?: boolean;
   visibleClients?: readonly ClientId[];
-  label?: (id: ClientId) => string;
 }): React.JSX.Element;
 export default function ClientSelection<C extends ConfigClientId>(props: {
   client: C;
   select: (id: C) => void;
   disabled?: boolean;
   visibleClients: readonly C[];
-  label?: (id: C) => string;
 }): React.JSX.Element;
 export default function ClientSelection<C extends ConfigClientId = ClientId>({
   client,
   select,
   disabled = false,
   visibleClients,
-  label = clientName,
 }: {
   client: C;
   select: (id: C) => void;
   disabled?: boolean;
   visibleClients?: readonly C[];
-  label?: (id: C) => string;
 }) {
   const items: readonly ConfigClientId[] = visibleClients ?? GATEWAY_CLIENTS;
   return (
@@ -87,7 +83,7 @@ export default function ClientSelection<C extends ConfigClientId = ClientId>({
           aria-pressed={id === client}
           onClick={() => select(id as C)}
         >
-          {label(id as C)}
+          {clientName(id)}
         </button>
       ))}
     </nav>
