@@ -158,6 +158,23 @@ impl AttemptFailure {
                 )
             )
     }
+    /// What the attempt's usage record ends with.
+    fn category(&self) -> &'static str {
+        if self.transport_failure() {
+            code::NETWORK
+        } else {
+            code::HTTP
+        }
+    }
+    /// The provider failed or could not be reached, which may be over in a
+    /// moment.
+    fn in_passing(&self) -> bool {
+        (self.status.is_some_and(circuit::is_server_error)
+            || super::connectivity::connection_failure(self.details.local_code.as_deref()))
+            && !self.model_unavailable
+            && !self.capacity
+            && !self.hard_rejection()
+    }
     fn retryable(&self) -> bool {
         self.transport_failure()
             || self.model_unavailable
@@ -179,6 +196,20 @@ fn record_failure(
     action: crate::events::Action,
     attempt: usize,
 ) -> super::health_settlement::Reported {
+    let event = prepare_failure(permits, g, route, model, failure, action, attempt);
+    super::health_settlement::publish(g, event)
+}
+/// The event of a failed attempt, for `permits` to be settled by before it is
+/// published.
+fn prepare_failure(
+    permits: &mut super::health_settlement::Permits,
+    g: &Gateway,
+    route: &Route,
+    model: Option<&str>,
+    failure: &AttemptFailure,
+    action: crate::events::Action,
+    attempt: usize,
+) -> crate::events::Record {
     use crate::events::Reason;
     let reason = if failure.context_incompatible || failure.unsupported {
         Reason::ProtocolError
@@ -203,7 +234,7 @@ fn record_failure(
             && (failure.transport_failure()
                 || super::failure_policy::decision(failure.status, &details).counted_failure),
     );
-    permits.report(
+    permits.prepare_report(
         g,
         route,
         model,
@@ -1326,14 +1357,7 @@ async fn connect(
             }
             Err(failure) => {
                 trail.failover.failure(failure.classification());
-                attempt_protocol.finish(
-                    failure.status,
-                    if failure.transport_failure() {
-                        code::NETWORK
-                    } else {
-                        code::HTTP
-                    },
-                );
+                attempt_protocol.finish(failure.status, failure.category());
                 // What is reported of a failure that may move the turn on,
                 // by the attempts counted against it when it is asked.
                 let fallback_action = |trail: &Trail| {
@@ -1409,13 +1433,7 @@ async fn connect(
                     failure.model_unavailable || failure.capacity || failure.retryable();
                 let wait_same = failure.capacity
                     && established_capacity_owner.as_deref() == Some(&admission.route.provider.id);
-                let retry_delay = if (failure.status.is_some_and(circuit::is_server_error)
-                    || super::connectivity::connection_failure(
-                        failure.details.local_code.as_deref(),
-                    ))
-                    && !failure.model_unavailable
-                    && !failure.capacity
-                    && !failure.hard_rejection()
+                let retry_delay = if failure.in_passing()
                     && !unknown_affinity
                     && super::attempt::stays(
                         &admission.route,
@@ -2428,11 +2446,7 @@ impl<'a> Session<'a> {
                     &mut admission,
                     &failure,
                     failure.status,
-                    if failure.transport_failure() {
-                        code::NETWORK
-                    } else {
-                        code::HTTP
-                    },
+                    failure.category(),
                     action,
                 );
                 self.note_capacity_failure(failure.capacity);
@@ -2798,11 +2812,7 @@ impl<'a> Session<'a> {
                     }
                 }
             }
-            let refreshed = match self.g.route(&self.route.provider.id).filter(|r| {
-                self.g.is_mode_eligible(&r.provider.id)
-                    && requirement.allows(r.provider.allowed_models.as_deref())
-                    && self.g.admits(r, needs)
-            }) {
+            let refreshed = match self.serving(&requirement, needs) {
                 Some(refreshed) => refreshed,
                 None if !self.g.is_mode_eligible(&self.route.provider.id) => {
                     if !cursor_bound && !self.connection_request_only {
@@ -3055,11 +3065,7 @@ impl<'a> Session<'a> {
                                 &mut admission,
                                 &failure,
                                 failure.status,
-                                if failure.transport_failure() {
-                                    code::NETWORK
-                                } else {
-                                    code::HTTP
-                                },
+                                failure.category(),
                                 action,
                             );
                             if !can_fail_over
@@ -3790,6 +3796,14 @@ impl<'a> Session<'a> {
             )
         }));
         drop(self.protocol.take());
+    }
+    /// The turn's provider as it is now, while it may still have the turn.
+    fn serving(&self, requirement: &Requirement, needs: super::ability::Needs) -> Option<Route> {
+        self.g.route(&self.route.provider.id).filter(|r| {
+            self.g.is_mode_eligible(&r.provider.id)
+                && requirement.allows(r.provider.allowed_models.as_deref())
+                && self.g.admits(r, needs)
+        })
     }
     fn note_capacity_failure(&mut self, capacity: bool) {
         if capacity {
