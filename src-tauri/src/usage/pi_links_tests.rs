@@ -97,6 +97,7 @@ fn gateway(id: &str, client: &str, key: &str, line: &Record, response: Option<&s
             provider: Some("fixture-provider".into()),
             requested_model: Some("fixture-model".into()),
             response_model: Some("fixture-model".into()),
+            pricing_model: Some("fixture-model".into()),
             response_id: response.map(safe_id),
             status: Some(200),
             outcome: "completed".into(),

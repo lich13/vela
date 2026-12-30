@@ -948,11 +948,15 @@ struct SessionStore {
     client: String,
 }
 /// An attempt a newer price list could still price. Grok prompt totals span
-/// several calls and are never priced, so they do not ask for one.
+/// several calls and are never priced, so they do not ask for one, and
+/// neither does an attempt that names no model.
 fn awaits_price(attempts: &[Attempt]) -> bool {
-    attempts
-        .iter()
-        .any(|a| a.price.is_none() && a.tokens.total().is_some() && a.transport != "session_prompt")
+    attempts.iter().any(|a| {
+        a.price.is_none()
+            && a.tokens.total().is_some()
+            && a.grouping_model().is_some()
+            && a.transport != "session_prompt"
+    })
 }
 impl SessionStore {
     fn hint_unpriced(&self, rows: &[Record]) {

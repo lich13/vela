@@ -78,8 +78,9 @@ impl Aggregate<(BTreeSet<String>, i64), i64> for UnpricedRequests {
 }
 /// Whether the attempt of a row consumed what its model is priced by and has
 /// no price: one that failed with nothing counted wants none, and neither
-/// does a tool's request, or a model the user will not have priced. `model`
-/// is the attempt's, as text.
+/// does a tool's request, a model the user will not have priced, or one that
+/// names no model, which nothing could price. `model` is the attempt's, as
+/// text.
 pub(super) fn unpriced(row: &str, model: &str) -> String {
     format!("(CASE WHEN {row}.unpriced>0 AND {row}.input+{row}.output+coalesce({row}.cache_read,0)+coalesce({row}.cache_write,0)>0 THEN usage_priceable({model}) ELSE 0 END)")
 }
@@ -100,7 +101,7 @@ pub(super) fn ask_prices(c: &Connection, prices: Option<super::pricing::Pricing>
         FunctionFlags::SQLITE_UTF8,
         move |ctx| {
             let Some(model) = ctx.get::<Option<String>>(0)? else {
-                return Ok(true);
+                return Ok(false);
             };
             let mut known = known.lock();
             let stamp = prices.as_ref().map(|p| p.stamp()).unwrap_or_default();
