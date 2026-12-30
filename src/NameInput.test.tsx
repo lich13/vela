@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { hasDrafts } from "./drafts";
 import NameInput, { renamedBy } from "./NameInput";
 
 const save = vi.fn<(name: string) => Promise<unknown>>();
@@ -86,4 +87,34 @@ it("stays with why it was refused, and is dropped where that is left as it is", 
   await user.click(screen.getByText("elsewhere"));
   await closed();
   expect(save).toHaveBeenCalledOnce();
+});
+
+it("writes nothing over a name given elsewhere while it was open and left as it was", async () => {
+  const done = vi.fn();
+  const field = (value: string) => (
+    <NameInput value={value} label="名称" maxLength={120} save={save} done={done} />
+  );
+  const { rerender } = render(field("old"));
+  rerender(field("theirs"));
+  fireEvent.blur(screen.getByLabelText("名称"));
+  await waitFor(() => expect(done).toHaveBeenCalledOnce());
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("is an edit of the page from the first key until it is saved", async () => {
+  let saved!: () => void;
+  save.mockReturnValue(
+    new Promise<void>((done) => {
+      saved = done;
+    }),
+  );
+  const { user } = await open();
+  expect(hasDrafts()).toBe(false);
+  await user.keyboard("new");
+  expect(hasDrafts()).toBe(true);
+  // On its way there is nothing left to ask about.
+  await user.keyboard("{Enter}");
+  expect(hasDrafts()).toBe(false);
+  saved();
+  await closed();
 });

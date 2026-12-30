@@ -156,6 +156,8 @@ export default function Usage({
   const [selected, setSelected] = useState<UsageRecord | null>(null);
   /** The one last asked for, which may yet have to be read. */
   const [asked, setAsked] = useState<string>();
+  const shown = useRef<string>(undefined);
+  shown.current = selected?.id;
   const [error, setError] = useTransientError();
   const visible = useVisible("app-visibility", (message) => setError(message));
   const state = usageState.use(undefined, visible);
@@ -498,7 +500,10 @@ export default function Usage({
           if (id === detailSequence.current) setSelected(detail);
         })
         .catch((e) => {
-          if (id === detailSequence.current) setError(errorOf(e).message);
+          if (id !== detailSequence.current) return;
+          setError(errorOf(e).message);
+          // The one before is still up, and is what the next step is from.
+          setAsked(shown.current);
         });
     },
     [setError],

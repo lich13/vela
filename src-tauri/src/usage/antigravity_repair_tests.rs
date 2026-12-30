@@ -42,7 +42,7 @@ fn priced(pricing: &Pricing) {
 /// A request of `session` as the history file told it, of 100 tokens: with
 /// the label it was made under and the model it named, where there are any.
 fn kept(id: &str, session: &str, shown: Option<&str>, model: Option<&str>) -> Record {
-    let at = now() - 60_000;
+    let at = now() - 2 * 24 * 60 * 60 * 1000;
     Record {
         id: id.into(),
         client: "antigravity".into(),
@@ -178,6 +178,20 @@ fn a_label_or_a_session_that_stands_for_one_model_names_what_was_kept_without() 
     let again = kept("single", "single", None, None);
     store.write_batch(&[again], None).unwrap();
     assert_eq!(told(&store, "single"), [named("fixture-argon", Some("1"))]);
+}
+
+#[test]
+fn a_request_of_late_is_not_named_by_the_others_of_its_session() {
+    let (_dir, mut store, pricing) = fixture();
+    let known = kept("known", "single", None, Some("fixture-argon"));
+    // What it ran on, its conversation's database may have yet to tell.
+    let mut late = kept("late", "single", None, None);
+    late.started_at = now() - 60_000;
+    late.finished_at = Some(late.started_at);
+    late.attempts[0].started_at = late.started_at;
+    store.write_batch(&[known, late], None).unwrap();
+    assert!(!repair(&mut store, &neon_and_flash(), &pricing));
+    assert_eq!(told(&store, "late"), [(None, None, None)]);
 }
 
 #[test]

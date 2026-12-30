@@ -1,5 +1,5 @@
 import { tr } from "./i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowRightLeft,
   Copy,
@@ -16,7 +16,7 @@ import { openMenu } from "./context-menu";
 import { copyText } from "./copy";
 import { MenuItem } from "./DetailsMenu";
 import { useDirtyReport } from "./draft-report";
-import { setInstanceState, useInstance } from "./instance";
+import { currentMachines, setInstanceState, useInstance } from "./instance";
 import { reloadInstances, type Select } from "./InstanceSwitch";
 import Modal from "./Modal";
 import NameInput, { renamedBy } from "./NameInput";
@@ -227,17 +227,32 @@ export default function InstanceManager({
         }),
       );
     });
-  const editMachine = (machine: Machine) =>
-    edit({ ...machine, fallbackHost: machine.fallbackHost ?? "" });
-  const rename = (machine: Machine) => (name: string) =>
-    upToDate(async () =>
+  /** A name on its way: a form filled in before it is there has the old one. */
+  const naming = useRef<Promise<void> | null>(null);
+  const rename = (machine: Machine) => (name: string) => {
+    naming.current = upToDate(async () =>
       setInstanceState(
         await command("save_instance", {
           expectedRevision: state.revision,
           machine: { ...machine, name },
         }),
       ),
-    );
+    ).finally(() => {
+      naming.current = null;
+    });
+    return naming.current;
+  };
+  const editMachine = async ({ id }: Machine) => {
+    try {
+      await naming.current;
+    } catch {
+      // Why it was refused is told where it is edited.
+      return;
+    }
+    const machine = currentMachines().find((m) => m.id === id);
+    if (machine)
+      edit({ ...machine, fallbackHost: machine.fallbackHost ?? "" });
+  };
   const items = (machine: Machine) => (
     <>
       {machine.id !== state.active && (
@@ -276,7 +291,7 @@ export default function InstanceManager({
       <MenuItem
         icon={Settings2}
         disabled={!!busy}
-        onPick={() => editMachine(machine)}
+        onPick={() => void editMachine(machine)}
       >
         {tr`编辑`}
       </MenuItem>
@@ -345,7 +360,7 @@ export default function InstanceManager({
                   className="icon-button"
                   aria-label={tr`编辑 ${machine.name}`}
                   disabled={!!busy}
-                  onClick={() => editMachine(machine)}
+                  onClick={() => void editMachine(machine)}
                 >
                   <Pencil size={14} />
                 </button>

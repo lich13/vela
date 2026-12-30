@@ -449,6 +449,32 @@ describe("gateway advanced settings", () => {
     );
   });
 
+  it("saves by ⌘S the one of two forms that is being filled in", async () => {
+    const user = userEvent.setup();
+    const others = mock.command.getMockImplementation()!;
+    mock.command.mockImplementation(async (name: string, args) =>
+      name === "set_quota_refresh"
+        ? { preferences: { quotaRefreshSeconds: args.seconds } }
+        : others(name, args),
+    );
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={60} />);
+    await openSettings();
+    const type = async (name: string, value: string) => {
+      const field = screen.getByRole("spinbutton", { name });
+      await user.clear(field);
+      await user.type(field, value);
+    };
+    await type("断网时静默 / 秒", "45");
+    await type("额度刷新间隔", "90");
+    await user.keyboard("{Meta>}s{/Meta}");
+    await waitFor(() => expect(calls("set_quota_refresh")).toHaveLength(1));
+    expect(calls("update_gateway")).toHaveLength(0);
+    await user.click(screen.getByRole("spinbutton", { name: "断网时静默 / 秒" }));
+    await user.keyboard("{Meta>}s{/Meta}");
+    await waitFor(() => expect(calls("update_gateway")).toHaveLength(1));
+    expect(calls("set_quota_refresh")).toHaveLength(1);
+  });
+
   it("shows the probe count only while network probing is on and saves both", async () => {
     localStorage.setItem("vela.main.client", "claude");
     const user = userEvent.setup();

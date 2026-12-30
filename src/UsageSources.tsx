@@ -23,6 +23,8 @@ export default function Sources({
   onChange: (v: UsageState) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  /** Why a switch did not hold is told here: it stays open until that is known. */
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useTransientError();
   const run = async (change: Promise<UsageState>) => {
     setBusy(true);
@@ -38,7 +40,7 @@ export default function Sources({
   const sync = (rebuild?: string) =>
     void run(command("sync_usage", rebuild ? { rebuild } : {}));
   return (
-    <Drawer title={tr`数据来源`} onClose={onClose}>
+    <Drawer title={tr`数据来源`} busy={saving} onClose={onClose}>
       <div className="group usage-source-list">
         {["proxy", "codex", "claude", "grok", "antigravity", "pi"].map((id) => {
           const report = state.reports[id];
@@ -149,9 +151,12 @@ export default function Sources({
               label={text}
               checked={state.settings[key]}
               disabled={busy}
-              onChange={(on) =>
-                void run(changeUsageSettings(() => ({ [key]: on })))
-              }
+              onChange={(on) => {
+                setSaving(true);
+                void run(changeUsageSettings(() => ({ [key]: on }))).finally(
+                  () => setSaving(false),
+                );
+              }}
             />
           </div>
         ))}

@@ -194,6 +194,24 @@ it("goes from a request to the ones beside it, and to where it leads", async () 
   ).toBeInTheDocument();
 });
 
+it("goes on from the request that is up where the next could not be read", async () => {
+  await listed();
+  await userEvent.click(rows()[0]);
+  await screen.findByRole("dialog", { name: "请求详情" });
+  answer("get_usage_detail", () => {
+    throw { code: "IO", message: "读取失败" };
+  });
+  const next = () => screen.getByRole("button", { name: "下一条" });
+  await userEvent.click(next());
+  expect(await screen.findByText("读取失败")).toBeInTheDocument();
+  await userEvent.click(next());
+  expect(calls("get_usage_detail").map(([, { id }]) => id)).toEqual([
+    records[0].id,
+    "fixture-second",
+    "fixture-second",
+  ]);
+});
+
 it("opens no request by a drag that selected some of its text", async () => {
   await listed();
   const text = within(rows()[0]).getByText("fixture-response");

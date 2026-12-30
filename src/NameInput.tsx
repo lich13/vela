@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useDraft } from "./drafts";
 import { errorOf } from "./types";
 
 /**
@@ -17,7 +18,8 @@ export const renamedBy = (edit: () => void) => ({
 /**
  * A name being edited where it stands. Enter saves it, and so does going
  * elsewhere; Escape leaves it as it was, as does a name that is empty or the
- * same. One that is refused stays, with why; leaving that as it is drops it.
+ * same as when it was opened, whatever it is called by then. One that is
+ * refused stays, with why; leaving that as it is drops it.
  */
 export default function NameInput({
   value,
@@ -34,11 +36,13 @@ export default function NameInput({
   /** The name is shown again: it was saved, or left as it was. */
   done: () => void;
 }) {
-  const [text, setText] = useState(value);
+  const [from] = useState(value);
+  const [text, setText] = useState(from);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const settled = useRef(false);
+  const saving = useRef(false);
   useLayoutEffect(() => {
     input.current?.focus({ preventScroll: true });
     input.current?.select();
@@ -47,22 +51,37 @@ export default function NameInput({
     settled.current = true;
     done();
   };
+  const name = text.trim();
+  /** Resolves to whether the name is as it is wanted. */
   const submit = async () => {
-    if (settled.current || busy) return;
-    const name = text.trim();
-    if (!name || name === value) return end();
+    if (settled.current || saving.current) return settled.current;
+    if (!name || name === from) {
+      end();
+      return true;
+    }
+    saving.current = true;
     setBusy(true);
     setError("");
     try {
       await save(name);
       end();
+      return true;
     } catch (e) {
       setError(errorOf(e).message);
       input.current?.focus({ preventScroll: true });
+      return false;
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   };
+  // The window may be asked to go elsewhere, or to restart, with this focused.
+  useDraft({
+    dirty: () =>
+      !settled.current && !saving.current && !!name && name !== from,
+    save: submit,
+    discard: end,
+  });
   return (
     <span className="name-input">
       <input

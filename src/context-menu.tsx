@@ -9,6 +9,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { instanceKey, watchInstance } from "./instance";
 import { MenuClose, useMenuKeys } from "./menu";
 
 /** Where text is typed, whose own menu cuts, copies and pastes. */
@@ -123,7 +124,8 @@ let shut: (() => void) | null = null;
  * Opens a menu of `items`, `MenuItem`s, where the pointer is: what
  * `onContextMenu` calls. Where text is typed or selected the webview's own
  * stays, and what lies further out leaves the menu to what is nearest. The
- * items are drawn apart from the page: they take nothing from its contexts.
+ * items are drawn apart from the page: they take nothing from its contexts, and
+ * go as another instance comes to be shown, which they would be done to.
  */
 export function openMenu(event: ReactMouseEvent, items: ReactNode) {
   // React's own event is not told of what an inner element did to it.
@@ -138,10 +140,15 @@ export function openMenu(event: ReactMouseEvent, items: ReactNode) {
   over.appendChild(container);
   const root = createRoot(container);
   let open = true;
+  const showing = instanceKey();
+  const unwatch = watchInstance(() => {
+    if (instanceKey() !== showing) close();
+  });
   const close = () => {
     if (!open) return;
     open = false;
     shut = null;
+    unwatch();
     // A dialog the item opens hands focus back to where it was before.
     if (container.contains(document.activeElement) && focused instanceof HTMLElement)
       focused.focus({ preventScroll: true });

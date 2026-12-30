@@ -14,7 +14,8 @@ export { MenuItem, MenuLine } from "./menu";
 /**
  * What a `<details>` used as a menu needs to act as one: it shuts on a press
  * anywhere else and on Escape, and opens upwards where there is no room below
- * it. Spread `props` on the `<details>`; `up` tells which way it opened.
+ * it but more above. What is longer than the window has room for scrolls.
+ * Spread `props` on the `<details>`; `up` tells which way it opened.
  */
 export function useDetailsMenu() {
   const ref = useRef<HTMLDetailsElement>(null);
@@ -36,12 +37,16 @@ export function useDetailsMenu() {
     if (!open) return;
     const menu = popover();
     if (menu && ref.current) {
+      menu.style.maxHeight = "";
       const { height } = menu.getBoundingClientRect();
       const anchor = ref.current.getBoundingClientRect();
-      setUp(
-        anchor.bottom + height + 8 > window.innerHeight &&
-          anchor.top - height - 8 > 0,
-      );
+      // Off the button by 4, and off the window's edge by 8.
+      const below = window.innerHeight - anchor.bottom - 12;
+      const above = anchor.top - 12;
+      const up = height > below && above > below;
+      const room = up ? above : below;
+      if (height > room) menu.style.maxHeight = `${room}px`;
+      setUp(up);
     }
     const outside = (event: PointerEvent) => {
       if (!ref.current?.contains(event.target as Node)) close();

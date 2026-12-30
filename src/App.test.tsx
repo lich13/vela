@@ -1740,6 +1740,35 @@ describe("window lifecycle and close draft guard", () => {
     );
   });
 
+  it("closes once what was chosen in the settings is saved", async () => {
+    const user = userEvent.setup();
+    renderAccounts();
+    await screen.findByRole("heading", { name: "账号", level: 1 });
+    await user.click(screen.getByRole("button", { name: /^设置/ }));
+    const saves: (() => void)[] = [];
+    const others = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name: string, ...rest: unknown[]) => {
+      if (name === "set_preferences")
+        await new Promise<void>((done) => {
+          saves.push(done);
+        });
+      return others(name, ...rest);
+    });
+    await user.click(await screen.findByRole("button", { name: "深色" }));
+    await user.click(screen.getByRole("switch", { name: "系统提醒" }));
+    await act(async () => {
+      void mocks.listeners.get("main-close-requested")?.({ hidden: false });
+    });
+    expect(calls("close_main")).toHaveLength(0);
+    // The second is not sent before the first is through.
+    await waitFor(() => expect(saves).toHaveLength(1));
+    await act(async () => saves[0]());
+    await waitFor(() => expect(saves).toHaveLength(2));
+    expect(calls("close_main")).toHaveLength(0);
+    await act(async () => saves[1]());
+    await waitFor(() => expect(calls("close_main")).toHaveLength(1));
+  });
+
   it("restores a hidden main window before asking about what is unsaved as it closes", async () => {
     const user = userEvent.setup();
     renderAccounts();

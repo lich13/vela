@@ -109,7 +109,7 @@ function ProviderRow({
             aria-pressed={p.queued}
             title={p.queued ? tr`移出自动队列` : tr`加入自动队列`}
             disabled={disabled}
-            onClick={pick("queue")}
+            onClick={pick(p.queued ? "dequeue" : "enqueue")}
           >
             {p.queued ? <Check size={14} /> : <Plus size={14} />}
             {p.queued ? tr`已入队` : tr`未入队`}

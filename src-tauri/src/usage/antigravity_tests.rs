@@ -3268,6 +3268,21 @@ fn a_label_names_the_one_model_the_list_shows_under_it() {
         assert_eq!(model(&r).as_deref(), Some(expected));
         assert_eq!(r.attempts[0].reasoning_effort.as_deref(), Some("medium"));
     }
+    // A retry says so by its own label, of another model than the answer's.
+    let mut v = entry("two", 0);
+    v["chatModel"]["retryInfos"].as_array_mut().unwrap().insert(
+        0,
+        json!({"error":"fixture unavailable","modelDisplayName":"Fixture Neon (Low)",
+            "startedAt":"2026-01-01T00:00:00Z","completedAt":"2026-01-01T00:00:01Z",
+            "usage":{"responseId":"early","inputTokens":"2","outputTokens":"0"}}),
+    );
+    let r = record("fixture", &v, &steps, 0, &list).unwrap().unwrap();
+    let models: Vec<_> = r
+        .attempts
+        .iter()
+        .map(|a| a.response_model.as_deref())
+        .collect();
+    assert_eq!(models, [Some("fixture-neon"), Some("fixture-response")]);
     // The history file, by the label the user selected.
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(&dir.path().join("db")).unwrap();

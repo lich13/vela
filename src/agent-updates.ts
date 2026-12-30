@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { command } from "./bridge";
 import type { InstanceState } from "./bridge-contracts";
-import { currentShowing } from "./instance";
+import { hiddenClients } from "./enabled-clients";
+import { addressOf, currentInstance, currentShowing } from "./instance";
 import {
   errorOf,
   type AgentUpdateResult,
@@ -47,10 +48,8 @@ const change = (place: string, next: Partial<AgentUpdates>) => {
 };
 
 /** Which instance it is of: one that is moved to another address is another. */
-export const placeOf = ({ active, machines }: InstanceState) => {
-  const machine = machines.find(({ id }) => id === active);
-  return machine ? `${machine.id} ${machine.sshHost}` : active;
-};
+export const placeOf = (state: InstanceState) =>
+  `${state.active} ${addressOf(state)}`;
 export const useAgentUpdates = (place: string) =>
   useSyncExternalStore(listen, () => at(place));
 
@@ -92,7 +91,8 @@ function without<T>(
 /**
  * Updates `clients` one after another on the instance shown, which is
  * `place`. With another one shown, those not sent yet are not: they would go
- * to that. A row becomes the platform as checked again after its update.
+ * to that. One turned off since is passed over. A row becomes the platform as
+ * checked again after its update.
  */
 export async function updateAgents(place: string, clients: ClientId[]) {
   if (busy(place)) return;
@@ -105,6 +105,9 @@ export async function updateAgents(place: string, clients: ClientId[]) {
       results: without(results, client),
       failures: without(failures, client),
     });
+    const prefs = await command("get_quick").catch(() => null);
+    if (currentShowing() !== begun) break;
+    if (hiddenClients(prefs, currentInstance()).includes(client)) continue;
     try {
       const result = await command("update_agent", { client });
       const { rows, results } = at(place);

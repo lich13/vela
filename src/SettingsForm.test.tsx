@@ -11,6 +11,7 @@ vi.hoisted(() =>
 );
 
 import { SettingsForm } from "./AppDialogs";
+import { hasDrafts, settleDrafts } from "./drafts";
 import { usePreferenceChanges } from "./own-preferences";
 import { viewState } from "./test-fixtures";
 import { errorOf, type Preferences } from "./types";
@@ -97,6 +98,18 @@ describe("what there is to be told of", () => {
     // Left as it is, it is not saved again.
     await user.tab();
     expect(calls("set_preferences")).toHaveLength(2);
+  });
+
+  it("has a limit that is still being typed count as an edit of the window", async () => {
+    const user = userEvent.setup();
+    expect(hasDrafts()).toBe(false);
+    fireEvent.change(field(/剩余额度低于/), { target: { value: "15" } });
+    expect(hasDrafts()).toBe(true);
+    const settled = settleDrafts("关闭窗口？");
+    await user.click(await screen.findByRole("button", { name: "保存" }));
+    await act(async () => expect(await settled).toBe(true));
+    expect(held.notices.quotaPercent).toBe(15);
+    expect(hasDrafts()).toBe(false);
   });
 
   it("takes no limit that is none, and goes back to the one there is", async () => {

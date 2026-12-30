@@ -160,6 +160,8 @@ export default function EventLog({
   const [selected, setSelected] = useState<EventRecord | null>(null);
   /** The one last asked for, which may yet have to be read. */
   const [asked, setAsked] = useState<string>();
+  const shown = useRef<string>(undefined);
+  shown.current = selected?.id;
   /** The event a failure rule is being written for. */
   const [ruled, setRuled] = useState<EventRecord | null>(null);
   const visible = useVisible("app-visibility", (message) => setError(message));
@@ -186,7 +188,8 @@ export default function EventLog({
         reason: focus.reason ?? "",
         ...(focus.at !== undefined && {
           from: minute(focus.at - AROUND),
-          to: minute(focus.at + AROUND),
+          // The minute it ends in is not over at its start.
+          to: minute(focus.at + AROUND + 59_999),
         }),
       },
     }));
@@ -320,7 +323,10 @@ export default function EventLog({
           if (request === detailSequence.current) setSelected(value || r);
         })
         .catch((e) => {
-          if (request === detailSequence.current) setError(errorOf(e).message);
+          if (request !== detailSequence.current) return;
+          setError(errorOf(e).message);
+          // The one before is still up, and is what the next step is from.
+          setAsked(shown.current);
         });
     },
     [setError],

@@ -21,6 +21,9 @@ const queued = <T>(step: () => Promise<T>): Promise<T> => {
   return next;
 };
 
+/** Resolves once what was asked to be saved has been, or has failed. */
+export const preferencesSettled = () => last.then(() => {}, () => {});
+
 /**
  * Saves a change of this machine's own preferences. They are taken only whole,
  * so it is made to what is held by the time the ones before it are through. One

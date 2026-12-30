@@ -731,6 +731,7 @@ textarea:focus {
   z-index: 20;
   min-width: 160px;
   padding: 5px;
+  overflow-y: auto;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
   background: var(--popover);
@@ -747,7 +748,6 @@ textarea:focus {
   right: auto;
   z-index: 100;
   max-height: calc(100vh - 16px);
-  overflow-y: auto;
 }
 
 .menu-popover hr {
@@ -883,7 +883,6 @@ details > summary {
 .instance-menu .menu-popover {
   left: 0;
   max-height: 60vh;
-  overflow-y: auto;
 }
 
 .instance-menu .menu-popover button[aria-pressed="true"] {

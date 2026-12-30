@@ -1036,6 +1036,27 @@ it("goes through the events listed by the arrows and the buttons beside the titl
   await shown("a");
 });
 
+it("goes on from the event that is up where the next could not be read", async () => {
+  eventRecords = ["a", "b", "c"].map((id) =>
+    eventRecord({ ...record, id, details: { message: `消息 ${id}` } }),
+  );
+  const user = userEvent.setup();
+  render(<EventLog />);
+  await user.click(await screen.findByText("消息 a"));
+  const dialog = await screen.findByRole("dialog");
+  answer("get_app_event", () => {
+    throw { code: "IO", message: "读取失败" };
+  });
+  await user.click(within(dialog).getByRole("button", { name: "下一条" }));
+  expect(await screen.findByText("读取失败")).toBeInTheDocument();
+  const asked = calls("get_app_event").length;
+  await user.click(within(dialog).getByRole("button", { name: "下一条" }));
+  expect(calls("get_app_event").slice(asked)).toEqual([
+    ["get_app_event", { id: "b" }],
+  ]);
+  expect(within(dialog).getByRole("button", { name: "上一条" })).toBeDisabled();
+});
+
 it("lists the minutes around a time it is sent to, for the reason given", async () => {
   const at = new Date(2026, 4, 6, 7, 8, 9).getTime();
   const { rerender } = render(
@@ -1058,7 +1079,7 @@ it("lists the minutes around a time it is sent to, for the reason given", async 
       clientId: "codex",
       providerId: "provider-1",
       from: second(3),
-      to: second(13),
+      to: second(14),
     }),
   );
   rerender(

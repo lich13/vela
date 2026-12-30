@@ -458,8 +458,11 @@ function GatewayContent({
         return void go({ provider: id });
       case "choose":
         return actions?.choose(p);
-      case "queue":
-        return run(() => edit({ op: "queueProvider", id, queued: !p.queued }));
+      case "enqueue":
+      case "dequeue":
+        return run(() =>
+          edit({ op: "queueProvider", id, queued: action === "enqueue" }),
+        );
       case "first":
       case "up":
       case "down":

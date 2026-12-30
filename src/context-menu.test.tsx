@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { guardContextMenu, openMenu } from "./context-menu";
 import DetailsMenu, { MenuItem, MenuLine } from "./DetailsMenu";
+import { setInstanceState } from "./instance";
+import { instanceState } from "./test-fixtures";
 
 let unguard = () => {};
 beforeEach(() => {
@@ -151,4 +153,16 @@ it("leaves a menu's own field its arrows", async () => {
   field.focus();
   await user.keyboard("{ArrowDown}");
   expect(field).toHaveFocus();
+});
+
+it("goes as another instance comes to be shown", () => {
+  setInstanceState(instanceState("local"));
+  render(<Page />);
+  ask(screen.getByText("row text"));
+  // Something else of it changed.
+  act(() => setInstanceState({ ...instanceState("local"), revision: "next" }));
+  expect(document.querySelector(".context-menu")).not.toBeNull();
+  act(() => setInstanceState(instanceState("m1")));
+  expect(document.querySelector(".context-menu")).toBeNull();
+  setInstanceState(instanceState("local"));
 });

@@ -44,6 +44,7 @@ import { AppModal } from "./Modal";
 import Overview from "./Overview";
 import {
   useOwnPreferences,
+  preferencesSettled,
   usePreferenceChanges,
   type PreferenceChange,
 } from "./own-preferences";
@@ -458,6 +459,8 @@ function Shell({
             if (unsaved(true) && !(await confirmAction(question))) return;
             if (!(await settleDrafts(question))) return;
           }
+          // Those not sent yet would go with the window.
+          await preferencesSettled();
           if (!disposed) await command("close_main");
         } catch (e) {
           if (!disposed) failed(e);

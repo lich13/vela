@@ -540,6 +540,29 @@ describe("request details and sources", () => {
     );
     expect(calls("set_usage_settings")).toHaveLength(0);
     expect(calls("configure_pricing")).toHaveLength(0);
+
+    // Closed before a switch is saved, it would not tell why that failed.
+    const others = mock.command.getMockImplementation()!;
+    let refuse!: () => void;
+    mock.command.mockImplementation((name: string, ...rest: unknown[]) =>
+      name === "set_usage_settings"
+        ? new Promise((_, fail) => {
+            refuse = () => fail({ code: "IO", message: "无法写入" });
+          })
+        : others(name, ...rest),
+    );
+    await user.click(
+      within(sources).getByRole("switch", { name: "自动同步会话" }),
+    );
+    await waitFor(() => expect(calls("set_usage_settings")).toHaveLength(1));
+    cancelDialog(sources);
+    expect(sources).toBeInTheDocument();
+    refuse();
+    expect(await within(sources).findByRole("alert")).toHaveTextContent(
+      "无法写入",
+    );
+    cancelDialog(sources);
+    await waitFor(() => expect(sources).not.toBeInTheDocument());
   });
 });
 

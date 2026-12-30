@@ -163,6 +163,7 @@ export default function GatewayKeys({
                     <span
                       className="row-copy"
                       title={key.name}
+                      tabIndex={0}
                       {...renamedBy(() => setNaming({ id: key.id }))}
                     >
                       {key.name}

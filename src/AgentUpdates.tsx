@@ -1,5 +1,5 @@
 import { clauses, said, tr } from "./i18n";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Check, Copy, RefreshCw } from "lucide-react";
 import {
   checkAgents,
@@ -105,11 +105,16 @@ export default function AgentUpdates({ auto }: { auto: boolean }) {
   const prefs = useQuickPreferences(failed);
   // None until the preferences say which: all of them would be wrong.
   const enabled = prefs ? enabledClients(prefs, state.active) : null;
-  const asked = enabled?.join();
-  useEffect(() => {
-    if (auto && enabled) void checkAgents(place, enabled);
-  }, [auto, place, asked]);
   const busy = checking || updating !== null;
+  // What was last checked by itself. Those turned on while something is under
+  // way are checked after it.
+  const checked = useRef("");
+  const wanted = auto && enabled ? `${place} ${enabled}` : "";
+  useEffect(() => {
+    if (busy || checked.current === wanted) return;
+    checked.current = wanted;
+    if (wanted) void checkAgents(place, enabled!);
+  }, [busy, wanted]);
   const machine = remote
     ? state.machines.find((m) => m.id === state.active)?.name
     : null;
@@ -144,7 +149,7 @@ export default function AgentUpdates({ auto }: { auto: boolean }) {
       </div>
       {(listed || error || problem) && (
         <section className="agent-updates" aria-label={tr`平台 CLI`}>
-          {listed?.length === 0 && (
+          {enabled?.length === 0 && (
             <p className="agent-updates-empty">{tr`没有启用的平台`}</p>
           )}
           {listed?.map((row) => {

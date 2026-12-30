@@ -340,7 +340,7 @@ fn transcripts(brain: &Path) -> Result<Vec<(String, PathBuf)>> {
 
 /// Gives a row without a model the one its generator ran, resolved as the
 /// app's own reading resolves it: the listed (enum, label) pair, the seed, the
-/// enum alone, then the served name without its effort suffix.
+/// enum alone, the served name without its effort suffix, then the label alone.
 fn place(attempt: &mut Attempt, generator: &Generator, learned: &Learned) {
     let shown = label(generator.shown.as_deref());
     let placed = generator
@@ -354,7 +354,8 @@ fn place(attempt: &mut Attempt, generator: &Generator, learned: &Learned) {
         }
         _ => (None, None),
     };
-    let Some(model) = placed.or(backend) else {
+    let labelled = || learned.named(shown.as_deref()?);
+    let Some(model) = placed.or(backend).or_else(labelled) else {
         return;
     };
     attempt.requested_model = Some(model.clone());

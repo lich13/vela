@@ -35,7 +35,7 @@ let snapshot: {
   at: "",
 };
 /** Which server a machine of the list is: with these changed it is another. */
-const placeOf = ({ active, machines }: InstanceState) => {
+export const addressOf = ({ active, machines }: InstanceState) => {
   const machine = machines.find(({ id }) => id === active);
   return machine
     ? JSON.stringify([
@@ -55,12 +55,13 @@ export const watchInstance = (fn: () => void) => {
   };
 };
 export const currentInstance = () => snapshot.state.active;
+export const currentMachines = () => snapshot.state.machines;
 /** Which showing of an instance this is: a later one of the same instance is another. */
 export const currentShowing = () => snapshot.switches;
 /** How often the server shown came back after it was lost. */
 export const currentReturns = () => snapshot.returns;
 /** Changes whenever everything has to be read again: another instance, or one that was lost and is back. */
-const instanceKey = () =>
+export const instanceKey = () =>
   `${snapshot.state.active}#${snapshot.switches + snapshot.returns}`;
 export function setInstanceState(state: InstanceState) {
   const status = state.connection.status;
@@ -78,7 +79,7 @@ export function setInstanceState(state: InstanceState) {
   const lost = snapshot.lost && !switched;
   const back = lost && status === "connected";
   const answered = met || state.connection.version !== null;
-  const place = placeOf(state);
+  const place = addressOf(state);
   const moved = back && place !== snapshot.at;
   snapshot = {
     state,

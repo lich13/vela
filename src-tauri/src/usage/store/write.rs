@@ -234,11 +234,12 @@ impl Store {
     }
     /// Names, once, the model of what earlier versions kept of Antigravity's
     /// requests without one: the model its label stands for in the app's own
-    /// list, or with no label either, the only one its session used. One
-    /// neither tells stays as it is, and so does whatever has a price. What is
-    /// named is priced, and set against the gateway's records by its new
-    /// signature, as if it were read now. Run once there is a list and the
-    /// files that are left have been read. Whether anything changed.
+    /// list, or with no label either, the only one its session used, where that
+    /// was a while ago. One neither tells stays as it is, and so does whatever
+    /// has a price. What is named is priced, and set against the gateway's
+    /// records by its new signature, as if it were read now. Run once there is
+    /// a list and the files that are left have been read. Whether anything
+    /// changed.
     pub(in crate::usage) fn repair_antigravity_models(
         &mut self,
         learned: &Learned,
@@ -285,13 +286,17 @@ impl Store {
             }
             Ok(())
         };
+        // What a request of late ran on, its conversation's database may have
+        // yet to tell.
+        let settled = now() - 24 * 60 * 60 * 1000;
         // Labels first: what they name is among what a session used.
         mend(&|_, a| learned.named(a.model_display_name.as_deref()?))?;
         let used = antigravity_session_models(&tx, &rids)?;
         mend(&|r, a| {
             let models = used.get(r.session_id.as_deref()?)?;
             let only = models.first().filter(|_| models.len() == 1)?;
-            only.clone().filter(|_| a.model_display_name.is_none())
+            only.clone()
+                .filter(|_| a.model_display_name.is_none() && r.event_time() < settled)
         })?;
         db(tx.execute(
             "INSERT OR REPLACE INTO metadata VALUES(?1,'1')",

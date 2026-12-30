@@ -59,19 +59,28 @@ function useDraftErrors(draftCodes: readonly string[]) {
   return { error: failure ?? problem, setProblem, setFailure, fail, clearErrors };
 }
 
-/** Mod+S anywhere on the page: taken from the browser always, saving when `enabled`. */
-export function useSaveShortcut(enabled: boolean, save: () => void) {
-  const latest = useRef(save);
-  latest.current = save;
+/**
+ * Mod+S anywhere on the page: taken from the browser always, saving when
+ * `enabled`. Where `others` tells that it is meant for something else, that
+ * has it.
+ */
+export function useSaveShortcut(
+  enabled: boolean,
+  save: () => void,
+  others: () => boolean = () => false,
+) {
+  const latest = useRef({ save, others });
+  latest.current = { save, others };
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (
         !e.defaultPrevented &&
         (e.metaKey || e.ctrlKey) &&
-        e.key.toLowerCase() === "s"
+        e.key.toLowerCase() === "s" &&
+        !latest.current.others()
       ) {
         e.preventDefault();
-        if (enabled) latest.current();
+        if (enabled) latest.current.save();
       }
     };
     window.addEventListener("keydown", handler);

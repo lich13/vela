@@ -256,6 +256,27 @@ it("writes a server's name over in place, and keeps a refused one there with why
   expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+it("opens the form of a server just named with the name it has by then", async () => {
+  serve({ machines: [tokyo] });
+  const user = userEvent.setup();
+  const dialog = await manage(user);
+  const others = mock.command.getMockImplementation()!;
+  let answered!: () => void;
+  mock.command.mockImplementation(async (name: string, args) => {
+    if (name === "save_instance")
+      await new Promise<void>((done) => {
+        answered = done;
+      });
+    return others(name, args);
+  });
+  await user.dblClick(dialog.getByText("东京"));
+  await user.keyboard("机房");
+  await user.click(dialog.getByRole("button", { name: "编辑 东京" }));
+  expect(dialog.queryByLabelText("名称")).not.toBeInTheDocument();
+  await act(async () => answered());
+  expect(await dialog.findByLabelText("名称")).toHaveValue("机房");
+});
+
 it("offers what can be done with a server under the pointer", async () => {
   serve({
     machines: [tokyo, { ...tokyo, id: "m2", name: "大阪", sshHost: "osaka" }],

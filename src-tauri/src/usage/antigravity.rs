@@ -1129,7 +1129,10 @@ fn record(
         };
         let response_model = placed
             .or(backend)
-            .or_else(|| alias_hint.map(|alias| alias.canonical.to_owned()));
+            .or_else(|| alias_hint.map(|alias| alias.canonical.to_owned()))
+            // A retry on another model than the answer's may tell so by its
+            // label alone.
+            .or_else(|| learned.named(text(info, &["modelDisplayName"])?));
         let mut a = Attempt {
             id: safe_id(&format!("{}:{attempt_key}", r.id)),
             response_id: response_id(u).map(safe_id),

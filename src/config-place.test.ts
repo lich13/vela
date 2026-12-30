@@ -95,3 +95,18 @@ tools:
   expect(at("tools", "list", 3)).toBe("list:");
   expect(placeOf("yaml", text, ["none"])).toBe(0);
 });
+
+it("takes no quote of a remark or of another text for one that begins a text", () => {
+  const text = `first = 1 # as in """
+second = "# \\" '''" # and '''
+third = """ it's # not over"""
+fourth = [ "a", """
+fifth = "not this"
+""", 'b' ]
+fifth = "this"`;
+  const at = (key: string) => line("toml", text, [key]);
+  expect(at("second")).toMatch(/^second = /);
+  expect(at("third")).toMatch(/^third = /);
+  expect(at("fourth")).toBe('fourth = [ "a", """');
+  expect(at("fifth")).toBe('fifth = "this"');
+});

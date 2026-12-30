@@ -1057,6 +1057,34 @@ fn a_model_comes_from_the_line_then_the_selection_then_the_conversation_database
     }
 }
 
+#[test]
+fn a_generator_no_enum_and_no_name_places_runs_the_model_its_label_stands_for() {
+    let mut f = Fixture::new();
+    let mut list = Learned::default();
+    list.merge(
+        &json!({"response":{"models":{"fixture-neon-tiered-high":{"model":"MODEL_PLACEHOLDER_M900","displayName":"Fixture Neon (High)"}}}}),
+        1,
+    );
+    f.store
+        .save_antigravity_models(&serde_json::to_string(&list).unwrap())
+        .unwrap();
+    f.write("session", &planner(1, None, [10, 0, 2]));
+    let db = f.database("session");
+    save_generator(
+        &db,
+        0,
+        "MODEL_PLACEHOLDER_M902",
+        "",
+        "Fixture Neon (Medium)",
+    );
+    save_step(&db, 1, "response-1", 1, 0);
+    assert_eq!(f.sync().errors, 0);
+    assert_eq!(
+        model(&f.row("session", 1)),
+        (Some("fixture-neon"), Some("Fixture Neon"), Some("medium"))
+    );
+}
+
 // `-tiered` 没有独立价格时按基础模型计价；基础模型也没有价格时保持未计价。
 #[test]
 fn a_tiered_name_is_priced_as_its_base_model() {

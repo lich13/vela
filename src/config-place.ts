@@ -27,6 +27,20 @@ const DOTTED = `(${KEY}(?:\\s*\\.\\s*${KEY})*)`;
 const tomlKey = new RegExp(KEY, "g");
 const tomlTable = new RegExp(`^\\[(\\[?)\\s*${DOTTED}\\s*\\]`);
 const tomlEntry = new RegExp(`^${DOTTED}\\s*=`);
+/** What begins in a line first: a text of several lines, one of its own, a remark. */
+const tomlToken = /"""|'''|"(?:\\.|[^"\\])*"|'[^']*'|#/;
+/** The quotes that end the text a line leaves open, where it does. */
+function leftOpen(line: string): string | null {
+  for (let rest = line; ; ) {
+    const token = tomlToken.exec(rest);
+    if (!token || token[0] === "#") return null;
+    rest = rest.slice(token.index + token[0].length);
+    if (token[0] !== '"""' && token[0] !== "'''") continue;
+    const end = rest.indexOf(token[0]);
+    if (end < 0) return token[0];
+    rest = rest.slice(end + 3);
+  }
+}
 const unquoted = (key: string) =>
   key[0] === '"'
     ? key.slice(1, -1).replace(/\\(.)/g, "$1")
@@ -63,9 +77,7 @@ function* tomlKeys(text: string): Generator<Key> {
     const entry = tomlEntry.exec(line);
     if (entry)
       yield [offset, [...table, ...entry[1].match(tomlKey)!.map(unquoted)]];
-    open =
-      ['"""', "'''"].find((quotes) => line.split(quotes).length % 2 === 0) ??
-      null;
+    open = leftOpen(line);
   }
 }
 

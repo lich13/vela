@@ -38,7 +38,9 @@ const isFormTab = (tab: ProviderTab): tab is FormTab =>
 export type ProviderAct =
   | "open"
   | "choose"
-  | "queue"
+  /** Into the queue or out of it, whichever way it is by the time it is done. */
+  | "enqueue"
+  | "dequeue"
   /** Moves it in the list, which is the order of the queue. */
   | "first"
   | "up"
@@ -226,7 +228,9 @@ function ProviderPane({
             className="secondary pane-act"
             aria-pressed={queues ? p.queued : chosen}
             disabled={off}
-            onClick={ask(queues ? "queue" : "choose")}
+            onClick={ask(
+              !queues ? "choose" : p.queued ? "dequeue" : "enqueue",
+            )}
           >
             {queues
               ? p.queued

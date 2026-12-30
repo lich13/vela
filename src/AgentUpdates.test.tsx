@@ -401,6 +401,7 @@ it("checks as it comes to be shown where that is automatic, once the platforms t
   await act(async () =>
     read({ pinned: false, hiddenClientsByInstance: hidden }),
   );
+  quick = async () => ({ pinned: false, hiddenClientsByInstance: hidden });
   const panel = await region();
   expect(calls("check_agent_versions")).toEqual([
     ["check_agent_versions", { clients: ["codex"] }],
@@ -416,7 +417,6 @@ it("checks as it comes to be shown where that is automatic, once the platforms t
 
   // Opened again it checks again, and what the update came to is still told.
   first.unmount();
-  quick = async () => ({ pinned: false, hiddenClientsByInstance: hidden });
   render(<AgentUpdates auto />);
   await waitFor(() => expect(calls("check_agent_versions")).toHaveLength(2));
   expect(await region()).toHaveTextContent("已更新到");
@@ -513,4 +513,63 @@ it("updating all goes on with the settings closed, and is there when they are op
       within(panel).getByRole("group", { name: "Grok Build" }),
     ).findByRole("status"),
   ).toHaveTextContent("已更新到 v1.0.112");
+});
+
+it("passes over one that is turned off while those before it are updated", async () => {
+  let finish!: (value: AgentUpdateResult) => void;
+  update = () =>
+    new Promise((done) => {
+      finish = done;
+    });
+  await open();
+  await userEvent.click(screen.getByRole("button", { name: "全部更新" }));
+  await waitFor(() => expect(calls("update_agent")).toHaveLength(1));
+  hidden = { local: ["grok"] };
+  turnOff("local", ["grok"]);
+  await act(async () => finish(result("codex", {})));
+  await waitFor(() => expect(checking()).toBeEnabled());
+  expect(calls("update_agent")).toEqual([["update_agent", { client: "codex" }]]);
+});
+
+it("checks those turned on during a check after it, and says that none is on only where none is", async () => {
+  hidden = { local: ["claude", "agy", "grok", "dsh", "pi"] };
+  const answers: ((rows: AgentVersion[]) => void)[] = [];
+  const others = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation((name: string, args?: object) =>
+    name === "check_agent_versions"
+      ? new Promise((done) => {
+          answers.push(done);
+        })
+      : others(name, args),
+  );
+  render(<AgentUpdates auto />);
+  await waitFor(() => expect(answers).toHaveLength(1));
+  turnOff("local", ["codex", "claude", "agy", "dsh", "pi"]);
+  await act(async () => answers[0]([rows[0]]));
+  expect(screen.queryByText("没有启用的平台")).not.toBeInTheDocument();
+  expect(calls("check_agent_versions").map(([, args]) => args.clients)).toEqual([
+    ["codex"],
+    ["grok"],
+  ]);
+  await act(async () => answers[1]([rows[3]]));
+  expect(
+    within(await region()).getByRole("group", { name: "Grok Build" }),
+  ).toBeInTheDocument();
+  turnOff("local", ["codex", "claude", "agy", "grok", "dsh", "pi"]);
+  expect(await screen.findByText("没有启用的平台")).toBeInTheDocument();
+});
+
+it("knows nothing of a server that is reached another way from now on", async () => {
+  setInstanceState(instances("m1"));
+  await open();
+  const [tokyo, osaka] = machines;
+  act(() =>
+    setInstanceState({
+      ...instances("m1"),
+      machines: [{ ...tokyo, useSudo: true }, osaka],
+    }),
+  );
+  expect(
+    screen.queryByRole("region", { name: "平台 CLI" }),
+  ).not.toBeInTheDocument();
 });

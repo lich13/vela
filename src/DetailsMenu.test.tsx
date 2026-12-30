@@ -71,6 +71,26 @@ it("opens upwards only where there is room above and none below", () => {
   expect(at(100)).toBe(false);
 });
 
+it("scrolls on the side with more room where it is longer than either", () => {
+  const { menu, open } = show();
+  const popover = menu.querySelector<HTMLElement>(".menu-popover")!;
+  popover.getBoundingClientRect = () => new DOMRect(0, 0, 100, 2000);
+  const at = (top: number) => {
+    menu.getBoundingClientRect = () => new DOMRect(0, top, 30, 30);
+    menu.open = false;
+    fireEvent(menu, new Event("toggle"));
+    open();
+    return [popover.classList.contains("up"), popover.style.maxHeight];
+  };
+  expect(at(100)).toEqual([false, `${window.innerHeight - 142}px`]);
+  expect(at(window.innerHeight - 130)).toEqual([
+    true,
+    `${window.innerHeight - 142}px`,
+  ]);
+  popover.getBoundingClientRect = () => new DOMRect(0, 0, 100, 50);
+  expect(at(100)).toEqual([false, ""]);
+});
+
 it("turns a switch and says which way", () => {
   const turned = vi.fn();
   render(

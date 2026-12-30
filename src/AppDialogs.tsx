@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import AgentUpdates from "./AgentUpdates";
 import { command, native } from "./bridge";
+import { useDraft } from "./drafts";
 import { useInstance } from "./instance";
 import NotificationPermission from "./NotificationPermission";
 import type { PreferenceChange } from "./own-preferences";
@@ -339,19 +340,28 @@ function LimitRow({
   limit: (typeof LIMITS)[number];
   value: number;
   disabled: boolean;
-  save: (value: number) => void;
+  /** Resolves to whether it went through. */
+  save: (value: number) => Promise<boolean>;
 }) {
   /** What is being typed; null while the field shows what is saved. */
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useTransientError();
-  const commit = () => {
-    if (text === null) return;
+  const commit = async () => {
+    if (text === null) return true;
     setText(null);
     const next = text === "" ? NaN : Number(text);
-    if (!Number.isInteger(next) || next < min || next > max)
+    if (!Number.isInteger(next) || next < min || next > max) {
       setError(tr`“${label}”应填 ${min}–${max} 的整数。`);
-    else if (next !== value) save(next);
+      return false;
+    }
+    return next === value || save(next);
   };
+  // The window may be asked to go, or to restart, with this focused.
+  useDraft({
+    dirty: () => text !== null && text !== String(value),
+    save: commit,
+    discard: () => setText(null),
+  });
   return (
     <>
       <label className="group-row notice-limit">
@@ -367,9 +377,9 @@ function LimitRow({
             setText(e.target.value);
             setError("");
           }}
-          onBlur={commit}
+          onBlur={() => void commit()}
           onKeyDown={(e) => {
-            if (e.key === "Enter") commit();
+            if (e.key === "Enter") void commit();
           }}
         />
         <span className="notice-unit">{unit}</span>
@@ -390,7 +400,7 @@ function NoticeRows({
 }: {
   notices: NoticePreferences;
   disabled: boolean;
-  onChange: (change: Partial<NoticePreferences>) => void;
+  onChange: (change: Partial<NoticePreferences>) => Promise<boolean>;
 }) {
   return NOTICES.map(([key, name, title]) => (
     <Fragment key={key}>
@@ -399,7 +409,7 @@ function NoticeRows({
         title={title}
         checked={notices[key]}
         disabled={disabled}
-        onChange={(checked) => onChange({ [key]: checked })}
+        onChange={(checked) => void onChange({ [key]: checked })}
       />
       {key === "quota" &&
         LIMITS.map((limit) => (
@@ -564,7 +574,7 @@ export function SettingsForm({
           <NoticeRows
             notices={preferences.notices}
             disabled={!preferences.systemNotifications}
-            onChange={(notices) => void change({ notices })}
+            onChange={(notices) => change({ notices })}
           />
         </SettingsGroup>
         <PlatformSettings confirmChange={confirmPlatformChange} />

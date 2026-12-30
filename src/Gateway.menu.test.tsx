@@ -331,6 +331,28 @@ it("saves what is edited by ⌘S or Ctrl+S, and drops it by 取消 without askin
   await waitFor(() => expect(sent()).toHaveLength(2));
 });
 
+it("does what an item says, whatever has changed since the menu was opened", async () => {
+  state.mode = "auto";
+  const [{ id, name }] = state.providers;
+  state.providers[0].queued = true;
+  show();
+  ask(await rowOf(name));
+  // Taken out elsewhere meanwhile.
+  state = {
+    ...state,
+    revision: "r2",
+    providers: state.providers.map((p) =>
+      p.id === id ? { ...p, queued: false } : p,
+    ),
+  };
+  act(() => mock.listeners.get("gateway-state")?.(structuredClone(state)));
+  await screen.findByRole("button", { name: `${name} 未入队` });
+  await userEvent.click(item("移出自动队列"));
+  await waitFor(() =>
+    expect(sent()).toEqual([[{ op: "queueProvider", id, queued: false }, "r2"]]),
+  );
+});
+
 it("saves an edit over what the page itself wrote since, and over nothing changed elsewhere", async () => {
   const user = userEvent.setup();
   const [first, second] = state.providers;

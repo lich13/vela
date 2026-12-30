@@ -81,8 +81,8 @@ export default function ProviderMenu({
         !chosen &&
         item(CircleDot, tr`选择`, "choose")}
       {p.queued
-        ? item(ListMinus, tr`移出自动队列`, "queue")
-        : item(ListPlus, tr`加入自动队列`, "queue")}
+        ? item(ListMinus, tr`移出自动队列`, "dequeue")
+        : item(ListPlus, tr`加入自动队列`, "enqueue")}
       {auto &&
         !p.specialOnly &&
         item(CircleDot, tr`只用这家（切到手动）`, "choose")}
