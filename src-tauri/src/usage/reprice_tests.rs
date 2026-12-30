@@ -422,22 +422,27 @@ fn a_request_without_a_price_is_told_once_wherever_it_is_counted() {
         .iter()
         .map(|m| (&*m.model, m.requests))
         .collect();
-    assert_eq!(found.requests, 3);
-    assert_eq!(
-        models,
-        [("fixture-new", 2), ("fixture-newer", 1), ("unknown", 1)]
-    );
+    assert_eq!(found.requests, 2);
+    assert_eq!(models, [("fixture-new", 2), ("fixture-newer", 1)]);
     assert_eq!(found.models[0].clients, ["claude", "codex"]);
     assert_eq!(found.models[0].last_at, at + 40_000);
     assert_eq!(found.models[0].tokens.total(), Some(200));
     let board = service.read(|db| db.dashboard(&all)).unwrap();
-    assert_eq!(board.totals.unpriced, 3);
+    assert_eq!(board.totals.unpriced, 2);
     let by_model: u64 = board.models.iter().map(|g| g.totals.unpriced).sum();
-    assert_eq!(by_model, 4);
+    assert_eq!(by_model, 3);
+    // One that names no model wants no price, which none could be told for,
+    // and counts all the same.
+    let unknown = board.models.iter().find(|g| g.id == "unknown").unwrap();
+    let t = &unknown.totals;
+    assert_eq!(
+        (t.requests, t.unpriced, t.tokens.total()),
+        (1, 0, Some(100))
+    );
 
     // Let in again it wants a price as well, and has one once there is one.
     configure(&service, |c| c.excluded.clear());
-    assert_eq!(service.read(|db| db.unpriced(&all)).unwrap().requests, 4);
+    assert_eq!(service.read(|db| db.unpriced(&all)).unwrap().requests, 3);
     set(&service, "fixture-out", "0.01");
     set(&service, "fixture-new", "0.01");
     service.backfill_prices().unwrap();
@@ -447,5 +452,18 @@ fn a_request_without_a_price_is_told_once_wherever_it_is_counted() {
         .iter()
         .map(|m| (&*m.model, m.requests))
         .collect();
-    assert_eq!(models, [("fixture-newer", 1), ("unknown", 1)]);
+    assert_eq!(models, [("fixture-newer", 1)]);
+
+    // Nor is it priced anew, or told of as summed up without a price.
+    service
+        .query(|db| db.archive_batch(&["nameless".into(), "twice".into()]))
+        .unwrap();
+    set(&service, "fixture-newer", "0.01");
+    let preview = service
+        .preview_reprice(Scope {
+            unpriced: true,
+            ..Scope::default()
+        })
+        .unwrap();
+    assert_eq!((preview.requests, preview.archived), (0, 1));
 }

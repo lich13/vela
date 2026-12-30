@@ -38,7 +38,7 @@ pub(super) fn unpriced(c: &Connection, f: &Filter) -> Result<Unpriced> {
     let (cte, args) = query::selection(f);
     let sql = format!(
         "{}, panels(panel) AS (VALUES('totals'),('model'))
-        SELECT CASE panel WHEN 'model' THEN coalesce(model,'{UNKNOWN_MODEL}') END model,group_concat(DISTINCT usage_label(client)),max(time),{}
+        SELECT CASE panel WHEN 'model' THEN model END model,group_concat(DISTINCT usage_label(client)),max(time),{}
         FROM panels CROSS JOIN m WHERE {} AND source<>'grok' GROUP BY 1",
         cte.replace("m AS (", "m AS MATERIALIZED ("),
         query::sums(f),

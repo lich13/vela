@@ -991,6 +991,11 @@ fn a_model_comes_from_the_line_then_the_selection_then_the_conversation_database
             planner(5, None, usage),
             planner(6, None, usage),
             planner(7, None, usage),
+            selection(
+                8,
+                "The user changed setting `Model Selection` from None to Fixture Neon (Low). No need to comment on this change.",
+            ),
+            planner(9, None, usage),
         ]
         .concat(),
     );
@@ -1010,13 +1015,13 @@ fn a_model_comes_from_the_line_then_the_selection_then_the_conversation_database
         "Fixture Carbon",
     );
     save_generator(&db, 2, "MODEL_PLACEHOLDER_M902", "", "Fixture Words");
-    for (step, generator) in [(1, 0), (2, 0), (4, 0), (5, 1), (6, 2)] {
+    for (step, generator) in [(1, 0), (2, 0), (4, 0), (5, 1), (6, 2), (9, 1)] {
         save_step(&db, step, &format!("response-{step}"), 1, generator);
     }
     let report = f.sync();
     assert_eq!(
         (report.errors, report.imported),
-        (0, 6),
+        (0, 7),
         "{:?}",
         report.last_error
     );
@@ -1028,6 +1033,11 @@ fn a_model_comes_from_the_line_then_the_selection_then_the_conversation_database
         model(&f.row("session", 2)),
         (Some("gemini-3.1-pro"), Some("Gemini 3.1 Pro"), Some("high"))
     );
+    // The same, through the labels of the learned list.
+    assert_eq!(
+        model(&f.row("session", 9)),
+        (Some("fixture-neon"), Some("Fixture Neon"), Some("low"))
+    );
     // The generator's (enum, label) pair in the learned list.
     assert_eq!(
         model(&f.row("session", 4)),
@@ -1038,7 +1048,7 @@ fn a_model_comes_from_the_line_then_the_selection_then_the_conversation_database
         model(&f.row("session", 5)),
         (Some("fixture-carbon"), Some("Fixture Carbon"), Some("max"))
     );
-    // A label alone names no model, and neither does a missing step.
+    // A label nothing lists names no model, and neither does a missing step.
     for step in [6, 7] {
         let row = f.row("session", step);
         assert_eq!(model(&row).0, None, "{step}");

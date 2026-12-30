@@ -250,6 +250,16 @@ pub trait Repository {
     fn repair_claude_errors(&mut self, _pricing: &Pricing) -> Result<()> {
         Ok(())
     }
+    /// Names, once, the models of Antigravity's requests an earlier version
+    /// kept without one.
+    fn repair_antigravity_models(
+        &mut self,
+        _learned: &super::antigravity::Learned,
+        _pricing: &Pricing,
+        _settings: &Settings,
+    ) -> Result<()> {
+        Ok(())
+    }
     fn cursor(&self, id: &str) -> Result<Option<String>>;
     /// Hands over what the last round kept of the files. A round that does
     /// not come to its end keeps nothing, and the next reads the cursors.
@@ -690,6 +700,15 @@ mod test_support {
         }
         fn repair_claude_errors(&mut self, pricing: &Pricing) -> Result<()> {
             Store::repair_claude_errors(self, pricing).map(|_| ())
+        }
+        fn repair_antigravity_models(
+            &mut self,
+            learned: &super::super::antigravity::Learned,
+            pricing: &Pricing,
+            settings: &Settings,
+        ) -> Result<()> {
+            Store::repair_antigravity_models(self, learned, pricing, &settings.pricing_model)
+                .map(|_| ())
         }
         fn cursor(&self, id: &str) -> Result<Option<String>> {
             Store::cursor(self, id)

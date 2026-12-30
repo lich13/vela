@@ -1,6 +1,7 @@
 //! What goes into the usage database one record at a time: written, mended,
 //! or taken out again.
 use super::super::{
+    antigravity::Learned,
     dedup,
     model::*,
     pi_links::Links,
@@ -10,6 +11,11 @@ use super::super::{
 use super::{db, Store};
 use crate::storage::Result;
 use rusqlite::{params, Connection};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Set once the Antigravity requests kept without a model have been gone
+/// through (`Store::repair_antigravity_models`).
+const ANTIGRAVITY_MODELS: &str = "antigravity_model_repair";
 
 impl Store {
     pub fn write_batch(&mut self, records: &[Record], cursor: Option<(&str, &str)>) -> Result<()> {
@@ -226,6 +232,106 @@ impl Store {
         }
         Ok(None)
     }
+    /// Names, once, the model of what earlier versions kept of Antigravity's
+    /// requests without one: the model its label stands for in the app's own
+    /// list, or with no label either, the only one its session used. One
+    /// neither tells stays as it is, and so does whatever has a price. What is
+    /// named is priced, and set against the gateway's records by its new
+    /// signature, as if it were read now. Run once there is a list and the
+    /// files that are left have been read. Whether anything changed.
+    pub(in crate::usage) fn repair_antigravity_models(
+        &mut self,
+        learned: &Learned,
+        pricing: &Pricing,
+        preference: &str,
+    ) -> Result<bool> {
+        if self.marked(ANTIGRAVITY_MODELS)? {
+            return Ok(false);
+        }
+        let links = self.links();
+        let tx = db(self.connection.transaction())?;
+        let rids = {
+            let mut stmt = db(tx.prepare(
+                "SELECT DISTINCT a.owner FROM v12_sessions a JOIN v12_rows r ON r.rid=a.owner WHERE r.source=usage_label('antigravity') AND a.model IS NULL AND a.cost IS NULL ORDER BY a.owner",
+            ))?;
+            let rows = db(stmt.query_map([], |row| row.get::<_, i64>(0)))?;
+            db(rows.collect::<rusqlite::Result<Vec<_>>>())?
+        };
+        let mut changed = false;
+        let mut mend = |model: &dyn Fn(&Record, &Attempt) -> Option<String>| -> Result<()> {
+            for rid in &rids {
+                let mut r = storage_v12::load_record(&tx, *rid)?;
+                let models: Vec<_> = r
+                    .attempts
+                    .iter()
+                    .map(|a| {
+                        (a.price.is_none() && nameless(a))
+                            .then(|| model(&r, a))
+                            .flatten()
+                    })
+                    .collect();
+                let mut named = false;
+                for (a, model) in r.attempts.iter_mut().zip(models) {
+                    if model.is_some() {
+                        a.response_model = model;
+                        // Files it under that model too, as a new one is.
+                        a.price(pricing, &r.client, preference);
+                        named = true;
+                    }
+                }
+                if named {
+                    changed |= insert(&tx, &links, &r)?;
+                }
+            }
+            Ok(())
+        };
+        // Labels first: what they name is among what a session used.
+        mend(&|_, a| learned.named(a.model_display_name.as_deref()?))?;
+        let used = antigravity_session_models(&tx, &rids)?;
+        mend(&|r, a| {
+            let models = used.get(r.session_id.as_deref()?)?;
+            let only = models.first().filter(|_| models.len() == 1)?;
+            only.clone().filter(|_| a.model_display_name.is_none())
+        })?;
+        db(tx.execute(
+            "INSERT OR REPLACE INTO metadata VALUES(?1,'1')",
+            [ANTIGRAVITY_MODELS],
+        ))?;
+        if changed {
+            query::changed(&tx)?;
+        }
+        db(tx.commit())?;
+        Ok(changed)
+    }
+}
+/// The models used in each session of the records `rids`, all Antigravity's.
+/// A request known by a label alone used another, whichever that is: `None`.
+fn antigravity_session_models(
+    c: &Connection,
+    rids: &[i64],
+) -> Result<BTreeMap<String, BTreeSet<Option<String>>>> {
+    let mut stmt = db(c.prepare(
+        "SELECT usage_text(s.session),d.value FROM (SELECT DISTINCT r.session,a.shape FROM v12_rows r JOIN v12_sessions a ON a.owner=r.rid WHERE r.source=usage_label('antigravity') AND r.session IN (SELECT session FROM v12_rows WHERE rid IN (SELECT value FROM json_each(?1)))) s JOIN v12_dictionary d ON d.id=s.shape",
+    ))?;
+    let rids = serde_json::to_string(rids).unwrap_or_default();
+    let mut rows = db(stmt.query([rids]))?;
+    let mut used = BTreeMap::<_, BTreeSet<_>>::new();
+    while let Some(row) = db(rows.next())? {
+        let shape = storage_v12::shared_value(&db(row.get::<_, Vec<u8>>(1))?)
+            .ok_or_else(|| failure("用量共享元数据损坏"))?;
+        let told = |key: &str| shape[key].as_str().map(str::to_owned);
+        let model = told("responseModel").or_else(|| told("requestedModel"));
+        if model.is_some() || told("modelDisplayName").is_some() {
+            used.entry(db(row.get::<_, String>(0))?)
+                .or_default()
+                .insert(model);
+        }
+    }
+    Ok(used)
+}
+/// Whether an attempt names no model at all.
+fn nameless(a: &Attempt) -> bool {
+    a.requested_model.is_none() && a.response_model.is_none() && a.pricing_model.is_none()
 }
 /// A record the gateway kept of a request that tells nothing of what it asked
 /// for: one attempt over HTTP, answered whole and well, that named no model
@@ -418,6 +524,13 @@ fn carry_over(r: &mut Record, old: &Record) {
         }
         if antigravity && a.provider.is_none() && b.provider.is_some() {
             a.provider = b.provider.clone();
+        }
+        // Reading a request again that names no model does not take away the
+        // one it was given (`Store::repair_antigravity_models`).
+        if antigravity && nameless(a) {
+            a.requested_model = b.requested_model.clone();
+            a.response_model = b.response_model.clone();
+            a.pricing_model = b.pricing_model.clone();
         }
         if let Some(price) = &b.price {
             a.cost_multiplier = b.cost_multiplier.clone();

@@ -3152,6 +3152,161 @@ async fn the_model_list_is_learned_once_a_day_and_again_for_an_unplaced_model() 
     );
 }
 
+#[tokio::test]
+async fn what_was_kept_without_a_model_is_named_once_there_is_a_list() {
+    let fixture = fixture(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let service = crate::usage::Service::new(&dir.path().join("data"));
+    let at = now() - 60_000;
+    let kept = Record {
+        id: "kept".into(),
+        client: "antigravity".into(),
+        source: "antigravity".into(),
+        session_id: Some(safe_id("kept")),
+        started_at: at,
+        attempts: vec![Attempt {
+            id: "kept:final".into(),
+            model_display_name: Some("Fixture Model".into()),
+            started_at: at,
+            transport: "history_file".into(),
+            ..Attempt::default()
+        }],
+        ..Record::default()
+    };
+    service
+        .query(|store| store.write_batch(&[kept], None))
+        .unwrap();
+    tokio::task::spawn_blocking(move || {
+        TEST_ENDPOINT.with(|endpoint| {
+            *endpoint.borrow_mut() = Some((
+                fixture.api.endpoints[0].origin.clone(),
+                fixture.api.endpoints[0].token.clone(),
+            ))
+        });
+        let run = |sql: &str| {
+            service
+                .query(|store| {
+                    store.connection.execute_batch(sql).unwrap();
+                    Ok(())
+                })
+                .unwrap()
+        };
+        // What a round imported and failed at, the model that is told after
+        // it, and whether the kept ones have been gone through.
+        let sync = || {
+            let state = service
+                .sync_roots(vec![("antigravity".into(), Ok(home.clone()))], None)
+                .unwrap();
+            let report = &state.reports["antigravity"];
+            let (model, done) = service
+                .read(|store| {
+                    Ok((
+                        store.detail("kept")?.attempts[0].response_model.clone(),
+                        store.metadata_value("antigravity_model_repair")?.is_some(),
+                    ))
+                })
+                .unwrap();
+            (report.imported, report.errors, model, done)
+        };
+        // The app tells of no list yet: it is waited for.
+        assert_eq!(sync(), (2, 0, None, false));
+        *fixture.models.lock() = json!({"response":{"models":{"fixture-neon-high":{"model":"MODEL_PLACEHOLDER_FIXTURE","displayName":"Fixture Model (High)"}}}});
+        // One that cannot be seen through changes nothing, holds nothing
+        // else up, and is tried again.
+        run("CREATE TRIGGER refuse BEFORE INSERT ON metadata WHEN NEW.key='antigravity_model_repair' BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+        let mut third = entry("third", 1);
+        third["chatModel"]["usage"]["responseId"] = json!("response-third");
+        fixture.entries.lock().push(third);
+        *fixture.changed.lock() = "next".into();
+        assert_eq!(sync(), (2, 1, None, false));
+        run("DROP TRIGGER refuse;");
+        let neon = Some("fixture-neon".to_owned());
+        assert_eq!(sync(), (0, 0, neon.clone(), true));
+        assert_eq!(sync(), (0, 0, neon, true));
+        TEST_ENDPOINT.with(|endpoint| *endpoint.borrow_mut() = None);
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn a_label_names_the_one_model_the_list_shows_under_it() {
+    let mut list = Learned::default();
+    list.merge(
+        &json!({"response":{"models":{
+            "fixture-neon-high":{"model":"MODEL_PLACEHOLDER_M900","displayName":"Fixture Neon (High)"},
+            "fixture-neon-low":{"model":"MODEL_PLACEHOLDER_M901","displayName":"Fixture Neon (Low)"},
+            "fixture-neon-tiered-xhigh":{"model":"MODEL_PLACEHOLDER_M902","displayName":"Fixture Neon (XHigh)"},
+            "fixture-flash":{"model":"MODEL_PLACEHOLDER_M903","displayName":"Fixture Flash"},
+            "fixture-flash-thinking":{"model":"MODEL_PLACEHOLDER_M904","displayName":"Fixture Flash"},
+            "fixture-unshown":{"model":"MODEL_PLACEHOLDER_M905"}
+        }}}),
+        1,
+    );
+    for (shown, model) in [
+        ("Fixture Neon", Some("fixture-neon")),
+        // An effort the list does not show it with.
+        ("fixture neon (Medium)", Some("fixture-neon")),
+        ("Fixture Flash", None),
+        ("Fixture Carbon", None),
+    ] {
+        assert_eq!(list.named(shown).as_deref(), model, "{shown}");
+    }
+    let model = |r: &Record| r.attempts[0].response_model.clone();
+    // The app's reading, of an enum and a label the list does not pair and
+    // with no backend name; one that is named keeps its name.
+    let steps = Steps::from([step()].as_slice());
+    for (backend, expected) in [
+        (None, "fixture-neon"),
+        (Some("fixture-argon"), "fixture-argon"),
+    ] {
+        let mut v = entry("one", 0);
+        v["chatModel"]["modelDisplayName"] = json!("Fixture Neon (Medium)");
+        v["chatModel"]["responseModel"] = json!(backend);
+        let r = record("fixture", &v, &steps, 0, &list).unwrap().unwrap();
+        assert_eq!(model(&r).as_deref(), Some(expected));
+        assert_eq!(r.attempts[0].reasoning_effort.as_deref(), Some("medium"));
+    }
+    // The history file, by the label the user selected.
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("db")).unwrap();
+    let pricing = Pricing::new(&dir.path().join("db")).unwrap();
+    store
+        .save_antigravity_models(&serde_json::to_string(&list).unwrap())
+        .unwrap();
+    for (cascade, shown) in [
+        ("neon", "Fixture Neon (Medium)"),
+        ("flash", "Fixture Flash"),
+    ] {
+        let selected = json!({
+            "step_index": 0, "type": "USER_INPUT", "status": "DONE",
+            "created_at": "2026-01-01T00:00:00Z",
+            "content": format!("<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to {shown}. No need to comment on this change.\n</USER_SETTINGS_CHANGE>"),
+        });
+        let mut line = history_step(1);
+        line.as_object_mut().unwrap().remove("model");
+        history(dir.path(), cascade, &format!("{selected}\n{line}\n"));
+    }
+    let mut report = Report::default();
+    scan_home(
+        &mut store,
+        dir.path(),
+        &pricing,
+        &Settings::default(),
+        &mut report,
+        false,
+    )
+    .unwrap();
+    assert_eq!((report.errors, report.imported), (0, 2));
+    let row = |cascade: &str| {
+        let id = safe_id(&format!("antigravity:request:{cascade}:step:1"));
+        store.detail(&id).unwrap()
+    };
+    assert_eq!(model(&row("neon")).as_deref(), Some("fixture-neon"));
+    assert_eq!(model(&row("flash")), None);
+}
+
 #[test]
 fn transcript_models_resolve_through_the_list_and_keep_the_selected_label() {
     let dir = tempfile::tempdir().unwrap();

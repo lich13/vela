@@ -566,6 +566,7 @@ fn complete(
         }
     }
     normalize_attempt(attempt);
+    learned.name_by_label(attempt);
     if attempt.response_model.is_none() {
         if let Some(generator) = recorded.and_then(|step| conversation.generator(step.generator)) {
             place(attempt, &generator, learned);
