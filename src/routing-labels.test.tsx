@@ -21,6 +21,7 @@ import {
   usageDashboard,
   usageRecord,
   usageState,
+  usageTrend,
 } from "./test-fixtures";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
@@ -87,6 +88,8 @@ beforeEach(() => {
           };
         case "get_usage_state":
           return structuredClone(usageState);
+        case "get_usage_trend":
+          return usageTrend(usageDashboard(records.length), "model");
         case "get_usage_dashboard":
           return usageDashboard(records.length);
         case "get_usage_logs": {
