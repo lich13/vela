@@ -1384,6 +1384,7 @@ export type SharedCommands = {
     PricingSearchPage
   >;
   get_models_dev: Call<None, ModelsDevState>;
+  /** As `update_pricing`, for windows that asked for the second source alone. */
   update_models_dev: Call<None, ModelsDevState>;
   compare_model_prices: Call<
     { model: string; context: number },
@@ -1394,8 +1395,8 @@ export type SharedCommands = {
   preview_reprice: Call<{ scope: RepriceScope }, RepricePreview>;
   /**
    * Prices anew what `preview_reprice` answered `token` for, unless the prices
-   * or the records changed since. It goes on by itself: `get_pricing` tells
-   * how far it is, and `pricing-state` when to ask.
+   * or the settings changed or another was tried since. It goes on by itself:
+   * `get_pricing` tells how far it is, and `pricing-state` when to ask.
    */
   reprice_usage: Call<{ token: string }, PricingView>;
   /** Reads both sources anew, and prices what had no price. */

@@ -215,6 +215,45 @@ fn missing_response_price_or_usage_remains_unpriced_with_known_metadata() {
 }
 
 #[test]
+fn a_response_model_without_a_price_is_charged_as_the_one_asked_for_unless_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    fixed_prices(&service);
+    let mut settings = service.settings();
+    settings.pricing_model = "response".into();
+    service.configure(settings).unwrap();
+    let ask = || {
+        let trace = service.begin("codex", Some("fixture-request-model"));
+        let mut attempt = trace.attempt("fixture-provider", false, "http");
+        let meter = Meter {
+            model: Some("fixture-served-model".into()),
+            tokens: Tokens {
+                input: Some(2),
+                output: Some(3),
+                ..Tokens::default()
+            },
+            ..Meter::default()
+        };
+        attempt.update(&meter, Some(200), Some("success"));
+        finish_attempt(&trace, attempt)
+    };
+    let saved = ask();
+    // It is still counted under the model that answered.
+    assert_eq!(saved.pricing_model.as_deref(), Some("fixture-served-model"));
+    let price = saved.price.unwrap();
+    assert_eq!(
+        (&*price.model, &*price.cost),
+        ("fixture-request-model", "0.8")
+    );
+
+    let pricing = service.prices().unwrap();
+    let mut view = pricing.view();
+    view.config.excluded.insert("fixture-served-model".into());
+    pricing.configure(view.config, &view.revision).unwrap();
+    assert!(ask().price.is_none());
+}
+
+#[test]
 fn successful_search_is_priced_once_per_request_without_token_usage() {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());
