@@ -155,34 +155,34 @@ fn several_are_listed_by_their_titles() {
 #[test]
 fn a_click_goes_where_the_matter_can_be_seen_to() {
     let to = |notice| target(&post(vec![("server", notice)]));
-    let at = |page: &str, provider: Option<&str>| {
+    let at = |page, provider: Option<&str>| {
         Some(Target {
             instance: Some("server".into()),
-            page: page.into(),
+            page,
             client_id: Some(ClientId::Codex),
             provider_id: provider.map(Into::into),
         })
     };
     let id = Some("0123456789");
-    assert_eq!(to(notice(Reason::KeyRejected)), at("gateway", id));
-    assert_eq!(to(notice(Reason::RequestFailed)), at("logs", id));
-    assert_eq!(to(notice(Reason::LoginExpired)), at("accounts", None));
+    assert_eq!(to(notice(Reason::KeyRejected)), at(Page::Gateway, id));
+    assert_eq!(to(notice(Reason::RequestFailed)), at(Page::Logs, id));
+    assert_eq!(to(notice(Reason::LoginExpired)), at(Page::Accounts, None));
     let taken = Notice::new(Reason::ConfigTaken, Some(ClientId::Codex));
-    assert_eq!(to(taken), at("gateway", None));
+    assert_eq!(to(taken), at(Page::Gateway, None));
     // This app's own, whichever instance is shown.
     let update = Notice {
         version: Some("9.9.9".into()),
         ..Notice::new(Reason::UpdateAvailable, None)
     };
     let update = target(&post(vec![(LOCAL, update)])).unwrap();
-    assert_eq!((update.instance, update.page.as_str()), (None, "settings"));
+    assert_eq!((update.instance, update.page), (None, Page::Settings));
     let unreachable = Notice::new(Reason::InstanceUnreachable, None);
     assert_eq!(to(unreachable), None);
     // What a click hands back is read as it was written.
-    let read = serde_json::to_string(&at("logs", id)).unwrap();
+    let read = serde_json::to_string(&at(Page::Logs, id)).unwrap();
     assert_eq!(
         serde_json::from_str::<Option<Target>>(&read).unwrap(),
-        at("logs", id)
+        at(Page::Logs, id)
     );
 }
 

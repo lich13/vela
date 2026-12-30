@@ -1,5 +1,5 @@
 import type { Page } from "./App";
-import type { ProviderAction } from "./bridge-contracts";
+import type { NoticeTarget, ProviderAction } from "./bridge-contracts";
 import type { GatewayDialog } from "./gateway-actions";
 import type { ClientId } from "./types";
 
@@ -20,6 +20,8 @@ export type Destination =
       /** A provider of the platform, and which of its dialogs. */
       provider?: { id: string; action?: ProviderAction };
     }
+  /** The accounts of a platform. */
+  | { page: "accounts"; clientId: ClientId }
   | {
       page: "usage";
       /** With `at`, in seconds, the usage of that day. */
@@ -27,6 +29,28 @@ export type Destination =
     }
   | {
       page: "logs";
-      event: { id: string; clientId: ClientId; providerId: string | null };
+      /** Without an `id`, what the log holds of the platform or its provider. */
+      event: {
+        id: string | null;
+        clientId: ClientId;
+        providerId: string | null;
+      };
     };
 export type Go = (to: Destination) => void;
+
+/** Where what a notice is of is shown. */
+export function noticeDestination({
+  page,
+  clientId,
+  providerId,
+}: NoticeTarget): Destination {
+  if (page === "settings" || !clientId) return { page };
+  if (page === "accounts") return { page, clientId };
+  if (page === "logs")
+    return { page, event: { id: null, clientId, providerId } };
+  return {
+    page,
+    clientId,
+    provider: providerId === null ? undefined : { id: providerId },
+  };
+}

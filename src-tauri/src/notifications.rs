@@ -60,9 +60,17 @@ pub struct State {
 pub(crate) struct Target {
     /// Without one the page is this app's own, whichever instance is shown.
     pub instance: Option<String>,
-    pub page: String,
+    pub page: Page,
     pub client_id: Option<crate::gateway::ClientId>,
     pub provider_id: Option<String>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Page {
+    Gateway,
+    Logs,
+    Accounts,
+    Settings,
 }
 fn state(app: &tauri::AppHandle, request: bool) -> State {
     match permission(request, &app.config().identifier) {

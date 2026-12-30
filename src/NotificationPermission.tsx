@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import type { NotificationState as Permission } from "./bridge-contracts";
@@ -81,8 +81,9 @@ export default function NotificationPermission() {
       <span className="row-copy">
         <span>{tr`通知权限`}</span>
         <small role="status">
-          {state?.error ??
-            `${permissionLabel}${deliveryLabel ? ` · ${deliveryLabel}` : ""}`}
+          {state?.error
+            ? said(state.error)
+            : `${permissionLabel}${deliveryLabel ? ` · ${deliveryLabel}` : ""}`}
         </small>
       </span>
       {state?.permission === "prompt" && (

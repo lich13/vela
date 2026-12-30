@@ -1453,6 +1453,95 @@ describe("user workflows", () => {
       ).not.toBeInTheDocument();
       expect(document.documentElement.dataset.theme).toBe("light");
     });
+    describe("by a clicked notice", () => {
+      const notice = {
+        instance: "local",
+        page: "gateway",
+        clientId: "codex",
+        providerId: null,
+      };
+      const heading = (name: string) =>
+        screen.findByRole("heading", { name, level: 1 });
+
+      it("shows the page of the instance shown, or the app's own", async () => {
+        renderAccounts();
+        await heading("账号");
+        await send("notice-target", { ...notice, page: "logs" });
+        expect(await heading("日志")).toBeInTheDocument();
+        await send("notice-target", { ...notice, page: "accounts" });
+        expect(await heading("账号")).toBeInTheDocument();
+        await send("notice-target", {
+          ...notice,
+          instance: null,
+          page: "settings",
+          clientId: null,
+        });
+        expect(
+          await screen.findByRole("dialog", { name: "设置" }),
+        ).toBeInTheDocument();
+        expect(calls("select_instance")).toHaveLength(0);
+      });
+
+      it("shows another instance first, and asks before an edit is dropped", async () => {
+        const local = { ...instanceState(), revision: "r1", machines: [tokyo] };
+        const shown = {
+          ...instanceState(tokyo.id),
+          revision: "r2",
+          machines: [tokyo],
+        };
+        answer("select_instance", () => shown);
+        setInstanceState(local);
+        const view = renderAccounts();
+        try {
+          await heading("账号");
+          const user = userEvent.setup();
+          await user.click(screen.getByRole("button", { name: "网关" }));
+          await pick(user, "添加", "手动填写");
+          await user.type(screen.getByLabelText("base_url"), "https://draft");
+          const elsewhere = { ...notice, instance: tokyo.id, page: "logs" };
+          await send("notice-target", elsewhere);
+          await answerAsked("取消");
+          expect(screen.getByLabelText("base_url")).toHaveValue("https://draft");
+          expect(calls("select_instance")).toHaveLength(0);
+
+          await send("notice-target", elsewhere);
+          await answerAsked("放弃修改");
+          expect(await heading("日志")).toBeInTheDocument();
+          expect(calls("select_instance")).toEqual([
+            ["select_instance", { id: tokyo.id, expectedRevision: "r1" }],
+          ]);
+        } finally {
+          view.unmount();
+          setInstanceState({ ...local, revision: "", machines: [] });
+        }
+      });
+
+      it("stays where it is when the server does not answer", async () => {
+        const local = { ...instanceState(), revision: "r1", machines: [tokyo] };
+        answer("select_instance", () => {
+          throw { code: "SSH", message: "无法连接" };
+        });
+        setInstanceState(local);
+        const view = renderAccounts();
+        try {
+          await heading("账号");
+          await send("notice-target", { ...notice, instance: tokyo.id });
+          expect(await screen.findByText("无法连接")).toBeInTheDocument();
+          expect(await heading("账号")).toBeInTheDocument();
+          // Shown later by choice, it opens on the page the window is on.
+          await act(async () =>
+            setInstanceState({
+              ...instanceState(tokyo.id),
+              machines: [tokyo],
+            }),
+          );
+          expect(await heading("账号")).toBeInTheDocument();
+        } finally {
+          view.unmount();
+          setInstanceState({ ...local, revision: "", machines: [] });
+        }
+      });
+    });
     it("does not let a page asked for earlier take over from a later one", async () => {
       localStorage.clear();
       const user = userEvent.setup();

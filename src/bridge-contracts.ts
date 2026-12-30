@@ -1670,6 +1670,14 @@ type SharedEvents = {
   /** The journal changed; the log page reloads rather than read the payload. */
   "app-event": unknown;
 };
+/** What a clicked notice is of. */
+export type NoticeTarget = {
+  /** Without one the page is the app's own, whichever instance is shown. */
+  instance: string | null;
+  page: "gateway" | "logs" | "accounts" | "settings";
+  clientId: ClientId | null;
+  providerId: string | null;
+};
 /** Events of the desktop app itself. */
 type DesktopEvents = {
   "instance-state": InstanceState;
@@ -1692,6 +1700,7 @@ type DesktopEvents = {
     clientId: ClientId;
     action?: ProviderAction;
   };
+  "notice-target": NoticeTarget;
   "official-quota": OfficialQuota;
   /** The system's accent changed. */
   "accent-color": string | null;

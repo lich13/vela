@@ -3,7 +3,7 @@
 //! title, on which machine under it, and why and what comes of it below.
 use super::{
     book::{Left, Post, Told},
-    Target,
+    Page, Target,
 };
 use crate::{
     i18n::tr,
@@ -70,9 +70,9 @@ pub(super) fn words(post: &Post, others: bool, name: impl Fn(&str) -> Option<Str
 pub(super) fn target(post: &Post) -> Option<Target> {
     let first = &post.told[0];
     let notice = &first.notice;
-    let at = |page: &str| Target {
+    let at = |page| Target {
         instance: Some(first.instance.clone()),
-        page: page.into(),
+        page,
         client_id: notice.platform,
         provider_id: None,
     };
@@ -81,7 +81,7 @@ pub(super) fn target(post: &Post) -> Option<Target> {
         let alone = post.told.iter().all(|told| told.instance == first.instance);
         return alone.then(|| Target {
             client_id: None,
-            ..at("logs")
+            ..at(Page::Logs)
         });
     }
     let of_provider = |page| Target {
@@ -92,19 +92,19 @@ pub(super) fn target(post: &Post) -> Option<Target> {
         Reason::CircuitOpen
         | Reason::KeyRejected
         | Reason::QuotaReading
-        | Reason::QuotaExhausted => of_provider("gateway"),
+        | Reason::QuotaExhausted => of_provider(Page::Gateway),
         Reason::RequestFailed
         | Reason::NoProvider
         | Reason::NetworkHold
         | Reason::ThreadHandedOver
-        | Reason::ProviderSwitched => of_provider("logs"),
-        Reason::AccountRejected | Reason::LoginExpired => at("accounts"),
+        | Reason::ProviderSwitched => of_provider(Page::Logs),
+        Reason::AccountRejected | Reason::LoginExpired => at(Page::Accounts),
         Reason::StartFailed | Reason::ResumeFailed | Reason::PortInUse | Reason::ConfigTaken => {
-            at("gateway")
+            at(Page::Gateway)
         }
         Reason::UpdateAvailable => Target {
             instance: None,
-            ..at("settings")
+            ..at(Page::Settings)
         },
         // A machine that cannot be reached has no page to show.
         Reason::InstanceUnreachable | Reason::InstanceRefused | Reason::Unknown => return None,
