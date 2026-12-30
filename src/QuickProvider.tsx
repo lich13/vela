@@ -1,7 +1,11 @@
 import { tr } from "./i18n";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { Check, ChevronRight, SquarePen } from "lucide-react";
+import { CAP_NAMES, type Cap } from "./cap-edit";
 import ConnectionTestIcon from "./ConnectionTestIcon";
+import { openMenu } from "./context-menu";
+import { MenuItem, MenuLine } from "./menu";
 import ProviderControls from "./ProviderControls";
 import {
   circuitTripped,
@@ -30,6 +34,7 @@ export default function QuickProvider({
   provider: p,
   gateway,
   clientId,
+  place,
   priority,
   handle,
   busy,
@@ -40,6 +45,7 @@ export default function QuickProvider({
   refreshQuota,
   showQuota,
   use,
+  move,
   reset,
   openMain,
   commit,
@@ -48,6 +54,8 @@ export default function QuickProvider({
   provider: Provider;
   gateway: GatewayState;
   clientId: ClientId;
+  /** Where it stands among all of them. */
+  place: number;
   priority: number | null;
   handle: ReactNode;
   busy: boolean;
@@ -59,6 +67,8 @@ export default function QuickProvider({
   showQuota: () => void;
   /** Chooses it, or puts it into the queue or takes it out. */
   use: (by: "select" | "queue") => void;
+  /** Puts it at a place among the others, which keep their order. */
+  move: (to: number) => void;
   reset: () => void;
   openMain: (
     to:
@@ -79,8 +89,76 @@ export default function QuickProvider({
     auto || p.specialOnly
       ? (["queue", p.queued, p.queued ? tr`已入队` : tr`未入队`] as const)
       : (["select", selected, selected ? tr`已选择` : tr`选择`] as const);
-  return (
+  const queueing = p.queued ? tr`移出队列` : tr`加入队列`;
+  const body = useRef<HTMLDivElement>(null);
+  // A limit's field hangs from its button, among the settings.
+  const setCap = (cap: Cap) => {
+    if (!open) flushSync(toggle);
+    body.current
+      ?.querySelector<HTMLButtonElement>(
+        cap === "rpm" ? ".provider-rpm" : ".provider-concurrency",
+      )
+      ?.click();
+  };
+  // The native panel's menu (`ProviderRow` in quick_panel.swift) has the same.
+  const menu = (
     <>
+      <MenuItem
+        disabled={by === "select" && selected}
+        onPick={() => use(by)}
+      >
+        {by === "queue" ? queueing : says}
+      </MenuItem>
+      <MenuLine />
+      <MenuItem disabled={place === 0} onPick={() => move(0)}>
+        {tr`移到最前`}
+      </MenuItem>
+      <MenuItem disabled={place === 0} onPick={() => move(place - 1)}>
+        {tr`上移`}
+      </MenuItem>
+      <MenuItem
+        disabled={place === gateway.providers.length - 1}
+        onPick={() => move(place + 1)}
+      >
+        {tr`下移`}
+      </MenuItem>
+      <MenuLine />
+      <MenuItem
+        onPick={() => openMain({ page: "gateway", providerAction: "testing" })}
+      >
+        {tr`连接测试`}
+      </MenuItem>
+      {circuitTripped(p) && (
+        <MenuItem onPick={reset}>{tr`重置熔断`}</MenuItem>
+      )}
+      <MenuLine />
+      <MenuItem
+        onPick={() => openMain({ page: "gateway", providerAction: "edit" })}
+      >
+        {tr`编辑 API`}
+      </MenuItem>
+      <MenuItem onPick={() => setCap("concurrency")}>
+        {CAP_NAMES.concurrency}
+      </MenuItem>
+      <MenuItem onPick={() => setCap("rpm")}>{CAP_NAMES.rpm}</MenuItem>
+      <MenuLine />
+      {!p.quotaOff && <MenuItem onPick={showQuota}>{tr`查看额度`}</MenuItem>}
+      <MenuItem onPick={() => openMain({ page: "logs", eventId: null })}>
+        {tr`查看日志`}
+      </MenuItem>
+    </>
+  );
+  return (
+    <div
+      ref={body}
+      className="quick-provider-body"
+      onContextMenu={(event) => {
+        // A limit's field tells the row of its events too, from elsewhere in
+        // the page.
+        if (!busy && event.currentTarget.contains(event.target as Node))
+          openMenu(event, menu);
+      }}
+    >
       <div className="quick-provider-main">
         {handle}
         <span className="quick-place">
@@ -110,11 +188,7 @@ export default function QuickProvider({
           aria-label={`${p.name} ${says}`}
           aria-pressed={inUse}
           title={
-            by === "select"
-              ? tr`手动模式只使用所选供应商`
-              : p.queued
-                ? tr`移出队列`
-                : tr`加入队列`
+            by === "select" ? tr`手动模式只使用所选供应商` : queueing
           }
           onClick={() => use(by)}
         >
@@ -202,6 +276,6 @@ export default function QuickProvider({
           </button>
         </div>
       )}
-    </>
+    </div>
   );
 }

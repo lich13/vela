@@ -783,6 +783,11 @@ final class QuickPanelStore: ObservableObject {
         reorder(session.moved, session.expectedRevision, session.instanceId, session.clientId)
     }
 
+    func moveToFront(_ id: String) {
+        guard let from = providers.firstIndex(where: { $0.id == id }), from > 0 else { return }
+        move(id, by: -from)
+    }
+
     func move(_ id: String, by step: Int) {
         guard let gateway = model.gateway else { return }
         var ids = providers.map(\.id)
@@ -1743,9 +1748,7 @@ struct ProviderRow: View, Equatable {
 
     /// The queue switch, or the choice of the one provider.
     private var use: some View {
-        Button(action: {
-            store.act(byQueue ? "toggleProviderQueue" : "selectProvider", ["id": provider.id])
-        }) {
+        Button(action: putToUse) {
             ZStack {
                 // As wide as any row's, so that they stand in a column.
                 ForEach([t("已入队"), t("未入队"), t("已选择"), t("选择")], id: \.self) { Text($0).hidden() }
@@ -1759,7 +1762,13 @@ struct ProviderRow: View, Equatable {
         .buttonStyle(PanelButton(palette: palette, kind: inUse ? .tinted : .filled, padding: 5))
         .disabled(busy)
         .accessibilityLabel("\(provider.name) \(byQueue ? provider.queueLabel : provider.selectLabel)")
-        .help(byQueue ? (provider.queued ? t("移出队列") : t("加入队列")) : t("手动模式只使用所选供应商"))
+        .help(byQueue ? queueing : t("手动模式只使用所选供应商"))
+    }
+
+    private var queueing: String { provider.queued ? t("移出队列") : t("加入队列") }
+
+    private func putToUse() {
+        store.act(byQueue ? "toggleProviderQueue" : "selectProvider", ["id": provider.id])
     }
 
     /// What there is to say of it now: nothing, as a rule.
@@ -1888,21 +1897,64 @@ struct ProviderRow: View, Equatable {
         ])
     }
 
+    /// The panel a web view draws (`QuickProvider.tsx`) has the same menu.
     private func menu() -> [QuickPopupItemSpec] {
-        var items = [
-            QuickPopupItemSpec(title: t("编辑 API"), action: { openInMain("edit") }),
-            QuickPopupItemSpec(title: t("连接测试"), action: { openInMain("testing") }),
+        var items: [QuickPopupItemSpec] = [useItem, .separator]
+        items += moveItems()
+        items.append(.separator)
+        items += trialItems()
+        items.append(.separator)
+        items += settingItems()
+        items.append(.separator)
+        items += lookItems()
+        return items
+    }
+
+    private var useItem: QuickPopupItemSpec {
+        QuickPopupItemSpec(
+            title: byQueue ? queueing : provider.selectLabel,
+            enabled: byQueue || !provider.selected,
+            action: putToUse
+        )
+    }
+
+    private func moveItems() -> [QuickPopupItemSpec] {
+        [
+            QuickPopupItemSpec(title: t("移到最前"), enabled: provider.canMoveUp) { store.moveToFront(provider.id) },
+            QuickPopupItemSpec(title: t("上移"), enabled: provider.canMoveUp) { store.move(provider.id, by: -1) },
+            QuickPopupItemSpec(title: t("下移"), enabled: provider.canMoveDown) { store.move(provider.id, by: 1) },
+        ]
+    }
+
+    private func trialItems() -> [QuickPopupItemSpec] {
+        var items: [QuickPopupItemSpec] = [
+            QuickPopupItemSpec(title: t("连接测试")) { openInMain("testing") }
         ]
         if provider.canReset == true {
             items.append(QuickPopupItemSpec(title: t("重置熔断")) {
                 store.act("resetProvider", ["id": provider.id])
             })
         }
-        return items + [
-            .separator,
-            QuickPopupItemSpec(title: t("上移"), enabled: provider.canMoveUp) { store.move(provider.id, by: -1) },
-            QuickPopupItemSpec(title: t("下移"), enabled: provider.canMoveDown) { store.move(provider.id, by: 1) },
+        return items
+    }
+
+    private func settingItems() -> [QuickPopupItemSpec] {
+        [
+            QuickPopupItemSpec(title: t("编辑 API")) { openInMain("edit") },
+            QuickPopupItemSpec(title: t("并发上限")) { store.openLimit(provider, "concurrency") },
+            QuickPopupItemSpec(title: t("RPM 上限")) { store.openLimit(provider, "rpm") },
         ]
+    }
+
+    private func lookItems() -> [QuickPopupItemSpec] {
+        var items: [QuickPopupItemSpec] = []
+        if !provider.quotaOff {
+            items.append(QuickPopupItemSpec(title: t("查看额度")) { store.showDetail(provider.id) })
+        }
+        items.append(QuickPopupItemSpec(title: t("查看日志")) {
+            store.openMain("logs", ["clientId": store.clientId, "providerId": provider.id])
+        })
+        return items
     }
 }
 

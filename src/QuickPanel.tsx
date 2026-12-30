@@ -1,5 +1,6 @@
 import { said, tr } from "./i18n";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { arrayMove } from "@dnd-kit/sortable";
 import { ArrowUpRight, Loader2, Pin, TriangleAlert, X } from "lucide-react";
 import { command, preview } from "./bridge";
 import type {
@@ -572,11 +573,14 @@ function QuickContent({
         >
           {(p, priority, handle, rowBusy) => {
             const opened = rows[p.id] ?? tuned(p);
+            const ids = state.providers.map((other) => other.id);
+            const place = ids.indexOf(p.id);
             return (
               <QuickProvider
                 provider={p}
                 gateway={state}
                 clientId={clientId}
+                place={place}
                 priority={priority}
                 handle={handle}
                 busy={rowBusy}
@@ -599,6 +603,14 @@ function QuickContent({
                           queued: !p.queued,
                         }),
                       )
+                }
+                move={(to) =>
+                  run(() =>
+                    edit(
+                      { op: "reorder", ids: arrayMove(ids, place, to) },
+                      state.revision,
+                    ),
+                  )
                 }
                 reset={() =>
                   run(async () => {
