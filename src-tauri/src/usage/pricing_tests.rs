@@ -303,6 +303,106 @@ fn search_pages_cover_builtin_names_aliases_remote_and_models_dev() {
     assert_eq!(prices.search("gemini-4-argon-f", None, 0, 50).total, 0);
 }
 
+#[test]
+fn a_search_of_what_was_used_tells_what_each_token_is_charged() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = json!({"schema":1,"updated_at":1,"providers":{"fixture":{"name":"Fixture","models":{"fixture-listed":{
+        "cost":{"input":1,"output":2,"cache_read":0.1,"tiers":[{"input":2,"output":4,"tier":{"type":"context","size":200000}}]}
+    }}}}});
+    fs::write(dir.path().join("models-dev-index.json"), index.to_string()).unwrap();
+    let prices = Pricing::new(dir.path()).unwrap();
+    let mut view = prices.view();
+    view.config
+        .fixed
+        .insert("fixture-model".into(), rates("0.000002"));
+    prices.configure(view.config, &view.revision).unwrap();
+    let used = ["fixture-model-high", "fixture-listed", "fixture-none"];
+    let used: BTreeSet<_> = used.map(String::from).into();
+    let found = prices.search("", Some(&used), 0, 100);
+    let rows: Vec<_> = found.rows.iter().collect();
+    assert_eq!(found.total, 2);
+    let [listed, model] = rows[..] else {
+        panic!("a row for each that has a price")
+    };
+    assert_eq!(
+        (&*listed.model, &*listed.source),
+        ("fixture-listed", "models.dev")
+    );
+    for (key, rate) in [
+        ("input_cost_per_token", "0.000001"),
+        ("cache_read_input_token_cost", "0.0000001"),
+        ("cache_creation_input_token_cost", "0.000001"),
+        ("cache_creation_input_token_cost_above_1hr", "0.000001"),
+        ("input_cost_per_token_above_200k_tokens", "0.000002"),
+    ] {
+        assert_eq!(listed.data[key], rate, "{key}");
+    }
+    assert_eq!(
+        (&*model.model, &*model.matched_model, &*model.matched_by),
+        ("fixture-model-high", "fixture-model", "suffix")
+    );
+    assert_eq!(model.data["cache_read_input_token_cost"], "0.000002");
+    assert_eq!(prices.search("listed", Some(&used), 0, 100).total, 1);
+}
+
+#[tokio::test]
+async fn one_update_asks_both_sources_and_prices_what_waited_for_either() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = super::Service::new(dir.path());
+    let ask = |model: &str| {
+        let mut a = super::test_support::attempt(
+            model,
+            "proxy",
+            1_797_069_600_000,
+            Tokens {
+                input: Some(1000),
+                output: Some(0),
+                ..Tokens::default()
+            },
+        );
+        a.response_model = Some(model.into());
+        a.requested_model = Some(model.into());
+        a.pricing_model = Some(model.into());
+        super::test_support::record(model, "proxy", a.started_at, vec![a])
+    };
+    let rows = ["fixture-model", "fixture-listed"].map(ask);
+    service.query(|db| db.write_batch(&rows, None)).unwrap();
+    let body = catalog("0.000002");
+    let table = SourceFixture::new(download_replies(&body));
+    let public = json!({"fixture":{"models":{"fixture-listed":{"cost":{"input":3,"output":4}}}}});
+    let other = SourceFixture::new(vec![Reply::new(200, public.to_string().into_bytes())]);
+    let view = service
+        .update_prices_from(
+            &table.url("/prices.json"),
+            &table.url("/prices.sha256"),
+            &other.url("/api.json"),
+        )
+        .await
+        .unwrap();
+    assert!(view.error.is_none());
+    table.assert_requests(&["/prices.sha256", "/prices.json"]);
+    other.assert_requests(&["/api.json"]);
+    let cost = |id: &str| service.read(|db| db.detail(id)).unwrap().cost().unwrap();
+    assert_eq!(cost("fixture-model"), rust_decimal::Decimal::new(2, 3));
+    assert_eq!(cost("fixture-listed"), rust_decimal::Decimal::new(3, 3));
+
+    // One that fails does not keep the other from being of use.
+    let rows = [ask("fixture-later")];
+    service.query(|db| db.write_batch(&rows, None)).unwrap();
+    let table = SourceFixture::new(vec![Reply::new(503, vec![]), Reply::new(503, vec![])]);
+    let public = json!({"fixture":{"models":{"fixture-later":{"cost":{"input":5,"output":4}}}}});
+    let other = SourceFixture::new(vec![Reply::new(200, public.to_string().into_bytes())]);
+    let failed = service
+        .update_prices_from(
+            &table.url("/prices.json"),
+            &table.url("/prices.sha256"),
+            &other.url("/api.json"),
+        )
+        .await;
+    assert!(failed.is_err());
+    assert_eq!(cost("fixture-later"), rust_decimal::Decimal::new(5, 3));
+}
+
 #[tokio::test]
 async fn http_200_updates_existing_model_and_adds_new_model() {
     let dir = tempfile::tempdir().unwrap();

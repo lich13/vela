@@ -1493,6 +1493,198 @@ mod tests {
         );
         assert!(p.quote(Some("relay-claude-opus-4-6:free")).data.is_none());
     }
+    /// Prices with `cards` in the table as well.
+    fn listing(dir: &Path, cards: Value) -> Pricing {
+        let p = Pricing::new(dir).unwrap();
+        {
+            let mut guard = p.state.write();
+            let s = Arc::make_mut(&mut guard);
+            for (model, card) in cards.as_object().unwrap() {
+                Arc::make_mut(&mut s.cache.catalog).insert(model.clone(), card.clone());
+            }
+            s.invalidate_lookup();
+        }
+        p
+    }
+    /// The settings with `change` made to them.
+    fn set(p: &Pricing, change: impl FnOnce(&mut Config)) {
+        let mut view = p.view();
+        change(&mut view.config);
+        p.configure(view.config, &view.revision).unwrap();
+    }
+    /// A thousand tokens in and a hundred out, by the price of `model`.
+    fn cost(p: &Pricing, model: &str) -> Option<String> {
+        let tokens = Tokens {
+            input: Some(1000),
+            output: Some(100),
+            ..Tokens::default()
+        };
+        Some(p.quote(Some(model)).calculate(&tokens, None)?.cost)
+    }
+    #[test]
+    fn a_name_without_a_price_is_looked_up_without_its_date_effort_and_tier() {
+        let dir = tempfile::tempdir().unwrap();
+        let card =
+            |input: &str| json!({"input_cost_per_token":input,"output_cost_per_token":"0.01"});
+        let p = listing(
+            dir.path(),
+            json!({"fixture-nova":card("0.001"),"fixture-nova-mini-fast":card("0.004"),"grok-9.9":card("0.001")}),
+        );
+        for (model, expected) in [
+            ("fixture-nova-2026-08-13", "2"),
+            ("vendor/Fixture-Nova-1017-high", "2"),
+            ("fixture-nova:thinking", "2"),
+            // The tier is part of the price still.
+            ("vendor/fixture-nova-1017--flex", "1"),
+            ("fixture-nova-fast", "4"),
+            ("fixture-nova-priority-xhigh", "4"),
+            // A name with a price of its own is not taken apart.
+            ("fixture-nova-mini-fast", "5"),
+            ("fixture-nova-mini-fast-high", "5"),
+        ] {
+            assert_eq!(cost(&p, model).as_deref(), Some(expected), "{model}");
+        }
+        for model in [
+            "fixture-nova-mini",
+            "fixture-nova-large-high",
+            "grok-9.9-fast",
+        ] {
+            assert_eq!(cost(&p, model), None, "{model}");
+        }
+        let quote = p.quote(Some("fixture-nova-1017--flex"));
+        assert_eq!(
+            quote.data.unwrap()["price_match"],
+            json!({"matchedBy":"suffix","model":"fixture-nova","tier":"flex"})
+        );
+    }
+    #[test]
+    fn a_model_left_out_stays_out_by_every_name_until_it_is_let_in_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let card = json!({"input_cost_per_token":"0.001","output_cost_per_token":"0.01"});
+        let p = listing(dir.path(), json!({"fixture-nova":card}));
+        for left_out in ["fixture-nova", "fixture-nova-high"] {
+            set(&p, |c| {
+                c.excluded.insert(left_out.into());
+            });
+            assert_eq!(cost(&p, "fixture-nova-high"), None, "{left_out}");
+            assert!(p.declines("fixture-nova-high"));
+            // The model itself is out only where it was itself left out.
+            assert_eq!(p.declines("fixture-nova"), left_out == "fixture-nova");
+            // So it is with a price of its own, which it has again after.
+            set(&p, |c| {
+                c.fixed.insert(
+                    "fixture-nova".into(),
+                    json!({"input_cost_per_token":"1","output_cost_per_token":"1"}),
+                );
+            });
+            assert_eq!(cost(&p, "fixture-nova-high"), None, "{left_out}");
+            set(&p, |c| c.excluded.clear());
+            assert_eq!(cost(&p, "fixture-nova-high").as_deref(), Some("1100"));
+            // Without it the price is the automatic one again.
+            set(&p, |c| c.fixed.clear());
+            assert_eq!(cost(&p, "fixture-nova-high").as_deref(), Some("2"));
+        }
+    }
+    #[test]
+    fn an_alias_serves_a_model_whose_card_is_too_little_to_price_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = listing(
+            dir.path(),
+            json!({
+                "fixture-nova":{"input_cost_per_token":"0.001","output_cost_per_token":"0.01"},
+                "fixture-bare":{"mode":"chat","max_tokens":1000},
+                "fixture-whole":{"input_cost_per_token":"0.002","output_cost_per_token":"0.01"}
+            }),
+        );
+        assert_eq!(cost(&p, "fixture-bare"), None);
+        set(&p, |c| {
+            for name in ["fixture-bare", "fixture-whole", "fixture-new"] {
+                c.aliases.insert(name.into(), "fixture-nova".into());
+            }
+        });
+        assert_eq!(cost(&p, "fixture-bare").as_deref(), Some("2"));
+        assert_eq!(cost(&p, "fixture-new").as_deref(), Some("2"));
+        assert_eq!(cost(&p, "fixture-whole").as_deref(), Some("3"));
+    }
+    #[test]
+    fn a_cache_price_left_out_is_not_one_of_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let public = json!({"schema":1,"updated_at":1,"providers":{"fixture":{"name":"Fixture","models":{
+            "fixture-listed":{"cost":{"input":1000,"output":10000,"cache_read":300}},
+            "fixture-free":{"cost":{"input":1000,"output":10000,"cache_read":300}}
+        }}}});
+        std::fs::write(dir.path().join("models-dev-index.json"), public.to_string()).unwrap();
+        let card = |more: Value| {
+            let mut card = json!({"input_cost_per_token":"0.001","output_cost_per_token":"0.01"});
+            card.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            card
+        };
+        let p = listing(
+            dir.path(),
+            json!({
+                // The bundled card tells what a cached token of this one is.
+                "gemini-4-argon":card(json!({})),
+                "fixture-listed":card(json!({})),
+                "fixture-free":card(json!({"cache_read_input_token_cost":0})),
+                "fixture-alone":card(json!({}))
+            }),
+        );
+        let read = builtin_pricing::catalog()["gemini-4-argon"]["cache_read_input_token_cost"]
+            .as_str()
+            .and_then(decimal)
+            .unwrap();
+        for (model, rate) in [
+            ("gemini-4-argon", read),
+            ("fixture-listed", Decimal::new(3, 4)),
+            ("fixture-free", Decimal::ZERO),
+            ("fixture-alone", Decimal::new(1, 3)),
+        ] {
+            let tokens = Tokens {
+                input: Some(0),
+                output: Some(0),
+                cache_read: Some(1000),
+                ..Tokens::default()
+            };
+            let price = p.quote(Some(model)).calculate(&tokens, None).unwrap();
+            assert_eq!(
+                decimal(&price.cost),
+                Some(rate * Decimal::from(1000)),
+                "{model}"
+            );
+        }
+    }
+    #[test]
+    fn deepseek_goes_by_the_synced_table_and_its_time_of_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = listing(
+            dir.path(),
+            json!({
+                "deepseek-v4-flash":{"input_cost_per_token":"0.001","output_cost_per_token":"0.01"},
+                "deepseek-v4-pro":{
+                    "input_cost_per_token":"0.004","output_cost_per_token":"0.04",
+                    "off_peak_pricing":{"input_cost_per_token":"0.001","output_cost_per_token":"0.01"}
+                }
+            }),
+        );
+        let tokens = Tokens {
+            input: Some(1000),
+            output: Some(100),
+            ..Tokens::default()
+        };
+        // A Sunday, and the Monday after it.
+        for (at, flash, pro) in [("2026-10-25", "2", "2"), ("2026-10-26", "4", "8")] {
+            let at = chrono::DateTime::parse_from_rfc3339(&format!("{at}T02:00:00Z"))
+                .unwrap()
+                .timestamp_millis();
+            for (model, expected) in [("deepseek-v4-flash", flash), ("deepseek-v4-pro", pro)] {
+                let quote = p.quote_at(Some(model), at);
+                assert_eq!(quote.source, "sub2api");
+                assert_eq!(quote.calculate(&tokens, None).unwrap().cost, expected);
+            }
+        }
+    }
     #[test]
     fn gemini_effort_suffixes_take_the_models_dev_price_of_their_base_name() {
         let dir = tempfile::tempdir().unwrap();

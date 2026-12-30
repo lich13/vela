@@ -47,6 +47,8 @@ mod query;
 mod quota_fixture;
 mod reprice;
 #[cfg(test)]
+mod reprice_tests;
+#[cfg(test)]
 mod response_pricing_tests;
 #[cfg(test)]
 mod routing_outcome_tests;
@@ -63,6 +65,8 @@ mod token_dimensions_tests;
 mod tool_fees;
 mod tool_use;
 mod trend;
+#[cfg(test)]
+mod trend_tests;
 #[cfg(test)]
 mod usage_recovery_tests;
 #[cfg(test)]
