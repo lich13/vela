@@ -696,7 +696,7 @@ pub(super) async fn chinese_upstream() -> u16 {
         let mut pieces = Vec::new();
         for event in &events {
             if let Some(name) = event["type"].as_str() {
-                write!(encoder, "event: {name}\n").unwrap();
+                writeln!(encoder, "event: {name}").unwrap();
             }
             write!(encoder, "data: {event}\n\n").unwrap();
             encoder.flush().unwrap();
