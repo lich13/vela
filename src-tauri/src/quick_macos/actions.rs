@@ -696,17 +696,16 @@ impl Host {
             self.state.lock().quit_busy = None;
             match quit {
                 Ok(out) => {
-                    let failed = match out.failed {
-                        0 => String::new(),
-                        n => format!("，{n} 个未能退出"),
-                    };
-                    let terminal = if out.terminal_cleanup_failed > 0 {
-                        "；部分终端未能安全恢复，请重新打开对应终端"
-                    } else {
-                        ""
-                    };
                     let count = out.terminated;
-                    self.set_notice(format!("已退出 {count} 个进程{failed}{terminal}"));
+                    let mut told = match out.failed {
+                        0 => format!("已退出 {count} 个进程"),
+                        failed => format!("已退出 {count} 个进程，{failed} 个未能退出"),
+                    };
+                    if out.terminal_cleanup_failed > 0 {
+                        let terminals = "部分终端未能安全恢复，请重新打开对应终端";
+                        told = format!("{told}；{terminals}");
+                    }
+                    self.set_notice(told);
                 }
                 Err(e) => self.set_error(e.message),
             }

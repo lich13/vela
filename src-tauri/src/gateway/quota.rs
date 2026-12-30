@@ -23,10 +23,22 @@ const LIMIT: usize = 2_000_000;
 /// Where DeepSeek's own API says what a key's account holds.
 const BALANCE: &str = "/user/balance";
 pub use crate::storage::now_secs as now;
+/// Whose an amount is. Its name says so too, in Chinese: this is what it is
+/// told by.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PlanKind {
+    Key,
+    Balance,
+    Subscription,
+}
 #[derive(Clone, Serialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub name: String,
+    /// None for a window of one of the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<PlanKind>,
     pub remaining: Option<f64>,
     pub used: Option<f64>,
     pub total: Option<f64>,
@@ -587,12 +599,19 @@ fn plan(
 ) -> Plan {
     Plan {
         name: name.into(),
+        kind: None,
         remaining: if unlimited { None } else { remaining },
         used,
         total,
         unit: unit.into(),
         unlimited,
         reset_at: None,
+    }
+}
+impl Plan {
+    fn of(mut self, kind: PlanKind) -> Self {
+        self.kind = Some(kind);
+        self
     }
 }
 fn usage(v: &Value) -> Option<Usage> {
@@ -669,17 +688,16 @@ fn sub2(v: &Value) -> Option<Data> {
         });
         let remaining = n(v, "remaining")
             .or_else(|| windows.iter().filter_map(|p| p.remaining).reduce(f64::min));
-        d.plans.push(plan(
-            &d.subscriptions
-                .first()
-                .and_then(|s| s.name.clone())
-                .unwrap_or_else(|| "订阅".into()),
+        let name = d.subscriptions.first().and_then(|s| s.name.as_deref());
+        let whole = plan(
+            name.unwrap_or("订阅"),
             remaining,
             worst.and_then(|p| p.used),
             worst.and_then(|p| p.total),
             &unit,
             unlimited,
-        ));
+        );
+        d.plans.push(whole.of(PlanKind::Subscription));
         d.plans.extend(windows);
     } else if v["quota"].is_object() || v["rate_limits"].is_array() {
         if v["quota"].is_object() {
@@ -687,14 +705,15 @@ fn sub2(v: &Value) -> Option<Data> {
             let total = n(q, "limit");
             let used = n(q, "used");
             let remaining = n(q, "remaining").or_else(|| Some((total? - used?).max(0.)));
-            d.plans.push(plan(
+            let key = plan(
                 "API Key 配额",
                 remaining,
                 used,
                 total,
                 &string(q, "unit").unwrap_or_else(|| unit.clone()),
                 total.is_some_and(|n| n <= 0.),
-            ));
+            );
+            d.plans.push(key.of(PlanKind::Key));
         }
         if let Some(rates) = v["rate_limits"].as_array() {
             let mut rates: Vec<_> = rates.iter().filter(|r| r.is_object()).collect();
@@ -727,14 +746,8 @@ fn sub2(v: &Value) -> Option<Data> {
             }
         }
     } else if let Some(amount) = n(v, "remaining").or_else(|| n(v, "balance")) {
-        d.plans.push(plan(
-            "钱包余额",
-            Some(amount),
-            None,
-            None,
-            &unit,
-            amount < 0.,
-        ));
+        let wallet = plan("钱包余额", Some(amount), None, None, &unit, amount < 0.);
+        d.plans.push(wallet.of(PlanKind::Balance));
     }
     Some(d)
 }
@@ -754,14 +767,9 @@ fn newapi(v: &Value) -> Option<Data> {
     let mut data = Data {
         source: "newapi",
         subscriptions: subscriptions(body, "额度单位"),
-        plans: vec![plan(
-            "Key 额度",
-            remaining,
-            used,
-            total,
-            "额度单位",
-            unlimited,
-        )],
+        plans: vec![
+            plan("Key 额度", remaining, used, total, "额度单位", unlimited).of(PlanKind::Key),
+        ],
         expires_at_unix: expires,
         key_status: expires
             .filter(|t| *t < now() as i64)
@@ -769,17 +777,9 @@ fn newapi(v: &Value) -> Option<Data> {
         ..Default::default()
     };
     if let Some(remaining) = n(&body["user_quota"], "total_available") {
-        data.plans.insert(
-            0,
-            plan(
-                "账户余额",
-                Some(remaining),
-                n(&body["user_quota"], "total_used"),
-                None,
-                "额度单位",
-                false,
-            ),
-        );
+        let used = n(&body["user_quota"], "total_used");
+        let account = plan("账户余额", Some(remaining), used, None, "额度单位", false);
+        data.plans.insert(0, account.of(PlanKind::Balance));
     }
     Some(data)
 }
@@ -799,7 +799,7 @@ fn deepseek(v: &Value) -> Option<Data> {
             .iter()
             .filter(|(_, balance)| empty || *balance != 0.)
             .map(|(currency, balance)| {
-                plan("账户余额", Some(*balance), None, None, currency, false)
+                plan("账户余额", Some(*balance), None, None, currency, false).of(PlanKind::Balance)
             })
             .collect(),
         key_status: (v["is_available"] == false).then(|| "余额不足".into()),
@@ -899,16 +899,10 @@ async fn fetch(input: &Query, last: Option<&str>) -> std::result::Result<Option<
             .ok_or_else(|| Failure::new(message))?;
         let remaining = n(&value["data"], "quota").ok_or_else(|| Failure::new(message))?;
         let used = n(&value["data"], "used_quota");
+        let account = plan("账户余额", Some(remaining), used, None, "额度单位", false);
         let mut data = Data {
             source: "newapi",
-            plans: vec![plan(
-                "账户余额",
-                Some(remaining),
-                used,
-                None,
-                "额度单位",
-                false,
-            )],
+            plans: vec![account.of(PlanKind::Balance)],
             total_usage: Some(Usage {
                 requests: n(&value["data"], "request_count"),
                 ..Default::default()
@@ -934,8 +928,8 @@ async fn fetch(input: &Query, last: Option<&str>) -> std::result::Result<Option<
                     .filter(|_| (200..300).contains(&reply.status))
                     .and_then(newapi)
                 {
-                    data.plans
-                        .extend(key.plans.into_iter().filter(|p| p.name == "Key 额度"));
+                    let of_key = |p: &Plan| p.kind == Some(PlanKind::Key);
+                    data.plans.extend(key.plans.into_iter().filter(of_key));
                     data.expires_at_unix = key.expires_at_unix;
                     data.key_status = key.key_status;
                 } else {

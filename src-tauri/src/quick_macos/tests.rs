@@ -5,7 +5,7 @@ use crate::{
         circuit::{Cause, CircuitState, Health},
         freeze,
         model_health::ModelHealth,
-        quota::{Plan, Subscription, Usage},
+        quota::{Plan, PlanKind, Subscription, Usage},
         wait_budget::PendingRequest,
         CapacityRetry, HandoffWaiting,
     },
@@ -317,6 +317,7 @@ fn quota_card_formats_abbreviations_filters_wallet_placeholders_and_dedups_sub2a
         total: Some(100_000.0),
         unit: "USD".into(),
         unlimited: false,
+        kind: Some(PlanKind::Subscription),
         reset_at: None,
     };
     let q = QuotaView {
@@ -398,6 +399,7 @@ fn quota_card_formats_abbreviations_filters_wallet_placeholders_and_dedups_sub2a
             total: Some(10.0),
             unit: "USD".into(),
             unlimited: false,
+            kind: None,
             reset_at: Some(reset_same.to_rfc3339()),
         },
         Plan {
@@ -407,6 +409,7 @@ fn quota_card_formats_abbreviations_filters_wallet_placeholders_and_dedups_sub2a
             total: Some(10.0),
             unit: "USD".into(),
             unlimited: false,
+            kind: None,
             reset_at: Some(reset_next.to_rfc3339()),
         },
     ];
@@ -451,6 +454,7 @@ fn quota_tone_tiers_and_gateway_power_switch_follow_their_thresholds() {
             total: Some(total),
             unit: "USD".into(),
             unlimited: false,
+            kind: None,
             reset_at: None,
         }],
         subscriptions: vec![],
@@ -1550,4 +1554,137 @@ fn what_a_server_told_goes_with_its_connection_and_comes_back_only_when_it_is_as
     assert!(st.server.is_none() && st.server_error.is_none());
     st.keep_answer(answer());
     assert!(st.server.is_some());
+}
+
+#[test]
+fn what_is_told_in_chinese_is_put_into_the_language_shown() {
+    let mut answer = server_answer();
+    let provider = &mut answer["gateway"]["providers"][0];
+    provider["name"] = json!("等待供应商");
+    provider["runtimeAlert"] = json!("gpt-5 · 熔断 · 等待12秒");
+    provider["quota"]["compactValue"] = json!("8 额度单位");
+    provider["quota"]["headline"] = json!("剩余 8 额度单位");
+    provider["quota"]["detail"]["errorText"] = json!("额度查询失败 · 2026-12-30 08:00:00 后重试");
+    answer["gateway"]["longWaits"][0]["model"] = json!("未指定模型");
+    let cards: Snapshot = serde_json::from_value(answer).unwrap();
+    let model = || QuickPanelViewModel {
+        language: locale().code(),
+        appearance_mode: "system".into(),
+        pinned: false,
+        busy: false,
+        switching: false,
+        freeze: cards.freeze.clone(),
+        clients: Vec::new(),
+        selected_client: Some(ClientId::Codex),
+        error_banner: cards.resume_error.clone(),
+        notice_banner: Some("已退出 1 个进程；部分终端未能安全恢复，请重新打开对应终端".into()),
+        standing_error: None,
+        gateway: cards.gateway.clone(),
+        absent: Some(absence(None, None)),
+        controls: ControlsCardModel {
+            power_error: None,
+            show_clamshell: true,
+            clamshell_enabled: false,
+            clamshell_disabled: false,
+            clamshell_read_error: None,
+            quit_busy: None,
+        },
+        limit_error: Some("请输入 0–100000 的整数".into()),
+        limit_close_seq: 0,
+        order_back_seq: 0,
+        instances: Vec::new(),
+        remote: true,
+        speed: None,
+    };
+    let mut told = model();
+    language::put_model(&mut told);
+    assert_eq!(told, model(), "Simplified Chinese is shown as it is told");
+
+    let words = [
+        ("未冻结", "Not frozen"),
+        ("全局冻结", "Freeze all"),
+        ("接收中", "Receiving"),
+        ("上次未恢复", "Not resumed"),
+        ("已退出 {0} 个进程", "Quit {0} {0|process|processes}"),
+        (
+            "部分终端未能安全恢复，请重新打开对应终端",
+            "Some terminals were not restored; open them again",
+        ),
+        ("{0}；{1}", "{0}. {1}"),
+        ("运行中", "Running"),
+        ("等待供应商", "Waiting for a provider"),
+        ("未指定模型", "No model named"),
+        ("熔断", "Circuit open"),
+        ("等待{0}秒", "waiting {0}s"),
+        ("额度单位", "units"),
+        ("剩余 {0}", "Remaining {0}"),
+        ("额度查询失败", "The quota could not be read"),
+        ("{0} 后重试", "retrying after {0}"),
+        ("本次 {0} 秒", "this try {0}s"),
+        ("总计 {0} 秒", "{0}s in all"),
+        ("并发 {0}", "Concurrency {0}"),
+        ("正在读取供应商…", "Reading the providers…"),
+        (
+            "请输入 0–100000 的整数",
+            "Enter a whole number from 0 to 100000",
+        ),
+    ];
+    let mut told = crate::i18n::in_english(&words, || {
+        let mut told = model();
+        language::put_model(&mut told);
+        told
+    });
+    assert_eq!(told.language, "en");
+    assert_eq!(told.freeze.label, "Not frozen");
+    assert_eq!(told.freeze.stages[0].name, "Receiving");
+    assert_eq!(told.error_banner.as_deref(), Some("Not resumed"));
+    assert_eq!(
+        told.notice_banner.as_deref(),
+        Some("Quit 1 process. Some terminals were not restored; open them again")
+    );
+    assert_eq!(
+        told.limit_error.as_deref(),
+        Some("Enter a whole number from 0 to 100000")
+    );
+    assert_eq!(told.absent.unwrap().title, "Reading the providers…");
+    let gateway = told.gateway.as_mut().unwrap();
+    assert_eq!(gateway.status_label, "Running");
+    assert_eq!(gateway.long_waits[0].model, "No model named");
+    assert_eq!(
+        gateway.long_waits[0].timing_text,
+        "this try 70s · 70s in all"
+    );
+    let provider = &gateway.providers[0];
+    assert_eq!(provider.name, "等待供应商", "a name stays");
+    assert_eq!(provider.concurrency_label, "Concurrency 0/∞");
+    assert_eq!(
+        provider.runtime_alert.as_deref(),
+        Some("gpt-5 · Circuit open · waiting 12s")
+    );
+    assert_eq!(provider.quota.compact_value, "8 units");
+    assert_eq!(provider.quota.headline, "Remaining 8 units");
+    assert_eq!(
+        provider.quota.detail.error_text.as_deref(),
+        Some("The quota could not be read · retrying after 2026-12-30 08:00:00")
+    );
+}
+
+/// What Swift writes in Chinese is a key, and is looked up where it is shown.
+#[test]
+fn every_chinese_text_in_swift_is_put_into_the_language_shown() {
+    let sources = [
+        include_str!("../../native/quick_panel.swift"),
+        include_str!("../../native/tray_menu.swift"),
+        include_str!("../../native/words.swift"),
+    ];
+    let chinese = |c: char| ('\u{3000}'..='\u{9fff}').contains(&c) || ('\u{ff00}'..).contains(&c);
+    for line in sources.iter().flat_map(|source| source.lines()) {
+        let code = line.split("//").next().unwrap_or_default();
+        let mut parts = code.split('"');
+        let mut before = parts.next().unwrap_or_default();
+        while let Some(text) = parts.next() {
+            assert!(!text.contains(chinese) || before.ends_with("t("), "{line}");
+            before = parts.next().unwrap_or_default();
+        }
+    }
 }
