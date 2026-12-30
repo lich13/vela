@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type Ref,
+  type RefObject,
 } from "react";
 import {
   AlertTriangle,
@@ -29,14 +30,14 @@ import { version } from "../package.json";
 import AccountsPage from "./AccountsPage";
 import { watchDrafts } from "./app-update";
 import { command } from "./bridge";
-import type { ProviderAction } from "./bridge-contracts";
+import type { NoticeTarget, ProviderAction } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
-import type { Destination } from "./destination";
+import { noticeDestination, type Destination } from "./destination";
 import { hasDrafts, settleDrafts } from "./drafts";
 import { enabledClients, useQuickPreferences } from "./enabled-clients";
 import type { GatewayDialog } from "./gateway-actions";
-import { useInstance } from "./instance";
-import InstanceSwitch from "./InstanceSwitch";
+import { currentInstance, useInstance } from "./instance";
+import InstanceSwitch, { type Select } from "./InstanceSwitch";
 import LoadFailure from "./LoadFailure";
 import SidebarFreeze, { FreezeProvider } from "./MainFreeze";
 import { AppModal } from "./Modal";
@@ -116,6 +117,8 @@ export default function App() {
   const shell = useRef<ShellHandle>(null);
   // Another instance is shown on the page the one before was on.
   const [page, setPage] = useState<Page>("overview");
+  // Unless a notice of it was opened: what of it to show once it is there.
+  const ahead = useRef<Destination | null>(null);
   const [seen, setSeen] = useState({ returns, started: 0 });
   if (seen.returns !== returns)
     setSeen({
@@ -124,7 +127,7 @@ export default function App() {
     });
   return (
     <FreezeProvider key={`${switches}#${seen.started}`}>
-      <Shell ref={shell} page={page} setPage={setPage} />
+      <Shell ref={shell} page={page} setPage={setPage} ahead={ahead} />
     </FreezeProvider>
   );
 }
@@ -133,10 +136,12 @@ function Shell({
   ref,
   page,
   setPage,
+  ahead,
 }: {
   ref: Ref<ShellHandle>;
   page: Page;
   setPage: (page: Page) => void;
+  ahead: RefObject<Destination | null>;
 }) {
   const { remote, state: instance } = useInstance();
   // The pages show the platforms this instance has on.
@@ -324,6 +329,10 @@ function Shell({
       if (to.page === "settings") return openSettings();
       if ("clientId" in to) {
         if (!(await leave(tr`离开当前页面会丢弃未保存的表单。`))) return;
+        if (to.page === "accounts") {
+          preferClient(to.clientId);
+          return show("accounts");
+        }
         const { clientId, dialog, provider } = to;
         show("gateway");
         setFocusProvider({
@@ -344,6 +353,25 @@ function Shell({
     },
     [leave, navigate, openSettings, show],
   );
+  const switchInstance = useRef<Select["select"]>(null);
+  /** Shows what a notice is of, on the instance it is of. */
+  const openNotice = useCallback(
+    async (target: NoticeTarget) => {
+      const { instance } = target;
+      const to = noticeDestination(target);
+      if (instance === null || instance === currentInstance()) return go(to);
+      ahead.current = to;
+      await switchInstance.current?.(instance);
+      // The user stayed, or the server does not answer.
+      if (instance !== currentInstance()) ahead.current = null;
+    },
+    [ahead, go],
+  );
+  useEffect(() => {
+    const to = ahead.current;
+    ahead.current = null;
+    if (to) void go(to);
+  }, [ahead, go]);
   useShortcuts({
     page: (number) => {
       const target = NAV[number - 1];
@@ -401,6 +429,7 @@ function Shell({
         show("logs");
         setFocusEvent({ ...p, sequence: Date.now() });
       }),
+      events.watch("notice-target", openNotice),
       events.watch("app-update", (next) => {
         receivedAppUpdate = true;
         setAppUpdate(next);
@@ -487,6 +516,7 @@ function Shell({
     };
   }, [
     navigate,
+    openNotice,
     openSettings,
     leave,
     show,
@@ -595,6 +625,7 @@ function Shell({
           Vela
         </div>
         <InstanceSwitch
+          ref={switchInstance}
           confirm={leaveInstance}
           onDirtyChange={draftChanged.instance}
         />

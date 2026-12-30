@@ -1,5 +1,12 @@
 import { tr } from "./i18n";
-import { Suspense, lazy, useState, type ReactNode } from "react";
+import {
+  Suspense,
+  lazy,
+  useImperativeHandle,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import {
   Check,
   ChevronsUpDown,
@@ -129,9 +136,12 @@ export function InstanceMenu({
  * list. Why a server does not answer stands over the page, not here as well.
  */
 export default function InstanceSwitch({
+  ref,
   confirm,
   onDirtyChange,
 }: {
+  /** Shows another instance as choosing it here does. */
+  ref?: Ref<Select["select"]>;
   /** Asked before another instance replaces the pages and their drafts. */
   confirm: () => Promise<boolean>;
   /** Reports whether the server management form holds unsaved edits. */
@@ -139,6 +149,7 @@ export default function InstanceSwitch({
 }) {
   const instances = useInstanceSelect(confirm);
   const { state, select, status, failure } = instances;
+  useImperativeHandle(ref, () => select);
   const [managing, setManaging] = useState(false);
   return (
     <div className="instance-switch">

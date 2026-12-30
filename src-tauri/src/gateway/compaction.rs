@@ -391,26 +391,15 @@ impl PendingReport {
         if let Some((usage, generation)) = self.usage {
             usage.saved(generation, outcome);
         }
-        let notification = self.handoff.as_ref().filter(|_| saved).map(|(from, to)| {
-            let names = registry.names.lock();
-            let label = |id: &String| {
-                names
-                    .get(id)
-                    .and_then(|n| crate::events::safe_message(n))
-                    .unwrap_or_else(|| "供应商".into())
-            };
-            format!("线程已接管：{} → {}", label(from), label(to))
-        });
+        if let Some((_, to)) = self.handoff.as_ref().filter(|_| saved) {
+            if let Some((client, events)) = registry.notifications.lock().as_ref() {
+                events.notices().handed_over(*client, to);
+            }
+        }
         if let Some((log, generation)) = self.routing {
             // The log stays alive through both request settlement and this
             // receipt; neither side can hide a fault observed by the other.
-            log.saved(
-                generation,
-                outcome,
-                &self.scope,
-                self.handoff.is_some(),
-                notification,
-            );
+            log.saved(generation, outcome, &self.scope, self.handoff.is_some());
         } else if let Some(mut record) = self.record {
             if !saved {
                 record.reason = crate::events::Reason::ThreadRouting;
@@ -418,8 +407,6 @@ impl PendingReport {
                 record.level = crate::events::Level::Error;
                 record.action = crate::events::Action::Stopped;
                 record.details.message = Some("线程归属记录保存失败".into());
-            } else {
-                record.notification_message = notification;
             }
             if let Some((_, events)) = registry.notifications.lock().as_ref() {
                 events.emit(record);
@@ -451,7 +438,6 @@ pub struct Registry {
     persist: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<()>>>,
     weak: std::sync::OnceLock<std::sync::Weak<Self>>,
     notifications: Mutex<Option<(super::ClientId, crate::events::Service)>>,
-    names: Mutex<HashMap<String, String>>,
 }
 pub struct Lease {
     registry: Arc<Registry>,
@@ -526,7 +512,6 @@ impl Registry {
             persist: std::sync::OnceLock::new(),
             weak: std::sync::OnceLock::new(),
             notifications: Mutex::new(None),
-            names: Mutex::new(HashMap::new()),
         });
         let _ = registry.weak.set(Arc::downgrade(&registry));
         registry
@@ -534,11 +519,14 @@ impl Registry {
     pub fn notifications(&self, client: super::ClientId, events: crate::events::Service) {
         *self.notifications.lock() = Some((client, events));
     }
+    /// The providers as a notice names them.
     pub fn provider_names(&self, providers: &[super::model::Provider]) {
-        *self.names.lock() = providers
-            .iter()
-            .map(|p| (p.id.clone(), p.name.clone()))
-            .collect();
+        if let Some((client, events)) = self.notifications.lock().as_ref() {
+            let named = providers
+                .iter()
+                .map(|p| (p.id.as_str(), p.name.as_str(), p.kind.is_some()));
+            events.notices().providers(*client, named);
+        }
     }
     fn shared_persist_sender() -> Option<&'static std::sync::mpsc::Sender<std::sync::Weak<Self>>> {
         static PERSIST: std::sync::OnceLock<

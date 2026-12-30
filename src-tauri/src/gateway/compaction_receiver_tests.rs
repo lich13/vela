@@ -378,7 +378,6 @@ async fn disconnected_persistence_sender_rejects_pending_receipt_as_save_failed(
         persist: persist_cell,
         weak: weak.clone().into(),
         notifications: Mutex::new(None),
-        names: Mutex::new(std::collections::HashMap::new()),
     });
     {
         let mut state = registry.state.lock();

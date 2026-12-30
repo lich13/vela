@@ -272,6 +272,7 @@ async fn failed_first_allocation_and_same_owner_fallback_emit_no_handoff_notific
     fallback.complete(OLD, None);
     fallback_registry.flush();
     assert_no_handoff(&mut fallback_rx).await;
+    assert_eq!(events.notices().missed(&Default::default()).latest, 0);
 }
 
 #[tokio::test]
@@ -368,4 +369,26 @@ async fn successful_cross_provider_commit_notifies_once_per_thread_and_keeps_thr
     let second_scope = second_record.details.handoff_scope.unwrap();
     assert_ne!(next_scope, second_scope, "different threads must not merge");
     assert_eq!(handoff_events(&events).len(), 3);
+    // Notice is given of each provider that took one over, by name.
+    let told = events.notices().missed(&crate::notice::Since {
+        run: Some(String::new()),
+        seq: 0,
+    });
+    let mut taken_by: Vec<_> = told
+        .notices
+        .iter()
+        .map(|notice| {
+            assert_eq!(notice["reason"], "thread_handed_over");
+            (
+                notice["provider"]["id"].as_str().unwrap(),
+                notice["provider"]["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    taken_by.sort_unstable();
+    let name = |id| super::provider(id, true, false).name;
+    let (old, new) = (name(OLD), name(NEW));
+    let mut expected = [(OLD, old.as_str()), (NEW, new.as_str())];
+    expected.sort_unstable();
+    assert_eq!(taken_by, expected);
 }

@@ -640,6 +640,97 @@ async fn what_no_window_may_ask_is_answered_only_to_a_request_that_says_it_is_in
 }
 
 #[tokio::test]
+async fn a_connection_for_notices_is_told_nothing_else_and_is_nobody_watching() {
+    use crate::{
+        gateway::ClientId,
+        notice::{Missed, Notice, Reason, Sent, Since, State},
+    };
+    let fixture = fixture().await;
+    let runtime = &fixture.server.runtime;
+    let notices = runtime.diagnostics.notices();
+    let stand = |stands| notices.stand(ClientId::Codex, None, Reason::ConfigTaken, stands);
+    stand(true);
+
+    // No window may ask for them, and the handshake does not name it.
+    let mut window = Client::connect(&fixture).await;
+    let refused = window.call(wire::WATCH_NOTICES, json!({})).await;
+    assert_eq!(refused.unwrap_err().code, code::UNSUPPORTED);
+    let listed = window.shake_hands().await.commands;
+    assert!(!listed.iter().any(|name| name == wire::WATCH_NOTICES));
+    drop(window);
+    for _ in 0..200 {
+        if !fixture.server.hub.attentive() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let watch = async |client: &mut Client, since: &Since| -> Missed {
+        let since = serde_json::to_value(since).unwrap();
+        let answer = client.own(wire::WATCH_NOTICES, since).await.unwrap();
+        serde_json::from_value(answer).unwrap()
+    };
+    let mut quiet = Client::connect(&fixture).await;
+    let first = watch(&mut quiet, &Since::default()).await;
+    assert_eq!((first.latest, first.notices.len()), (1, 0));
+    assert!(!fixture.server.hub.attentive());
+    let woken = tokio::time::timeout(Duration::ZERO, runtime.poll_wake.notified()).await;
+    assert!(
+        woken.is_ok(),
+        "only the window's handshake woke the polling"
+    );
+    let woken = tokio::time::timeout(Duration::ZERO, runtime.poll_wake.notified()).await;
+    assert!(
+        woken.is_err(),
+        "the polling was woken for a notices connection"
+    );
+
+    // What a window would be told it is not, however much there is of it.
+    for _ in 0..EVENT_BACKLOG * 2 {
+        runtime.notice("fixture");
+    }
+    let sent = Sent {
+        run: first.run.clone(),
+        notice: Notice::new(Reason::StartFailed, Some(ClientId::Codex)),
+    };
+    fixture.server.hub.emit(Event::Notify(&sent));
+    let Some(Reply::Event { event, payload }) = quiet.next().await else {
+        panic!("the connection stays open");
+    };
+    assert_eq!(event, wire::NOTICE);
+    assert_eq!(serde_json::from_value::<Sent>(payload).unwrap(), sent);
+
+    // One that was away is told what it missed, once per condition.
+    drop(quiet);
+    stand(false);
+    stand(true);
+    stand(false);
+    let mut back = Client::connect(&fixture).await;
+    let since = Since {
+        run: Some(first.run),
+        seq: first.latest,
+    };
+    let missed = watch(&mut back, &since).await;
+    assert_eq!((missed.latest, missed.notices.len()), (4, 1));
+    let notice: Notice = serde_json::from_value(missed.notices[0].clone()).unwrap();
+    assert_eq!(
+        (notice.reason, notice.state),
+        (Reason::ConfigTaken, State::Cleared)
+    );
+
+    // A connection a window shares learns of them the same way and is told
+    // everything still.
+    let mut shown = Client::connect(&fixture).await;
+    shown.shake_hands().await;
+    assert_eq!(watch(&mut shown, &since).await.notices.len(), 1);
+    runtime.notice("fixture");
+    let Some(Reply::Event { event, .. }) = shown.next().await else {
+        panic!("the connection stays open");
+    };
+    assert_eq!(event, "switch-notice");
+}
+
+#[tokio::test]
 async fn a_request_that_waits_does_not_hold_up_the_next() {
     let fixture = fixture().await;
     let mut client = Client::connect(&fixture).await;

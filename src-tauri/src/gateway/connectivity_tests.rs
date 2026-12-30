@@ -2,7 +2,8 @@
 //! the network back.
 use super::*;
 use crate::events::{Change, Reason};
-use crate::gateway::test_support::{form, free_port};
+use crate::gateway::test_support::{form, free_port, told};
+use crate::notice;
 use std::sync::atomic::AtomicBool;
 
 const MESSAGE: &[u8] = br#"{"id":"msg_fixture","type":"message","model":"claude-fixture","stop_reason":"end_turn","content":[{"type":"text","text":"complete"}],"usage":{"input_tokens":5,"output_tokens":3}}"#;
@@ -112,11 +113,11 @@ async fn held(f: &Fixture, count: usize) {
     .expect("the request was not held");
 }
 
-/// The hold and restore reports up to the first `last`, with their notify flag.
+/// The hold and restore reports up to the first `last`.
 async fn reports(
     changes: &mut tokio::sync::broadcast::Receiver<Change>,
     last: Reason,
-) -> Vec<(Reason, bool)> {
+) -> Vec<Reason> {
     let mut seen = Vec::new();
     tokio::time::timeout(LONG, async {
         loop {
@@ -125,7 +126,7 @@ async fn reports(
                 continue;
             };
             if matches!(record.reason, Reason::NetworkHold | Reason::NetworkRestored) {
-                seen.push((record.reason, change.notify));
+                seen.push(record.reason);
                 if record.reason == last {
                     return;
                 }
@@ -161,9 +162,14 @@ async fn a_dead_network_holds_the_request_and_its_return_sends_it_again() {
         assert!(pending.await.unwrap().contains("complete"), "{endless}");
         assert_eq!(
             reports(&mut changes, Reason::NetworkRestored).await,
-            [(Reason::NetworkHold, true), (Reason::NetworkRestored, true)]
+            [Reason::NetworkHold, Reason::NetworkRestored]
         );
         assert_eq!(listings.load(Ordering::SeqCst), 1);
+        // Notice was given of the wait and its end, not of a failed request.
+        assert_eq!(
+            told(&f.gateway),
+            [(notice::Reason::NetworkHold, notice::State::Cleared)]
+        );
         released(&f).await;
         server.abort();
         f.stop().await;
@@ -310,7 +316,7 @@ async fn held_requests_share_one_probe_and_a_resend_is_held_again() {
     held(&f, 2).await;
     assert_eq!(
         reports(&mut changes, Reason::NetworkHold).await,
-        [(Reason::NetworkHold, true)]
+        [Reason::NetworkHold]
     );
     // With the network still down, an interrupted request goes back through
     // the probe and is held under a new row instead of being answered.
@@ -362,7 +368,7 @@ async fn a_freeze_stops_the_probe_and_the_thaw_resumes_it() {
     held(&f, 1).await;
     assert_eq!(
         reports(&mut changes, Reason::NetworkHold).await,
-        [(Reason::NetworkHold, true)]
+        [Reason::NetworkHold]
     );
     freeze(&f, true);
     // A probe already on its way is refused before the network returns.
@@ -381,7 +387,7 @@ async fn a_freeze_stops_the_probe_and_the_thaw_resumes_it() {
     assert!(pending.await.unwrap().contains("complete"));
     assert_eq!(
         reports(&mut changes, Reason::NetworkRestored).await,
-        [(Reason::NetworkRestored, true)]
+        [Reason::NetworkRestored]
     );
     assert_eq!(listings.load(Ordering::SeqCst), 1);
     released(&f).await;

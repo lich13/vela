@@ -239,11 +239,15 @@ async fn health(path: PathBuf) -> Outcome {
         .unwrap_or_else(|_| Err("服务器没有在 5 秒内应答".to_owned()))
 }
 
-/// A connection that has shaken hands and is told every event.
+/// A connection that has shaken hands and is told every event, or one that
+/// asked for the notices alone.
 struct Listener {
     events: mpsc::Sender<Arc<[u8]>>,
     /// Told when the connection is given up on.
     dropped: Arc<Notify>,
+    /// It is told the notices and nothing else, and nobody is watching at its
+    /// far end.
+    notices_only: bool,
 }
 
 /// Hands every event of the runtime to the connections that listen.
@@ -254,7 +258,9 @@ struct Hub {
 impl Hub {
     fn tell(&self, event: &Event<'_>) {
         let mut listeners = self.listeners.lock();
-        if listeners.is_empty() {
+        let notice = matches!(event, Event::Notify(_));
+        let told_of = |listener: &Listener| notice || !listener.notices_only;
+        if !listeners.iter().any(told_of) {
             return;
         }
         // What `Reply::Event` reads, written from the event as it stands.
@@ -274,7 +280,7 @@ impl Hub {
         // what it shows would be stale with nothing to say so, and one that
         // connects again reads everything afresh.
         listeners.retain(|listener| {
-            let kept = listener.events.try_send(encoded.clone()).is_ok();
+            let kept = !told_of(listener) || listener.events.try_send(encoded.clone()).is_ok();
             if !kept {
                 listener.dropped.notify_one();
             }
@@ -285,7 +291,7 @@ impl Hub {
     fn listened_to(&self) -> bool {
         let mut listeners = self.listeners.lock();
         listeners.retain(|listener| !listener.events.is_closed());
-        !listeners.is_empty()
+        listeners.iter().any(|listener| !listener.notices_only)
     }
 }
 impl Sink for Hub {
@@ -423,6 +429,7 @@ impl Server {
         let mut listener = Some(Listener {
             events,
             dropped: dropped.clone(),
+            notices_only: false,
         });
         let writing = async move {
             loop {
@@ -475,6 +482,22 @@ impl Server {
                     }
                     continue;
                 }
+                if request.command == wire::WATCH_NOTICES && request.internal {
+                    let Ok(slot) = answers.reserve().await else {
+                        break;
+                    };
+                    // What was missed and what comes next leave nothing out
+                    // between them: a notice of both is known by its number.
+                    let mut listeners = self.hub.listeners.lock();
+                    slot.send(self.missed(request));
+                    if let Some(listener) = listener.take() {
+                        listeners.push(Listener {
+                            notices_only: true,
+                            ..listener
+                        });
+                    }
+                    continue;
+                }
                 let Ok(permit) = running.clone().acquire_owned().await else {
                     break;
                 };
@@ -497,6 +520,17 @@ impl Server {
         tokio::select! {
             _ = writing => {}
             _ = dropped.notified() => {}
+        }
+    }
+
+    /// The notices whoever asks was not there for.
+    fn missed(&self, request: Request) -> Reply {
+        let since = serde_json::from_value(request.args).unwrap_or_default();
+        let missed = self.runtime.diagnostics.notices().missed(&since);
+        Reply::Answer {
+            id: request.id,
+            result: serde_json::to_value(missed).ok(),
+            error: None,
         }
     }
 

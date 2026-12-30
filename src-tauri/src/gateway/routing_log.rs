@@ -191,7 +191,6 @@ impl RoutingLog {
         outcome: events::RoutingOutcome,
         scope: &str,
         handoff: bool,
-        notification: Option<String>,
     ) {
         let mut state = self.state.lock();
         let failed = outcome == events::RoutingOutcome::SaveFailed;
@@ -216,13 +215,11 @@ impl RoutingLog {
                 record.level = events::Level::Error;
                 record.action = events::Action::Stopped;
                 record.details.message = Some("线程归属记录保存失败".into());
-                record.notification_message = None;
             } else if outcome == events::RoutingOutcome::OwnershipSaved {
                 record.action = events::Action::Routed;
                 if handoff {
                     record.reason = events::Reason::ThreadHandoff;
                     record.error_code = crate::errors::ErrorCode::ThreadHandoff;
-                    record.notification_message = notification;
                 }
             }
         }

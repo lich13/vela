@@ -55,7 +55,6 @@ async fn next_record(receiver: &mut tokio::sync::broadcast::Receiver<Change>) ->
         .expect("diagnostic persistence worker did not publish the record")
         .expect("diagnostic event channel closed");
     assert!(change.error.is_none(), "diagnostic persistence failed");
-    assert!(!change.notify, "request interruptions must never notify");
     change.record.unwrap()
 }
 

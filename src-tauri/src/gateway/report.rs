@@ -16,6 +16,8 @@ impl Gateway {
             .as_ref()
             .map(|s| s.begin_operation(self.0.client.usage_name(), model, operation, entry_key))
     }
+    /// Tells of the circuits that opened since, and of those told of that
+    /// closed. Called round after round.
     pub fn report_diagnostics(&self) {
         let circuits: Vec<_> = {
             let state = self.request_state();
@@ -31,31 +33,33 @@ impl Gateway {
                 )
                 .collect()
         };
-        let mut pending = Vec::new();
-        for circuit in circuits {
-            if let Some(event) = circuit.take_open_event() {
-                pending.push(event);
-            }
-        }
-        if pending.is_empty() {
+        let Some(events) = self.0.diagnostics.lock().clone() else {
             return;
+        };
+        let mut open = self.0.open.lock();
+        for circuit in &circuits {
+            let Some(event) = circuit.take_open_event() else {
+                continue;
+            };
+            let (provider, scope) = (event.provider_id.clone(), event.details.health_scope);
+            let key = crate::notice::Key {
+                reason: crate::notice::Reason::CircuitOpen,
+                platform: Some(self.0.client),
+                provider,
+                model: (event.model.clone())
+                    .filter(|_| scope != Some(crate::events::HealthScope::Provider)),
+            };
+            events.emit(event);
+            open.insert(key, circuit.clone());
         }
-        {
-            let state = self.0.inner.lock();
-            for event in &mut pending {
-                event.notification_provider = state
-                    .store
-                    .providers
-                    .iter()
-                    .find(|p| Some(&p.id) == event.provider_id.as_ref())
-                    .and_then(|p| crate::events::safe_message(&p.name));
+        open.retain(|key, circuit| {
+            // One of a provider that changed or went is asked no more.
+            let stands = circuits.iter().any(|held| held.is(circuit)) && !circuit.closed();
+            if !stands {
+                events.notices().clear(key);
             }
-        }
-        if let Some(events) = self.0.diagnostics.lock().as_ref() {
-            for event in pending {
-                events.emit(event);
-            }
-        }
+            stands
+        });
     }
     pub fn set_diagnostics(&self, events: crate::events::Service) {
         self.0.endpoints.diagnostics(self.0.client, events.clone());
@@ -98,7 +102,10 @@ impl Gateway {
         attempt: usize,
     ) {
         use crate::events::{Action, Reason};
-        if reported && cause.is_some_and(|cause| cause.queued) {
+        if let Some(cause) = cause.filter(|cause| reported && cause.queued) {
+            if let Some(events) = self.0.diagnostics.lock().as_ref() {
+                events.notices().gave_up(cause);
+            }
             return;
         }
         let mut event = crate::events::Record::new(

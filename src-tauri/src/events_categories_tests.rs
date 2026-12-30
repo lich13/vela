@@ -40,45 +40,6 @@ async fn append(
 }
 
 #[tokio::test]
-async fn subscription_notifies_for_circuit_open_and_handoff_but_not_ordinary_errors() {
-    let temp = tempfile::tempdir().unwrap();
-    let service = Service::new(temp.path());
-    let mut receiver = service.subscribe();
-
-    let ordinary = append(
-        &service,
-        &mut receiver,
-        event("fixture-quiet-model", Reason::Network, Action::Returned),
-    )
-    .await;
-    assert!(!ordinary.notify);
-
-    let circuit = append(
-        &service,
-        &mut receiver,
-        event(
-            "fixture-circuit-model",
-            Reason::CircuitOpen,
-            Action::Stopped,
-        ),
-    )
-    .await;
-    assert!(circuit.notify);
-
-    let handoff = append(
-        &service,
-        &mut receiver,
-        event(
-            "fixture-handoff-model",
-            Reason::ThreadHandoff,
-            Action::Routed,
-        ),
-    )
-    .await;
-    assert!(handoff.notify);
-}
-
-#[tokio::test]
 async fn category_filter_classifies_causes_before_pagination_and_flattens_detail() {
     let temp = tempfile::tempdir().unwrap();
     let service = Service::new(temp.path());
@@ -287,87 +248,6 @@ async fn legacy_jsonl_queries_classify_without_persisting_categories() {
         Category::CircuitError
     );
     assert_eq!(fs::read(path).unwrap(), before);
-}
-
-#[test]
-fn only_circuit_handoff_and_network_hold_reasons_are_notifiable() {
-    let reasons = [
-        Reason::ModelUnavailable,
-        Reason::Authentication,
-        Reason::UpstreamService,
-        Reason::Network,
-        Reason::RateLimit,
-        Reason::Capacity,
-        Reason::FailoverExhausted,
-        Reason::Failover,
-        Reason::CircuitOpen,
-        Reason::ConfigConflict,
-        Reason::StartupRecovery,
-        Reason::AccountSync,
-        Reason::ProtocolError,
-        Reason::ThreadHandoff,
-        Reason::ThreadRouting,
-        Reason::RequestInterrupted,
-        Reason::NetworkHold,
-        Reason::NetworkRestored,
-        Reason::InstanceLink,
-    ];
-    let actions = [
-        Action::TryingNext,
-        Action::Returned,
-        Action::Waiting,
-        Action::Stopped,
-        Action::Routed,
-        Action::Reconnecting,
-        Action::RetryingSame,
-        Action::NotRetried,
-    ];
-    for reason in reasons {
-        let expected = matches!(
-            reason,
-            Reason::CircuitOpen
-                | Reason::ThreadHandoff
-                | Reason::NetworkHold
-                | Reason::NetworkRestored
-        );
-        for action in actions {
-            assert_eq!(reason.notifiable(action), expected, "{reason:?} {action:?}");
-        }
-    }
-}
-
-#[test]
-fn circuit_notification_uses_remaining_deadline_and_preserves_provider_and_message() {
-    let mut record = event(
-        "fixture-notification-model",
-        Reason::CircuitOpen,
-        Action::Stopped,
-    );
-    record.notification_provider = Some("Models.dev (https://example.invalid)".into());
-    record.details.message = Some("upstream failed in settings.json \"model\"".into());
-    record.details.health_scope = Some(HealthScope::Provider);
-    record.details.circuit = Some(CircuitEvidence {
-        cause_reason: Some(Reason::UpstreamService),
-        retry_at: Some(2_000),
-        failures: 6,
-        failure_threshold: 6,
-        failed_requests: 6,
-        requests: 6,
-        trigger: "transient_failures".into(),
-    });
-
-    let thirty_seconds = record.notification_at(1_970);
-    assert!(thirty_seconds.contains("等待 30 秒后可探测"));
-    let twenty_seconds = record.notification_at(1_980);
-    assert!(twenty_seconds.contains("等待 20 秒后可探测"));
-    let due = record.notification_at(2_000);
-    assert!(due.contains("待请求探测"));
-    assert!(thirty_seconds.contains("Models.dev (https://example.invalid)"));
-    assert!(thirty_seconds.contains("upstream failed in settings.json \"model\""));
-    assert!(!thirty_seconds.contains("[已隐去]"));
-
-    let serialized = serde_json::to_value(&record).unwrap();
-    assert!(serialized.get("notificationProvider").is_none());
 }
 
 #[tokio::test]

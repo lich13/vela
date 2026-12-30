@@ -223,7 +223,6 @@ async fn sensitive_models_are_omitted_and_pages_are_filtered_and_bounded() {
         None,
     );
     assert!(secret.model.is_none());
-    assert!(!secret.notification().contains("sk-secret"));
 
     let temp = tempfile::tempdir().unwrap();
     let service = Service::new(temp.path());

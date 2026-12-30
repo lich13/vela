@@ -37,6 +37,9 @@ pub struct Preferences {
     /// Where the main window was left.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) main_window: Option<crate::main_window::Bounds>,
+    /// The version of Vela the user was last notified of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) notified_version: Option<String>,
 }
 
 /// The preferences as they are read. A later version may have named a
@@ -55,6 +58,8 @@ struct Stored {
     /// lose the rest.
     #[serde(default)]
     main_window: serde_json::Value,
+    #[serde(default)]
+    notified_version: Option<String>,
 }
 impl From<Stored> for Preferences {
     fn from(stored: Stored) -> Self {
@@ -76,6 +81,7 @@ impl From<Stored> for Preferences {
                 .collect(),
             selected_client: stored.selected_client.and_then(client),
             main_window: serde_json::from_value(stored.main_window).ok(),
+            notified_version: stored.notified_version,
         }
     }
 }
@@ -289,6 +295,19 @@ impl Panel {
         if self.write(&next).is_ok() {
             *prefs = next;
         }
+    }
+
+    /// Whether the user was not notified of `version` before, which they are
+    /// taken to be from now on.
+    pub(crate) fn news_of_version(&self, version: &str) -> bool {
+        let mut prefs = self.preferences.lock();
+        if prefs.notified_version.as_deref() == Some(version) {
+            return false;
+        }
+        prefs.notified_version = Some(version.to_owned());
+        // One that is not kept is told of again after a restart, at worst.
+        let _ = self.write(&prefs);
+        true
     }
 
     pub fn is_ready(&self) -> bool {
@@ -759,6 +778,17 @@ mod tests {
             let read = read(&format!(r#"{{"pinned":true,"mainWindow":{bad}}}"#));
             assert!(read.pinned && read.main_window.is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_version_is_news_once_whatever_starts_over_meanwhile() {
+        let folder = tempfile::tempdir().unwrap();
+        let panel = Panel::new(folder.path()).unwrap();
+        assert!(panel.news_of_version("0.69.0"));
+        assert!(!panel.news_of_version("0.69.0"));
+        let panel = Panel::new(folder.path()).unwrap();
+        assert!(!panel.news_of_version("0.69.0"));
+        assert!(panel.news_of_version("0.69.1"));
     }
 
     #[test]

@@ -22,15 +22,12 @@ pub(super) enum Job {
     Clear(Box<ClearSources>, oneshot::Sender<Result<()>>),
     Prune,
     IdlePrune,
-    #[cfg(any(feature = "desktop", test))]
-    NotificationAccepted(String),
 }
 /// What a batch of jobs changed that is not in the file yet.
 #[derive(Default)]
 struct Batch {
-    /// Each row added, merged into or acknowledged as it is now, and whether
-    /// it is to raise a notification.
-    changes: Vec<(Option<Record>, bool)>,
+    /// Each row added or merged into as it is now.
+    changes: Vec<Option<Record>>,
     /// How many of them replace a line already in the file.
     superseded: usize,
     /// The rows whose raw errors were handed to the store and not lost since.
@@ -39,8 +36,8 @@ struct Batch {
     raw_failed: bool,
 }
 impl Batch {
-    fn changed(&mut self, row: Record, notify: bool) {
-        self.changes.push((Some(row), notify));
+    fn changed(&mut self, row: Record) {
+        self.changes.push(Some(row));
     }
 }
 /// What the journal's one writing thread holds. It alone writes the file and
@@ -110,8 +107,6 @@ impl Writer {
                 }
                 Job::Prune => self.prune(false),
                 Job::IdlePrune => self.prune(true),
-                #[cfg(any(feature = "desktop", test))]
-                Job::NotificationAccepted(id) => self.notification_accepted(&id),
             }
         }
     }
@@ -146,7 +141,6 @@ impl Writer {
                 *value = value.chars().take(512).collect();
             }
         }
-        let notify = r.reason.notifiable(r.action);
         let raw = {
             let mut journal = self.journal.lock();
             resolve_cause_id(
@@ -156,10 +150,10 @@ impl Writer {
             );
             if let Some(row) = journal.merge(&r) {
                 batch.superseded += 1;
-                return batch.changed(row, notify);
+                return batch.changed(row);
             }
             let Some(raw) = raw else {
-                batch.changed(r.clone(), notify);
+                batch.changed(r.clone());
                 return journal.push_record(Arc::new(r));
             };
             raw
@@ -175,7 +169,7 @@ impl Writer {
         } else {
             batch.saved_raw.push(r.id.clone());
         }
-        batch.changed(r.clone(), notify);
+        batch.changed(r.clone());
         let mut journal = self.journal.lock();
         if lost {
             journal.error = Some(RAW_SAVE_FAILED.into());
@@ -193,29 +187,11 @@ impl Writer {
                 mark_raw_incomplete(Arc::make_mut(row));
             }
         }
-        for row in batch.changes.iter_mut().filter_map(|(row, _)| row.as_mut()) {
+        for row in batch.changes.iter_mut().flatten() {
             if lost.contains(&row.id) {
                 mark_raw_incomplete(row);
             }
         }
-    }
-    #[cfg(any(feature = "desktop", test))]
-    fn notification_accepted(&mut self, id: &str) {
-        let row = {
-            let mut journal = self.journal.lock();
-            let row = journal.records.iter_mut().find(|r| r.id == id);
-            row.map(|row| {
-                let row = Arc::make_mut(row);
-                row.notified_at = storage::now_secs();
-                row.clone()
-            })
-        };
-        let batch = Batch {
-            superseded: usize::from(row.is_some()),
-            changes: vec![(row, false)],
-            ..Batch::default()
-        };
-        self.write(batch, false);
     }
     /// Removes the rows whose time is over and the raw errors of rows that
     /// are gone. An `idle` round, which nobody asked for, is told of only
@@ -225,7 +201,7 @@ impl Writer {
         if journal.needs_write(&self.path) {
             drop(journal);
             let batch = Batch {
-                changes: vec![(None, false)],
+                changes: vec![None],
                 ..Batch::default()
             };
             return self.write(batch, true);
@@ -243,7 +219,7 @@ impl Writer {
         }
         self.raw.close();
         if !idle || had_error || journal.error.is_some() {
-            self.tell(None, journal.error.clone(), false);
+            self.tell(None, journal.error.clone());
         }
     }
     fn clear(&mut self, sources: ClearSources) -> Result<()> {
@@ -278,13 +254,12 @@ impl Writer {
             }
             journal.error.clone()
         };
-        self.tell(None, error, false);
+        self.tell(None, error);
         written
     }
     /// Writes what `batch` changed and tells of it: at the end of the file,
-    /// or with the whole file where that has to be written again. A merged or
-    /// acknowledged row is written again at the end; reading keeps the last
-    /// line of each id. To `prune` is to write the whole file or nothing.
+    /// or with the whole file where that has to be written again. A merged row
+    /// is written again at the end; reading keeps the last line of each id. To `prune` is to write the whole file or nothing.
     fn write(&mut self, batch: Batch, prune: bool) {
         let (snapshot, evicted, retained) = {
             let mut journal = self.journal.lock();
@@ -302,10 +277,7 @@ impl Writer {
         let written = match &snapshot {
             Some(snapshot) => write_records_stream(&self.path, snapshot),
             None if prune => Ok(()),
-            None => {
-                let rows = batch.changes.iter().filter_map(|(row, _)| row.as_ref());
-                append_lines(&self.path, rows)
-            }
+            None => append_lines(&self.path, batch.changes.iter().flatten()),
         };
         let pruned = if written.is_err() {
             self.raw_dirty |= !batch.saved_raw.is_empty() || !evicted.is_empty();
@@ -336,8 +308,8 @@ impl Writer {
             }
             journal.error.clone()
         };
-        for (record, notify) in batch.changes {
-            self.tell(record, error.clone(), notify);
+        for record in batch.changes {
+            self.tell(record, error.clone());
         }
     }
     fn retain_raw(&mut self, ids: &HashSet<String>) -> Result<()> {
@@ -345,12 +317,8 @@ impl Writer {
         self.raw_dirty = false;
         Ok(())
     }
-    fn tell(&self, record: Option<Record>, error: Option<String>, notify: bool) {
-        let _ = self.events.send(Change {
-            record,
-            error,
-            notify,
-        });
+    fn tell(&self, record: Option<Record>, error: Option<String>) {
+        let _ = self.events.send(Change { record, error });
     }
 }
 fn mark_raw_incomplete(row: &mut Record) {

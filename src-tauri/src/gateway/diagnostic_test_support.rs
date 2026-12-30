@@ -40,7 +40,6 @@ pub(super) async fn assert_no_interruptions_after_barrier(
             .expect("diagnostic sentinel barrier timed out")
             .expect("diagnostic event channel closed before sentinel barrier");
         assert!(change.error.is_none(), "diagnostic persistence failed");
-        assert!(!change.notify, "synthetic diagnostics must never notify");
         if let Some(record) = change.record {
             assert_ne!(
                 record.reason,
@@ -106,7 +105,6 @@ pub(super) async fn diagnostic_barrier(
                 .as_ref()
                 .is_some_and(|record| record.id == sentinel_id)
             {
-                assert!(!change.notify, "synthetic barrier must not notify");
                 return changes;
             }
             changes.push(change);

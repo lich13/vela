@@ -6,6 +6,7 @@ mod details;
 mod writer;
 use crate::{
     gateway::ClientId,
+    notice::Notices,
     storage::{self, AppError, Result},
 };
 pub(crate) use details::safe_upstream_reason;
@@ -64,36 +65,6 @@ pub enum Reason {
     InstanceLink,
 }
 impl Reason {
-    pub fn notifiable(self, _action: Action) -> bool {
-        matches!(
-            self,
-            Self::CircuitOpen | Self::ThreadHandoff | Self::NetworkHold | Self::NetworkRestored
-        )
-    }
-    #[cfg(any(feature = "desktop", test))]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::ModelUnavailable => "指定模型不存在或无权使用",
-            Self::Authentication => "上游认证失败",
-            Self::UpstreamService => "上游服务异常",
-            Self::Network => "上游连接失败",
-            Self::RateLimit => "上游限流",
-            Self::Capacity => "模型容量不足",
-            Self::FailoverExhausted => "请求未完成",
-            Self::Failover => "自动换商",
-            Self::CircuitOpen => "供应商已熔断",
-            Self::ConfigConflict => "配置发生冲突",
-            Self::StartupRecovery => "启动恢复失败",
-            Self::AccountSync => "账号同步异常",
-            Self::ProtocolError => "上游协议返回错误",
-            Self::ThreadHandoff => "线程已接管",
-            Self::ThreadRouting => "线程路由结果",
-            Self::RequestInterrupted => "请求交付提前结束",
-            Self::NetworkHold => "网络不通，请求已暂存",
-            Self::NetworkRestored => "网络已恢复",
-            Self::InstanceLink => "实例连接",
-        }
-    }
     pub fn code(self) -> ErrorCode {
         match self {
             Self::ModelUnavailable => ErrorCode::ModelUnavailable,
@@ -130,21 +101,6 @@ pub enum Action {
     Reconnecting,
     RetryingSame,
     NotRetried,
-}
-impl Action {
-    #[cfg(any(feature = "desktop", test))]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::TryingNext => "尝试下一供应商",
-            Self::Returned => "已反馈客户端",
-            Self::Waiting => "等待后重试",
-            Self::Stopped => "需要处理",
-            Self::Routed => "已切换供应商",
-            Self::Reconnecting => "等待后重新连接",
-            Self::RetryingSame => "原供应商等待重试",
-            Self::NotRetried => "响应已开始，未重试",
-        }
-    }
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -203,14 +159,6 @@ impl JournalClient {
             Self::External(_) => None,
         }
     }
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Active(client) => client.name(),
-            Self::External(ExternalClient::Antigravity) => "Antigravity",
-            Self::External(ExternalClient::ClaudeCode) => "Claude Code",
-            Self::External(ExternalClient::Pi) => "pi",
-        }
-    }
 }
 /// Query-only classification. Persisted records keep their original schema.
 #[derive(Clone, Serialize)]
@@ -248,10 +196,6 @@ impl StatusGroup {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Record {
-    #[serde(skip)]
-    pub notification_message: Option<String>,
-    #[serde(skip)]
-    pub notification_provider: Option<String>,
     pub id: String,
     pub first_at: u64,
     pub last_at: u64,
@@ -265,6 +209,8 @@ pub struct Record {
     pub status: Option<u16>,
     pub attempt: Option<u32>,
     pub error_code: ErrorCode,
+    /// No longer said: an earlier Vela, which may read this file again, wants
+    /// it there.
     pub notified_at: u64,
     pub details: Details,
 }
@@ -527,8 +473,6 @@ impl Record {
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
         let t = timestamp.min(now());
         Self {
-            notification_message: None,
-            notification_provider: None,
             id: uuid::Uuid::from_bytes(bytes).to_string(),
             first_at: t,
             last_at: t,
@@ -564,8 +508,6 @@ impl Record {
     ) -> Self {
         let t = now();
         Self {
-            notification_message: None,
-            notification_provider: None,
             id: uuid::Uuid::new_v4().to_string(),
             first_at: t,
             last_at: t,
@@ -600,96 +542,6 @@ impl Record {
             notified_at: 0,
             details: Details::default(),
         }
-    }
-    #[cfg(any(feature = "desktop", test))]
-    pub fn notification(&self) -> String {
-        self.notification_at(now())
-    }
-    #[cfg(any(feature = "desktop", test))]
-    fn notification_at(&self, timestamp: u64) -> String {
-        if self.reason == Reason::CircuitOpen {
-            let provider = self
-                .notification_provider
-                .as_deref()
-                .filter(|s| s.chars().count() <= 120)
-                .and_then(safe_message)
-                .unwrap_or_else(|| {
-                    format!(
-                        "供应商 {}",
-                        self.provider_id
-                            .as_deref()
-                            .map(|s| &s[..s.len().min(8)])
-                            .unwrap_or("未记录")
-                    )
-                });
-            let scope = match self.details.health_scope {
-                Some(HealthScope::Model) => format!(
-                    "模型熔断 · {}",
-                    self.model.as_deref().unwrap_or("模型未记录")
-                ),
-                Some(HealthScope::Provider) => "供应商熔断 · 全部模型".into(),
-                _ => "熔断 · 影响范围未记录".into(),
-            };
-            let evidence = self.details.circuit.as_ref();
-            let cause = self
-                .details
-                .upstream_code
-                .as_deref()
-                .or(self.details.local_code.as_deref());
-            let mut direct = Vec::new();
-            if let Some(status) = self.status {
-                direct.push(format!("HTTP {status}"));
-            }
-            if let Some(code) = cause {
-                direct.push(code.to_owned());
-            }
-            if let Some(message) = self.details.message.as_deref().and_then(safe_message) {
-                direct.push(message.chars().take(120).collect());
-            } else if let Some(reason) = evidence.and_then(|c| c.cause_reason) {
-                direct.push(reason.text().into());
-            }
-            if direct.is_empty() {
-                direct.push("原因未记录".into());
-            }
-            let trigger = evidence
-                .map(|c| match c.trigger.as_str() {
-                    "consecutive_failures" | "transient_failures" => {
-                        format!("连续失败 {}/{}", c.failures, c.failure_threshold)
-                    }
-                    "probe_failed" => "恢复探测失败".into(),
-                    _ => "触发条件未记录".into(),
-                })
-                .unwrap_or_else(|| "触发条件未记录".into());
-            let wait = match evidence.and_then(|c| c.retry_at) {
-                Some(at) if at > timestamp => {
-                    format!("等待 {} 秒后可探测", at - timestamp)
-                }
-                Some(_) => "待请求探测".into(),
-                None => "等待时间未记录".into(),
-            };
-            return format!(
-                "{} · {provider}：{scope}；{}；{trigger}；{wait}",
-                self.client_id.map(JournalClient::name).unwrap_or("应用"),
-                direct.join(" · ")
-            );
-        }
-        if let Some(message) = &self.notification_message {
-            return message.clone();
-        }
-        format!(
-            "{} · {}{}：{}；{}",
-            self.client_id.map(JournalClient::name).unwrap_or("应用"),
-            self.provider_id
-                .as_deref()
-                .map(|s| &s[..s.len().min(8)])
-                .unwrap_or("系统"),
-            self.model
-                .as_ref()
-                .map(|s| format!(" · {s}"))
-                .unwrap_or_default(),
-            self.reason.text(),
-            self.action.text()
-        )
     }
     fn same(&self, other: &Self) -> bool {
         self.client_id == other.client_id
@@ -1148,10 +1000,6 @@ pub fn safe_model(s: &str) -> Option<String> {
 pub struct Change {
     pub record: Option<Record>,
     pub error: Option<String>,
-    /// Whether the desktop app should raise a system notification for it.
-    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-    #[serde(skip)]
-    pub notify: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct ClearMark {
@@ -1388,6 +1236,8 @@ pub struct Service {
     /// For each pi session file read, the failure last read in it that pi
     /// may yet be seen to try again, by the id of its row.
     pi_retries: Arc<Mutex<PiRetries>>,
+    /// What of it is given notice of, and what else is.
+    notices: Notices,
 }
 type PiRetries = HashMap<std::path::PathBuf, crate::usage::pi_sessions::Retries<String>>;
 #[derive(Default, Deserialize)]
@@ -1695,7 +1545,11 @@ impl Service {
             file_cursors,
             data: Arc::new(data.to_path_buf()),
             pi_retries: Arc::default(),
+            notices: Notices::default(),
         }
+    }
+    pub(crate) fn notices(&self) -> &Notices {
+        &self.notices
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Change> {
         self.events.subscribe()
@@ -1709,6 +1563,7 @@ impl Service {
         if !r.visible() {
             return false;
         }
+        self.notices.follow(&r);
         r.details = r.details.sanitized();
         if self.sender.try_send(Job::Append(Box::new(r))).is_err() {
             let mut j = self.journal.lock();
@@ -1716,16 +1571,10 @@ impl Service {
             let _ = self.events.send(Change {
                 record: None,
                 error: j.error.clone(),
-                notify: false,
             });
             return false;
         }
         true
-    }
-    #[cfg(feature = "desktop")]
-    pub fn notification_accepted(&self, id: String) {
-        // Failure to persist acknowledgment never blocks gateway delivery.
-        let _ = self.sender.try_send(Job::NotificationAccepted(id));
     }
     pub fn seen_statuses(&self, client: ClientId, providers: &[String]) -> Vec<SeenStatus> {
         let j = self.journal.lock();
@@ -3050,7 +2899,10 @@ mod routing_visibility_tests {
             .items
             .iter()
             .map(|r| {
-                assert_eq!(r.client_id.unwrap().name(), "Antigravity");
+                assert_eq!(
+                    r.client_id,
+                    Some(JournalClient::External(ExternalClient::Antigravity))
+                );
                 (r.details.upstream_code.clone().unwrap(), r.model.clone())
             })
             .collect();

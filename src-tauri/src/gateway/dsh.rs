@@ -597,6 +597,25 @@ impl Snapshot {
             .filter_map(|p| self.for_profile(&p.options.profile))
             .collect()
     }
+    /// Whether a profile that is attached no longer holds the route as it was
+    /// written there. Which provider its sessions start with is the user's to
+    /// choose in DSH, and a profile that is gone left on its own. `None`
+    /// where a file cannot be told now.
+    pub(super) fn taken(&self, home: &Path) -> Option<bool> {
+        let mut taken = false;
+        for owned in self.active_profiles() {
+            let profile = &owned.options.profile;
+            if gone(home, profile) {
+                continue;
+            }
+            match Input::read(home, profile).and_then(|input| check_owned(&owned, &input)) {
+                Ok(()) => {}
+                Err(error) if error.code == code::CONFLICT => taken = true,
+                Err(_) => return None,
+            }
+        }
+        Some(taken)
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Change {

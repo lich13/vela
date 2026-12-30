@@ -98,7 +98,6 @@ async fn assert_downstream_diagnostic_policy(
             assert_eq!(record.category, Category::OrdinaryError);
             assert_eq!(record.details.local_code.as_deref(), downstream_error);
             assert_eq!(record.details.counted_failure, Some(false));
-            assert!(!record.reason.notifiable(record.action));
             Some(record)
         }
         Some(code) => panic!("unclassified fixture downstream error: {code}"),

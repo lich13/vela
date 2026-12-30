@@ -380,6 +380,17 @@ pub fn install(shells: &Shells, environment: &Path) -> Installed {
     installed
 }
 
+/// The startup files that hold the function now, as the user writes them.
+pub fn holding(shells: &Shells) -> Vec<String> {
+    let holds = |path: &Path| {
+        let raw = storage::read_user_optional(path).ok().flatten();
+        raw.is_some_and(|raw| block(&String::from_utf8_lossy(&raw)).is_some())
+    };
+    let profiles = shells.profiles();
+    let held = profiles.iter().filter(|profile| holds(&profile.path));
+    held.map(|profile| shells.display(&profile.path)).collect()
+}
+
 /// Takes the function out of every startup file it is in, and says which
 /// files could not be handled.
 pub fn remove(shells: &Shells) -> Vec<String> {

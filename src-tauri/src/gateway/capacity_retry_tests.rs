@@ -1082,7 +1082,6 @@ async fn websocket_terminal_failure_keeps_provider_for_notification_coalescing()
                     .as_ref()
                     .is_some_and(|record| record.id == marker_id)
                 {
-                    assert!(!change.notify, "synthetic barrier must not notify");
                     break;
                 }
             }

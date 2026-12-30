@@ -287,6 +287,8 @@ struct Seen {
     states: Mutex<Vec<InstanceState>>,
     events: Mutex<Vec<Value>>,
     journal: Mutex<Vec<Record>>,
+    /// The machines that refused the connection itself.
+    refused: Mutex<Vec<String>>,
 }
 
 impl Seen {
@@ -326,6 +328,9 @@ impl Sink for Seen {
     }
     fn journal(&self, record: Record) {
         self.journal.lock().push(record);
+    }
+    fn refused(&self, machine: &str) {
+        self.refused.lock().push(machine.into());
     }
 }
 
@@ -2869,6 +2874,7 @@ async fn a_refusal_that_a_retry_or_a_command_meets_first_ends_the_dialing_too() 
         tokio::time::sleep(GRACE * 12).await;
         settle().await;
         assert_eq!(bench.fleet.dialed().len(), 3, "{asked}");
+        assert_eq!(*bench.seen.refused.lock(), [id.as_str()], "{asked}");
     }
 }
 
@@ -2900,6 +2906,31 @@ async fn a_refusal_met_while_the_dials_fail_tells_how_many_did() {
         told[2],
         format!("error stopped 2 Tokyo：已停止自动重连：{}", error.message)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_selected_server_is_asked_what_was_missed_over_the_windows_own_connection() {
+    let bench = Bench::new();
+    let id = bench.add("Tokyo", HOST).await;
+    let since = notice::Since {
+        run: Some("fixture-run".into()),
+        seq: 3,
+    };
+    let asked = bench.service.missed_notices(&id, &since).await;
+    assert_eq!(asked.unwrap_err().code, code::STALE);
+    bench.select(&id).await.unwrap();
+    // No server lists it, whether it knows it or not.
+    let missed = json!({"run": "fixture-run", "latest": 4, "notices": [{"seq": 4}]});
+    let give = |answer| bench.fleet.given.lock().insert(wire::WATCH_NOTICES, answer);
+    give(Ok(missed.clone()));
+    let asked = bench.service.missed_notices(&id, &since).await;
+    assert_eq!(serde_json::to_value(asked.unwrap()).unwrap(), missed);
+    let args = bench.fleet.own(wire::WATCH_NOTICES);
+    assert_eq!(args, json!({"run": "fixture-run", "seq": 3}));
+    give(Err(unsupported()));
+    let asked = bench.service.missed_notices(&id, &since).await;
+    assert_eq!(asked.unwrap_err().code, code::UNSUPPORTED);
+    assert_eq!(bench.fleet.dialed(), [HOST]);
 }
 
 #[tokio::test(start_paused = true)]

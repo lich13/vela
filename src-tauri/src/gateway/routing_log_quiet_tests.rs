@@ -140,7 +140,6 @@ async fn delivered_terminal_does_not_hide_unknown_downstream_faults() {
             loop {
                 let change = receiver.recv().await.unwrap();
                 assert!(change.error.is_none());
-                assert!(!change.notify);
                 if change.record.is_some_and(|record| record.id == marker_id) {
                     break;
                 }

@@ -75,7 +75,6 @@ fn assert_no_routing_events(
         0,
         "unexpected routing event in diagnostics queue"
     );
-    assert!(changes.iter().all(|change| !change.notify));
     assert!(
         route_rows(service).is_empty(),
         "routing event reached memory"
@@ -351,13 +350,12 @@ async fn late_fault_after_successful_boundary_save_remains_visible() {
     drop(log);
     drop(lease);
     registry.flush();
-    let changes = diagnostic_barrier(&service, &mut receiver).await;
+    diagnostic_barrier(&service, &mut receiver).await;
     let rows = route_rows(&service);
     assert_eq!(rows.len(), 1, "late fault should keep one route record");
     let routing = rows[0].record.details.routing.as_ref().unwrap();
     assert_eq!(routing.outcome, RoutingOutcome::BoundaryRegistered);
     assert_eq!(routing.failure, Some(Failure::Transport));
-    assert!(changes.iter().all(|change| !change.notify));
     let reopened = events::Service::new(&dir.path().join("events"));
     assert_eq!(route_rows(&reopened).len(), 1);
 }
@@ -376,20 +374,8 @@ async fn stale_saved_receipt_cannot_replace_the_newer_routing_outcome() {
     let newer = log.begin_save();
     let newer_scope = digest("fixture-newer-scope");
     let older_scope = digest("fixture-older-scope");
-    log.saved(
-        newer,
-        RoutingOutcome::WindowReleased,
-        &newer_scope,
-        false,
-        None,
-    );
-    log.saved(
-        older,
-        RoutingOutcome::OwnershipSaved,
-        &older_scope,
-        false,
-        None,
-    );
+    log.saved(newer, RoutingOutcome::WindowReleased, &newer_scope, false);
+    log.saved(older, RoutingOutcome::OwnershipSaved, &older_scope, false);
     let final_record = log.state.lock().record.clone().unwrap();
     assert_eq!(
         final_record.details.routing.unwrap().outcome,
@@ -401,7 +387,6 @@ async fn stale_saved_receipt_cannot_replace_the_newer_routing_outcome() {
     );
     drop(log);
     let changes = diagnostic_barrier(&service, &mut receiver).await;
-    assert!(changes.iter().all(|change| !change.notify));
     assert!(changes
         .iter()
         .filter_map(|change| change.record.as_ref())

@@ -5,6 +5,8 @@
 use crate::{
     errors::code,
     events::{self, Action, Level, Reason, Record},
+    notice,
+    notice_links::Links,
     remote::{self, Channel, Dialer, Listener, Program, Route, Target},
     storage::{self, AppError, Result},
     wire::Capabilities,
@@ -174,18 +176,30 @@ pub(crate) trait Sink: Send + Sync + 'static {
     fn remote(&self, event: &RemoteEvent<'_>);
     /// Goes into this machine's journal. Called as `state` is.
     fn journal(&self, record: Record);
+    /// The selected `machine` refused the connection itself, and is not
+    /// dialed again. Called as `state` is.
+    fn refused(&self, _machine: &str) {}
 }
 
 impl Sink for tauri::AppHandle {
     fn state(&self, state: &InstanceState) {
         #[cfg(target_os = "macos")]
         crate::quick_macos::instances_changed(state);
+        if let Some(links) = tauri::Manager::try_state::<Arc<Links>>(self) {
+            links.state(state);
+        }
         if let Some(tray) = tauri::Manager::try_state::<Arc<crate::tray_quota::Tray>>(self) {
             tray.instances_changed(state);
         }
         let _ = tauri::Emitter::emit(self, "instance-state", state);
     }
     fn remote(&self, event: &RemoteEvent<'_>) {
+        if event.event == crate::wire::NOTICE {
+            if let Some(links) = tauri::Manager::try_state::<Arc<Links>>(self) {
+                links.heard(event.instance, event.payload.clone());
+            }
+            return;
+        }
         #[cfg(target_os = "macos")]
         crate::quick_macos::server_event(event.instance, event.event, event.payload);
         if event.event == "antigravity-quota" {
@@ -201,6 +215,11 @@ impl Sink for tauri::AppHandle {
     fn journal(&self, record: Record) {
         if let Some(runtime) = tauri::Manager::try_state::<Arc<crate::runtime::Runtime>>(self) {
             runtime.diagnostics.emit(record);
+        }
+    }
+    fn refused(&self, machine: &str) {
+        if let Some(links) = tauri::Manager::try_state::<Arc<Links>>(self) {
+            links.refused(machine);
         }
     }
 }
@@ -760,6 +779,19 @@ impl Service {
         answer
     }
 
+    /// What the selected `machine` told of since, for the connection the
+    /// windows use, which is told the rest as it comes.
+    pub(crate) async fn missed_notices(
+        &self,
+        machine: &str,
+        since: &notice::Since,
+    ) -> Result<notice::Missed> {
+        let since = serde_json::to_value(since).unwrap_or_default();
+        let name = crate::wire::WATCH_NOTICES;
+        let (_, answer) = self.selected(machine, None, name, since, true).await?;
+        serde_json::from_value(answer).map_err(|_| unsupported())
+    }
+
     /// Reaches a machine of the list for several commands this app's Rust
     /// asks for itself, one after another, all over the one connection whose
     /// handshake listed every one of `needed`, or the machine is asked for
@@ -1027,6 +1059,7 @@ impl Service {
                 let attempt = Some(outage.failed).filter(|failed| *failed > 0);
                 let said = format!("已停止自动重连：{}", error.message);
                 self.journal(&inner, Level::Error, Action::Stopped, attempt, &said);
+                self.sink.refused(&inner.stored.active);
             }
         } else if let Some(outage) = &mut inner.outage {
             outage.error = error.message.clone();

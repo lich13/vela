@@ -1,29 +1,76 @@
-use crate::errors::code;
+//! Shows the user what the Vela of this machine and of every other on the
+//! list has to notify of. `book` says what of it is to be shown and how loud,
+//! `words` what it says, and `native` hands it to the system.
 use crate::{
-    events,
+    core::{NoticePreferences, Preferences},
+    errors::code,
+    instances::{self, LOCAL},
+    main_window,
+    notice::{Notice, Reason, Sent, Since},
+    notice_links::{Asked, Host, Links},
     storage::{AppError, Result},
     Runtime,
 };
+use book::{Book, Loudness, Post};
 use parking_lot::Mutex;
-use serde::Serialize;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use serde::{Deserialize, Serialize};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 use tauri::Manager;
-pub(crate) mod delivery;
+mod book;
 mod native;
+mod words;
 use native::permission;
+
+/// What happens together is gathered this long, so that it can be shown as
+/// one.
+const GATHER: Duration = Duration::from_millis(1500);
+/// The seconds waited before each try at handing a notification over.
+const TRIES: [u64; 3] = [0, 2, 10];
+
 static ASKING: AtomicBool = AtomicBool::new(false);
-static DELIVERY: Mutex<delivery::Status> = Mutex::new(delivery::Status::Idle);
+static DELIVERY: Mutex<Delivery> = Mutex::new(Delivery::Idle);
 static LAST_PERMISSION: Mutex<Option<String>> = Mutex::new(None);
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+/// How the last notification went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Delivery {
+    Idle,
+    Pending,
+    Accepted,
+    Failed,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
     pub permission: String,
     pub error: Option<String>,
-    pub delivery: delivery::Status,
+    pub delivery: Delivery,
+}
+/// Where the click on a notification goes: a page of an instance, of one of
+/// its platforms or providers where it is of one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Target {
+    /// Without one the page is this app's own, whichever instance is shown.
+    pub instance: Option<String>,
+    pub page: Page,
+    pub client_id: Option<crate::gateway::ClientId>,
+    pub provider_id: Option<String>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Page {
+    Gateway,
+    Logs,
+    Accounts,
+    Settings,
 }
 fn state(app: &tauri::AppHandle, request: bool) -> State {
     match permission(request, &app.config().identifier) {
@@ -67,8 +114,8 @@ pub fn on_manual_open(app: &tauri::AppHandle) {
         ASKING.store(false, Ordering::Release);
     });
 }
-fn publish_delivery(app: &tauri::AppHandle, status: delivery::Status, error: Option<String>) {
-    *DELIVERY.lock() = status;
+fn publish_delivery(app: &tauri::AppHandle, delivery: Delivery, error: Option<String>) {
+    *DELIVERY.lock() = delivery;
     *LAST_ERROR.lock() = error.clone();
     crate::emit_main_notification_state(
         app,
@@ -78,30 +125,58 @@ fn publish_delivery(app: &tauri::AppHandle, status: delivery::Status, error: Opt
                 .clone()
                 .unwrap_or_else(|| "unknown".into()),
             error,
-            delivery: status,
+            delivery,
         },
     );
 }
-async fn submit(app: tauri::AppHandle, body: String) -> Result<()> {
+/// Hands a notification to the system. One that only brings another up to
+/// date goes nowhere once the user has cleared that one away.
+async fn submit(
+    app: &tauri::AppHandle,
+    id: String,
+    words: words::Words,
+    loudness: Loudness,
+    target: String,
+) -> Result<()> {
+    let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let current = permission(false, &app.config().identifier)?;
+        let name = &app.config().identifier;
+        let current = permission(false, name)?;
         *LAST_PERMISSION.lock() = Some(current.clone());
         if current != "granted" {
             return Err(AppError::new(code::NOTIFICATION_DENIED, "系统未允许通知"));
         }
-        native::send(&app.config().identifier, "Vela", &body)
+        if loudness == Loudness::Quiet && !native::standing(name, &id) {
+            return Ok(());
+        }
+        let shown = native::Shown {
+            id: &id,
+            words: &words,
+            loudness,
+            target: &target,
+        };
+        native::send(name, &shown)
     })
     .await
     .map_err(|_| AppError::new(code::NOTIFICATION, "通知发送任务中断"))?
 }
+fn delivered(app: &tauri::AppHandle, result: &Result<()>) {
+    match result {
+        Ok(()) => publish_delivery(app, Delivery::Accepted, None),
+        Err(e) => publish_delivery(app, Delivery::Failed, Some(e.message.clone())),
+    }
+}
 #[tauri::command]
 pub async fn test_notification(app: tauri::AppHandle) -> Result<State> {
-    publish_delivery(&app, delivery::Status::Pending, None);
-    let result = submit(app.clone(), crate::i18n::tr!("测试通知")).await;
-    match &result {
-        Ok(()) => publish_delivery(&app, delivery::Status::Accepted, None),
-        Err(e) => publish_delivery(&app, delivery::Status::Failed, Some(e.message.clone())),
-    }
+    publish_delivery(&app, Delivery::Pending, None);
+    let words = words::Words {
+        title: "Vela".into(),
+        machine: None,
+        body: crate::i18n::tr!("测试通知"),
+    };
+    let id = "test".to_owned();
+    let result = submit(&app, id, words, Loudness::Sound, String::new()).await;
+    delivered(&app, &result);
     tauri::async_runtime::spawn_blocking(move || state(&app, false))
         .await
         .map_err(|_| AppError::new(code::NOTIFICATION, "通知状态读取失败"))
@@ -114,92 +189,162 @@ pub fn open_notification_settings() -> Result<()> {
     let target = "ms-settings:notifications";
     open::that(target).map_err(|_| AppError::new(code::NOTIFICATION, "无法打开系统通知设置"))
 }
-pub fn connect(app: &tauri::AppHandle, service: &events::Service) {
-    native::initialize();
-    let mut receiver = service.subscribe();
+
+/// Where the notices of every instance come together.
+#[derive(Default)]
+struct Desk {
+    book: Mutex<Book>,
+    /// What the user wants to be told of, or nothing at all.
+    rules: Mutex<Option<NoticePreferences>>,
+    wake: tokio::sync::Notify,
+}
+impl Desk {
+    fn hear(&self, instance: &str, sent: Sent) {
+        let rules = self.rules.lock().clone();
+        let Some(rules) = rules else { return };
+        let due = self
+            .book
+            .lock()
+            .hear(instance, sent, &rules, Instant::now());
+        if due {
+            self.wake.notify_one();
+        }
+    }
+}
+/// `sent` is of `instance`'s Vela, which may be this one.
+pub(crate) fn hear(app: &tauri::AppHandle, instance: &str, sent: Sent) {
+    if let Some(desk) = app.try_state::<Arc<Desk>>() {
+        desk.hear(instance, sent);
+    }
+}
+/// There is a newer Vela to update this one to. Each version is told of once.
+pub(crate) fn update_available(app: &tauri::AppHandle, version: &str) {
+    let wanted = app
+        .try_state::<Arc<Desk>>()
+        .is_some_and(|desk| desk.rules.lock().as_ref().is_some_and(|r| r.updates));
+    if !wanted || !app.state::<crate::quick::Panel>().news_of_version(version) {
+        return;
+    }
+    let notice = Notice {
+        version: Some(version.to_owned()),
+        ..Notice::new(Reason::UpdateAvailable, None)
+    };
+    let run = String::new();
+    hear(app, LOCAL, Sent { run, notice });
+}
+/// Goes by what the user wants to be told of from here on.
+pub(crate) fn preferences_changed(app: &tauri::AppHandle, preferences: &Preferences) {
+    let rules = preferences
+        .system_notifications
+        .then(|| preferences.notices.clone());
+    let servers = rules
+        .as_ref()
+        .is_some_and(|r| r.faults || r.quota || r.routing || r.instances);
+    if let Some(desk) = app.try_state::<Arc<Desk>>() {
+        let mut held = desk.rules.lock();
+        if *held == rules {
+            return;
+        }
+        if rules.is_none() {
+            *desk.book.lock() = Book::default();
+        }
+        *held = rules;
+    }
+    if let Some(links) = app.try_state::<Arc<Links>>() {
+        links.wanted(servers);
+    }
+}
+
+/// The rest of the app as the links to the other machines see it.
+struct App(tauri::AppHandle);
+impl Host for App {
+    fn hear(&self, machine: &str, sent: Sent) {
+        hear(&self.0, machine, sent);
+    }
+    fn gone(&self, machine: &str) {
+        if let Some(desk) = self.0.try_state::<Arc<Desk>>() {
+            desk.book.lock().forget(machine);
+        }
+    }
+    fn ask(&self, machine: String, since: Since) -> Asked {
+        let service = self.0.state::<Arc<instances::Service>>().inner().clone();
+        Box::pin(async move { service.missed_notices(&machine, &since).await })
+    }
+    /// Looks for a way out to addresses kept for documentation. Nothing is
+    /// sent: connecting a datagram socket only picks the way.
+    fn online(&self) -> bool {
+        [("0.0.0.0:0", "192.0.2.1:9"), ("[::]:0", "[2001:db8::1]:9")]
+            .iter()
+            .any(|(from, to)| {
+                std::net::UdpSocket::bind(from).is_ok_and(|socket| socket.connect(to).is_ok())
+            })
+    }
+}
+
+/// Takes in what there is to notify of from here on. Comes before the
+/// instances and this machine's own Vela start, whose first word it hears.
+pub(crate) fn connect(app: &tauri::AppHandle, preferences: &Preferences) {
+    let desk = Arc::new(Desk::default());
+    app.manage(desk.clone());
+    let host = Arc::new(App(app.clone()));
+    app.manage(Links::new(crate::remote::system(), host));
+    let clicked = app.clone();
+    native::initialize(move |target| {
+        // One left by another version may make no sense: Vela opens then.
+        main_window::open_target(&clicked, serde_json::from_str(target).ok());
+    });
+    preferences_changed(app, preferences);
     let app = app.clone();
-    let journal = service.clone();
-    let gate = Arc::new(Mutex::new(delivery::Gate::default()));
     tauri::async_runtime::spawn(async move {
         loop {
-            match receiver.recv().await {
-                Ok(event) => {
-                    let r = app.state::<Arc<Runtime>>();
-                    if !event.notify || !r.core.lock().preferences().system_notifications {
-                        continue;
-                    }
-                    let Some(record) = event.record else { continue };
-                    let current = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
-                    if record.notified_at > 0 && current.saturating_sub(record.notified_at) < 300 {
-                        continue;
-                    }
-                    let key = delivery::key(&record);
-                    if !gate.lock().begin(&key, std::time::Instant::now()) {
-                        continue;
-                    }
-                    let app = app.clone();
-                    let gate = gate.clone();
-                    let journal = journal.clone();
-                    tauri::async_runtime::spawn(async move {
-                        publish_delivery(&app, delivery::Status::Pending, None);
-                        let mut result = Err(AppError::new(code::NOTIFICATION, "通知尚未发送"));
-                        for attempt in 0..3 {
-                            if !app
-                                .state::<Arc<Runtime>>()
-                                .core
-                                .lock()
-                                .preferences()
-                                .system_notifications
-                            {
-                                break;
-                            }
-                            result = submit(
-                                app.clone(),
-                                crate::i18n::said(&record.notification()).into_owned(),
-                            )
-                            .await;
-                            if result.is_ok()
-                                || result
-                                    .as_ref()
-                                    .err()
-                                    .is_some_and(|e| e.code == code::NOTIFICATION_DENIED)
-                            {
-                                break;
-                            }
-                            if attempt < 2 {
-                                tokio::time::sleep(std::time::Duration::from_secs(
-                                    if attempt == 0 { 2 } else { 10 },
-                                ))
-                                .await;
-                            }
-                        }
-                        gate.lock()
-                            .finish(&key, result.is_ok(), std::time::Instant::now());
-                        match result {
-                            Ok(()) => {
-                                journal.notification_accepted(record.id);
-                                publish_delivery(&app, delivery::Status::Accepted, None);
-                            }
-                            Err(e) => {
-                                publish_delivery(&app, delivery::Status::Failed, Some(e.message))
-                            }
-                        }
-                    });
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
+            desk.wake.notified().await;
+            tokio::time::sleep(GATHER).await;
+            let rules = desk.rules.lock().clone();
+            let Some(rules) = rules else { continue };
+            let posts = desk.book.lock().take(&rules, Instant::now());
+            for post in posts {
+                show(&app, &desk, &post).await;
             }
         }
     });
 }
-
-#[cfg(test)]
-#[path = "notifications/delivery_tests.rs"]
-mod delivery_tests;
-
-#[cfg(test)]
-#[path = "notifications/circuit_delivery_tests.rs"]
-mod circuit_delivery_tests;
+async fn show(app: &tauri::AppHandle, desk: &Desk, post: &Post) {
+    let machines = app
+        .state::<Arc<instances::Service>>()
+        .state()
+        .map(|state| state.machines)
+        .unwrap_or_default();
+    let name = |id: &str| {
+        let known = machines.iter().find(|machine| machine.id == id);
+        known.map(|machine| machine.name.clone())
+    };
+    let words = words::words(post, !machines.is_empty(), name);
+    let target = words::target(post).and_then(|target| serde_json::to_string(&target).ok());
+    let target = target.unwrap_or_default();
+    let send = || {
+        submit(
+            app,
+            post.id.clone(),
+            words.clone(),
+            post.loudness,
+            target.clone(),
+        )
+    };
+    if post.loudness == Loudness::Quiet {
+        let _ = send().await;
+        return;
+    }
+    publish_delivery(app, Delivery::Pending, None);
+    let mut result = Ok(());
+    for wait in TRIES {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        result = send().await;
+        if !matches!(&result, Err(e) if e.code != code::NOTIFICATION_DENIED) {
+            break;
+        }
+    }
+    if result.is_err() {
+        desk.book.lock().unseen(post);
+    }
+    delivered(app, &result);
+}

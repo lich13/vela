@@ -28,6 +28,9 @@ impl Gateway {
             && matches!(self.0.client, ClientId::Codex | ClientId::Claude)
     }
     pub(super) async fn persist_success(&self, provider: &Provider) {
+        if let Some(events) = self.0.diagnostics.lock().as_ref() {
+            events.notices().succeeded(self.0.client, &provider.id);
+        }
         {
             let mut s = self.request_state();
             let Some(canonical) = Self::answered(&s, provider) else {

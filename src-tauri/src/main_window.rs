@@ -40,6 +40,8 @@ pub(crate) enum MainTarget {
         client_id: gateway::ClientId,
         provider_id: Option<String>,
     },
+    /// What a notification was about, on whichever instance it is.
+    Notice(notifications::Target),
 }
 
 #[derive(Default)]
@@ -186,7 +188,6 @@ impl PendingMainEvents {
             *slot = Some(events::Change {
                 record: change.record.clone().or(previous_record),
                 error: change.error.clone(),
-                notify: false,
             });
         }
     }
@@ -629,6 +630,9 @@ fn emit_main_target(window: &tauri::WebviewWindow, target: MainTarget) {
                 serde_json::json!({"id": id, "clientId": client_id, "providerId": provider_id}),
             );
         }
+        MainTarget::Notice(target) => {
+            let _ = window.emit("notice-target", target);
+        }
     }
 }
 
@@ -1000,15 +1004,20 @@ pub(crate) fn on_main_window_destroyed(app: &tauri::AppHandle) {
 }
 
 pub(crate) fn show(app: &tauri::AppHandle, page: Option<&str>) -> Result<()> {
+    open(app, page.map(|p| MainTarget::Page(p.to_owned())))
+}
+/// Opens the window for the notification the user clicked.
+pub(crate) fn open_target(app: &tauri::AppHandle, target: Option<notifications::Target>) {
+    if let Err(e) = open(app, target.map(MainTarget::Notice)) {
+        emit_switch_error(app, e);
+    }
+}
+fn open(app: &tauri::AppHandle, target: Option<MainTarget>) -> Result<()> {
     notifications::on_manual_open(app);
     let Some(r) = app.try_state::<Arc<Runtime>>().map(|s| s.inner().clone()) else {
         return Ok(());
     };
-    let phase = r
-        .shell
-        .main_window
-        .lock()
-        .request_open(page.map(|p| MainTarget::Page(p.to_owned())));
+    let phase = r.shell.main_window.lock().request_open(target);
     if phase == MainWindowPhase::Ready {
         if let Some(w) = app.get_webview_window("main") {
             let target = r.shell.main_window.lock().pending_target.take();
@@ -1212,22 +1221,20 @@ mod tests {
         pending.record_app_event(&events::Change {
             record: None,
             error: Some("first".into()),
-            notify: true,
         });
         pending.record_app_event(&events::Change {
             record: None,
             error: Some("second".into()),
-            notify: true,
         });
         pending.record_notification_state(crate::notifications::State {
             permission: "granted".into(),
             error: None,
-            delivery: crate::notifications::delivery::Status::Pending,
+            delivery: crate::notifications::Delivery::Pending,
         });
         pending.record_notification_state(crate::notifications::State {
             permission: "granted".into(),
             error: None,
-            delivery: crate::notifications::delivery::Status::Accepted,
+            delivery: crate::notifications::Delivery::Accepted,
         });
 
         let drained = pending.drain();
@@ -1240,7 +1247,7 @@ mod tests {
             Some(crate::notifications::State {
                 permission: "granted".into(),
                 error: None,
-                delivery: crate::notifications::delivery::Status::Accepted,
+                delivery: crate::notifications::Delivery::Accepted,
             })
         );
         assert_eq!(drained.config_states.len(), 2);
@@ -1268,23 +1275,22 @@ mod tests {
         pending.record_notification_state(crate::notifications::State {
             permission: "granted".into(),
             error: None,
-            delivery: crate::notifications::delivery::Status::Pending,
+            delivery: crate::notifications::Delivery::Pending,
         });
         pending.record_notification_state(crate::notifications::State {
             permission: "denied".into(),
             error: Some("请在系统设置开启通知".into()),
-            delivery: crate::notifications::delivery::Status::Failed,
+            delivery: crate::notifications::Delivery::Failed,
         });
         pending.record_app_event(&events::Change {
             record: None,
             error: Some("background-notice".into()),
-            notify: true,
         });
 
         // Showing the quick window must not consume notification_state or app_event buffered for main.
         assert!(pending.drain_for_window("quick").is_none());
 
-        // Showing the main window replays the latest notification_state and strips notify=true on app_event.
+        // Showing the main window replays the latest notification_state and app_event.
         let main_drained = pending
             .drain_for_window("main")
             .expect("main window should drain pending notifications");
@@ -1293,17 +1299,13 @@ mod tests {
             Some(crate::notifications::State {
                 permission: "denied".into(),
                 error: Some("请在系统设置开启通知".into()),
-                delivery: crate::notifications::delivery::Status::Failed,
+                delivery: crate::notifications::Delivery::Failed,
             })
         );
         let replayed_event = main_drained
             .app_event
             .expect("app_event should be replayed");
         assert_eq!(replayed_event.error.as_deref(), Some("background-notice"));
-        assert!(
-            !replayed_event.notify,
-            "replayed hidden app_event must not re-trigger system notifications"
-        );
         assert!(pending
             .drain_for_window("main")
             .unwrap()

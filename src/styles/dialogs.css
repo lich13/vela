@@ -134,6 +134,23 @@
   flex: none;
 }
 
+/* A number that belongs to the row above it. */
+.settings-groups .notice-limit {
+  padding-left: 28px;
+}
+
+.settings-groups .notice-limit > input {
+  width: 84px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.notice-unit {
+  min-width: 28px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
 /* The words first and the switch at the end, as the other rows have it. */
 .settings-switch .switch {
   flex: 1;

@@ -36,6 +36,9 @@ mod login;
 mod main_window;
 mod migrations;
 mod models_dev;
+mod notice;
+#[cfg(feature = "desktop")]
+mod notice_links;
 #[cfg(feature = "desktop")]
 mod notifications;
 mod official;
@@ -174,6 +177,7 @@ impl runtime::Sink for Host {
         let name = event.name();
         match &event {
             Event::State(state) => {
+                notifications::preferences_changed(app, &state.preferences);
                 if let Some(tray) = app.tray_by_id("switch") {
                     let _ = tray.set_tooltip(Some(tray_tooltip_text(state)));
                 }
@@ -253,6 +257,7 @@ impl runtime::Sink for Host {
             Event::ClaudeAuth(state) => emit_claude_auth_state(app, state),
             Event::PiAuth(state) => emit_pi_auth_state(app, state),
             Event::Notice(message) => emit_switch_notice(app, *message),
+            Event::Notify(sent) => notifications::hear(app, instances::LOCAL, (*sent).clone()),
             Event::Journal(change) => emit_main_app_event(app, change),
             Event::ProviderTests => emit_if_main_visible(app, MainSignal::ProviderTests, ()),
             Event::Usage => emit_if_main_visible(app, MainSignal::UsageState, ()),
@@ -883,11 +888,11 @@ pub fn run() {
             app.manage(instances.clone());
             let quota = tray_quota::Tray::new(app.handle(), runtime.clone(), instances.clone())?;
             app.manage(quota.clone());
+            notifications::connect(app.handle(), &runtime.core.lock().preferences());
             instances.start();
             quota.sync_instances();
             #[cfg(target_os = "macos")]
             quick_macos::connect(app.handle());
-            notifications::connect(app.handle(), &runtime.diagnostics);
             runtime.start()?;
             update::watch(app.handle().clone(), runtime.clone(), updates);
             #[cfg(target_os = "macos")]

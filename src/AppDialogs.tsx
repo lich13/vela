@@ -1,5 +1,6 @@
 import { LOCALE_NAMES, tr } from "./i18n";
 import {
+  Fragment,
   useEffect,
   useId,
   useRef,
@@ -40,6 +41,7 @@ import {
   type Account,
   type AppInstall,
   type LoginState,
+  type NoticePreferences,
   type Preferences,
   type UpdateInfo,
   type ViewState,
@@ -288,11 +290,13 @@ function CheckRow({
   name,
   hint,
   checked,
+  disabled,
   onChange,
 }: {
   name: string;
   hint?: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (checked: boolean) => void;
 }) {
   const id = useId();
@@ -307,10 +311,82 @@ function CheckRow({
         aria-labelledby={id}
         aria-describedby={hint && `${id}-hint`}
         checked={checked}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
       />
     </label>
   );
+}
+
+/** What there is to be told of, each for itself. */
+const NOTICES = [
+  [
+    "faults",
+    tr`故障`,
+    tr`供应商熔断、请求失败、Key 被拒绝、网关没有启动，或客户端的配置被其他程序修改时。`,
+  ],
+  [
+    "quota",
+    tr`额度与登录`,
+    tr`额度或余额低于下面的数值、已经用尽，或登录过期时；每个实例每 10 分钟查询一次接收请求的供应商。`,
+  ],
+  ["recovery", tr`恢复`, tr`提醒过的故障已经恢复时，不出声。`],
+  ["instances", tr`实例连接`, tr`服务器连不上满 5 分钟，或不再自动重连时。`],
+  ["updates", tr`版本更新`, tr`自动检查到新版本时，每个版本提醒一次，不出声。`],
+  [
+    "routing",
+    tr`调度动态`,
+    tr`线程改由其他供应商继续，或请求自动换了供应商时，不出声。`,
+  ],
+] as const;
+/** What is little of a quota and of a balance, and between which numbers. */
+const LIMITS = [
+  ["quotaPercent", tr`剩余额度低于`, "%", 1, 99],
+  ["balanceUsd", tr`剩余余额低于`, tr`美元`, 0, 999999],
+] as const;
+const outOfLimits = (notices: NoticePreferences) =>
+  LIMITS.find(([key, , , min, max]) => {
+    const value = notices[key];
+    return !Number.isInteger(value) || value < min || value > max;
+  });
+
+function NoticeRows({
+  notices,
+  disabled,
+  onChange,
+}: {
+  notices: NoticePreferences;
+  disabled: boolean;
+  onChange: (change: Partial<NoticePreferences>) => void;
+}) {
+  return NOTICES.map(([key, name, hint]) => (
+    <Fragment key={key}>
+      <CheckRow
+        name={name}
+        hint={hint}
+        checked={notices[key]}
+        disabled={disabled}
+        onChange={(checked) => onChange({ [key]: checked })}
+      />
+      {key === "quota" &&
+        LIMITS.map(([limit, label, unit, min, max]) => (
+          <label key={limit} className="group-row notice-limit">
+            <span className="row-copy">{label}</span>
+            <input
+              type="number"
+              min={min}
+              max={max}
+              step={1}
+              // Emptied, it is no number until the next one is typed.
+              value={Number.isNaN(notices[limit]) ? "" : notices[limit]}
+              disabled={disabled || !notices.quota}
+              onChange={(e) => onChange({ [limit]: e.target.valueAsNumber })}
+            />
+            <span className="notice-unit">{unit}</span>
+          </label>
+        ))}
+    </Fragment>
+  ));
 }
 
 function reloadWindow(language: Preferences["language"]) {
@@ -367,7 +443,10 @@ export function SettingsForm({
     prefs.systemNotifications !== preferences.systemNotifications ||
     prefs.language !== preferences.language ||
     prefs.remoteControl !== preferences.remoteControl ||
-    prefs.autoCheckUpdates !== preferences.autoCheckUpdates;
+    prefs.autoCheckUpdates !== preferences.autoCheckUpdates ||
+    [...NOTICES, ...LIMITS].some(
+      ([key]) => prefs.notices[key] !== preferences.notices[key],
+    );
   const isDirty = prefs.theme !== preferences.theme || nonThemeDirty;
   useDirtyReport(isDirty, onDirtyChange);
   useDirtyReport(nonThemeDirty, onCloseDirtyChange);
@@ -393,6 +472,11 @@ export function SettingsForm({
       noValidate
       onSubmit={(e) => {
         e.preventDefault();
+        const wrong = outOfLimits(prefs.notices);
+        if (wrong) {
+          const [, label, , min, max] = wrong;
+          return setError(tr`“${label}”应填 ${min}–${max} 的整数。`);
+        }
         void (async () => {
           const reload = prefs.language !== preferences.language;
           if (reload && confirmReload && !(await confirmReload())) return;
@@ -465,12 +549,20 @@ export function SettingsForm({
         <SettingsGroup title={tr`通知`}>
           <CheckRow
             name={tr`系统提醒`}
+            hint={tr`本机和已添加的每个实例发生下面的事情时，由这台电脑提醒。`}
             checked={prefs.systemNotifications}
             onChange={(systemNotifications) =>
               setPrefs({ ...prefs, systemNotifications })
             }
           />
           <NotificationPermission />
+          <NoticeRows
+            notices={prefs.notices}
+            disabled={!prefs.systemNotifications}
+            onChange={(change) =>
+              setPrefs({ ...prefs, notices: { ...prefs.notices, ...change } })
+            }
+          />
         </SettingsGroup>
         <PlatformSettings confirmChange={confirmPlatformChange} />
         <SettingsGroup title={onMac ? tr`启动与远程控制` : tr`启动`}>
