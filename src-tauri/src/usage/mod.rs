@@ -1203,11 +1203,6 @@ impl AttemptTrace {
     pub fn upstream_model(&mut self, model: Option<String>) {
         self.attempt.upstream_model = model_id(model.as_deref());
     }
-    /// The attempt goes to an account of a subscription. It is charged as any
-    /// other is, and marked.
-    pub fn subscription(&mut self, subscription: bool) {
-        self.attempt.subscription = subscription;
-    }
     pub(crate) fn routing_completion(&mut self) -> RoutingCompletion {
         self.routing
             .get_or_insert_with(|| {

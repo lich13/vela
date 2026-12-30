@@ -1,7 +1,7 @@
 //! What is looked at round after round, whether or not anyone is watching, to
 //! give notice of: whether the client's own files still send it to its
-//! gateway, how the logins stand its account providers send, and what is
-//! left of its providers' quotas. The files are only read.
+//! gateway, and what is left of its providers' quotas. The files are only
+//! read.
 use super::*;
 use crate::notice::{Reading, Reason};
 
@@ -26,9 +26,6 @@ impl Gateway {
                 notices.stand(client, None, Reason::ConfigTaken, taken);
             }
             before.0 = taken;
-        }
-        for (id, available) in self.logins() {
-            notices.stand(client, Some(&id), Reason::LoginExpired, !available);
         }
     }
     /// Whether the client's own files no longer send it to the gateway that
@@ -82,27 +79,6 @@ impl Gateway {
             .and_then(|raw| String::from_utf8(raw).ok())
             .unwrap_or_default()
     }
-    /// The account providers requests go to, and whether the login each
-    /// sends still stands, by what is kept of it on this machine.
-    fn logins(&self) -> Vec<(String, bool)> {
-        let accounts: Vec<_> = {
-            let s = self.request_state();
-            if !s.running {
-                return Vec::new();
-            }
-            let accounts = s.store.providers.iter().filter(|p| p.kind.is_some());
-            accounts.filter(|p| s.store.serves(p)).cloned().collect()
-        };
-        let home = self.0.registry.dsh_home.lock().clone();
-        accounts
-            .iter()
-            .filter_map(|provider| {
-                let status =
-                    account::status(provider, &self.0.accounts, &self.0.data, home.as_deref())?;
-                Some((provider.id.clone(), status.available))
-            })
-            .collect()
-    }
     /// Reads the quota of every provider requests go to, as a look at one
     /// does: one read lately, turned off or told to wait is not asked again.
     pub(crate) async fn read_quotas(&self) {
@@ -130,7 +106,7 @@ impl Gateway {
         }
         let asked = s.store.providers.iter().filter(|p| s.store.serves(p));
         asked
-            .filter(|p| p.kind.is_none() && !p.quota_off && !p.keyless())
+            .filter(|p| !p.quota_off && !p.keyless())
             .map(|p| p.id.clone())
             .collect()
     }

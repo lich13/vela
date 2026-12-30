@@ -29,6 +29,8 @@ use std::path::Path;
 
 /// The host of DeepSeek's own API.
 pub(super) const HOST: &str = "api.deepseek.com";
+/// Where DSH's own route to DeepSeek goes.
+pub(super) const BASE: &str = "https://api.deepseek.com";
 /// Whether `base` is an address of DeepSeek's own API, whichever of its
 /// protocols the path is of.
 pub(super) fn official(base: &str) -> bool {
@@ -634,7 +636,7 @@ mod tests {
                 .unwrap();
             assert_eq!(typed.providers[0].base_url, address, "{client:?}");
             assert!(provider.queued && provider.special_only, "{client:?}");
-            assert!(!provider.quota_off && provider.kind.is_none());
+            assert!(!provider.quota_off);
             assert_eq!((provider.max_concurrency, provider.max_rpm), (0, 0));
             assert_eq!(
                 provider.allowed_models.as_deref(),

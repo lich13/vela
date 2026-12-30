@@ -70,7 +70,6 @@ pub(crate) enum Reason {
     /// The network is down and a request waits for it.
     NetworkHold,
     KeyRejected,
-    AccountRejected,
     StartFailed,
     ResumeFailed,
     PortInUse,
@@ -99,7 +98,6 @@ impl Reason {
             | Self::NoProvider
             | Self::NetworkHold
             | Self::KeyRejected
-            | Self::AccountRejected
             | Self::StartFailed
             | Self::ResumeFailed
             | Self::PortInUse
@@ -119,7 +117,6 @@ impl Reason {
                 | Self::NoProvider
                 | Self::NetworkHold
                 | Self::KeyRejected
-                | Self::AccountRejected
                 | Self::QuotaExhausted
         )
     }
@@ -274,13 +271,8 @@ struct Kept {
     seq: u64,
     standing: HashMap<Key, Standing>,
     latest: HashMap<Key, Notice>,
-    providers: HashMap<ClientId, HashMap<String, Known>>,
-}
-/// A provider as a notice names it.
-struct Known {
-    name: String,
-    /// It is an account signed in to elsewhere rather than a key.
-    account: bool,
+    /// The names the providers of each client go by in a notice.
+    providers: HashMap<ClientId, HashMap<String, String>>,
 }
 struct Shared {
     run: String,
@@ -314,12 +306,12 @@ impl Notices {
     pub fn providers<'a>(
         &self,
         client: ClientId,
-        providers: impl Iterator<Item = (&'a str, &'a str, bool)>,
+        providers: impl Iterator<Item = (&'a str, &'a str)>,
     ) {
         let known: HashMap<_, _> = providers
-            .map(|(id, name, account)| {
+            .map(|(id, name)| {
                 let name = crate::events::safe_message(name).unwrap_or_default();
-                (id.to_owned(), Known { name, account })
+                (id.to_owned(), name)
             })
             .collect();
         let mut kept = self.0.kept.lock();
@@ -415,12 +407,12 @@ impl Notices {
         notice.seq = kept.seq;
         notice.at = now_secs();
         if let (Some(client), Some(provider)) = (notice.platform, notice.provider.as_mut()) {
-            if let Some(known) = kept
+            if let Some(name) = kept
                 .providers
                 .get(&client)
                 .and_then(|p| p.get(&provider.id))
             {
-                provider.name.clone_from(&known.name);
+                provider.name.clone_from(name);
             }
         }
         let key = notice.key();
@@ -492,31 +484,13 @@ impl Notices {
             Told::NetworkRestored => self.clear(&new(Reason::NetworkHold).key()),
             Told::Failover => self.raise(new(Reason::ProviderSwitched)),
             _ => {
-                if let Some(refused) = self.refused(client, record) {
+                if let Some(refused) = refused(record) {
                     self.met(new(refused), Some(record), Duration::ZERO);
                 } else if matches!(record.action, Action::Returned | Action::NotRetried) {
                     let held = connection_failed(record);
                     self.failed(client, record, held);
                 }
             }
-        }
-    }
-    /// The provider's key, account or balance was turned down, whatever
-    /// became of the request.
-    fn refused(&self, client: ClientId, record: &Record) -> Option<Reason> {
-        let id = record.provider_id.as_ref()?;
-        match record.details.error_basis? {
-            ErrorBasis::Authentication | ErrorBasis::Permission => {
-                let kept = self.0.kept.lock();
-                let known = kept.providers.get(&client).and_then(|p| p.get(id));
-                Some(if known.is_some_and(|known| known.account) {
-                    Reason::AccountRejected
-                } else {
-                    Reason::KeyRejected
-                })
-            }
-            ErrorBasis::Billing | ErrorBasis::QuotaExhausted => Some(Reason::QuotaExhausted),
-            _ => None,
         }
     }
     /// The client was given the failure `record` tells of.
@@ -548,7 +522,7 @@ impl Notices {
             return;
         };
         let answered = matches!(record.action, Action::Returned | Action::NotRetried);
-        if (answered && !connection_failed(record)) || self.refused(client, record).is_some() {
+        if (answered && !connection_failed(record)) || refused(record).is_some() {
             return;
         }
         let mut ended = record.clone();
@@ -684,6 +658,16 @@ pub(crate) struct Reading {
     pub exhausted: bool,
 }
 
+/// The provider's key or balance was turned down, whatever became of the
+/// request.
+fn refused(record: &Record) -> Option<Reason> {
+    record.provider_id.as_ref()?;
+    match record.details.error_basis? {
+        ErrorBasis::Authentication | ErrorBasis::Permission => Some(Reason::KeyRejected),
+        ErrorBasis::Billing | ErrorBasis::QuotaExhausted => Some(Reason::QuotaExhausted),
+        _ => None,
+    }
+}
 /// The gateway could not connect at all, which may be waited out.
 fn connection_failed(record: &Record) -> bool {
     record.reason == Told::Network

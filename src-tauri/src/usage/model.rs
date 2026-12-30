@@ -1212,8 +1212,8 @@ pub struct Attempt {
     /// what the provider says it cost, where it counted anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_use: Option<ToolUse>,
-    /// The attempt went to an account of a subscription, which charges by
-    /// the period and not the request: its cost is kept at nothing.
+    /// The attempt went to an account of a subscription, as a provider could
+    /// once be. Only what was recorded then has it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub subscription: bool,
     #[serde(default)]

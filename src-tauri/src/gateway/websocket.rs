@@ -488,35 +488,21 @@ async fn upstream_native(
     // Whichever header the client's credential came in, it stays here.
     headers.remove("x-api-key");
     headers.remove("x-goog-api-key");
-    // An account opens each connection as the login it stands signed in as
-    // then, and the connection keeps whose that was.
-    let login = match route.login() {
-        Some(Ok(login)) => {
-            login.authenticate(headers).map_err(|()| AttemptFailure {
-                status: Some(401),
-                details: local_failure(code::ACCOUNT),
-                ..Default::default()
-            })?;
-            Some(login.identity().to_owned())
-        }
-        Some(Err(_)) => {
-            return Err(AttemptFailure {
-                status: Some(401),
-                details: local_failure(code::ACCOUNT),
-                ..Default::default()
-            })
-        }
-        None => {
-            headers.insert(
-                header::AUTHORIZATION,
-                format!("Bearer {}", route.provider.token)
-                    .parse()
-                    .map_err(|_| AttemptFailure::default())?,
-            );
-            None
-        }
-    };
-    if let Some(connection) = route.grok.as_ref().filter(|_| login.is_none()) {
+    // One that follows a key while there is none has nothing to send.
+    if route.provider.keyless() {
+        return Err(AttemptFailure {
+            status: Some(401),
+            details: local_failure(code::ACCOUNT),
+            ..Default::default()
+        });
+    }
+    headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {}", route.provider.token)
+            .parse()
+            .map_err(|_| AttemptFailure::default())?,
+    );
+    if let Some(connection) = &route.grok {
         connection
             .authenticate(headers, &route.provider.token)
             .map_err(|_| AttemptFailure {
@@ -645,7 +631,6 @@ async fn upstream_native(
         settings.idle_seconds,
     );
     peer.response_identifiers = response_identifiers;
-    peer.login = login;
     Ok(peer)
 }
 async fn response_error(
@@ -972,9 +957,7 @@ fn attempt_protocol(
     protocol.request_speed(speed);
     protocol.request_effort(effort);
     if let Some(trace) = usage_trace {
-        let mut attempt = trace.attempt(provider, true, "websocket");
-        attempt.subscription(g.route(provider).is_some_and(|r| r.subscription()));
-        protocol.attach_usage(attempt);
+        protocol.attach_usage(trace.attempt(provider, true, "websocket"));
     }
     protocol
 }
@@ -988,14 +971,6 @@ async fn turn_cancelled(
     traffic.finish();
     request_budget.complete(request_budget.deadline());
     cancellation(client).await
-}
-/// The account provider `upstream` was opened to, by its id, and whose login
-/// it was opened as; `None` for any other provider's.
-fn opened_as(route: &Route, upstream: &Upstream) -> Option<(String, String)> {
-    let Upstream::Native(peer) = upstream else {
-        return None;
-    };
-    Some((route.provider.id.clone(), peer.login.clone()?))
 }
 /// The state a turn shares with the search for its first upstream connection.
 struct Connecting<'a> {
@@ -1698,8 +1673,6 @@ struct Session<'a> {
     usage_trace: Option<crate::usage::Trace>,
     failover: super::failover::Tracker,
     upstream: Upstream,
-    /// Whose the last connection was (`opened_as`), once it is closed too.
-    login: Option<(String, String)>,
     route: Route,
     connection_request_only: bool,
     /// The slot of the turn in flight; `None` between turns.
@@ -1922,7 +1895,6 @@ impl<'a> Session<'a> {
             ..
         } = trail;
         let route = admission.route.clone();
-        let login = opened_as(&route, &upstream);
         // A connection established only for a model/cursor detour does not gain
         // authority to reopen arbitrary subsequent turns on a different provider.
         let connection_request_only = ownership.as_ref().is_some_and(|lease| lease.request_only());
@@ -2027,7 +1999,6 @@ impl<'a> Session<'a> {
             usage_trace,
             failover,
             upstream,
-            login,
             route,
             connection_request_only,
             turn,
@@ -2370,9 +2341,6 @@ impl<'a> Session<'a> {
                         .finish(super::failover::Exit::NoEligibleProvider);
                     return Err((1008, code::CONFLICT));
                 }
-                if !movable && self.login_lost() {
-                    return Err((1008, code::ACCOUNT));
-                }
                 let queue = self.g.routing_ids(None);
                 if reselectable
                     && (!queue.is_empty() || !movable)
@@ -2421,10 +2389,6 @@ impl<'a> Session<'a> {
             }
             self.retry_immediately = true;
             return Ok(Flow::Again);
-        }
-        if self.login_lost() {
-            admission.permits.neutral(self.cfg);
-            return Err((1008, code::ACCOUNT));
         }
         admission.route = self.route.clone();
         if previous != self.route.provider.id {
@@ -2529,7 +2493,6 @@ impl<'a> Session<'a> {
                     }
                 }
                 self.upstream = opened;
-                self.login = opened_as(&self.route, &self.upstream);
             }
         }
         self.retry_pending = false;
@@ -2592,40 +2555,6 @@ impl<'a> Session<'a> {
             tokio::time::Instant::now() + Duration::from_secs(self.cfg.first_byte_seconds);
         Ok(Flow::Proceed)
     }
-    /// The turn's provider is the account the last connection was opened to,
-    /// and another connection would not go on as the same login.
-    fn login_lost(&self) -> bool {
-        self.login
-            .as_ref()
-            .is_some_and(|(provider, _)| *provider == self.route.provider.id)
-            && !self.account_holds()
-    }
-    /// Whether an account provider may take another turn, over its connection
-    /// or the next one it is opened: it is still bound to the login the last
-    /// was opened as, and that login has not ended. So may one of a provider
-    /// that follows a key while there is one to follow, and any other
-    /// provider's always.
-    fn account_holds(&self) -> bool {
-        if self.route.provider.key_from.is_some() {
-            let route = self.g.route(&self.route.provider.id);
-            return route.is_some_and(|r| r.login().is_none());
-        }
-        if self.route.account.is_none() {
-            return true;
-        }
-        let Some(login) = self
-            .g
-            .route(&self.route.provider.id)
-            .filter(|r| r.provider.version == self.route.provider.version)
-            .and_then(|r| r.login())
-            .and_then(Result::ok)
-        else {
-            return false;
-        };
-        self.login.as_ref().is_none_or(|(provider, opened)| {
-            *provider != self.route.provider.id || opened == login.identity()
-        })
-    }
     /// Starts the queued turn on this connection, or returns the handoff
     /// signal when the turn belongs on another provider.
     async fn start(
@@ -2685,22 +2614,19 @@ impl<'a> Session<'a> {
                 (1013, code::NO_ELIGIBLE_PROVIDER)
             });
         }
-        if !self.account_holds() {
-            // The connection ends with the login it was opened as: no turn
-            // of its conversation goes on as another account.
-            self.upstream = Upstream::Disconnected;
-            return Err((1008, code::ACCOUNT));
-        }
         // A key that is followed may be another one by now. The provider's
         // connection was opened with the last: this turn opens one of its own
-        // with the key held now, and the client's stays as it is.
+        // with the key held now, and the client's stays as it is. With none
+        // to send the turn ends here, and the connection with it.
         if self.route.provider.key_from.is_some() {
-            let rekeyed = self.g.route(&self.route.provider.id);
-            if let Some(rekeyed) =
-                rekeyed.filter(|r| r.provider.version != self.route.provider.version)
-            {
+            let held = self.g.route(&self.route.provider.id);
+            let Some(held) = held.filter(|r| !r.provider.keyless()) else {
                 self.upstream = Upstream::Disconnected;
-                self.route = rekeyed;
+                return Err((1008, code::ACCOUNT));
+            };
+            if held.provider.version != self.route.provider.version {
+                self.upstream = Upstream::Disconnected;
+                self.route = held;
             }
         }
         // A turn following a response goes to the provider that holds it or
@@ -3021,11 +2947,6 @@ impl<'a> Session<'a> {
                     *self.next_turn = Some(frame);
                     return Err(HANDOFF);
                 }
-                // Its login may be another by the end of a wait.
-                if matches!(self.upstream, Upstream::Disconnected) && self.login_lost() {
-                    admission.permits.neutral(self.cfg);
-                    return Err((1008, code::ACCOUNT));
-                }
                 admission.commit_rpm();
                 self.turn = Some(admission)
             }
@@ -3096,7 +3017,6 @@ impl<'a> Session<'a> {
                 {
                     Ok(peer) => {
                         self.upstream = Upstream::Native(peer);
-                        self.login = opened_as(&self.route, &self.upstream);
                     }
                     Err(failure) => {
                         let wait_same = self.prepare_turn_failure(&failure);

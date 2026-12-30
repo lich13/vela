@@ -522,9 +522,7 @@ impl Registry {
     /// The providers as a notice names them.
     pub fn provider_names(&self, providers: &[super::model::Provider]) {
         if let Some((client, events)) = self.notifications.lock().as_ref() {
-            let named = providers
-                .iter()
-                .map(|p| (p.id.as_str(), p.name.as_str(), p.kind.is_some()));
+            let named = providers.iter().map(|p| (p.id.as_str(), p.name.as_str()));
             events.notices().providers(*client, named);
         }
     }
@@ -1712,8 +1710,6 @@ mod tests {
                     limit_retry_seconds: None,
                     limit_rest_seconds: None,
                     abilities: Default::default(),
-                    kind: None,
-                    account: None,
                     quota_off: false,
                     special_only: false,
                     key_from: None,

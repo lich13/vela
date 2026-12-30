@@ -3,15 +3,12 @@
 use super::{quota::QuotaView, *};
 use crate::{
     events,
-    gateway::{
-        account::tests::save_vault,
-        test_support::{
-            form,
-            loopback::{fixture, json_response, server, start, update},
-            notices, told,
-        },
+    gateway::test_support::{
+        form,
+        loopback::{fixture, json_response, server, start, update},
+        notices, told,
     },
-    notice::{Notice, State},
+    notice::State,
 };
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -75,45 +72,6 @@ async fn a_codex_given_another_provider_is_taken() {
     gateway.watch_client(&mut before);
     gateway.watch_client(&mut before);
     assert_eq!(told(&gateway), [(Reason::ConfigTaken, State::Raised)]);
-}
-
-#[tokio::test]
-async fn a_login_that_ended_is_told_of_only_while_requests_go_to_it() {
-    let (dir, gateway) = fixture(vec!["https://one.example.invalid/v1".into()]).await;
-    gateway.set_diagnostics(events::Service::new(&dir.path().join("events")));
-    let later = storage::now_secs() + 3600;
-    save_vault(dir.path(), &[("first", "alpha", later)]);
-    update(
-        &gateway,
-        &dir,
-        form(json!({"kind": "chatgpt_account", "account": "first", "name": "ChatGPT"})),
-    );
-    start(&gateway, &dir).await;
-    let look = || gateway.watch_client(&mut Taken::default());
-    look();
-    assert_eq!(told(&gateway), []);
-    save_vault(dir.path(), &[("first", "alpha", 1)]);
-    look();
-    look();
-    let sent: Vec<Notice> = notices(&gateway);
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].reason, Reason::LoginExpired);
-    assert_eq!(sent[0].count, 1);
-    assert_eq!(sent[0].provider.as_ref().unwrap().name, "ChatGPT");
-    save_vault(dir.path(), &[("first", "alpha", later)]);
-    look();
-    assert_eq!(told(&gateway), [(Reason::LoginExpired, State::Cleared)]);
-
-    // Taken out of the queue it answers nobody, and how it stands is no news.
-    save_vault(dir.path(), &[("first", "alpha", 1)]);
-    let id = gateway.view().providers[1].id.clone();
-    let queued = |queued| {
-        serde_json::from_value(json!({"op": "queueProvider", "id": id, "queued": queued})).unwrap()
-    };
-    update(&gateway, &dir, queued(false));
-    look();
-    assert_eq!(told(&gateway), [(Reason::LoginExpired, State::Cleared)]);
-    gateway.stop().await.unwrap();
 }
 
 #[tokio::test]

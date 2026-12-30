@@ -4,7 +4,7 @@ use super::*;
 
 impl Gateway {
     pub async fn query_quota(&self, id: &str, force: bool) -> Result<QuotaView> {
-        if let Some(view) = self.account_quota(id) {
+        if let Some(view) = self.quota_off(id) {
             return Ok(view);
         }
         let input = self.query_input(id)?;
@@ -34,68 +34,17 @@ impl Gateway {
     pub(super) fn query_input(&self, id: &str) -> Result<quota::Query> {
         self.query_snapshot(id, true).map(|(query, _)| query)
     }
-    /// The kind and version of the provider `id`, where it is an account.
-    pub(super) fn account_kind(&self, id: &str) -> Option<(model::ProviderKind, String)> {
+    /// What the quota of the provider `id` is where it is turned off: nothing,
+    /// and nobody is asked for it.
+    fn quota_off(&self, id: &str) -> Option<QuotaView> {
         let s = self.0.inner.lock();
-        let p = s.store.providers.iter().find(|p| p.id == id)?;
-        p.kind.map(|kind| (kind, p.version.clone()))
-    }
-    /// What an account provider's quota is asked for: nothing. Its login is
-    /// no key a provider's balance is asked with; the account's own limits
-    /// are the account list's to show. Nor is anything asked for a provider
-    /// whose quota is turned off.
-    fn account_quota(&self, id: &str) -> Option<QuotaView> {
-        let s = self.0.inner.lock();
-        let p = s
-            .store
-            .providers
-            .iter()
-            .find(|p| p.id == id && (p.kind.is_some() || p.quota_off))?;
+        let mut off = s.store.providers.iter().filter(|p| p.quota_off);
+        let p = off.find(|p| p.id == id)?;
         Some(QuotaView {
             state: "unsupported".into(),
             checked_at: Some(quota::now()),
             ..QuotaView::empty(id, &s.cached_quota_version(p))
         })
-    }
-    /// An account provider's models: for a ChatGPT login OpenAI's own
-    /// catalog, which is what its backend serves, fetched only when asked
-    /// to; none for DeepSeek's, which takes tools alone.
-    async fn account_models(
-        &self,
-        id: &str,
-        kind: model::ProviderKind,
-        version: &str,
-        force: bool,
-    ) -> Result<catalog::View> {
-        let mut view = self.0.catalog.cached(id, version);
-        view.version = version.into();
-        view.retry_at = None;
-        view.stale = false;
-        view.error = None;
-        match kind {
-            model::ProviderKind::ChatgptAccount => {
-                let models = match codex_official::models(&self.0.data) {
-                    Some(models) => Ok(models),
-                    None if force => self
-                        .official_catalog()
-                        .await
-                        .map(|bytes| catalog::codex_models(&bytes).unwrap_or_default().into()),
-                    None => return Ok(view),
-                };
-                match models {
-                    Ok(models) => {
-                        view.models = models
-                            .iter()
-                            .filter_map(|m| m["slug"].as_str().map(str::to_owned))
-                            .collect();
-                        view.checked_at = Some(quota::now());
-                    }
-                    Err(e) => view.error = Some(e.message),
-                }
-            }
-            model::ProviderKind::DeepseekAccount => view.models = vec![],
-        }
-        Ok(view)
     }
     /// What the provider `id` is asked with: its quota where `quota`, its
     /// models otherwise. Every request for a quota, shown or probed after a
@@ -115,13 +64,6 @@ impl Gateway {
                 .iter()
                 .find(|p| p.id == id)
                 .ok_or_else(|| AppError::new(code::PROVIDER, "供应商不存在"))?;
-            // An account has no address and key to ask anything with.
-            if p.kind.is_some() {
-                return Err(AppError::new(
-                    code::PROVIDER,
-                    "账号型供应商不按地址和 Key 查询",
-                ));
-            }
             if p.keyless() {
                 return Err(AppError::new(code::ACCOUNT, dsh::official::NO_KEY));
             }
@@ -197,22 +139,13 @@ impl Gateway {
             .collect()
     }
     pub async fn list_models(&self, id: &str, force: bool) -> Result<catalog::View> {
-        let (version, mut result) = match self.account_kind(id) {
-            Some((kind, version)) => {
-                let result = self.account_models(id, kind, &version, force).await?;
-                (version, result)
-            }
-            None => {
-                let (input, connection) = self.query_snapshot(id, false)?;
-                let version = input.version.clone();
-                let result = self
-                    .0
-                    .catalog
-                    .query_with_connection(input, force, connection.as_ref())
-                    .await?;
-                (version, result)
-            }
-        };
+        let (input, connection) = self.query_snapshot(id, false)?;
+        let version = input.version.clone();
+        let mut result = self
+            .0
+            .catalog
+            .query_with_connection(input, force, connection.as_ref())
+            .await?;
         let s = self.0.inner.lock();
         if !s
             .store

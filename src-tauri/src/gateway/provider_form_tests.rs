@@ -10,6 +10,8 @@ const OPERATIONS: [&str; 4] = [
     "saveDshProvider",
     "savePiProvider",
 ];
+const URL: &str = "请输入完整的 HTTP 或 HTTPS base_url";
+const TOKEN: &str = "请输入供应商 Token";
 /// The protocol each form is sent with; `saveProvider` has none to send.
 fn protocol(op: &str) -> Option<&'static str> {
     match op {
@@ -255,14 +257,7 @@ fn what_a_form_may_not_leave_out_is_refused_and_nothing_is_kept() {
         assert!(store.providers.is_empty() && store.selected.is_none());
         refused
     };
-    const URL: &str = "请输入完整的 HTTP 或 HTTPS base_url";
-    const TOKEN: &str = "请输入供应商 Token";
-    // An account provider of either has no address and key to send.
-    for op in ["saveProvider", "saveDshProvider"] {
-        assert_eq!(missing(op, "baseUrl"), URL, "{op}");
-        assert_eq!(missing(op, "token"), TOKEN, "{op}");
-    }
-    for op in ["saveGrokProvider", "savePiProvider"] {
+    for op in OPERATIONS {
         assert_eq!(missing(op, "baseUrl"), "unreadable", "{op}");
         assert_eq!(missing(op, "token"), "unreadable", "{op}");
     }
@@ -356,38 +351,25 @@ fn an_empty_value_clears_what_was_saved_where_there_is_something_to_clear() {
     }
 }
 
+/// An older Vela may still ask for a provider that is an account.
 #[test]
-fn an_account_provider_sends_no_address_and_keeps_none() {
-    for (op, kind, account, name) in [
-        (
-            "saveProvider",
-            "chatgpt_account",
-            json!("login-1"),
-            "ChatGPT 账号",
-        ),
-        (
-            "saveDshProvider",
-            "deepseek_account",
-            Value::Null,
-            "DeepSeek 账号",
-        ),
+fn an_account_is_refused_as_a_provider_for_having_no_address() {
+    let mut store = Store::default();
+    let account =
+        |kind: &str| json!({"baseUrl": "", "token": "", "kind": kind, "account": "login-1"});
+    for (op, kind) in [
+        ("saveProvider", "chatgpt_account"),
+        ("saveDshProvider", "deepseek_account"),
     ] {
-        let mut store = Store::default();
-        let payload = sent(op, json!({"kind": kind, "account": account}));
-        save(&mut store, &payload).unwrap();
-        let provider = kept(&store)["provider"].clone();
-        assert_eq!(provider["kind"], kind);
-        assert_eq!(
-            (&provider["baseUrl"], &provider["token"]),
-            (&"".into(), &"".into())
-        );
-        assert_eq!(provider["name"], name);
-        // The login of DSH's own is the one it is signed in to: none is named.
-        assert_eq!(provider.get("account"), account.as_str().map(|_| &account));
-        assert_eq!(kept(&store)["dshModels"], Value::Null);
-        // It goes by a version from the start, as any other.
-        assert!(!store.providers[0].version.is_empty() && !store.providers[0].id.is_empty());
+        assert_eq!(save(&mut store, &sent(op, account(kind))), Err(URL.into()));
+        // Handed over by another instance, as `import_provider_copy` takes it.
+        let known = json!({"id": "gone", "name": "Gone", "queued": true, "version": "one"});
+        let copy = json!({"provider": with(account(kind), known)});
+        let copy = Box::new(serde_json::from_value(copy).unwrap());
+        let refused = store.edit(Edit::ImportCopy { copy }, false);
+        assert_eq!(refused.unwrap_err().message, URL);
     }
+    assert!(store.providers.is_empty());
 }
 
 #[test]

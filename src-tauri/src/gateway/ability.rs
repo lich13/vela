@@ -87,14 +87,12 @@ impl Needs {
     }
 }
 
-/// Whether the provider is reached at the host of its vendor's own API, as
-/// an account provider always is.
+/// Whether the provider is reached at the host of its vendor's own API.
 pub(crate) fn official(provider: &Provider) -> bool {
-    provider.kind.is_some()
-        || url::Url::parse(&provider.base_url)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
-            .is_some_and(|host| OFFICIAL_HOSTS.contains(&host.as_str()))
+    url::Url::parse(&provider.base_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| OFFICIAL_HOSTS.contains(&host.as_str()))
 }
 
 /// Whether a search `client` has the provider run is the provider's own
@@ -135,14 +133,8 @@ pub(crate) fn configured_admits(provider: &Provider, needs: Needs) -> bool {
         return true;
     }
     needs.iter().all(|ability| {
-        served(provider, ability)
-            && configured(&provider.abilities, hosted(provider, ability), ability).eligible()
+        configured(&provider.abilities, hosted(provider, ability), ability).eligible()
     })
-}
-/// Whether what the provider is lets it serve `ability` at all: an account
-/// serves only what its kind does, whatever it is set to.
-fn served(provider: &Provider, ability: Ability) -> bool {
-    provider.kind.is_none_or(|kind| kind.serves(ability))
 }
 
 type Key = (String, String, Ability);
@@ -173,9 +165,6 @@ impl Learned {
         ability: Ability,
         now: SystemTime,
     ) -> Availability {
-        if !served(provider, ability) {
-            return Availability::Unsupported(None);
-        }
         if modes.get(&ability).copied().unwrap_or_default() == AbilityMode::Auto {
             if let Some(until) = self.until(provider, ability, now) {
                 return Availability::Unsupported(Some(until));

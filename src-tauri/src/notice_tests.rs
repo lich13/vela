@@ -6,7 +6,7 @@ const CLIENT: ClientId = ClientId::Codex;
 
 fn named() -> Notices {
     let notices = Notices::default();
-    notices.providers(CLIENT, [(PROVIDER, "Fixture", false)].into_iter());
+    notices.providers(CLIENT, [(PROVIDER, "Fixture")].into_iter());
     notices
 }
 fn record(reason: Told, action: Action, basis: Option<ErrorBasis>) -> Record {
@@ -156,15 +156,13 @@ fn a_connection_that_failed_waits_to_be_held_and_the_wait_is_told_of_in_its_plac
 
 #[test]
 fn what_a_provider_turned_down_is_named_and_what_the_request_did_wrong_is_not() {
-    for (basis, account, expected) in [
-        (ErrorBasis::Authentication, false, Reason::KeyRejected),
-        (ErrorBasis::Permission, false, Reason::KeyRejected),
-        (ErrorBasis::Authentication, true, Reason::AccountRejected),
-        (ErrorBasis::Billing, false, Reason::QuotaExhausted),
-        (ErrorBasis::QuotaExhausted, false, Reason::QuotaExhausted),
+    for (basis, expected) in [
+        (ErrorBasis::Authentication, Reason::KeyRejected),
+        (ErrorBasis::Permission, Reason::KeyRejected),
+        (ErrorBasis::Billing, Reason::QuotaExhausted),
+        (ErrorBasis::QuotaExhausted, Reason::QuotaExhausted),
     ] {
-        let notices = Notices::default();
-        notices.providers(CLIENT, [(PROVIDER, "Fixture", account)].into_iter());
+        let notices = named();
         let mut heard = notices.subscribe();
         // Another provider may have answered the request: it is told of still.
         notices.follow(&record(

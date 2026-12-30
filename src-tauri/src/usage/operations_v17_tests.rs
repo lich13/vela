@@ -248,7 +248,7 @@ fn an_attempt_keeps_what_its_response_counted_and_retries_add_up() {
         0,
     );
     let mut attempt = trace.attempt("fixture-provider", true, "http");
-    attempt.subscription(true);
+    attempt.attempt.subscription = true;
     attempt.update(&meter, Some(200), Some("success"));
     drop(attempt);
     let mut plain = trace.attempt("fixture-provider", true, "http");

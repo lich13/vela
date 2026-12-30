@@ -9,19 +9,16 @@ pub struct CatalogView {
     pub error: Option<String>,
 }
 
-fn account_token(home: &Path) -> Result<String> {
-    account_token_in(text(&credentials_path(home))?.as_deref())
-}
-
 /// Where DSH keeps its logins.
-pub(in crate::gateway) fn credentials_path(home: &Path) -> PathBuf {
+fn credentials_path(home: &Path) -> PathBuf {
     home.join(".credentials.yaml")
 }
 
-/// The token of the DeepSeek account DSH is signed in to, as `raw`, the text
-/// of its credentials file, holds it: no other key ever stands in for it.
-pub(in crate::gateway) fn account_token_in(raw: Option<&str>) -> Result<String> {
-    let record = credentials(raw)?
+/// The token of the DeepSeek account DSH is signed in to: no other key ever
+/// stands in for it.
+fn account_token(home: &Path) -> Result<String> {
+    let raw = text(&credentials_path(home))?;
+    let record = credentials(raw.as_deref())?
         .get_mapping("records")
         .and_then(|r| r.get_mapping("deepseek-account-platform/default"))
         .filter(|r| string(r.get("kind")).as_deref() == Some("grant"))
@@ -243,7 +240,7 @@ fn official_token(home: &Path, store: &super::super::model::Store) -> Result<Str
         .ok_or_else(|| error("请先在 DSH 登录官方账号或填写 DeepSeek 官方 Key，再刷新模型"))
 }
 
-pub(in crate::gateway) fn installed_version(home: &Path) -> Option<semver::Version> {
+fn installed_version(home: &Path) -> Option<semver::Version> {
     installed(home).map(|(version, _)| version)
 }
 

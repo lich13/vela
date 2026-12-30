@@ -3,7 +3,6 @@
 //! loopback upstream standing in at its address.
 use super::*;
 use crate::gateway::{
-    account::FOLLOWED_AWAY,
     circuit::Outcome,
     deepseek::{Key, STAND_INS},
     dsh::official::NO_KEY,
@@ -170,7 +169,7 @@ async fn a_provider_sends_the_key_dsh_holds_and_is_known_by_nothing_of_the_last_
     let before = gateway.view();
     let id = before.providers[0].id.clone();
     let status = before.providers[0].account.clone().unwrap();
-    assert_eq!((status.available, status.label.as_str()), (true, "…a1b2"));
+    assert_eq!((status.available, status.label.as_str()), (true, "a1b2"));
     let old = gateway.route(&id).unwrap();
     let fail = |route: &Route| {
         let cfg = before.settings.clone();

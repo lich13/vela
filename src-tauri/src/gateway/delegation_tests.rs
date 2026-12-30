@@ -174,8 +174,6 @@ fn saving(f: &Fixture, index: usize, delegate: DelegateEdit) -> Edit {
         retry_intensity: None,
         limit_retry_seconds: None,
         limit_rest_seconds: None,
-        kind: None,
-        account: None,
         quota_off: None,
     }
 }

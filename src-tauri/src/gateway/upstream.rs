@@ -2,7 +2,7 @@
 //! body as it is replayed or rewritten there.
 use super::{
     connector::BoxError,
-    english::{english, English},
+    english::english,
     relay::content_encoding,
     replay::{self, Replay, WireBody},
     reply::{error, is_chat_path, is_messages_path, is_responses_path},
@@ -133,7 +133,7 @@ pub(super) fn effort_patches(path: &str, level: &str) -> Vec<replay::Patch> {
 /// client's identity pi's request through a link goes with.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn upstream_request(
-    route: &mut Route,
+    route: &Route,
     parts: &hyper::http::request::Parts,
     replay: &Replay,
     model: Option<&str>,
@@ -257,34 +257,17 @@ pub(super) async fn upstream_request(
     upstream.headers_mut().remove(header::AUTHORIZATION);
     upstream.headers_mut().remove("x-api-key");
     upstream.headers_mut().remove("x-goog-api-key");
-    // Before the credentials, as a test sends it: an account's login keeps
-    // the originator, and a provider's own headers still come over it.
+    // Before the credentials, as a test sends it: a provider's own headers
+    // still come over it.
     if let Some(linked) = linked {
         linked.apply(upstream.headers_mut());
     }
-    // An account sends the login it stands signed in as now, and nothing
-    // else of a provider's.
-    if let Some(login) = route.login() {
-        let refused = |message: English| {
-            Unbuilt::Reject(Box::new(error(
-                StatusCode::UNAUTHORIZED,
-                code::ACCOUNT,
-                message,
-            )))
-        };
-        let login = login.map_err(|reason| refused(super::account::told(reason)))?;
-        login.authenticate(upstream.headers_mut()).map_err(|()| {
-            refused(english!(
-                "The account's credential is not one that can be sent."
-            ))
-        })?;
-        if let Some(account) = &mut route.account {
-            account.sent(&login);
-        }
-        return Ok((
-            finish_length(upstream, mapped_length, replay),
-            upstream_model,
-        ));
+    if route.provider.keyless() {
+        return Err(Unbuilt::Reject(Box::new(error(
+            StatusCode::UNAUTHORIZED,
+            code::ACCOUNT,
+            english!("DeepSeek Harness has no DeepSeek key yet; enter one there."),
+        ))));
     }
     let Ok(auth) = header::HeaderValue::from_str(&format!("Bearer {}", route.provider.token))
     else {

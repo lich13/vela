@@ -267,7 +267,7 @@ impl Gateway {
         if store.follows() {
             // The key as it was last read: this is done under the lock, and
             // whoever routes a request or makes a view looks again.
-            store.follow(self.0.accounts.held_key().as_deref());
+            store.follow(self.0.followed.held_key().as_deref());
         }
         let added: Vec<_> = store
             .providers

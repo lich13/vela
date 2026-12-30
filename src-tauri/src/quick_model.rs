@@ -1099,15 +1099,7 @@ pub(crate) fn derive_gateway_card(
             let selected = view.mode == "manual" && view.selected.as_deref() == Some(p.id.as_str());
             let runtime_status = provider_runtime_status(p, view);
             let fault = provider_fault(p);
-            // An account's own limits are its account list's to show.
-            let account = p.kind.is_some().then(|| QuotaView {
-                state: "unsupported".into(),
-                ..QuotaView::empty(&p.id, &p.quota_version)
-            });
-            let quota_ref = refused_quotas
-                .get(&p.id)
-                .or(account.as_ref())
-                .or(p.quota.as_ref());
+            let quota_ref = refused_quotas.get(&p.id).or(p.quota.as_ref());
             let conc_cap = if p.max_concurrency == 0 {
                 "∞".into()
             } else {

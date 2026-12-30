@@ -39,7 +39,7 @@ async fn an_edit_of_other_clients_is_refused_before_anything_is_changed() {
         &'static [ClientId],
         fn(ClientId) -> &'static str,
     );
-    let cases: [Case; 20] = [
+    let cases: [Case; 19] = [
         (
             || edit(serde_json::json!({"op": "modelCatalog", "enabled": true})),
             &[Codex, Grok],
@@ -164,17 +164,6 @@ async fn an_edit_of_other_clients_is_refused_before_anything_is_changed() {
                     "网络搜索请求接管仅适用于 Codex、Claude Code、Antigravity、Grok Build 和 DSH"
                 } else {
                     FORM
-                }
-            },
-        ),
-        (
-            || form(serde_json::json!({"kind": "deepseek_account"})),
-            &[],
-            |client| {
-                if client == Dsh {
-                    FORM
-                } else {
-                    "所选账号类型不适用于此客户端"
                 }
             },
         ),

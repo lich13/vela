@@ -1,4 +1,3 @@
-mod account;
 mod agy;
 mod agy_shell;
 mod answered;
@@ -246,8 +245,8 @@ struct Shared {
     links: connectivity::Links,
     /// Startup files that took the `agy` function at the last start.
     agy_profiles: Mutex<Vec<String>>,
-    /// The logins the account providers send as.
-    accounts: Arc<account::Logins>,
+    /// The key of DSH's that providers here follow.
+    followed: followed_key::Followed,
 }
 impl Drop for Shared {
     fn drop(&mut self) {
@@ -264,8 +263,6 @@ struct Route {
     /// The kinds of request this provider takes over from the others.
     delegate: model::Delegate,
     grok: Option<Arc<grok_config::Connection>>,
-    /// Where an account provider finds the login it sends.
-    account: Option<account::Source>,
     client_id: ClientId,
     provider: Provider,
     client: HttpClient,
@@ -364,7 +361,7 @@ impl Gateway {
             compaction: compaction::Registry::new(data.join("conversation-owners.json")),
             links: connectivity::Links::default(),
             agy_profiles: Mutex::new(Vec::new()),
-            accounts: Arc::default(),
+            followed: Default::default(),
             endpoints: endpoints::Service::new(data.join("endpoint-owners.json")),
             resources: resources::Registry::new(data.join("resources.json")),
             catalog: catalog::Service::new(data.join("provider-models.json")),

@@ -1687,7 +1687,6 @@ impl Exchange<'_> {
             if route.endless() {
                 attempt.omit_unbilled_rejections();
             }
-            attempt.subscription(route.subscription());
             attempt.upstream_model(upstream_model.clone());
             protocol.attach_usage(attempt);
         }
@@ -2298,13 +2297,6 @@ impl Exchange<'_> {
                 Vec::new()
             }
         };
-        if let Some(account) = &route.account {
-            // DeepSeek says so where DSH's login no longer stands.
-            let code = serde_json::from_slice::<serde_json::Value>(&decoded)
-                .ok()
-                .and_then(|value| super::failure_policy::details_value(&value, true).upstream_code);
-            account.answered(status.as_u16(), code.as_deref());
-        }
         let (classified, server_retry) = super::failure_policy::http_with_rules(
             status.as_u16(),
             &response_parts.headers,
@@ -3138,13 +3130,6 @@ impl Exchange<'_> {
             started,
         } = attempt;
         let (status, failed) = (opening.status, opening.failed);
-        if let Some(account) = &route.account {
-            // DeepSeek may say so in a body it sends as a success.
-            account.answered(
-                status.as_u16(),
-                protocol.observation.error.upstream_code.as_deref(),
-            );
-        }
         opening.ended |= failed;
         if opening.ended {
             protocol.finish(
@@ -3369,7 +3354,7 @@ impl Exchange<'_> {
             }
         }
         let mut admission = self.admit(&candidates).await?;
-        let mut route = self.endpoint(&mut admission).await?;
+        let route = self.endpoint(&mut admission).await?;
         if route.provider.filter_count_tokens
             && self.parts.method == hyper::Method::POST
             && is_count_tokens_path(self.parts.uri.path())
@@ -3391,7 +3376,7 @@ impl Exchange<'_> {
             self.trail.budget.pin_provider();
         }
         let (upstream, upstream_model) = match upstream_request(
-            &mut route,
+            &route,
             self.parts,
             self.replay,
             self.plan.model.as_deref(),

@@ -8,17 +8,10 @@ use super::super::{
 };
 
 /// Refuses `edit` where it is none of `client`'s, or asks of one of its
-/// providers what they cannot do. `account_saved` tells whether Vela's account
-/// list holds a login.
-pub(super) fn check(
-    client: ClientId,
-    store: &Store,
-    edit: &Edit,
-    account_saved: impl Fn(&str) -> bool,
-) -> Result<()> {
+/// providers what they cannot do.
+pub(super) fn check(client: ClientId, store: &Store, edit: &Edit) -> Result<()> {
     conversations(client, store, edit)?;
     operation(client, edit)?;
-    account(client, edit, account_saved)?;
     delegated(client, edit)?;
     added(client, edit)
 }
@@ -81,31 +74,6 @@ fn operation(client: ClientId, edit: &Edit) -> Result<()> {
         Ok(())
     } else {
         refuse(told)
-    }
-}
-
-/// An account provider is only of the client its account is for, and is
-/// bound only to a login the account list holds.
-fn account(client: ClientId, edit: &Edit, saved: impl Fn(&str) -> bool) -> Result<()> {
-    let of_client = match edit {
-        Edit::SaveProvider { kind, .. } | Edit::SaveDshProvider { kind, .. } => {
-            kind.is_none_or(|kind| kind.client() == client)
-        }
-        Edit::ImportCopy { copy } => copy.of_client(client),
-        Edit::ImportCopies { copies } => copies.iter().all(|copy| copy.of_client(client)),
-        _ => true,
-    };
-    if !of_client {
-        return refuse("所选账号类型不适用于此客户端");
-    }
-    match edit {
-        Edit::SaveProvider {
-            account: Some(id), ..
-        } if !id.is_empty() && !saved(id) => Err(AppError::new(
-            code::ACCOUNT,
-            "所选 ChatGPT 账号不在账号列表中，请刷新后重试",
-        )),
-        _ => Ok(()),
     }
 }
 
