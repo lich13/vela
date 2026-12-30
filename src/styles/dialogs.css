@@ -263,10 +263,9 @@
 
 .agent-update-row {
   display: grid;
-  /* The versions are read; the command is copied, so it is the one cut short. */
-  grid-template-columns:
-    minmax(96px, auto) minmax(max-content, 1fr) auto auto
-    minmax(0, auto);
+  /* The versions are read; the command is copied, so it is the one cut short.
+     A note under them is wrapped, and widens none. */
+  grid-template-columns: minmax(96px, auto) 1fr auto auto minmax(0, auto);
   align-items: center;
   gap: 4px 10px;
   padding: 6px 0;

@@ -316,6 +316,11 @@
   font-size: var(--text-sm);
 }
 
+/* The icon between them has room of its own. */
+.provider-secondary:lang(en) {
+  gap: 3px;
+}
+
 .provider-secondary .quota-compact {
   flex: none;
   max-width: 62%;

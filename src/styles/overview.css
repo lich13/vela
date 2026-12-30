@@ -426,13 +426,17 @@
     }
 
     .overview-platforms {
-      grid-template-columns: minmax(118px, 1fr) max-content max-content minmax(92px, 1.2fr) max-content;
+      grid-template-columns: minmax(122px, 1fr) max-content max-content minmax(92px, 1.2fr) max-content;
       column-gap: 8px;
     }
 
     /* The words are longer, and say it without the picture. */
     .platform-row .segmented svg:lang(en) {
       display: none;
+    }
+
+    .platform-row .segmented button:lang(en) {
+      padding: 0 7px;
     }
   }
 }

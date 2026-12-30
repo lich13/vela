@@ -22,6 +22,20 @@
   white-space: nowrap;
 }
 
+/* What it says takes two lines where one does not hold it. */
+.sidebar-freeze:lang(en) {
+  column-gap: 6px;
+}
+
+.sidebar-freeze > span:lang(en) {
+  line-height: 1.25;
+  white-space: normal;
+}
+
+.sidebar-freeze > button:lang(en) {
+  padding: 0 8px;
+}
+
 .sidebar-freeze[data-tone="ice"],
 .sidebar-freeze[data-tone="green"] {
   --freeze-tone: var(--accent);

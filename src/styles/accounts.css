@@ -218,6 +218,12 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  white-space: nowrap;
+}
+
+/* What is done with the export stands in one row. */
+.modal:has(.exchange-format):lang(en) {
+  width: 580px;
 }
 
 .exchange-format select {

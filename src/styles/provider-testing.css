@@ -135,6 +135,9 @@
   background: var(--surface);
   overflow: hidden;
 }
+.provider-test-results:lang(en) {
+  --test-columns: minmax(0, 1fr) 124px 84px 80px;
+}
 .provider-test-result-head,
 .provider-test-row {
   display: grid;
@@ -207,6 +210,9 @@
   gap: 10px;
   align-items: center;
   min-height: 24px;
+}
+.provider-test-summary > div:lang(en) {
+  grid-template-columns: 112px minmax(0, 1fr);
 }
 .provider-test-summary dt {
   color: var(--muted);
