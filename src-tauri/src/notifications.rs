@@ -209,8 +209,14 @@ pub(crate) fn hear(app: &tauri::AppHandle, instance: &str, sent: Sent) {
         desk.hear(instance, sent);
     }
 }
-/// There is a newer Vela to update this one to.
+/// There is a newer Vela to update this one to. Each version is told of once.
 pub(crate) fn update_available(app: &tauri::AppHandle, version: &str) {
+    let wanted = app
+        .try_state::<Arc<Desk>>()
+        .is_some_and(|desk| desk.rules.lock().as_ref().is_some_and(|r| r.updates));
+    if !wanted || !app.state::<crate::quick::Panel>().news_of_version(version) {
+        return;
+    }
     let notice = Notice {
         version: Some(version.to_owned()),
         ..Notice::new(Reason::UpdateAvailable, None)

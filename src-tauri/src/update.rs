@@ -536,8 +536,8 @@ fn round(quitting: bool, quit_pending: bool, wanted: bool) -> Round {
 }
 
 /// Checks once some time after the app starts and then daily, while the
-/// preference allows. What it finds goes to the windows; a failure is kept
-/// quiet.
+/// preference allows. What it finds goes to the windows, and is notified of
+/// once; a failure is kept quiet.
 pub(crate) fn watch(app: tauri::AppHandle, r: Arc<Runtime>, service: Arc<Service>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_CHECK_DELAY).await;
@@ -556,7 +556,13 @@ pub(crate) fn watch(app: tauri::AppHandle, r: Arc<Runtime>, service: Arc<Service
                 Round::Skip => {}
                 Round::Check => {
                     last = Some(now);
-                    let _ = service.check(&app).await;
+                    if let Ok(Info {
+                        latest_version: Some(version),
+                        ..
+                    }) = service.check(&app).await
+                    {
+                        crate::notifications::update_available(&app, &version);
+                    }
                 }
             }
             tokio::time::sleep(CHECK_TICK).await;
