@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { localeTag, tr } from "./i18n";
 import {
   clientName,
   type CurveFailures,
@@ -101,15 +101,13 @@ export function percent(share: number | null) {
   return `${text.endsWith(".0") ? text.slice(0, -2) : text}%`;
 }
 export const seconds = (ms: number) => `${Number((ms / 1000).toFixed(2))}s`;
-const two = (n: number) => String(n).padStart(2, "0");
-export const date = (at: number) => {
-  const d = new Date(at);
-  return `${two(d.getMonth() + 1)}-${two(d.getDate())}`;
-};
-export const clock = (at: number) => {
-  const d = new Date(at);
-  return `${two(d.getHours())}:${two(d.getMinutes())}`;
-};
+export { dayText as date } from "./usage-format";
+const CLOCK_FORMAT = new Intl.DateTimeFormat(localeTag(), {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+export const clock = (at: number) => CLOCK_FORMAT.format(at);
 export function stepLabel(step: number) {
   const minutes = Math.round(step / 60_000);
   if (minutes < 60) return tr`${minutes} 分钟`;

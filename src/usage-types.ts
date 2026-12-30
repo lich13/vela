@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { localeTag, tr } from "./i18n";
 import type { ClientId } from "./types";
 import type { UsageOperation } from "./usage-operations";
 
@@ -807,7 +807,7 @@ type PricingSearchRow = {
 };
 export type PricingSearchPage = { rows: PricingSearchRow[]; total: number };
 export const numeric = (n: number | null | undefined) =>
-  n == null ? "—" : n.toLocaleString("zh-CN");
+  n == null ? "—" : n.toLocaleString(localeTag());
 export const compact = (n: number | null | undefined) => {
   if (n == null || !Number.isFinite(n)) return "—";
   if (Math.abs(n) < 1000) return numeric(n);
@@ -820,8 +820,17 @@ export const compact = (n: number | null | undefined) => {
   }
   return `${value}${units[power]}`;
 };
-export const money = (n: string | null | undefined) =>
-  n == null ? tr`未定价` : "$" + Number(n).toFixed(4);
+/** Money to the hundredth of a cent, which is what one request comes to. */
+export function money(cost: string | null | undefined): string {
+  if (cost == null) return tr`未定价`;
+  const n = Number(cost);
+  if (n === 0) return "$0";
+  if (n > 0 && n < 0.00005) return "<$0.0001";
+  return `$${n.toLocaleString(localeTag(), {
+    minimumFractionDigits: 4,
+    maximumFractionDigits: 4,
+  })}`;
+}
 /** True when nothing in the bucket could be priced, so its cost says nothing. */
 const allUnpriced = (
   costUsd: string,
@@ -833,10 +842,11 @@ export function formatCostOrUnpriced(
   costUsd: string,
   unpricedRequests: number,
   requests: number,
+  write: (costUsd: string) => string = money,
 ): string {
   return allUnpriced(costUsd, unpricedRequests, requests)
     ? tr`未定价`
-    : money(costUsd);
+    : write(costUsd);
 }
 export const tokenTotal = (t: Tokens) =>
   [t.input, t.output, t.cacheRead, t.cacheWrite].every((n) => n == null)

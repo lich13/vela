@@ -78,26 +78,26 @@ it("brings the five unit prices along with a used model that has a price", async
   fireEvent.change(screen.getByLabelText("模型"), {
     target: { value: "claude-fable-5-2" },
   });
-  expect(screen.getByLabelText("输入单价 / 美元每百万")).toHaveValue(8);
-  expect(screen.getByLabelText("输出单价 / 美元每百万")).toHaveValue(40);
-  expect(screen.getByLabelText("缓存读取单价 / 美元每百万")).toHaveValue(0.2);
+  expect(screen.getByLabelText("输入")).toHaveValue(8);
+  expect(screen.getByLabelText("输出")).toHaveValue(40);
+  expect(screen.getByLabelText("缓存读取")).toHaveValue(0.2);
   expect(
-    screen.getByLabelText("创建 5 分钟缓存单价 / 美元每百万"),
+    screen.getByLabelText("缓存写入（5 分钟）"),
   ).toHaveValue(10);
   expect(
-    screen.getByLabelText("创建 1 小时缓存单价 / 美元每百万"),
+    screen.getByLabelText("缓存写入（1 小时）"),
   ).toHaveValue(16);
 
   // A model without a price keeps the prices already entered.
-  fireEvent.change(screen.getByLabelText("输出单价 / 美元每百万"), {
+  fireEvent.change(screen.getByLabelText("输出"), {
     target: { value: "24" },
   });
   fireEvent.change(screen.getByLabelText("模型"), {
     target: { value: "claude-unpriced" },
   });
   expect(screen.getByLabelText("模型")).toHaveValue("claude-unpriced");
-  expect(screen.getByLabelText("输入单价 / 美元每百万")).toHaveValue(8);
-  expect(screen.getByLabelText("输出单价 / 美元每百万")).toHaveValue(24);
+  expect(screen.getByLabelText("输入")).toHaveValue(8);
+  expect(screen.getByLabelText("输出")).toHaveValue(24);
   expect(screen.queryByLabelText(/倍率$|基准价格|Tokens$/)).toBeNull();
   expect(screen.queryByRole("button", { name: /填入/ })).toBeNull();
 });
@@ -158,13 +158,18 @@ it("costs the usage of the chosen period at the prices entered", async () => {
   const cells = [...document.querySelectorAll("tbody tr")].map((row) =>
     [...row.children].map((cell) => cell.textContent),
   );
-  expect(cells[4]).toEqual(["创建 1 小时缓存", "241,416", "16", "3.862656"]);
+  expect(cells[4]).toEqual([
+    "缓存写入（1 小时）",
+    "241,416",
+    "$16 / 百万",
+    "$3.862656",
+  ]);
   expect(
     [...document.querySelectorAll("thead th")].map((cell) => cell.textContent),
-  ).toEqual(["项目", "Tokens", "美元 / 百万", "费用 / 美元"]);
+  ).toEqual(["项目", "用量", "单价", "金额"]);
 
   // Any edit drops the result it no longer describes.
-  fireEvent.change(screen.getByLabelText("输入单价 / 美元每百万"), {
+  fireEvent.change(screen.getByLabelText("输入"), {
     target: { value: "4" },
   });
   expect(screen.queryByText("$5.685872")).not.toBeInTheDocument();
@@ -258,7 +263,7 @@ it("keeps the inputs after a calculation failure and permits retry", async () =>
   const user = userEvent.setup();
   render(<UsageCostCalculator filter={{}} close={() => {}} />);
   await ready();
-  fireEvent.change(screen.getByLabelText("输入单价 / 美元每百万"), {
+  fireEvent.change(screen.getByLabelText("输入"), {
     target: { value: "3" },
   });
   const usual = vi.mocked(command).getMockImplementation()!;
@@ -271,7 +276,7 @@ it("keeps the inputs after a calculation failure and permits retry", async () =>
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "fixture calculation failed",
   );
-  expect(screen.getByLabelText("输入单价 / 美元每百万")).toHaveValue(3);
+  expect(screen.getByLabelText("输入")).toHaveValue(3);
   vi.mocked(command).mockImplementation(usual);
   await user.click(screen.getByRole("button", { name: "计算" }));
   await screen.findByText("$5.685872");
@@ -354,7 +359,7 @@ it("counts the usage that came in with the key chosen, and lets the key go with 
   // Another client has a key of its own too, and keys it hands out: none of
   // them is chosen.
   await user.selectOptions(key(), "本机 Key");
-  await user.selectOptions(screen.getByLabelText("客户端"), "codex");
+  await user.selectOptions(screen.getByLabelText("平台"), "codex");
   await screen.findByRole("option", { name: "Fixture bot" });
   expect(key()).toHaveValue("");
   const other = await counted(user);
@@ -364,15 +369,15 @@ it("counts the usage that came in with the key chosen, and lets the key go with 
   expect((await counted(user)).entryKey).toBe(codexKey.id);
 
   // A gateway that cannot be read offers no key, and not the last client's.
-  await user.selectOptions(screen.getByLabelText("客户端"), "dsh");
+  await user.selectOptions(screen.getByLabelText("平台"), "dsh");
   await ready();
   expect(screen.queryByLabelText("Key")).toBeNull();
   expect((await counted(user)).entryKey).toBeUndefined();
 
   // A client that hands out none shows the form as it was.
-  await user.selectOptions(screen.getByLabelText("客户端"), "codex");
+  await user.selectOptions(screen.getByLabelText("平台"), "codex");
   await screen.findByRole("option", { name: "Fixture bot" });
-  await user.selectOptions(screen.getByLabelText("客户端"), "grok");
+  await user.selectOptions(screen.getByLabelText("平台"), "grok");
   await ready();
   expect(screen.queryByLabelText("Key")).toBeNull();
   expect(screen.getByLabelText("模型").closest("div")).not.toHaveClass(
@@ -487,7 +492,7 @@ it("costs the Antigravity gateway's usage under the name usage knows it by", asy
   handOutKeys();
   const user = userEvent.setup();
   const offered = () =>
-    [...screen.getByLabelText("客户端").querySelectorAll("option")].map(
+    [...screen.getByLabelText("平台").querySelectorAll("option")].map(
       (option) => option.textContent,
     );
   const narrowed = { client: "antigravity", entryKey: agyKey.id };
@@ -503,7 +508,7 @@ it("costs the Antigravity gateway's usage under the name usage knows it by", asy
     "Antigravity",
     "pi",
   ]);
-  expect(screen.getByLabelText("客户端")).toHaveValue("antigravity");
+  expect(screen.getByLabelText("平台")).toHaveValue("antigravity");
   expect(screen.getByLabelText("Key")).toHaveValue(agyKey.id);
   // Its gateway goes by agy.
   expect(calls("get_gateway")).toEqual([["get_gateway", { clientId: "agy" }]]);
@@ -517,9 +522,9 @@ it("costs the Antigravity gateway's usage under the name usage knows it by", asy
   });
 
   // Chosen by hand as well, from another client.
-  await user.selectOptions(screen.getByLabelText("客户端"), "codex");
+  await user.selectOptions(screen.getByLabelText("平台"), "codex");
   await screen.findByRole("option", { name: "Fixture bot" });
-  await user.selectOptions(screen.getByLabelText("客户端"), "antigravity");
+  await user.selectOptions(screen.getByLabelText("平台"), "antigravity");
   await user.selectOptions(await screen.findByLabelText("Key"), "Fixture agy");
   expect(await counted(user)).toMatchObject({
     client: "antigravity",
@@ -538,6 +543,6 @@ it("costs the Antigravity gateway's usage under the name usage knows it by", asy
     "DeepSeek Harness",
     "pi",
   ]);
-  expect(screen.getByLabelText("客户端")).toHaveValue("claude");
+  expect(screen.getByLabelText("平台")).toHaveValue("claude");
   expect(screen.getByLabelText("Key")).toHaveValue("");
 });

@@ -58,13 +58,24 @@
     --error-fill: #c4222b;
 
     /* The platforms' colours, for a dot or a name; `--client-tone` below picks
-       one by `data-client`. Charts take their series from the same six. */
+       one by `data-client`. */
     --teal: #4cc9de;
     --orange: #f0935f;
     --purple: #c192ff;
     --yellow: #f2cf3d;
     --blue: #7fb0ff;
     --pink: #ff8bbd;
+
+    /* A chart's series, any two of which may touch: each pair is apart by
+       8 (OKLab, times 100) to readers with a colour deficiency and by 15 to
+       everyone else, and each stands at 3:1 on a group. */
+    --series-1: #48a4eb;
+    --series-2: #c85c2e;
+    --series-3: #099580;
+    --series-4: #8868d4;
+    --series-5: #b49c2f;
+    --series-6: #e36bb4;
+    --series-rest: #7b7b80;
 
     --shadow-sm: 0 0.5px 1.5px rgb(0 0 0 / 40%);
     --shadow-md: 0 8px 24px rgb(0 0 0 / 40%);
@@ -114,6 +125,14 @@
     --yellow: #725800;
     --blue: #2858c4;
     --pink: #ad2467;
+
+    --series-1: #1c8dd9;
+    --series-2: #ad4711;
+    --series-3: #00826f;
+    --series-4: #7553bc;
+    --series-5: #9c8600;
+    --series-6: #ca569e;
+    --series-rest: #919197;
 
     --shadow-sm: 0 0.5px 1.5px rgb(0 0 0 / 18%);
     --shadow-md: 0 8px 24px rgb(0 0 0 / 14%);

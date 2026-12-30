@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import "./styles/usage-forms.css";
 import { useState } from "react";
 import { Drawer } from "./Drawer";
@@ -74,9 +74,9 @@ export default function Sources({
             )}
             {!!state.reports[id]?.errors && (
               <span className="form-error">
-                {tr`${state.reports[id].errors} 项未同步${state.reports[id].lastError
-                  ? tr`：${state.reports[id].lastError}`
-                  : ""}`}
+                {state.reports[id].lastError
+                  ? tr`${state.reports[id].errors} 项未同步：${said(state.reports[id].lastError)}`
+                  : tr`${state.reports[id].errors} 项未同步`}
               </span>
             )}
           </div>

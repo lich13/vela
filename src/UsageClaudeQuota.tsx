@@ -1,6 +1,6 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import "./styles/usage-clients.css";
-import { date } from "./usage-format";
+import { date, dollars } from "./usage-format";
 import QuotaWindow, {
   formatRemainingPercent,
   quotaTone,
@@ -35,7 +35,7 @@ function ClaudeWindow({
   const usage = window.usage;
   return (
     <QuotaWindow
-      label={window.label}
+      label={said(window.label)}
       remaining={clamp(100 - used)}
       used={used}
       starts={window.startsAt}
@@ -52,6 +52,7 @@ function ClaudeWindow({
               usage.costUsd,
               usage.unpricedRequests,
               usage.requests,
+              dollars,
             )}
           </strong>
         )
@@ -73,7 +74,7 @@ function ClaudeWindow({
         </WindowStats>
       )}
       {shares.length > 0 && (
-        <ul className="usage-claude-shares" aria-label={tr`${window.label} 来源`}>
+        <ul className="usage-claude-shares" aria-label={tr`${said(window.label)} 来源`}>
           {shares.map((item) => (
             <li key={item.key} title={tr`占已用 ${share(item.percent)}`}>
               <span>{item.name}</span>
@@ -147,13 +148,13 @@ export default function UsageClaudeQuota({
               className="usage-quota-left"
               data-tone={quotaTone(lowest.remaining)}
               title={
-                tr`各周期中剩余最少的是「${lowest.window.label}」：已用 ${clamp(lowest.window.usedPercent).toFixed(1)}%` +
+                tr`各周期中剩余最少的是「${said(lowest.window.label)}」：已用 ${clamp(lowest.window.usedPercent).toFixed(1)}%` +
                 (lowest.window.resetsAt == null
                   ? ""
                   : tr`，${date(lowest.window.resetsAt)} 重置`)
               }
             >
-              {tr`最低剩余 ${formatRemainingPercent(lowest.remaining)} · ${lowest.window.label}`}
+              {tr`最低剩余 ${formatRemainingPercent(lowest.remaining)} · ${said(lowest.window.label)}`}
             </span>
           )}
         </div>
@@ -193,7 +194,7 @@ export default function UsageClaudeQuota({
       {!quota && <p className="usage-empty">{tr`正在读取官方额度…`}</p>}
       {quota?.error && (
         <p className="form-error" role="alert">
-          {quota.error}
+          {said(quota.error)}
         </p>
       )}
       {quota && foreign && windows.length === 0 && (

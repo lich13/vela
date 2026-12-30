@@ -157,7 +157,10 @@ describe("today", () => {
     const { filter } = calls("get_usage_dashboard")[0][1];
     expect(filter.start).toBe(new Date(filter.end).setHours(0, 0, 0, 0));
     await user.click(today.getByRole("button"));
-    expect(go).toHaveBeenCalledWith({ page: "usage" });
+    expect(go).toHaveBeenCalledWith({
+      page: "usage",
+      of: { clientId: null, providerId: null },
+    });
   });
 });
 

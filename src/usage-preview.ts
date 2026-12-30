@@ -7,8 +7,10 @@ import type {
   Dashboard,
   CostCalculatorInput,
   PricingView,
+  PriceComparison,
+  RepriceScope,
   Tokens,
-  Totals,
+  TrendSplit,
   UsageCurves,
   UsageFilter,
   UsageRecord,
@@ -18,60 +20,103 @@ import type {
 } from "./usage-types";
 import { ownEntryKey } from "./usage-types";
 import { densePreview, previewKeys } from "./preview-fixtures";
-const tokens: Tokens = {
-  input: 1400,
-  output: 860,
-  cacheRead: 3200,
-  cacheWrite: 0,
-};
-const rows: UsageRecord[] = Array.from({ length: 47 }, (_, i) => {
-  const at = Date.now() - i * 1800000;
+import {
+  cardOf,
+  flows,
+  historyGroups,
+  historyMix,
+  historySources,
+  historyTotals,
+  keptSince,
+  previewCards,
+  previewUnused,
+  priceUnpriced,
+  reprice,
+  repricePreview,
+  trendPreview,
+  unpricedPreview,
+  usedModels,
+} from "./usage-history-preview";
+// The latest requests, one by one: each of one of the flows the history is
+// made of.
+const rows: UsageRecord[] = Array.from({ length: 64 }, (_, i) => {
+  const at = Date.now() - i * 1_260_000 - 40_000;
+  const flow = flows[(i * 7) % 16];
+  const vary = (n: number, by: number) =>
+    Math.round(n * 1000 * (0.55 + ((i * by) % 10) / 11));
+  const [input, cacheRead, cacheWrite, output] = flow.tokens;
+  const failed = i % 11 === 6;
+  const tokens: Tokens = failed
+    ? { input: null, output: null, cacheRead: null, cacheWrite: null }
+    : {
+        input: vary(input, 3),
+        output: vary(output, 7),
+        cacheRead: vary(cacheRead, 9),
+        cacheWrite: vary(cacheWrite, 5),
+      };
+  const rates = previewCards[flow.model];
+  const spent = Object.entries({
+    input_cost_per_token: tokens.input,
+    output_cost_per_token: tokens.output,
+    cache_read_input_token_cost: tokens.cacheRead,
+    cache_creation_input_token_cost: tokens.cacheWrite,
+  }).filter(([, count]) => count);
+  const session = flow.source !== "proxy" && flow.source !== "antigravity";
   const attempt: Attempt = {
     id: `fixture-attempt-${i}`,
-    provider: ["primary", "claude-primary", "backup", "claude-backup"][i % 4],
-    requestedModel: i % 2 ? "claude-example" : "gpt-example",
-    responseModel: i % 2 ? "claude-example" : "gpt-example-2026",
-    pricingModel: i % 2 ? "claude-example" : "gpt-example-2026",
+    provider: flow.provider === "session" ? null : flow.provider,
+    requestedModel: flow.model,
+    responseModel: failed ? null : flow.model,
+    pricingModel: flow.model,
     responseId: null,
-    status: i % 5 ? 200 : 429,
-    outcome: i % 5 ? "success" : "failure",
-    startedAt: at,
-    durationMs: 5200,
-    firstTokenMs: 340,
+    status: session ? null : failed ? 429 : 200,
+    outcome: failed ? "failure" : "success",
+    startedAt: at - 5200,
+    durationMs: 3200 + ((i * 2711) % 14_000),
+    firstTokenMs: failed || session ? null : 420 + ((i * 1337) % 3400),
     stream: true,
     transport: "http",
-    operation: i % 8 === 2 ? "compaction" : "model",
-    compactionKind: i % 8 === 2 ? "request" : null,
+    operation: i % 16 === 10 ? "compaction" : "model",
+    compactionKind: i % 16 === 10 ? "request" : null,
     usageStatus: "reported",
-    tokens:
-      i % 5 ? { ...tokens } : { ...tokens, input: 0, output: 0, cacheRead: 0 },
+    // What a subscription account answers is not paid for by the request.
+    subscription: flow.model === "gpt-6-astra" || undefined,
+    tokens,
     serviceTier: null,
-    price: {
-      version: "fixture-price-version",
-      source: "sub2api",
-      model: "gpt-example",
-      multiplier: "1",
-      rates: {
-        input_cost_per_token: "0.000003",
-        output_cost_per_token: "0.000012",
-      },
-      cost: i % 5 ? "0.01512" : "0",
-    },
+    price:
+      rates && !failed
+        ? {
+            version: "fixture-price-version",
+            source: "sub2api",
+            model: flow.model,
+            multiplier: "1",
+            rates: Object.fromEntries(
+              spent.map(([key]) => [key, String(rates[key] ?? 0)]),
+            ),
+            cost: String(
+              Number(
+                spent
+                  .reduce((n, [key, count]) => n + count! * Number(rates[key] ?? 0), 0)
+                  .toFixed(9),
+              ),
+            ),
+            ...(flow.model === "gpt-6-astra" && { basis: { subscription: true } }),
+          }
+        : null,
   };
   return {
     id: `fixture-request-${i}`,
-    client: i % 2 ? "claude" : "codex",
-    source: i % 3 ? "proxy" : i % 2 ? "claude" : "codex",
-    startedAt: at,
+    client: flow.client,
+    source: flow.source,
+    startedAt: at - 5200,
     sessionId: null,
-    finishedAt: at + 5200,
-    attempts: [{ ...attempt, status: i % 3 ? attempt.status : null }],
-    completed: i % 5 !== 0,
+    finishedAt: at,
+    attempts: [attempt],
+    completed: !failed,
     duplicateOf: null,
-    deduplication: "独立记录",
+    deduplication: "attributed",
   };
 });
-// pi's own sessions, and one request of pi's that the gateway carried.
 rows.push(
   ...Array.from({ length: 3 }, (_, i): UsageRecord => {
     const base = structuredClone(rows[7]);
@@ -89,9 +134,9 @@ rows.push(
           ...base.attempts[0],
           id: `fixture-pi-attempt-${i}`,
           provider: i ? null : "pi-relay",
-          requestedModel: "claude-example",
-          responseModel: "claude-example",
-          pricingModel: "claude-example",
+          requestedModel: "claude-opus-5-5",
+          responseModel: "claude-opus-5-5",
+          pricingModel: "claude-opus-5-5",
           status: i ? null : 200,
           startedAt: at,
           // What pi sent to its providers directly, named by pi's provider.
@@ -114,11 +159,11 @@ app.attempts[0] = {
   provider: null,
   transport: "local_api",
   status: null,
-  requestedModel: "claude-example",
-  responseModel: "claude-example",
-  pricingModel: "claude-example",
+  requestedModel: "gemini-3.1-pro",
+  responseModel: "gemini-3.1-pro",
+  pricingModel: "gemini-3.1-pro",
   pricingBasis: "estimated_import_snapshot",
-  modelDisplayName: "Fixture Model",
+  modelDisplayName: "Gemini 3.1 Pro (High)",
   reasoningEffort: "high",
   apiProvider: "API_PROVIDER_FIXTURE",
   generationMs: 4860,
@@ -134,7 +179,7 @@ if (densePreview) {
     cacheWrite: 0,
   };
   large.price = {
-    ...large.price!,
+    ...rows[0].attempts[0].price!,
     cost: "385.188873",
     rates: {
       input_cost_per_token: "0.000003",
@@ -359,19 +404,7 @@ let price: PricingView = {
     fixed: {},
     aliases: {},
   },
-  models: {
-    "gpt-example": {
-      input_cost_per_token: 0.000003,
-      output_cost_per_token: 0.000012,
-      cache_read_input_token_cost: 0.0000003,
-    },
-    "claude-example": {
-      input_cost_per_token: 0.000003,
-      output_cost_per_token: 0.000015,
-      cache_read_input_token_cost: 0.0000003,
-      cache_creation_input_token_cost: 0.00000375,
-    },
-  },
+  models: { ...previewCards, ...previewUnused },
   version: "fixture-price-version",
   source: "Sub2API · Wei-Shaw/model-price-repo",
   checkedAt: Date.now(),
@@ -379,71 +412,36 @@ let price: PricingView = {
   error: null,
   syncing: false,
   revision: "fixture-pricing",
+  modelsDev: {
+    updatedAt: Date.now() - 5 * 3_600_000,
+    version: "fixture-models-dev",
+    providers: 118,
+    models: 2461,
+    error: null,
+  },
 };
-function total(items: UsageRecord[]): Totals {
-  const first = items
-    .filter((r) => ["proxy", "antigravity"].includes(r.source))
-    .map((r) => r.attempts.at(-1)!)
-    .filter(
-      (a) =>
-        a.stream &&
-        (a.operation ?? "model") === "model" &&
-        a.firstTokenMs != null,
-    )
-    .map((a) => a.firstTokenMs!);
-
-  const sum = (key: keyof Tokens) => {
-    const values = items
-      .flatMap((row) => row.attempts.map((attempt) => attempt.tokens[key]))
-      .filter((value): value is number => value != null);
-    return values.length ? values.reduce((n, value) => n + value, 0) : null;
+/** Plays a history being priced anew: some of it each time, told as it goes. */
+function playReprice(total: number, emit: (event: string) => void) {
+  let done = 0;
+  const turn = () => {
+    done = Math.min(total, done + Math.max(1, Math.ceil(total / 12)));
+    price = {
+      ...price,
+      reprice: {
+        done,
+        total,
+        finishedAt: done === total ? Date.now() : null,
+        error: null,
+      },
+    };
+    emit("pricing-state");
+    if (done < total) setTimeout(turn, 350);
   };
-  return {
-    firstTokenSumMs: first.reduce((sum, v) => sum + v, 0),
-    firstTokenSamples: first.length,
-    cacheReadEligible: items
-      .flatMap((r) => r.attempts)
-      .filter(
-        (a) =>
-          a.tokens.input != null &&
-          a.tokens.cacheRead != null &&
-          a.tokens.cacheWrite != null,
-      )
-      .reduce((n, a) => n + a.tokens.cacheRead!, 0),
-    cacheInputEligible: items
-      .flatMap((r) => r.attempts)
-      .filter(
-        (a) =>
-          a.tokens.input != null &&
-          a.tokens.cacheRead != null &&
-          a.tokens.cacheWrite != null,
-      )
-      .reduce(
-        (n, a) =>
-          n + a.tokens.input! + a.tokens.cacheRead! + a.tokens.cacheWrite!,
-        0,
-      ),
-    requests: items.length,
-    success: items.filter((r) => r.attempts.at(-1)!.status === 200).length,
-    statusKnown: items.filter((r) => r.attempts.at(-1)!.status != null).length,
-    sessions: items.filter((r) => r.source !== "proxy").length,
-    tokens: {
-      input: sum("input"),
-      output: sum("output"),
-      cacheRead: sum("cacheRead"),
-      cacheWrite: sum("cacheWrite"),
-    },
-    cost: String(
-      items.reduce(
-        (n, r) => n + Number(r.attempts.at(-1)?.price?.cost ?? 0),
-        0,
-      ),
-    ),
-    unpriced: 0,
-    durationMs: items.length * 5200,
-    measuredOutputs: sum("output") ?? 0,
-    generationMs: items.length * 4860,
+  price = {
+    ...price,
+    reprice: { done: 0, total, finishedAt: null, error: null },
   };
+  setTimeout(turn, 350);
 }
 /**
  * Curves made up for the preview: one provider rate-limited in bursts, one
@@ -693,6 +691,8 @@ const claudeQuotaAt = Date.now();
 export const usageCommands = [
   "get_usage_state",
   "get_usage_dashboard",
+  "get_usage_trend",
+  "get_unpriced_usage",
   "get_usage_curves",
   "get_usage_speed",
   "get_antigravity_usage_stats",
@@ -709,7 +709,10 @@ export const usageCommands = [
   "get_claude_requested_models",
   "get_usage_calculator_totals",
   "search_pricing",
+  "compare_model_prices",
   "configure_pricing",
+  "preview_reprice",
+  "reprice_usage",
   "update_pricing",
   "reload_pricing",
   "open_pricing_directory",
@@ -772,29 +775,17 @@ export function usagePreview(
   if (name === "get_usage_state" || name === "sync_usage") return state();
   if (name === "get_usage_speed") return speedPreview();
   if (name === "get_usage_detail") return rows.find((r) => r.id === args.id);
-  if (name === "get_usage_calculator_totals") {
-    const filter = args.filter as UsageFilter;
-    const matches = rows
-      .filter(
-        (row) =>
-          (!filter.client || row.client === filter.client) &&
-          underKey(row, filter.entryKey) &&
-          (!filter.start || row.startedAt >= filter.start) &&
-          (!filter.end || row.startedAt <= filter.end),
-      )
-      .map((row) => ({
-        ...row,
-        attempts: row.attempts.filter(
-          (a) =>
-            (!filter.provider || a.provider === filter.provider) &&
-            (!filter.model || a.pricingModel === filter.model),
-        ),
-      }))
-      .filter((row) => row.attempts.length);
-    return {
-      ...total(matches),
-      attempts: matches.reduce((n, row) => n + row.attempts.length, 0),
-    };
+  if (name === "get_usage_calculator_totals")
+    return historyTotals(args.filter as UsageFilter);
+  if (name === "get_usage_trend")
+    return trendPreview(args.filter as UsageFilter, args.split as TrendSplit);
+  if (name === "get_unpriced_usage")
+    return unpricedPreview(args.filter as UsageFilter);
+  if (name === "preview_reprice")
+    return repricePreview(args.scope as RepriceScope, price.config);
+  if (name === "reprice_usage") {
+    playReprice(reprice(price.config), (event) => emit(event, {}));
+    return structuredClone(price);
   }
   if (name === "get_claude_requested_models") {
     const counts = new Map<string, number>();
@@ -866,22 +857,34 @@ export function usagePreview(
       config: args.config as PricingView["config"],
       revision: crypto.randomUUID(),
     };
-    price.models = { ...price.models, ...price.config.fixed };
+    priceUnpriced(price.config);
     emit("pricing-state", {});
     return structuredClone(price);
   }
   if (name === "search_pricing") {
-    const matches = Object.entries(price.models)
-      .filter(([model]) =>
+    const { config } = price;
+    const listed = args.used
+      ? usedModels()
+      : [...new Set([...Object.keys(price.models), ...Object.keys(config.fixed)])];
+    const matches = listed
+      .filter((model) =>
         model.toLowerCase().includes(String(args.query).toLowerCase()),
       )
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([model, data]) => ({
+      .flatMap((model) => {
+        const data = cardOf(model, config);
+        return data ? [{ model, data }] : [];
+      })
+      .sort((a, b) => a.model.localeCompare(b.model))
+      .map(({ model, data }) => ({
         model,
         name: null,
-        source: model in price.config.fixed ? "fixed" : "sub2api",
-        matchedModel: model,
-        matchedBy: "exact",
+        source: model in config.fixed
+          ? "fixed"
+          : model === "grok-4.7"
+            ? "models.dev"
+            : "sub2api",
+        matchedModel: config.aliases[model] ?? model,
+        matchedBy: config.aliases[model] ? "user_alias" : "exact",
         data,
       }));
     return {
@@ -892,13 +895,44 @@ export function usagePreview(
       total: matches.length,
     };
   }
+  if (name === "compare_model_prices") {
+    const model = String(args.model);
+    const card = price.models[model];
+    const rate = (key: string, factor = 1) =>
+      String(Number((Number(card?.[key] ?? 0) * factor).toFixed(12)));
+    return {
+      model,
+      context: Number(args.context),
+      referenceAt: Date.now() - 5 * 3_600_000,
+      reason: card ? null : "models.dev 没有这个模型的价格",
+      fields: card
+        ? [
+            {
+              field: "input",
+              weiShaw: rate("input_cost_per_token"),
+              modelsDev: rate("input_cost_per_token"),
+              deviationPercent: "0",
+              level: "equal",
+            },
+            {
+              field: "output",
+              weiShaw: rate("output_cost_per_token"),
+              modelsDev: rate("output_cost_per_token", 1.25),
+              deviationPercent: "25",
+              level: "deviation",
+            },
+          ]
+        : [],
+    } satisfies PriceComparison;
+  }
   if (name.includes("pricing"))
     return name === "open_pricing_directory"
       ? undefined
       : structuredClone(price);
   const f = (args.filter ?? {}) as UsageFilter;
-  // Whatever key the filter names; the overview groups these by key.
-  const everyKey = rows
+  const reached = (r: UsageRecord, match: (a: Attempt) => boolean) =>
+    f.anyAttempt ? r.attempts.some(match) : match(r.attempts.at(-1)!);
+  const selected = rows
     .filter(
       (r) =>
         (!f.source ||
@@ -908,8 +942,10 @@ export function usagePreview(
         (r.finishedAt ?? r.startedAt) >= (f.start ?? 0) &&
         (r.finishedAt ?? r.startedAt) <= (f.end ?? Infinity) &&
         (!f.client || r.client === f.client) &&
-        (!f.provider || r.attempts.at(-1)!.provider === f.provider) &&
-        (!f.model || r.attempts.at(-1)!.pricingModel === f.model) &&
+        (!f.provider ||
+          reached(r, (a) => (a.provider ?? "session") === f.provider)) &&
+        (!f.model || reached(r, (a) => a.pricingModel === f.model)) &&
+        underKey(r, f.entryKey) &&
         (!f.sessionId || r.sessionId === f.sessionId) &&
         (!f.operation ||
           (r.attempts.at(-1)!.operation ?? "model") === f.operation),
@@ -917,7 +953,6 @@ export function usagePreview(
     .sort(
       (a, b) => (b.finishedAt ?? b.startedAt) - (a.finishedAt ?? a.startedAt),
     );
-  const selected = everyKey.filter((row) => underKey(row, f.entryKey));
   if (name === "get_claude_usage_quota") {
     const now = claudeQuotaAt;
     const day = 86_400_000;
@@ -1058,23 +1093,7 @@ export function usagePreview(
       unpricedRequests: 0,
     };
     const previewStats: AntigravityUsageStats = {
-      requests: 18,
-      costUsd: "1.4826",
-      unpricedRequests: 0,
-      tokenMix: {
-        input: 64200,
-        cacheRead: 298400,
-        cacheWrite: 12000,
-        output: 42800,
-        visibleOutput: 24400,
-        reasoning: 18400,
-        total: 417400,
-        thinkingSharePercent: 43,
-        cacheHitPercent: 79.7,
-        cacheReadEligible: 298400,
-        cacheInputEligible: 374600,
-        cacheSavingsUsd: "0.8057",
-      },
+      ...historyMix({ ...f, client: name.split("_")[1] }),
       accounts: [
         {
           id: "ag-oauth-1",
@@ -1161,50 +1180,8 @@ export function usagePreview(
           ],
         },
       ],
-      families: [
-        {
-          family: "gemini",
-          label: "Gemini",
-          requests: 12,
-          tokens: 286000,
-          reasoningTokens: 11800,
-          costUsd: "0.784",
-          sharePercent: 68.5,
-        },
-        {
-          family: "claude",
-          label: "Claude",
-          requests: 6,
-          tokens: 131400,
-          reasoningTokens: 6600,
-          costUsd: "0.6986",
-          sharePercent: 31.5,
-        },
-      ],
     };
-    if (name === "get_claude_usage_stats") {
-      previewStats.accounts = [];
-      previewStats.tokenMix.reasoningReported = false;
-      previewStats.tokenMix.thinkingSharePercent = null;
-      previewStats.families.forEach((family, i) => {
-        family.family = family.label = i
-          ? "claude-opus-4-6"
-          : "claude-sonnet-4-6";
-        family.reasoningReported = false;
-      });
-      previewStats.providers = [
-        {
-          id: "session",
-          requests: 18,
-          tokens: 417400,
-          reasoningTokens: 0,
-          reasoningReported: false,
-          costUsd: "1.4826",
-          unpricedRequests: 0,
-          sharePercent: 100,
-        },
-      ];
-    }
+    if (name === "get_claude_usage_stats") previewStats.accounts = [];
     return previewStats;
   }
   if (name === "get_usage_logs") {
@@ -1224,22 +1201,14 @@ export function usagePreview(
     };
   }
   if (name === "get_usage_curves") return curvesPreview(f);
-  if (name === "get_usage_dashboard") {
-    const group = (key: (r: UsageRecord) => string, of = selected) =>
-      [...new Set(of.map(key))].map((id) => ({
-        id,
-        totals: total(of.filter((r) => key(r) === id)),
-      }));
-    const d: Dashboard = {
-      totals: total(selected),
-      providers: group((r) => r.attempts.at(-1)!.provider ?? "session"),
-      models: group((r) => r.attempts.at(-1)!.pricingModel ?? "unknown"),
-      entryKeys: group((r) => r.entryKey ?? ownEntryKey, everyKey),
-      detailSince: 0,
-      sources: Object.fromEntries(
-        group((r) => r.source).map((g) => [g.id, g.totals.requests]),
-      ),
-    };
-    return d;
-  }
+  if (name === "get_usage_dashboard")
+    return {
+      totals: historyTotals(f),
+      providers: historyGroups(f, "provider"),
+      models: historyGroups(f, "model"),
+      // Of every key, whichever one the filter names.
+      entryKeys: historyGroups({ ...f, entryKey: undefined }, "entryKey"),
+      detailSince: keptSince(),
+      sources: historySources(f),
+    } satisfies Dashboard;
 }

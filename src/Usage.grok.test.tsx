@@ -50,7 +50,7 @@ function attempt(id: string, model: string, usage: Tokens): Attempt {
     durationMs: 1_000,
     firstTokenMs: 100,
     stream: false,
-    transport: "session",
+    transport: "session_prompt",
     tokens: usage,
     serviceTier: null,
     price: null,
@@ -145,124 +145,34 @@ it("keeps historical Grok round details separate from request counts", async () 
     /^fixture-grok-session$/,
   );
   expect(detailValue(dialog, "模型调用")).toHaveTextContent(/^2$/);
-  const modelUsage = screen.getByRole("heading", { name: "模型用量" })
-    .nextElementSibling as HTMLElement;
-  expect(
-    within(modelUsage).getByText("估算费用", { selector: "dt" })
-      .nextElementSibling,
-  ).toHaveTextContent(/—$/);
+  // What a turn comes to is told by its requests, not made of it.
+  expect(screen.queryByText(/未定价/)).not.toBeInTheDocument();
 });
 
-it("keeps Grok request rankings on deduplicated counts", async () => {
+it("counts Grok's requests once, whatever they were tried with", async () => {
   const user = userEvent.setup();
   render(<Usage />);
-
-  await screen.findByRole("table");
-  await user.selectOptions(screen.getByLabelText("用量客户端"), "grok");
-  expect(screen.queryByLabelText("用量来源")).not.toBeInTheDocument();
-  await waitFor(() => {
-    expect(lastFilter("get_usage_dashboard")).toMatchObject({
-      client: "grok",
-    });
-  });
-  expect(lastFilter("get_usage_dashboard").source).toBeUndefined();
-  expect(lastFilter("get_usage_logs").source).toBeUndefined();
-  await user.click(screen.getByRole("tab", { name: "模型" }));
-
-  const table = await waitFor(() => {
-    const candidate = screen.getByRole("table");
-    expect(candidate).toHaveClass("usage-ranking");
-    return candidate;
-  });
-  const countButton = table.querySelector<HTMLButtonElement>(
-    "thead th:nth-child(2) button",
+  await user.selectOptions(screen.getByLabelText("平台"), "grok");
+  await waitFor(() =>
+    expect(lastFilter("get_usage_trend")).toMatchObject({ client: "grok" }),
   );
-  if (!countButton) throw new Error("模型榜单缺少调用数排序表头");
-
-  const rows = () =>
-    Array.from(table.querySelectorAll("tbody tr"), (row) => {
-      const cells = row.querySelectorAll("td");
-      return {
-        model: cells[0]?.textContent?.trim(),
-        count: cells[1]?.textContent?.trim(),
-      };
-    });
-  const countLabel = countButton.textContent?.trim();
-  const initialRows = rows();
-
-  await user.click(countButton);
-  await waitFor(() => expect(rows()).not.toEqual(initialRows));
-  const sortedRows = rows();
-
-  expect({ countLabel, initialRows, sortedRows }).toEqual({
-    countLabel: "请求",
-    initialRows: [
-      { model: "fixture-grok-model-two", count: "1" },
-      { model: "fixture-grok-model-one", count: "0" },
-    ],
-    sortedRows: [
-      { model: "fixture-grok-model-one", count: "0" },
-      { model: "fixture-grok-model-two", count: "1" },
-    ],
-  });
-});
-
-it("filters only models without successes or consumption before sorting and pagination", async () => {
-  const zero = (id: string, requests: number) => {
-    const group = modelGroup(id, requests, requests);
-    group.totals.tokens = {
-      input: null,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: null,
-    };
-    return group;
-  };
-  const hidden = zero("failed-without-usage", 999);
-  const models = Array.from({ length: 21 }, (_, i) => {
-    const group = zero(`used-model-${i.toString().padStart(2, "0")}`, 21 - i);
-    if (i === 0) group.totals.success = 1;
-    else if (i === 1) group.totals.cost = "0.00000001";
-    else {
-      const fields: (keyof Tokens)[] = [
-        "input",
-        "output",
-        "cacheRead",
-        "cacheWrite",
-        "inclusiveInput",
-        "reasoning",
-        "cacheWrite5m",
-        "cacheWrite1h",
-        "imageInput",
-        "imageCacheRead",
-        "imageOutput",
-        "audioInput",
-        "audioOutput",
-      ];
-      group.totals.tokens[fields[(i - 2) % fields.length]] = 1;
-    }
-    return group;
-  });
-  answer("get_usage_dashboard", () => ({
-    ...structuredClone(dashboard),
-    models: [hidden, ...models],
-    providers: [hidden],
-  }));
-  const user = userEvent.setup();
-  render(<Usage />);
-  await screen.findByRole("table");
-  await user.click(screen.getByRole("tab", { name: "模型" }));
-  expect(screen.queryByText(hidden.id)).not.toBeInTheDocument();
-  expect(screen.getByText("21 条")).toBeInTheDocument();
-  expect(screen.getByText("used-model-00")).toBeInTheDocument();
-  expect(screen.getByText("used-model-01")).toBeInTheDocument();
-  expect(screen.getAllByRole("row")).toHaveLength(21);
-  await user.click(screen.getByRole("button", { name: "下一页" }));
-  expect(screen.getAllByRole("row")).toHaveLength(2);
-  expect(screen.getByText("used-model-20")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
-  await user.click(screen.getByRole("tab", { name: "供应商" }));
+  expect(lastFilter("get_usage_trend").source).toBeUndefined();
+  // A model whose requests were all completed by another has its use alone.
+  const rows = within(await screen.findByRole("table"))
+    .getAllByRole("row")
+    .slice(1);
   expect(
-    screen.getByText(`供应商 ${hidden.id.slice(0, 8)}`),
-  ).toBeInTheDocument();
+    rows.map((row) => {
+      const cells = within(row).getAllByRole("cell");
+      return [cells[0].textContent, cells[4].textContent];
+    }),
+  ).toEqual([
+    ["fixture-grok-model-two", "1"],
+    ["fixture-grok-model-one", "0"],
+  ]);
+  await user.click(screen.getByRole("tab", { name: "请求" }));
+  await waitFor(() =>
+    expect(lastFilter("get_usage_logs")).toMatchObject({ client: "grok" }),
+  );
+  expect(lastFilter("get_usage_logs").source).toBeUndefined();
 });

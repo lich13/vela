@@ -1,24 +1,27 @@
-import { tr } from "./i18n";
+import { localeTag, tr } from "./i18n";
 import type { Attempt, Tokens } from "./usage-types";
 
-const DATE_FORMAT = new Intl.DateTimeFormat("zh-CN", {
-  month: "2-digit",
-  day: "2-digit",
+const DAY = { month: "2-digit", day: "2-digit" } as const;
+const CLOCK = {
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",
-  hour12: false,
+  hourCycle: "h23",
+} as const;
+const DAY_FORMAT = new Intl.DateTimeFormat(localeTag(), DAY);
+const CLOCK_FORMAT = new Intl.DateTimeFormat(localeTag(), CLOCK);
+const MOMENT_FORMAT = new Intl.DateTimeFormat(localeTag(), {
+  ...DAY,
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
 });
-
-const PRECISE_DATE_FORMAT = new Intl.DateTimeFormat("zh-CN", {
+const DATE_FORMAT = new Intl.DateTimeFormat(localeTag(), { ...DAY, ...CLOCK });
+const PRECISE_DATE_FORMAT = new Intl.DateTimeFormat(localeTag(), {
   year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
+  ...DAY,
+  ...CLOCK,
   fractionalSecondDigits: 3,
-  hour12: false,
 });
 
 const validTime = (n: number) => Number.isFinite(n) && Math.abs(n) <= 8.64e15;
@@ -35,12 +38,25 @@ export const localSecond = (at: number) => {
  */
 export const endOf = (to: string) =>
   new Date(to).getTime() + (to.endsWith("T23:59") ? 59_999 : 0);
-export const date = (n: number) =>
-  validTime(n) ? DATE_FORMAT.format(n) : "Invalid Date";
-export const preciseDate = (n: number) =>
-  validTime(n) ? PRECISE_DATE_FORMAT.format(n) : "Invalid Date";
+const wrote = (format: Intl.DateTimeFormat) => (n: number) =>
+  validTime(n) ? format.format(n) : "Invalid Date";
+export const date = wrote(DATE_FORMAT);
+export const dayText = wrote(DAY_FORMAT);
+export const clockText = wrote(CLOCK_FORMAT);
+/** When something of a while ago was, to the minute. */
+export const momentText = wrote(MOMENT_FORMAT);
+export const preciseDate = wrote(PRECISE_DATE_FORMAT);
 export const seconds = (ms: number, digits: 2 | 3) =>
   `${(ms / 1000).toFixed(digits)}s`;
+/** Money as it is read at a glance: to the cent. */
+export function dollars(cost: number | string): string {
+  const n = Number(cost);
+  if (n > 0 && n < 0.005) return "<$0.01";
+  return `$${n.toLocaleString(localeTag(), {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
 // 1024 to a step, one decimal from KB up: 718.6 KB.
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;

@@ -16,6 +16,78 @@
   font-weight: 600;
 }
 
+.drawer-body h3 > small {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+
+/* So many, at so much each, is so much. */
+.usage-charges {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  border-spacing: 0;
+  border-collapse: separate;
+  background: var(--surface);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-charges :is(th, td) {
+  height: 28px;
+  padding: 3px 0 3px 10px;
+  border-top: 1px solid var(--line);
+  font-weight: 400;
+  text-align: right;
+}
+
+.usage-charges :is(th, td):first-child {
+  padding-left: 12px;
+  text-align: left;
+}
+
+.usage-charges :is(th, td):last-child {
+  padding-right: 12px;
+}
+
+.usage-charges thead th {
+  height: 26px;
+  border-top: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.usage-charges td:nth-child(3),
+.usage-charges .is-within > * {
+  color: var(--muted);
+}
+
+.usage-charges .is-within > * {
+  border-top-color: transparent;
+}
+
+.usage-charges .is-within > th {
+  padding-left: 24px;
+}
+
+.usage-charges th > small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.usage-charges tfoot > tr > * {
+  height: 34px;
+  font-weight: 600;
+}
+
+.usage-charges tfoot .tag {
+  margin-left: 6px;
+  font-weight: 500;
+}
+
 /* --- Forms. */
 .usage-actions {
   display: flex;
@@ -92,41 +164,137 @@
   margin: 12px 0;
 }
 
-/* --- Prices: which to sync, how to bill. */
-.usage-price-picker {
-  max-height: 46vh;
-  margin-top: 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  overflow: auto;
+/* --- What a model costs, and how a request is priced. */
+.drawer-body .usage-price-form h3 {
+  margin: 4px 0 8px;
 }
 
-.usage-price-picker label {
+/* On a row of its own, as wide as the rest. */
+.usage-price-fields > .is-alone {
+  grid-column: 1 / -1;
+  width: calc(50% - 6px);
+}
+
+.usage-price-form .usage-field {
+  align-content: end;
+}
+
+.usage-price-form details {
+  margin-top: 4px;
+}
+
+.usage-price-form details > .usage-field {
+  margin-top: 6px;
+}
+
+/* What the change comes to and the buttons stay in sight under a long form. */
+.usage-form-foot {
+  position: sticky;
+  bottom: -20px;
+  z-index: 2;
+  margin: 16px -18px -20px;
+  padding: 12px 18px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--canvas);
+}
+
+.drawer-body .usage-form-foot > .form-actions {
+  margin-top: 0;
+}
+
+.usage-form-foot > :not(:last-child) {
+  margin: 0 0 12px;
+}
+
+.usage-trial {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-trial[data-stale] {
+  opacity: 0.55;
+}
+
+.usage-trial > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.usage-trial > span,
+.usage-trial > label > span {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+
+.usage-trial b {
+  font-weight: 600;
+}
+
+/* --- How the list of requests is laid out. */
+.usage-list-settings {
+  width: 380px;
+}
+
+.usage-list-settings > :is(.group, fieldset) {
+  margin: 0 20px 14px;
+}
+
+.usage-list-settings > fieldset {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+  padding: 0;
+  border: 0;
+}
+
+.usage-list-settings legend {
+  padding: 0 0 4px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.usage-list-settings fieldset > label {
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 28px;
-  padding: 0 4px 0 10px;
 }
 
-.usage-price-picker label:hover {
-  background: var(--hover);
+:is(.usage-list-settings, .usage-reprice) > .modal-actions {
+  padding: 0 20px 18px;
 }
 
-.usage-price-picker span {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
+/* --- What history would come to. */
+.usage-reprice > :not(.modal-heading, .modal-actions, .usage-reprice-models) {
+  margin: 0 20px 12px;
 }
 
-.usage-price-picker .icon-button {
-  width: 24px;
-  height: 24px;
+.usage-reprice-sum {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
-.usage-billing-mapping {
-  margin-top: 12px;
+.usage-reprice-sum > span {
+  color: var(--muted);
+}
+
+.usage-reprice-sum > strong {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.usage-reprice-models {
+  min-height: 0;
+  max-height: 260px;
+  margin: 0 20px 14px;
+  overflow: auto;
 }
 
 .price-mapping-rule {
@@ -152,7 +320,7 @@
 }
 
 /* --- What the usage would have cost at other prices. */
-.usage-calculator fieldset {
+:is(.usage-calculator, .usage-price-form) fieldset {
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -167,18 +335,8 @@
   align-content: end;
 }
 
-.usage-calculator-section {
-  margin-top: 4px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-
 .usage-calculator-result {
   margin-top: 16px;
-  padding: 4px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
 }
 
 .usage-calculator-total {
@@ -186,37 +344,13 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 0;
+  padding: 0 2px 8px;
 }
 
 .usage-calculator-total output {
   font-size: var(--text-xl);
   font-weight: 600;
   overflow-wrap: anywhere;
-}
-
-.usage-calculator-result table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-calculator-result :is(th, td) {
-  padding: 5px 0 5px 8px;
-  border-top: 1px solid var(--line);
-  font-weight: 400;
-  text-align: right;
-}
-
-.usage-calculator-result th:first-child {
-  padding-left: 0;
-  text-align: left;
-}
-
-.usage-calculator-result thead th {
-  color: var(--muted);
-  font-size: var(--text-xs);
 }
 
 /* --- A bill to export. */

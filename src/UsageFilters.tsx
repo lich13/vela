@@ -1,174 +1,191 @@
 import { tr } from "./i18n";
-import { useRef, useState } from "react";
-import { CalendarDays, ChevronDown } from "lucide-react";
-import {
-  cycleBrief,
-  cycleExact,
-  type ClaudeCycle,
-  type ClaudeCycles,
-} from "./usage-cycles";
+import type { ReactNode } from "react";
+import { X } from "lucide-react";
 import { OPERATION_LABELS } from "./usage-operations";
+import { slotName } from "./usage-trend";
 import { clientName, ownEntryKey } from "./usage-types";
-import type { UsageView } from "./usage-view";
-import UsageTimeRange, { ranges } from "./UsageTimeRange";
+import { unfiltered, type UsageView } from "./usage-view";
 
 const clients = ["codex", "claude", "antigravity", "grok", "dsh", "pi"];
 
-/** What the usage page is narrowed to: whose requests, of what kind and when. */
+function Filter({
+  label,
+  all,
+  value,
+  onPick,
+  children,
+}: {
+  label: string;
+  /** What it says while it narrows nothing. */
+  all: string;
+  value: string;
+  onPick: (value: string) => void;
+  children: ReactNode;
+}) {
+  return (
+    <select
+      className={value ? "compact is-set" : "compact"}
+      aria-label={label}
+      value={value}
+      onChange={(e) => onPick(e.target.value)}
+    >
+      <option value="">{all}</option>
+      {children}
+    </select>
+  );
+}
+
+/** What the usage page is narrowed to beside its time. */
 export default function UsageFilters({
   view,
   narrow,
-  independent,
-  curved,
   providers,
-  name,
+  providerName,
+  models,
   keyed,
   entryKey,
   keyOptions,
   keyLabel,
-  range,
-  picked,
-  cycles,
 }: {
   view: UsageView;
   narrow: (next: Partial<UsageView>) => void;
-  /** A client's own page: it is of that client, and counts by no key. */
-  independent: boolean;
-  /** The curves know nothing of a request but its client and provider. */
-  curved: boolean;
   /** The providers the page can be narrowed to, by name. */
   providers: Record<string, string>;
-  name: (id: string | null) => string;
+  providerName: (id: string | null) => string;
+  models: string[];
   /** The page says something of keys. */
   keyed: boolean;
   entryKey: string;
   keyOptions: string[];
   keyLabel: (id: string) => string;
-  range: string;
-  /** The cycle of Claude's in force, if one is. */
-  picked: ClaudeCycle | null;
-  cycles: ClaudeCycles;
 }) {
-  const [timeOpen, setTimeOpen] = useState(false);
-  const timeButton = useRef<HTMLButtonElement>(null);
-  const { client, provider, operation, tab } = view;
+  const { tab, client, provider, model, operation, status } = view;
+  // The curves know nothing of a request but its client and provider.
+  const whole = tab !== "stability";
+  const slot = whole ? view.slots.at(-1) : undefined;
+  const set =
+    client ||
+    provider ||
+    (whole && (model || operation || entryKey)) ||
+    (tab === "requests" && status) ||
+    slot;
   return (
-    <div
-      className={[
-        "usage-filters",
-        keyed && "with-key",
-        picked && !picked.live && "cycle-wide",
-      ]
-        .filter(Boolean)
-        .join(" ")}
-    >
-      <select
-        aria-label={tr`用量客户端`}
+    <div className="usage-filters" role="group" aria-label={tr`筛选`}>
+      {slot && (
+        <button
+          type="button"
+          className="usage-slot"
+          title={tr`取消按时段筛选`}
+          onClick={() => narrow({ slots: view.slots.slice(0, -1) })}
+        >
+          {slotName(slot)}
+          <X size={12} aria-hidden="true" />
+        </button>
+      )}
+      <Filter
+        label={tr`平台`}
+        all={tr`全部平台`}
         value={client}
-        disabled={independent}
-        onChange={(e) =>
-          narrow({
-            client: e.target.value,
-            provider: "",
-            curvePick: "",
-            entryKey: "",
-          })
+        onPick={(client) =>
+          narrow({ client, provider: "", curvePick: "", entryKey: "" })
         }
       >
-        <option value="">{tr`全部客户端`}</option>
         {clients.map((id) => (
           <option key={id} value={id}>
             {id === "dsh" ? "DeepSeek Harness" : clientName(id)}
           </option>
         ))}
-      </select>
-      <select
-        aria-label={tr`用量供应商`}
+      </Filter>
+      <Filter
+        label={tr`供应商`}
+        all={tr`全部供应商`}
         value={provider}
-        onChange={(e) => narrow({ provider: e.target.value, curvePick: "" })}
+        onPick={(provider) => narrow({ provider, curvePick: "" })}
       >
-        <option value="">{tr`全部供应商`}</option>
-        {Object.entries(providers).map(([id, n]) => (
+        {Object.entries(providers).map(([id, name]) => (
           <option key={id} value={id}>
-            {n}
+            {name}
           </option>
         ))}
-        {/* The curves list every provider the records know: one deleted
-            since, and under Antigravity the agy gateway's, where the
+        {/* The chart and the curves name every provider the records know: one
+            deleted since, and under Antigravity the agy gateway's, where the
             choices are its accounts. Chosen there, it is a choice here. */}
         {provider &&
           provider !== "session" &&
           !Object.hasOwn(providers, provider) && (
-            <option value={provider}>{name(provider)}</option>
+            <option value={provider}>{providerName(provider)}</option>
           )}
         {(["antigravity", "claude", "pi"].includes(client) ||
-          tab === "antigravity" ||
           provider === "session") && (
           <option value="session">{tr`本机会话（未归属）`}</option>
         )}
-      </select>
-      <select
-        aria-label={tr`请求类型`}
-        value={operation}
-        disabled={curved}
-        onChange={(e) => narrow({ operation: e.target.value })}
-      >
-        <option value="">{tr`全部类型`}</option>
-        {Object.entries(OPERATION_LABELS).map(([value, label]) => (
-          <option key={value} value={value}>
-            {label.short}
-          </option>
-        ))}
-      </select>
-      {keyed && (
-        <select
-          aria-label={tr`用量 Key`}
-          value={entryKey}
-          disabled={independent || curved}
-          onChange={(e) => narrow({ entryKey: e.target.value })}
-        >
-          <option value="">{tr`全部 Key`}</option>
-          <option value={ownEntryKey}>{tr`本机 Key`}</option>
-          {keyOptions.map((id) => (
-            <option key={id} value={id}>
-              {keyLabel(id)}
-            </option>
-          ))}
-        </select>
+      </Filter>
+      {whole && (
+        <>
+          <Filter
+            label={tr`模型`}
+            all={tr`全部模型`}
+            value={model}
+            onPick={(model) => narrow({ model })}
+          >
+            {(model && !models.includes(model) ? [model, ...models] : models).map(
+              (id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ),
+            )}
+          </Filter>
+          <Filter
+            label={tr`请求类型`}
+            all={tr`全部类型`}
+            value={operation}
+            onPick={(operation) => narrow({ operation })}
+          >
+            {Object.entries(OPERATION_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label.name}
+              </option>
+            ))}
+          </Filter>
+          {keyed && (
+            <Filter
+              label="Key"
+              all={tr`全部 Key`}
+              value={entryKey}
+              onPick={(entryKey) => narrow({ entryKey })}
+            >
+              <option value={ownEntryKey}>{tr`本机 Key`}</option>
+              {keyOptions.map((id) => (
+                <option key={id} value={id}>
+                  {keyLabel(id)}
+                </option>
+              ))}
+            </Filter>
+          )}
+        </>
       )}
-      <button
-        ref={timeButton}
-        type="button"
-        className="usage-time-button"
-        aria-label={tr`用量时间范围`}
-        aria-haspopup="dialog"
-        aria-expanded={timeOpen}
-        title={picked ? cycleExact(picked) : undefined}
-        onClick={() => setTimeOpen(true)}
-      >
-        <CalendarDays size={13} aria-hidden="true" />
-        <span>
-          {picked
-            ? cycleBrief(picked)
-            : ranges.find(([id]) => id === range)?.[1]}
-        </span>
-        <ChevronDown size={13} aria-hidden="true" />
-      </button>
-      {timeOpen && (
-        <UsageTimeRange
-          range={range}
-          from={view.from}
-          to={view.to}
-          live={view.live}
-          cycles={tab === "claude" && cycles.supported ? cycles : undefined}
-          chosen={picked}
-          anchor={timeButton.current}
-          close={() => setTimeOpen(false)}
-          apply={(next) => {
-            narrow(next);
-            setTimeOpen(false);
-          }}
-        />
+      {tab === "requests" && (
+        <Filter
+          label={tr`请求状态`}
+          all={tr`全部状态`}
+          value={status}
+          onPick={(status) => narrow({ status })}
+        >
+          {["2xx", "4xx", "5xx"].map((value) => (
+            <option key={value}>{value}</option>
+          ))}
+          <option value="none">{tr`会话 / 无状态码`}</option>
+        </Filter>
+      )}
+      {set && (
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => narrow({ ...unfiltered, slots: [] })}
+        >
+          {tr`清除筛选`}
+        </button>
       )}
     </div>
   );

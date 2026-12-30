@@ -1,14 +1,18 @@
 import { tr } from "./i18n";
 import { memo, useMemo, type ReactNode } from "react";
-import { AlertTriangle, SlidersHorizontal } from "lucide-react";
-import { useDetailsMenu } from "./DetailsMenu";
+import { AlertTriangle } from "lucide-react";
 import {
   clientName,
+  compact,
+  money,
+  numeric,
   type UsageRecord,
   type UsageSettings,
 } from "./usage-types";
 import {
+  clockText,
   date,
+  dayText,
   formatBytes,
   preciseDate,
   promptTokens,
@@ -21,108 +25,17 @@ import {
   cacheHitRate,
   columnVisible,
   interruptionLabel,
-  logColumns,
-  logMoney,
-  logNumber,
   logTiming,
   estimatedTimeNote,
   estimatedFirstToken,
   estimatedFirstTokenNote,
   measuredFirstToken,
+  onSubscription,
+  unpriced,
   unpricedReason,
   type LogColumn,
 } from "./usage-log-columns";
-import {
-  OPERATION_LABELS,
-  operationName,
-  TOOL_OPERATIONS,
-} from "./usage-operations";
-
-export function UsageLogControls({
-  settings,
-  change,
-  status,
-  onStatusChange,
-}: {
-  settings: UsageSettings | undefined;
-  /** Changes some of the settings, given what they are by then. */
-  change: (change: (now: UsageSettings) => Partial<UsageSettings>) => void;
-  status: string;
-  onStatusChange: (status: string) => void;
-}) {
-  const { props } = useDetailsMenu();
-  return (
-    <div className="usage-log-controls" role="group" aria-label={tr`请求日志工具`}>
-      <details className="usage-log-settings" {...props}>
-        <summary
-          className={`secondary compact${status ? " is-narrowed" : ""}`}
-          title={status ? tr`请求状态已筛选` : undefined}
-        >
-          <SlidersHorizontal size={13} aria-hidden="true" />
-          <span>{tr`列表设置`}</span>
-          {status && <b>{status === "none" ? tr`无状态码` : status}</b>}
-        </summary>
-        <div className="menu-popover">
-          <label className="usage-list-setting">
-            {tr`状态`}
-            <select
-              aria-label={tr`请求状态`}
-              value={status}
-              onChange={(e) => onStatusChange(e.target.value)}
-            >
-              <option value="">{tr`全部状态`}</option>
-              {["2xx", "4xx", "5xx"].map((value) => (
-                <option key={value}>{value}</option>
-              ))}
-              <option value="none">{tr`会话 / 无状态码`}</option>
-            </select>
-          </label>
-          <label className="usage-list-setting">
-            {tr`数字`}
-            <select
-              aria-label={tr`日志数字格式`}
-              value={settings?.logNumberMode === "exact" ? "exact" : "compact"}
-              disabled={!settings}
-              onChange={(e) => {
-                const logNumberMode = e.target.value as "compact" | "exact";
-                change(() => ({ logNumberMode }));
-              }}
-            >
-              <option value="compact">{tr`紧凑数字`}</option>
-              <option value="exact">{tr`精确数字`}</option>
-            </select>
-          </label>
-          <div className="usage-column-options">
-            {logColumns.map((column) => (
-              <label key={column.id}>
-                <input
-                  type="checkbox"
-                  disabled={column.id === "time" || !settings}
-                  checked={columnVisible(column.id, settings)}
-                  onChange={(e) => {
-                    const visible = e.target.checked;
-                    change(({ logColumns }) => ({
-                      logColumns: { ...logColumns, [column.id]: visible },
-                    }));
-                  }}
-                />
-                {column.label}
-              </label>
-            ))}
-          </div>
-          <button
-            type="button"
-            className="usage-list-reset"
-            disabled={!settings}
-            onClick={() => change(() => ({ logColumns: {} }))}
-          >
-            {tr`恢复默认列`}
-          </button>
-        </div>
-      </details>
-    </div>
-  );
-}
+import { operationName, TOOL_OPERATIONS } from "./usage-operations";
 
 /**
  * The columns of the table. Two figures that are read together stand one over
@@ -166,12 +79,15 @@ const UsageLogRow = memo(function UsageLogRow({
   row: r,
   columns,
   exact,
+  today,
   name,
   open,
 }: {
   row: UsageRecord;
   columns: typeof COLUMNS;
   exact: boolean;
+  /** The day that goes without saying. */
+  today: string;
   name: (id: string | null) => string;
   open: (r: UsageRecord) => void;
 }) {
@@ -184,6 +100,7 @@ const UsageLogRow = memo(function UsageLogRow({
   const approx = timing?.estimated ? "≈" : "";
   const estimated = approx && ` · ${estimatedTimeNote}`;
 
+  const write = exact ? numeric : compact;
   const token = (
     value: number | null | undefined,
     field: string,
@@ -195,15 +112,15 @@ const UsageLogRow = memo(function UsageLogRow({
       aria-label={
         value == null
           ? `— · ${missingReason(a, field, r.source)}`
-          : logNumber(value, true)
+          : numeric(value)
       }
       title={
         value == null
           ? missingReason(a, field, r.source)
-          : [logNumber(value, true), extra].filter(Boolean).join(" · ")
+          : [numeric(value), extra].filter(Boolean).join(" · ")
       }
     >
-      {logNumber(value, exact)}
+      {write(value)}
     </span>
   );
   const metric = (tone: string, title: string, value: string) => (
@@ -219,7 +136,7 @@ const UsageLogRow = memo(function UsageLogRow({
         "input",
         native
           ? undefined
-          : tr`原始输入 ${logNumber(a.rawInputTokens ?? a.inclusiveInputTokens, true)} · ${a.inputBasis === "exclusive" ? tr`不含缓存` : a.inputBasis === "inclusive" ? tr`含缓存` : tr`口径未知`}`,
+          : tr`原始输入 ${numeric(a.rawInputTokens ?? a.inclusiveInputTokens)} · ${a.inputBasis === "exclusive" ? tr`不含缓存` : a.inputBasis === "inclusive" ? tr`含缓存` : tr`口径未知`}`,
       );
     if (field === "output")
       return token(t.output, "output", tr`包含已报告的推理 token`);
@@ -228,7 +145,7 @@ const UsageLogRow = memo(function UsageLogRow({
       return token(
         t.cacheWrite,
         "cache_write",
-        `5m ${logNumber(t.cacheWrite5m, true)} · 1h ${logNumber(t.cacheWrite1h, true)}`,
+        `5m ${numeric(t.cacheWrite5m)} · 1h ${numeric(t.cacheWrite1h)}`,
       );
     if (field === "reasoning") return token(t.reasoning, "reasoning");
     if (field === "hitRate") {
@@ -292,10 +209,7 @@ const UsageLogRow = memo(function UsageLogRow({
     );
   };
 
-  const finishedTs = r.finishedAt ?? r.startedAt;
-  const formattedDate = date(finishedTs);
-  const [day, clock] = formattedDate.split(" ");
-  const formattedPrecise = preciseDate(finishedTs);
+  const finishedAt = r.finishedAt ?? r.startedAt;
   // A request of pi's sessions that went to its provider directly is named
   // by pi's provider.
   const piProvider =
@@ -358,22 +272,42 @@ const UsageLogRow = memo(function UsageLogRow({
               {tr`思考 ${a.reasoningEffort[0].toUpperCase() + a.reasoningEffort.slice(1)}`}
             </span>
           )}
-          {a.stream && !native && <span>{tr`流式`}</span>}
           {(a.operation === "compaction" || a.compactionKind) && (
             <span>{tr`压缩`}</span>
           )}
-          {a.operation &&
-            a.operation !== "model" &&
-            a.operation !== "compaction" && (
-              <span>{OPERATION_LABELS[a.operation]?.short}</span>
-            )}
+          {!tool && operationName(a.operation) && (
+            <span>{operationName(a.operation)}</span>
+          )}
         </small>
       </>
     );
   };
-  const costTitle = native
-    ? tr`轮次汇总不估算费用`
-    : (a.price?.cost ?? unpricedReason(a));
+  const costCell = () => {
+    if (native) return <span title={tr`轮次汇总不估算费用`}>—</span>;
+    if (!a.price) {
+      const reason = unpriced(a) ? unpricedReason(a) : tr`没有可计费的用量`;
+      return (
+        <span
+          className="muted"
+          tabIndex={0}
+          aria-label={reason}
+          title={reason}
+        >
+          {unpriced(a) ? tr`未定价` : "—"}
+        </span>
+      );
+    }
+    const { cost, multiplier } = a.price;
+    return (
+      <span tabIndex={0} title={`$${cost}`}>
+        {exact ? `$${cost}` : money(cost)}
+        <small className="usage-log-notes">
+          {onSubscription(a) && <span>{tr`订阅`}</span>}
+          {Number(multiplier) !== 1 && <span>×{multiplier}</span>}
+        </small>
+      </span>
+    );
+  };
 
   return (
     <tr
@@ -385,7 +319,7 @@ const UsageLogRow = memo(function UsageLogRow({
       onKeyDown={(e) => {
         if (e.key === "Enter") open(r);
       }}
-      aria-label={`${formattedDate} ${providerLabel} ${native ? tr`轮次详情` : tr`请求详情`}`}
+      aria-label={`${date(finishedAt)} ${providerLabel} ${native ? tr`轮次详情` : tr`请求详情`}`}
     >
       {columns.map((column) => (
         <td
@@ -394,9 +328,11 @@ const UsageLogRow = memo(function UsageLogRow({
           className={column.end ? "is-end" : undefined}
         >
           {column.id === "time" ? (
-            <time title={formattedPrecise}>
-              <span>{clock}</span>
-              <small>{day}</small>
+            <time title={preciseDate(finishedAt)}>
+              <span>{clockText(finishedAt)}</span>
+              {dayText(finishedAt) !== today && (
+                <small>{dayText(finishedAt)}</small>
+              )}
             </time>
           ) : column.id === "provider" ? (
             <span
@@ -414,21 +350,7 @@ const UsageLogRow = memo(function UsageLogRow({
           ) : column.id === "model" ? (
             modelCell()
           ) : column.id === "cost" ? (
-            <span
-              className={native || a.price ? undefined : "muted"}
-              tabIndex={0}
-              aria-label={costTitle}
-              title={costTitle}
-            >
-              {native
-                ? "—"
-                : a.price
-                  ? logMoney(a.price.cost, exact)
-                  : tr`未定价`}
-              {!native && a.price && Number(a.price.multiplier) !== 1 && (
-                <small>×{a.price.multiplier}</small>
-              )}
-            </span>
+            costCell()
           ) : (
             column.fields.map((field) => (
               <span
@@ -500,6 +422,7 @@ export default function UsageLogTable({
               row={r}
               columns={columns}
               exact={settings?.logNumberMode === "exact"}
+              today={dayText(Date.now())}
               name={name}
               open={open}
             />

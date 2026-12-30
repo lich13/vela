@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { localeTag, said, tr } from "./i18n";
 import type { ClaudeUsageQuota } from "./usage-types";
 
 /** A stretch of time Claude counts an account's use over, to narrow the page to. */
@@ -34,23 +34,23 @@ export const currentCycle = "claude:cycle";
 /** Whether a time range the page holds is one of Claude's cycles. */
 export const isCycle = (range: string) => range.startsWith("claude:");
 
-const day = new Intl.DateTimeFormat("zh-CN", {
+const day = new Intl.DateTimeFormat(localeTag(), {
   year: "numeric",
   month: "2-digit",
   day: "2-digit",
 });
-const monthDay = new Intl.DateTimeFormat("zh-CN", {
+const monthDay = new Intl.DateTimeFormat(localeTag(), {
   month: "2-digit",
   day: "2-digit",
 });
-const minute = new Intl.DateTimeFormat("zh-CN", {
+const minute = new Intl.DateTimeFormat(localeTag(), {
   month: "2-digit",
   day: "2-digit",
   hour: "2-digit",
   minute: "2-digit",
   hourCycle: "h23",
 });
-const second = new Intl.DateTimeFormat("zh-CN", {
+const second = new Intl.DateTimeFormat(localeTag(), {
   year: "numeric",
   month: "2-digit",
   day: "2-digit",
@@ -131,7 +131,7 @@ export function claudeCycles(quota: ClaudeUsageQuota | null): ClaudeCycles {
       week: weekBounds
         ? null
         : quota.error && !quota.windows.length
-          ? quota.error
+          ? said(quota.error)
           : tr`没有进行中的 7d 周期`,
       current: month ? null : tr`Claude Code 没有记录订阅建立时间`,
       past: past.length ? null : tr`还没有过往的订阅周期`,

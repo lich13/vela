@@ -1,5 +1,5 @@
-import { tr } from "./i18n";
-import { date } from "./usage-format";
+import { said, tr } from "./i18n";
+import { date, dollars } from "./usage-format";
 import QuotaWindow, { WindowStats } from "./UsageQuotaWindow";
 import {
   formatCostOrUnpriced,
@@ -21,6 +21,7 @@ function UsageStats({ usage, title }: { usage: SessionUsage; title: string }) {
             usage.costUsd,
             usage.unpricedRequests,
             usage.requests,
+            dollars,
           )}
         </dd>
       </div>
@@ -71,7 +72,7 @@ function QuotaPeriod({
   const bounds = period.bounds;
   return (
     <QuotaWindow
-      label={period.label}
+      label={said(period.label)}
       remaining={remaining}
       used={remaining == null ? null : 100 - remaining}
       starts={bounds?.kind === "range" ? bounds.start : null}
@@ -114,7 +115,7 @@ export default function UsagePiQuota({
       {!quota && <p className="usage-empty">{tr`正在读取官方额度…`}</p>}
       {quota?.error && (
         <p className="form-error" role="alert">
-          {quota.error}
+          {said(quota.error)}
         </p>
       )}
       {quota && !quota.error && groups.length === 0 && (
@@ -133,7 +134,10 @@ export default function UsagePiQuota({
               track.periods.map((period, p) => ({
                 key: `${track.name ?? ""}/${period.label}`,
                 period: track.name
-                  ? { ...period, label: `${track.name} · ${period.label}` }
+                  ? {
+                      ...period,
+                      label: `${said(track.name)} · ${said(period.label)}`,
+                    }
                   : period,
                 // Counted for the periods of the first track.
                 usage: t === 0 ? account.usage?.[p] : null,
@@ -158,7 +162,7 @@ export default function UsagePiQuota({
                     className={account.expired ? "form-error" : "usage-empty"}
                     role={account.expired ? "alert" : undefined}
                   >
-                    {account.note}
+                    {said(account.note)}
                   </p>
                 )}
                 {periods.length > 0 && (

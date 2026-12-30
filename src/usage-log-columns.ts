@@ -1,7 +1,13 @@
 import { tr } from "./i18n";
-import type { Attempt, Tokens, UsageSettings } from "./usage-types";
+import {
+  tokenTotal,
+  type Attempt,
+  type Tokens,
+  type UsageSettings,
+} from "./usage-types";
 import {
   OPERATION_UNITS,
+  TOOL_OPERATIONS,
   type ToolUnit,
   type UsageOperation,
 } from "./usage-operations";
@@ -31,31 +37,6 @@ export function columnVisible(
   return (
     settings?.logColumns?.[id] ?? logColumns.find((c) => c.id === id)!.visible
   );
-}
-export function logNumber(
-  value: number | null | undefined,
-  exact = false,
-): string {
-  if (value == null || !Number.isFinite(value)) return "—";
-  if (exact || value < 10_000)
-    return value.toLocaleString("zh-CN", { maximumFractionDigits: 20 });
-  return `${(value / (value >= 1e6 ? 1e6 : 1e3)).toFixed(1)}${value >= 1e6 ? "M" : "K"}`;
-}
-export function logMoney(
-  value: string | null | undefined,
-  exact = false,
-): string {
-  if (value == null) return "—";
-  if (exact) return `$${value}`;
-  const number = Number(value);
-  if (!Number.isFinite(number)) return "—";
-  if (number === 0) return "$0";
-  const precision = number.toPrecision(4);
-  if (!/[eE]/.test(precision)) return `$${precision}`;
-  const abs = Math.abs(number);
-  if (abs >= 1) return `$${number.toFixed(2)}`;
-  const decimals = Math.min(20, Math.max(0, 3 - Math.floor(Math.log10(abs))));
-  return `$${number.toFixed(decimals)}`;
 }
 export function interruption(a: Attempt): "reported" | "partial" | null {
   if (
@@ -185,6 +166,24 @@ export function logTiming(a: Attempt, source: string): LogTiming {
     speedNote: small ? speedFloorNote : null,
   };
 }
+
+/** Served by an account that pays by the month: its price is what it would be. */
+export const onSubscription = (a: Attempt) =>
+  Boolean(
+    a.subscription ||
+      a.price?.basis?.subscription ||
+      a.price?.source === "subscription",
+  );
+/**
+ * Something was used that no price is known for. One that failed before it
+ * used anything, or never told, lacks no price; nor does a turn of Grok
+ * Build's, whose requests are charged for one by one.
+ */
+export const unpriced = (a: Attempt) =>
+  !a.price &&
+  a.transport !== "session_prompt" &&
+  ((tokenTotal(a.tokens) ?? 0) > 0 ||
+    (a.outcome === "success" && TOOL_OPERATIONS.has(a.operation ?? "model")));
 
 // What a metered tool's answer lacked, when it succeeded unpriced.
 const uncounted: Record<ToolUnit, string> = {

@@ -70,15 +70,11 @@ const settled = () =>
   waitFor(() =>
     expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled(),
   );
-/** The gateways have answered and the overview is on the page. */
-async function shown() {
-  await screen.findByRole("option", { name: "Fixture Provider" });
-  await waitFor(() =>
-    expect(screen.getByText("估算费用").nextElementSibling).toHaveTextContent(
-      "$0.0000",
-    ),
-  );
-}
+/** What the chart can be split by. */
+const splits = () =>
+  within(screen.getByRole("group", { name: "拆分方式" }))
+    .getAllByRole("button")
+    .map((one) => one.textContent);
 
 beforeEach(() => {
   records = [usageRecord()];
@@ -89,24 +85,11 @@ it("says nothing of keys until the instance hands one out or has counted one", a
   for (const handedOut of [undefined, {}]) {
     serve(handedOut);
     const page = render(<Usage />);
-    await shown();
-    expect(screen.queryByLabelText("用量 Key")).toBeNull();
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-      "请求日志",
-      "供应商",
-      "曲线",
-      "模型",
-      "Claude Code",
-      "Antigravity",
-      "pi",
-      "定价",
-    ]);
-    expect(screen.getByLabelText("用量客户端").parentElement).toHaveClass(
-      "usage-filters",
-      { exact: true },
-    );
-    expect(filters("get_usage_dashboard").at(-1)!.entryKey).toBeUndefined();
-    expect(filters("get_usage_logs").at(-1)!.entryKey).toBeUndefined();
+    await screen.findByRole("option", { name: "Fixture Provider" });
+    await screen.findByRole("group", { name: "拆分方式" });
+    expect(screen.queryByLabelText("Key")).toBeNull();
+    expect(splits()).toEqual(["模型", "供应商", "平台"]);
+    expect(filters("get_usage_trend").at(-1)!.entryKey).toBeUndefined();
     page.unmount();
   }
 });
@@ -117,10 +100,8 @@ it("narrows the overview and the request list to the key chosen", async () => {
   const user = userEvent.setup();
   render(<Usage />);
   await screen.findByRole("option", { name: "Fixture CI（Codex）" });
-  const select = screen.getByLabelText("用量 Key");
-  expect(select.parentElement).toHaveClass("usage-filters with-key", {
-    exact: true,
-  });
+  await user.click(screen.getByRole("tab", { name: "请求" }));
+  const select = screen.getByLabelText("Key");
   // Under every client a key says whose it is.
   expect(options(select)).toEqual([
     "全部 Key",
@@ -128,19 +109,6 @@ it("narrows the overview and the request list to the key chosen", async () => {
     "Fixture CI（Codex）",
     "Fixture CI（Claude Code）",
   ]);
-  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-    "请求日志",
-    "供应商",
-    "曲线",
-    "模型",
-    "Key",
-    "Claude Code",
-    "Antigravity",
-    "pi",
-    "定价",
-  ]);
-  expect(filters("get_usage_dashboard").at(-1)!.entryKey).toBeUndefined();
-
   for (const key of [codexKey.id, ownEntryKey]) {
     await user.selectOptions(select, key);
     await waitFor(() => {
@@ -153,7 +121,7 @@ it("narrows the overview and the request list to the key chosen", async () => {
   }
 
   // Another client hands out keys of its own, so the one chosen is let go.
-  await user.selectOptions(screen.getByLabelText("用量客户端"), "claude");
+  await user.selectOptions(screen.getByLabelText("平台"), "claude");
   expect(select).toHaveValue("");
   expect(options(select)).toEqual(["全部 Key", "本机 Key", "Fixture CI"]);
   await waitFor(() => {
@@ -165,21 +133,14 @@ it("narrows the overview and the request list to the key chosen", async () => {
   });
 });
 
-it("lists every key in a tab of its own, whichever one the page is narrowed to", async () => {
+it("tells the keys apart in the chart and the table under it, and goes from one to its requests", async () => {
   counted = { [ownEntryKey]: 3, [codexKey.id]: 2, [deleted]: 1 };
   serve({ codex: [codexKey] });
   const user = userEvent.setup();
   render(<Usage />);
   await screen.findByRole("option", { name: "Fixture CI（Codex）" });
-  await user.selectOptions(screen.getByLabelText("用量 Key"), codexKey.id);
-  await user.click(screen.getByRole("tab", { name: "Key" }));
-  expect(screen.getByRole("tab", { name: "Key" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  await waitFor(() =>
-    expect(filters("get_usage_dashboard").at(-1)!.entryKey).toBe(codexKey.id),
-  );
+  await user.click(await screen.findByRole("button", { name: "Key" }));
+  expect(calls("get_usage_trend").at(-1)![1].split).toBe("entryKey");
   await settled();
   const table = screen.getByRole("table");
   expect(within(table).getAllByRole("columnheader")[0]).toHaveTextContent(
@@ -192,14 +153,21 @@ it("lists every key in a tab of its own, whichever one the page is narrowed to",
       .map((row) =>
         within(row)
           .getAllByRole("cell")
-          .slice(0, 2)
           .map((cell) => cell.textContent),
-      ),
+      )
+      .map((cells) => [cells[0], cells[4]]),
   ).toEqual([
     ["本机 Key", "3"],
     ["Fixture CI（Codex）", "2"],
     ["Key e1a8c3b5", "1"],
   ]);
+  await user.click(
+    within(table).getByRole("button", { name: "Fixture CI（Codex）" }),
+  );
+  expect(screen.getByLabelText("Key")).toHaveValue(codexKey.id);
+  await waitFor(() =>
+    expect(filters("get_usage_logs").at(-1)!.entryKey).toBe(codexKey.id),
+  );
 });
 
 it("offers a key only the history names, and backs out of the client's own key", async () => {
@@ -207,7 +175,7 @@ it("offers a key only the history names, and backs out of the client's own key",
   serve({});
   const user = userEvent.setup();
   render(<Usage />);
-  const select = await screen.findByLabelText("用量 Key");
+  const select = await screen.findByLabelText("Key");
   expect(options(select)).toEqual(["全部 Key", "本机 Key", "Key e1a8c3b5"]);
 
   // The overview goes on naming every key, so the choice stays on the page.
@@ -216,14 +184,14 @@ it("offers a key only the history names, and backs out of the client's own key",
     expect(filters("get_usage_dashboard").at(-1)!.entryKey).toBe(ownEntryKey),
   );
   await settled();
-  expect(screen.getByLabelText("用量 Key")).toHaveValue(ownEntryKey);
-  await user.selectOptions(screen.getByLabelText("用量 Key"), "");
+  expect(screen.getByLabelText("Key")).toHaveValue(ownEntryKey);
+  await user.selectOptions(screen.getByLabelText("Key"), "");
   await waitFor(() =>
     expect(filters("get_usage_dashboard").at(-1)!.entryKey).toBeUndefined(),
   );
 
-  await user.selectOptions(screen.getByLabelText("用量 Key"), deleted);
-  await user.click(screen.getByRole("tab", { name: "Key" }));
+  await user.selectOptions(screen.getByLabelText("Key"), deleted);
+  await user.click(screen.getByRole("button", { name: "Key" }));
   await waitFor(() =>
     expect(filters("get_usage_dashboard").at(-1)!.entryKey).toBe(deleted),
   );
@@ -231,15 +199,14 @@ it("offers a key only the history names, and backs out of the client's own key",
   // Nothing in the period came in with it any more.
   counted = { [ownEntryKey]: 2 };
   await user.click(screen.getByRole("button", { name: "刷新用量" }));
-  await waitFor(() => expect(screen.queryByLabelText("用量 Key")).toBeNull());
-  expect(screen.queryByRole("tab", { name: "Key" })).toBeNull();
-  expect(screen.getByRole("tab", { name: "请求日志" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await waitFor(() => expect(screen.queryByLabelText("Key")).toBeNull());
+  expect(splits()).toEqual(["模型", "供应商", "平台"]);
   await waitFor(() => {
     expect(filters("get_usage_dashboard").at(-1)!.entryKey).toBeUndefined();
-    expect(filters("get_usage_logs").at(-1)!.entryKey).toBeUndefined();
+    expect(calls("get_usage_trend").at(-1)![1]).toMatchObject({
+      filter: { entryKey: undefined },
+      split: "model",
+    });
   });
 });
 
@@ -251,13 +218,14 @@ it("names an Antigravity key by the gateway that hands it out", async () => {
   const user = userEvent.setup();
   render(<Usage />);
   await screen.findByRole("option", { name: "Fixture agy（Antigravity）" });
-  const select = screen.getByLabelText("用量 Key");
+  const select = screen.getByLabelText("Key");
   expect(options(select)).toEqual([
     "全部 Key",
     "本机 Key",
     "Fixture agy（Antigravity）",
   ]);
-  await user.selectOptions(screen.getByLabelText("用量客户端"), "antigravity");
+  await user.click(screen.getByRole("tab", { name: "请求" }));
+  await user.selectOptions(screen.getByLabelText("平台"), "antigravity");
   expect(options(select)).toEqual(["全部 Key", "本机 Key", "Fixture agy"]);
   await user.selectOptions(select, agyKey.id);
   await waitFor(() =>
@@ -286,6 +254,7 @@ it("says which key a request came in with, and nothing where it came in with the
   const user = userEvent.setup();
   render(<Usage />);
   await screen.findByRole("option", { name: "Fixture CI（Codex）" });
+  await user.click(screen.getByRole("tab", { name: "请求" }));
   const detail = async (index: number) => {
     await user.click(
       (await screen.findAllByRole("row", { name: /请求详情/ }))[index],
@@ -314,11 +283,30 @@ it("says which key a request came in with, and nothing where it came in with the
   expect(within(dialog).queryByText("访问 Key")).toBeNull();
 });
 
-it("lets the key go on the pages that do not count by one", async () => {
+it("leaves out what is not known key by key while a key is chosen", async () => {
   counted = { [ownEntryKey]: 2, [claudeKey.id]: 1 };
   serve({ claude: [claudeKey] });
-  // Still being read when the test ends.
-  answer("get_claude_usage_stats", () => new Promise(() => {}));
+  answer("get_claude_usage_stats", () => ({
+    requests: 3,
+    costUsd: "0",
+    unpricedRequests: 0,
+    tokenMix: {
+      input: 10,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 5,
+      visibleOutput: 5,
+      reasoning: 0,
+      total: 15,
+      thinkingSharePercent: null,
+      cacheHitPercent: null,
+      cacheReadEligible: 0,
+      cacheInputEligible: 0,
+      cacheSavingsUsd: "0",
+    },
+    accounts: [],
+    families: [],
+  }));
   answer("get_claude_usage_quota", () => ({
     account: null,
     plan: null,
@@ -328,40 +316,25 @@ it("lets the key go on the pages that do not count by one", async () => {
   const user = userEvent.setup();
   render(<Usage />);
   await screen.findByRole("option", { name: "Fixture CI（Claude Code）" });
-  const select = screen.getByLabelText("用量 Key");
-  await user.selectOptions(select, claudeKey.id);
-  expect(select).toHaveValue(claudeKey.id);
-
-  await user.click(screen.getByRole("tab", { name: "Claude Code" }));
-  expect(select).toBeDisabled();
-  expect(select).toHaveValue("");
-  await waitFor(() =>
-    expect(filters("get_claude_usage_stats")).not.toHaveLength(0),
-  );
-  for (const asked of filters("get_claude_usage_stats")) {
-    expect(asked.client).toBe("claude");
-    expect(asked.entryKey).toBeUndefined();
-  }
-
-  // Back on the shared pages the client stays, and no key is chosen.
-  await user.click(screen.getByRole("tab", { name: "请求日志" }));
-  expect(select).toBeEnabled();
-  expect(select).toHaveValue("");
-  expect(options(select)).toEqual(["全部 Key", "本机 Key", "Fixture CI"]);
-  await waitFor(() =>
-    expect(filters("get_usage_logs").at(-1)).toMatchObject({
-      client: "claude",
-      entryKey: undefined,
-    }),
-  );
+  await user.selectOptions(screen.getByLabelText("平台"), "claude");
+  const mix = () =>
+    screen.queryByRole("region", { name: "Token 构成与缓存节省" });
+  await waitFor(() => expect(mix()).toBeInTheDocument());
+  const reads = calls("get_claude_usage_stats").length;
+  await user.selectOptions(screen.getByLabelText("Key"), claudeKey.id);
+  expect(mix()).toBeNull();
+  await user.click(screen.getByRole("button", { name: "刷新用量" }));
+  await settled();
+  expect(calls("get_claude_usage_stats")).toHaveLength(reads);
+  await user.selectOptions(screen.getByLabelText("Key"), "");
+  await waitFor(() => expect(mix()).toBeInTheDocument());
 });
 
 it("opens the calculator on the client whose key the page is narrowed to", async () => {
   counted = { [ownEntryKey]: 2, [codexKey.id]: 1 };
   serve({ codex: [codexKey], claude: [claudeKey] });
-  for (const name of ["get_pricing", "get_models_dev"])
-    // Still being read when the test ends.
-    answer(name, () => new Promise(() => {}));
+  // Still being read when the test ends.
+  answer("get_pricing", () => new Promise(() => {}));
   answer("get_usage_calculator_models", () => []);
   answer("get_usage_calculator_totals", () => ({
     attempts: 1,
@@ -376,17 +349,18 @@ it("opens the calculator on the client whose key the page is narrowed to", async
   render(<Usage />);
   await screen.findByRole("option", { name: "Fixture CI（Codex）" });
   // Every client is shown, and the key is one Codex hands out.
-  await user.selectOptions(screen.getByLabelText("用量 Key"), codexKey.id);
+  await user.selectOptions(screen.getByLabelText("Key"), codexKey.id);
   await user.click(screen.getByRole("tab", { name: "定价" }));
-  await user.click(await screen.findByRole("button", { name: "倍率换算" }));
+  await user.click(await screen.findByLabelText("更多定价操作"));
+  await user.click(screen.getByRole("button", { name: "倍率换算…" }));
   const drawer = within(
     await screen.findByRole("dialog", { name: "倍率换算" }),
   );
-  expect(drawer.getByLabelText("客户端")).toHaveValue("codex");
+  expect(drawer.getByLabelText("平台")).toHaveValue("codex");
   await drawer.findByRole("option", { name: "Fixture CI" });
   expect(drawer.getByLabelText("Key")).toHaveValue(codexKey.id);
   await user.click(drawer.getByRole("button", { name: "计算" }));
-  await drawer.findByText("$0.000002");
+  await drawer.findByText("$0.000002", { selector: "output" });
   expect(filters("get_usage_calculator_totals")).toHaveLength(1);
   expect(filters("get_usage_calculator_totals")[0]).toMatchObject({
     client: "codex",
@@ -394,8 +368,10 @@ it("opens the calculator on the client whose key the page is narrowed to", async
     entryKey: codexKey.id,
   });
   // The page goes on showing every client.
-  expect(screen.getByLabelText("用量客户端")).toHaveValue("");
-  expect(screen.getByLabelText("用量 Key")).toHaveValue(codexKey.id);
+  await user.click(drawer.getByRole("button", { name: "关闭详情" }));
+  await user.click(screen.getByRole("tab", { name: "概览" }));
+  expect(screen.getByLabelText("平台")).toHaveValue("");
+  expect(screen.getByLabelText("Key")).toHaveValue(codexKey.id);
 });
 
 it("follows the keys as their gateways change them", async () => {
@@ -411,7 +387,7 @@ it("follows the keys as their gateways change them", async () => {
   const user = userEvent.setup();
   render(<Usage />);
   await screen.findByRole("option", { name: "Fixture CI（Codex）" });
-  const select = screen.getByLabelText("用量 Key");
+  const select = screen.getByLabelText("Key");
   await waitFor(() =>
     expect(options(select)).toEqual([
       "全部 Key",

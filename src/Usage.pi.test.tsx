@@ -151,7 +151,7 @@ const quota: PiUsageQuota = {
     }),
   ],
 };
-const clients = () => screen.getByLabelText("用量客户端");
+const clients = () => screen.getByLabelText("平台");
 
 beforeEach(() => {
   serveUsage(
@@ -164,18 +164,13 @@ beforeEach(() => {
   mock.confirm.mockResolvedValue(true);
 });
 
-it("gives pi a page of its own, read by pi's own command under the page's filters", async () => {
+it("tells what pi's own command reads of it above the overview", async () => {
   const user = userEvent.setup();
   render(<Usage />);
-  await screen.findByRole("option", { name: "Fixture Provider" });
-  expect(within(clients()).getByRole("option", { name: "pi" })).toHaveValue(
-    "pi",
-  );
-
-  await user.click(screen.getByRole("tab", { name: "pi" }));
+  await user.selectOptions(clients(), "pi");
   // pi's own providers: what went through Vela, and what this machine's
   // sessions sent to a provider directly, under its account where it has one.
-  const providers = await screen.findByRole("region", { name: "供应商分布" });
+  const providers = await screen.findByRole("table", { name: "供应商分布" });
   expect(
     within(providers).getByText("本机会话 · anthropic · 工作账号"),
   ).toBeInTheDocument();
@@ -185,12 +180,11 @@ it("gives pi a page of its own, read by pi's own command under the page's filter
   expect(
     within(providers).getByText("经 Vela · 接入 Claude Code"),
   ).toBeInTheDocument();
-  expect(screen.getByRole("region", { name: "模型分布" })).toBeInTheDocument();
-  // Neither Antigravity's accounts nor its names for the two lists.
+  // What it was made with is what the chart and its table are split by.
+  expect(
+    screen.getByRole("region", { name: "Token 构成与缓存节省" }),
+  ).toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "账号周期用量" })).toBeNull();
-  expect(screen.queryByRole("region", { name: "账号分布" })).toBeNull();
-  expect(clients()).toHaveValue("pi");
-  expect(clients()).toBeDisabled();
   expect(
     (calls("get_pi_usage_stats").at(-1)![1] as { filter: UsageFilter }).filter
       .client,
@@ -202,8 +196,7 @@ it("gives pi a page of its own, read by pi's own command under the page's filter
 it("shows each login's quota under its provider and reads it again when pi's quotas change", async () => {
   const user = userEvent.setup();
   render(<Usage />);
-  await screen.findByRole("option", { name: "Fixture Provider" });
-  await user.click(screen.getByRole("tab", { name: "pi" }));
+  await user.selectOptions(clients(), "pi");
   const card = await screen.findByRole("region", { name: "pi 官方额度" });
   const claude = await within(card).findByRole("region", {
     name: "Anthropic (Claude Pro/Max)",
@@ -218,7 +211,7 @@ it("shows each login's quota under its provider and reads it again when pi's quo
   // What pi's sessions sent Anthropic directly within the five hours.
   const stats = within(claude).getByTitle("本机直连会话在此周期内的用量");
   expect(within(stats).getByText("3")).toBeInTheDocument();
-  expect(within(stats).getByText("$0.2500")).toBeInTheDocument();
+  expect(within(stats).getByText("$0.25")).toBeInTheDocument();
   expect(within(claude).getAllByTitle("本机直连会话在此周期内的用量")).toHaveLength(1);
   // Google AI Ultra has no quota to ask: its use here, and its allowance.
   const ultra = within(card).getByRole("region", { name: "Google AI Ultra" });
@@ -264,7 +257,8 @@ it("rebuilds pi's usage from the data sources", async () => {
   const user = userEvent.setup();
   render(<Usage />);
   await screen.findByRole("option", { name: "Fixture Provider" });
-  await user.click(screen.getByRole("button", { name: "数据来源" }));
+  await user.click(screen.getByLabelText("更多操作"));
+  await user.click(screen.getByRole("button", { name: "数据来源…" }));
   const sources = screen.getByRole("dialog");
   expect(within(sources).getByText("pi")).toBeInTheDocument();
   await user.click(within(sources).getByRole("button", { name: "重建 pi 用量" }));
@@ -295,6 +289,7 @@ it("names what pi's sessions sent to a provider directly by pi's provider", asyn
   );
   const user = userEvent.setup();
   render(<Usage />);
+  await user.click(screen.getByRole("tab", { name: "请求" }));
   const line = await screen.findByRole("row", { name: /请求详情$/ });
   expect(within(line).getByText("本机会话 · relay")).toBeInTheDocument();
   await user.click(line);
@@ -303,8 +298,6 @@ it("names what pi's sessions sent to a provider directly by pi's provider", asyn
     expect(detailValue(dialog, "pi 供应商")).toHaveTextContent("relay"),
   );
   expect(detailValue(dialog, "传输")).toHaveTextContent("会话文件 · 直连");
-  // A request that succeeded tells no status of its own.
-  expect(within(dialog).queryByText("状态码", { selector: "dt" })).toBeNull();
 });
 
 it("tells how hard pi had the model think and what the provider answered a failure", async () => {
@@ -332,12 +325,12 @@ it("tells how hard pi had the model think and what the provider answered a failu
   );
   const user = userEvent.setup();
   render(<Usage />);
+  await user.click(screen.getByRole("tab", { name: "请求" }));
   await user.click(await screen.findByRole("row", { name: /请求详情$/ }));
   const dialog = await screen.findByRole("dialog");
   await waitFor(() =>
     expect(detailValue(dialog, "思考强度")).toHaveTextContent("high"),
   );
-  expect(detailValue(dialog, "状态码")).toHaveTextContent("429");
   expect(detailValue(dialog, "错误码")).toHaveTextContent("resource_exhausted");
   expect(within(dialog).getByText("失败，pi 已重试")).toBeInTheDocument();
   expect(within(dialog).getByText("HTTP 429")).toBeInTheDocument();

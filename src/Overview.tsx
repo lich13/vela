@@ -86,7 +86,9 @@ function Today({ offline, go }: { offline: boolean; go: Go }) {
         type="button"
         className="group overview-today"
         title={tr`打开用量页`}
-        onClick={() => go({ page: "usage" })}
+        onClick={() =>
+          go({ page: "usage", of: { clientId: null, providerId: null } })
+        }
       >
         {cells.map(([label, value, title]) => (
           <span key={label} title={title}>

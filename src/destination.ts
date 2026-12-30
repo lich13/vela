@@ -24,8 +24,11 @@ export type Destination =
   | { page: "accounts"; clientId: ClientId }
   | {
       page: "usage";
-      /** With `at`, in seconds, the usage of that day. */
-      of: { clientId: ClientId; providerId: string | null; at?: number };
+      /**
+       * With `at`, in seconds, the usage of that day. Without a platform, what
+       * all of them used today.
+       */
+      of: { clientId: ClientId | null; providerId: string | null; at?: number };
     }
   | {
       page: "logs";

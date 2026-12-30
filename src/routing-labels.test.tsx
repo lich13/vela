@@ -120,6 +120,7 @@ beforeEach(() => {
 async function openUsageDetail() {
   render(<Usage />);
   const user = userEvent.setup();
+  await user.click(screen.getByRole("tab", { name: "请求" }));
   const row = await screen.findByRole("row", {
     name: /Fixture Provider/,
   });

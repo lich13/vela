@@ -1,28 +1,4 @@
-import { tr } from "./i18n";
-import { operationName, TOOL_OPERATIONS } from "./usage-operations";
-import { useInstance } from "./instance";
-import Detail from "./UsageDetail";
-import Sources from "./UsageSources";
-import UsageLogTable, { UsageLogControls } from "./UsageLogTable";
-import UsageFilters from "./UsageFilters";
-import UsageMetrics from "./UsageMetrics";
-import UsagePagination from "./UsagePagination";
-import UsageRanking, { rankingPage, type RankingView } from "./UsageRanking";
-import { syncReason, syncStatus } from "./usage-sync";
-import { subscriptions } from "./subscriptions";
-import { useVisible } from "./visibility";
-import Tabs from "./Tabs";
-import { changeUsageSettings } from "./usage-settings";
-import { useUsageNames } from "./usage-names";
-import {
-  claudeQuota,
-  piQuota,
-  usageState,
-  useAntigravityReading,
-  useReading,
-} from "./usage-readings";
-import { useUsageSpeed } from "./usage-speed";
-import { dayOf, firstPages, initialView, type UsageView } from "./usage-view";
+import { said, tr } from "./i18n";
 import {
   Suspense,
   lazy,
@@ -32,35 +8,73 @@ import {
   useMemo,
   useRef,
   useState,
-  type ComponentProps,
 } from "react";
-import { Database, Download, RefreshCw } from "lucide-react";
-import { command } from "./bridge";
+import {
+  Columns3,
+  Database,
+  Download,
+  MoreHorizontal,
+  RefreshCw,
+} from "lucide-react";
+import DetailsMenu, { MenuItem } from "./DetailsMenu";
 import PageBar from "./PageBar";
-import Skeleton from "./Skeleton";
+import Tabs from "./Tabs";
+import UsageBoard from "./UsageBoard";
+import Detail from "./UsageDetail";
+import UsageFilters from "./UsageFilters";
+import UsageListSettings from "./UsageListSettings";
+import UsageLogTable from "./UsageLogTable";
+import UsagePagination from "./UsagePagination";
+import Sources from "./UsageSources";
+import UsageTimeRange from "./UsageTimeRange";
+import { command } from "./bridge";
+import { confirmAction } from "./confirmation";
+import { useInstance } from "./instance";
 import { useKept, useKeptScroll } from "./page-memory";
 import { usePageRefresh } from "./page-refresh";
-import { errorOf, type ClientId } from "./types";
+import { subscriptions } from "./subscriptions";
 import { useTransientError } from "./transient-error";
+import { errorOf, type ClientId } from "./types";
 import { claudeCycles, findCycle, isCycle } from "./usage-cycles";
 import { endOf } from "./usage-format";
-import { confirmAction } from "./confirmation";
+import { useUsageNames } from "./usage-names";
 import {
-  type ClaudeUsageQuota,
+  claudeQuota,
+  piQuota,
+  usageState,
+  useAntigravityReading,
+  useReading,
+} from "./usage-readings";
+import { changeUsageSettings } from "./usage-settings";
+import { syncReason, syncStatus } from "./usage-sync";
+import { outerSlot } from "./usage-trend";
+import {
   clientName,
   deletedKeyName,
-  ownEntryKey,
   numeric,
+  ownEntryKey,
   usageClient,
-  type Group,
+  type ClaudeUsageQuota,
+  type Dashboard,
   type UsageFilter,
   type UsageRecord,
 } from "./usage-types";
+import {
+  dayOf,
+  initialView,
+  splitsOf,
+  unfiltered,
+  type UsageSpan,
+  type UsageTab,
+  type UsageView,
+} from "./usage-view";
+import { useVisible } from "./visibility";
 import "./styles/usage.css";
 
 const Pricing = lazy(() => import("./UsagePricing"));
-const UsageAntigravity = lazy(() => import("./UsageAntigravity"));
-const UsagePi = lazy(() => import("./UsagePi"));
+const UsageTracks = lazy(() => import("./UsageTracks"));
+const UsageTokenMix = lazy(() => import("./UsageTokenMix"));
+const UsagePiQuota = lazy(() => import("./UsagePiQuota"));
 const UsageClaudeQuota = lazy(() => import("./UsageClaudeQuota"));
 const UsageCurvesPanel = lazy(() => import("./UsageCurves"));
 const UsageBill = lazy(() => import("./UsageBill"));
@@ -68,21 +82,6 @@ const UsageBill = lazy(() => import("./UsageBill"));
 /** No host has its providers shown apart: what an instance that keeps none says. */
 const unsplit: string[] = [];
 const noRows: UsageRecord[] = [];
-function UsageAntigravityWithSpeed({
-  visible,
-  ...props
-}: Omit<ComponentProps<typeof UsageAntigravity>, "speed"> & {
-  visible: boolean;
-}) {
-  const speed = useUsageSpeed(
-    visible &&
-      props.client === "antigravity" &&
-      // The dials are the tracks': an instance with no account has none.
-      props.stats?.accounts.some((account) => account.tracks.length > 0) ===
-        true,
-  );
-  return <UsageAntigravity {...props} speed={speed?.accounts} />;
-}
 
 export default function Usage({
   onDirtyChange,
@@ -90,9 +89,12 @@ export default function Usage({
   consumed,
 }: {
   onDirtyChange?: (dirty: boolean) => void;
-  /** Whose requests to list, where the page was asked for with a word on it. */
+  /**
+   * Whose requests to list, where the page was asked for with a word on it:
+   * without a platform, what all of them came to today.
+   */
   focus?: {
-    clientId: ClientId;
+    clientId: ClientId | null;
     /** Without one, the platform's. */
     providerId: string | null;
     /** A time, in seconds, on the day to show. */
@@ -101,64 +103,62 @@ export default function Usage({
   } | null;
   consumed?: () => void;
 }) {
-  const { remote } = useInstance();
-  const [billOpen, setBillOpen] = useState(false);
-  const [billResult, setBillResult] = useState("");
+  const { remote, supports } = useInstance();
+  /** An instance before v0.68.0 has sums alone: no trend and nothing before. */
+  const charted = supports("get_usage_trend");
+  const [sheet, setSheet] = useState<"sources" | "bill" | "list" | null>(null);
+  const [told, setTold] = useState("");
   const [view, setView] = useKept("usage", initialView);
   const change = (next: Partial<UsageView>) =>
     setView((now) => ({ ...now, ...next }));
-  /** Changes what the page is narrowed to, and with it goes to first pages. */
-  const narrow = (next: Partial<UsageView>) =>
-    setView((now) => ({
-      ...now,
-      ...next,
-      page: 1,
-      rankings: firstPages(now.rankings),
-    }));
+  /** Changes what the page is narrowed to, and with it goes to the first page. */
+  const narrow = (next: Partial<UsageView>) => change({ ...next, page: 1 });
   // Before anything is read for what the page was narrowed to until now.
   const [focused, setFocused] = useState(0);
   if (focus && focus.sequence !== focused) {
     setFocused(focus.sequence);
     narrow({
-      tab: "requests",
-      client: usageClient(focus.clientId),
-      provider: focus.providerId ?? "",
-      operation: "",
-      entryKey: "",
-      status: "",
-      curvePick: "",
-      ...(focus.at === undefined ? {} : dayOf(focus.at)),
+      ...unfiltered,
+      slots: [],
+      ...(focus.clientId === null
+        ? { tab: "overview", range: "today", live: true }
+        : {
+            tab: "requests",
+            client: usageClient(focus.clientId),
+            provider: focus.providerId ?? "",
+            ...(focus.at === undefined ? {} : dayOf(focus.at)),
+          }),
     });
   }
   useEffect(() => {
     if (focus) consumed?.();
   }, [focus?.sequence]);
-  const { tab, client, provider, operation, entryKey, status, page } = view;
+  const { tab, client, provider, model, operation, status, page } = view;
   const { range, from, to, live } = view;
-  const [selected, setSelected] = useState<UsageRecord | null>(null),
-    [sheet, setSheet] = useState(false),
-    [error, setError] = useTransientError();
+  const [selected, setSelected] = useState<UsageRecord | null>(null);
+  const [error, setError] = useTransientError();
   const visible = useVisible("app-visibility", (message) => setError(message));
   const state = usageState.use(undefined, visible);
   const settings = state.value?.settings;
   const names = useUsageNames(visible);
   const { keys, name } = names;
 
+  // --- When the page is of.
+
   // One of Claude's cycles is the time range only while the page is narrowed
   // to Claude Code and the quota still tells of it. Otherwise the page counts
   // today, and what was chosen is kept for when it holds again. The cycles
-  // come with Claude's quota, so it is read on whichever page one of them is
-  // the time range, and not on Claude Code's own alone.
-  const quotaWanted = tab === "claude" || (isCycle(range) && client === "claude");
+  // come with Claude's quota, so it is read wherever they can be chosen.
+  const quotaWanted = client === "claude" && tab !== "pricing";
   const claude = claudeQuota.use(view.claudeAccount, visible && quotaWanted);
   // Another account's stays on the page until the one chosen is read.
   const lastQuota = useRef<ClaudeUsageQuota | null>(null);
   lastQuota.current = claude.value ?? lastQuota.current;
   const quota = lastQuota.current;
   const cycles = useMemo(() => claudeCycles(quota), [quota]);
-  const picked =
+  const cycle =
     isCycle(range) && client === "claude" ? findCycle(cycles, range) : null;
-  const activeRange = isCycle(range) && !picked ? "today" : range;
+  const activeRange = isCycle(range) && !cycle ? "today" : range;
   // An account no longer saved is not asked for again: the one signed in is.
   const accountGone =
     view.claudeAccount !== "" &&
@@ -169,15 +169,12 @@ export default function Usage({
     if (accountGone) setView((now) => ({ ...now, claudeAccount: "" }));
   }, [accountGone, setView]);
 
-  const span = () => {
+  const base = (): UsageSpan => {
     const now = Math.floor(Date.now() / 1000) * 1000;
-    if (picked) {
+    if (cycle) {
       // A filter takes in its end; a cycle ends just short of its own.
-      const last = picked.until - 1;
-      return {
-        start: picked.start,
-        end: picked.live ? Math.min(now, last) : last,
-      };
+      const last = cycle.until - 1;
+      return { start: cycle.start, end: cycle.live ? Math.min(now, last) : last };
     }
     const end = live ? now : endOf(to);
     let start: number | undefined;
@@ -190,6 +187,15 @@ export default function Usage({
       start = end - Number(activeRange) * 86400000;
     return { start, end };
   };
+  /** The span of a stretch picked on the chart, which may still be under way. */
+  const spanOf = (slot: UsageView["slots"][number] | undefined): UsageSpan =>
+    slot
+      ? { start: slot.start, end: Math.min(slot.end, Date.now()) }
+      : base();
+  const outer = outerSlot(view.slots);
+  const picked = view.slots.at(-1);
+  const hour = picked && picked !== outer ? picked : null;
+  const span = () => spanOf(picked);
   // The quota is read over and over and the cycle found in it is new each
   // time: what is read for it changes only as its bounds do.
   const time = [
@@ -197,14 +203,19 @@ export default function Usage({
     from,
     to,
     live,
-    picked?.start,
-    picked?.until,
-    picked?.live,
+    cycle?.start,
+    cycle?.until,
+    cycle?.live,
   ];
-  // Every key ever counted is named by the overview, whichever one it is
+
+  // --- What it is narrowed to beside that.
+
+  // Every key ever counted is named by the sums, whichever one they are
   // narrowed to: those only the history still knows were deleted since, and
-  // have no name left.
-  const [counted, setCounted] = useState<Group[]>();
+  // have no name left. The models there are to choose from are the ones it
+  // named while none was chosen.
+  const [counted, setCounted] = useState<Dashboard["entryKeys"]>();
+  const [models, setModels] = useState<Dashboard["models"]>();
   const formerKeys = useMemo(
     () =>
       (counted ?? [])
@@ -224,122 +235,155 @@ export default function Usage({
     ],
     [keys, client, formerKeys],
   );
-  const keyLost =
-    entryKey !== "" &&
-    !(keyed && (entryKey === ownEntryKey || keyOptions.includes(entryKey)));
-  const activeEntryKey = keyLost ? "" : entryKey;
-  const activeTab = tab === "keys" && !keyed ? "requests" : tab;
-  const independent =
-    activeTab === "antigravity" || activeTab === "claude" || activeTab === "pi";
-  const curved = activeTab === "curves";
-  // The totals above the tabs are of the requests the filters narrow, which
-  // neither a client's own page nor the curves are.
-  const totalled = !independent && !curved;
-  const query = (): UsageFilter => ({
-    ...span(),
+  const keyKnown =
+    keyed &&
+    (view.entryKey === ownEntryKey || keyOptions.includes(view.entryKey));
+  const entryKey = keyKnown ? view.entryKey : "";
+  const modelOptions = useMemo(
+    () =>
+      (models ?? [])
+        .map(({ id }) => id)
+        .filter((id) => id !== "unknown")
+        .sort(),
+    [models],
+  );
+  const filter = (of: UsageSpan): UsageFilter => ({
+    ...of,
     client: client || undefined,
     provider: provider || undefined,
+    model: model || undefined,
     operation: operation || undefined,
-    entryKey: activeEntryKey || undefined,
+    entryKey: entryKey || undefined,
   });
-  const narrowed = [...time, client, provider, operation, activeEntryKey];
-  const overview = useReading({
-    name: "overview",
-    scope: JSON.stringify(narrowed),
-    shown: visible && totalled,
+  const query = () => filter(span());
+  const narrowed = [...time, client, provider, model, operation, entryKey];
+
+  // --- What is read for it.
+
+  const onBoard = tab === "overview";
+  const { split, splits } = splitsOf(view, { charted, keyed });
+  const trend = useReading({
+    name: "trend",
+    scope: JSON.stringify([...narrowed, outer, split]),
+    shown: visible && onBoard && charted,
+    read: () =>
+      command("get_usage_trend", {
+        filter: filter(spanOf(outer)),
+        split,
+      }),
+  });
+  const within = useReading({
+    name: "within",
+    scope: JSON.stringify([...narrowed, hour, split]),
+    shown: visible && onBoard && charted && hour !== null,
+    read: () =>
+      command("get_usage_trend", { filter: query(), split }),
+  });
+  const sums = useReading({
+    name: "sums",
+    scope: JSON.stringify([...narrowed, picked]),
+    shown: visible && (onBoard || tab === "requests"),
     read: () => command("get_usage_dashboard", { filter: query() }),
   });
-  // Counted under every key, whichever one the page is narrowed to.
-  if (overview.value && overview.value.entryKeys !== counted)
-    setCounted(overview.value.entryKeys);
+  if (sums.value && !sums.stale) {
+    if (sums.value.entryKeys !== counted) setCounted(sums.value.entryKeys);
+    if (!model && sums.value.models !== models) setModels(sums.value.models);
+  }
   // The journal knows a failure's client, provider and time and nothing else
   // of the request, so the curves follow the time and the client alone. Every
   // provider's come at once: choosing one among them reads nothing again.
   const curves = useReading({
     name: "curves",
     scope: JSON.stringify([...time, client]),
-    shown: visible && curved,
+    shown: visible && tab === "stability",
     read: () =>
       command("get_usage_curves", {
-        filter: { ...span(), client: client || undefined },
+        filter: { ...base(), client: client || undefined },
       }),
   });
-  const rowsScope = JSON.stringify([...narrowed, status, page]);
+  const rowsScope = JSON.stringify([...narrowed, picked, status, page]);
   const rows = useReading({
     name: "rows",
     scope: rowsScope,
-    shown: visible && activeTab === "requests",
+    shown: visible && tab === "requests",
     read: () =>
       command("get_usage_logs", {
-        filter: { ...query(), status: status || undefined, page },
+        filter: {
+          ...query(),
+          status: status || undefined,
+          page,
+          // What a provider was asked before another completed the request
+          // cost something too, and is counted with it.
+          anyAttempt: (charted && Boolean(provider || model)) || undefined,
+        },
       }),
   });
-  const stats = {
-    scope: JSON.stringify(narrowed),
-    shown: visible && independent,
-  };
+  const own = { scope: JSON.stringify([...narrowed, picked]) };
+  // How a client's own history is made up is not known key by key.
+  const mixed = onBoard && !entryKey;
   const claudeStats = useReading({
-    ...stats,
+    ...own,
     name: "claude",
-    shown: stats.shown && activeTab === "claude",
+    shown: visible && mixed && client === "claude",
     read: () => command("get_claude_usage_stats", { filter: query() }),
   });
   const piStats = useReading({
-    ...stats,
+    ...own,
     name: "pi",
-    shown: stats.shown && activeTab === "pi",
+    shown: visible && mixed && client === "pi",
     read: () => command("get_pi_usage_stats", { filter: query() }),
   });
   const antigravity = useAntigravityReading({
-    ...stats,
-    chosen: activeTab === "antigravity",
-    shown: stats.shown && activeTab === "antigravity",
+    ...own,
+    chosen: onBoard && client === "antigravity",
+    shown: visible && onBoard && client === "antigravity",
     read: () => command("get_antigravity_usage_stats", { filter: query() }),
   });
-  const pi = piQuota.use("", visible && activeTab === "pi");
-  /** What the tab shown reads, other than the quotas. */
-  const reading =
-    activeTab === "antigravity"
+  const pi = piQuota.use("", visible && onBoard && client === "pi");
+  const stats =
+    onBoard && client === "antigravity"
       ? antigravity
-      : activeTab === "claude"
-        ? claudeStats
-        : activeTab === "pi"
-          ? piStats
-          : curved
-            ? curves
-            : overview;
+      : mixed
+        ? { claude: claudeStats, pi: piStats }[client]
+        : undefined;
+  const main = charted ? trend : sums;
+  /** What the tab shown reads, other than the quotas: the first is what it is of. */
+  const readings = onBoard
+    ? [main, ...(hour && charted ? [within] : []), ...(stats ? [stats] : [])]
+    : tab === "requests"
+      ? [rows]
+      : tab === "stability"
+        ? [curves]
+        : [];
   const load = (inTurn = false) => {
-    void reading.load(inTurn);
-    if (activeTab === "requests") void rows.load(inTurn);
+    for (const reading of readings) void reading.load(inTurn);
   };
   const refresh = () => {
     load();
-    // Only its own page has Claude asked anew: a cycle's bounds are as good
-    // from what the instance last heard.
-    if (activeTab === "claude") void claudeQuota.askAnew(view.claudeAccount);
-    else if (quotaWanted) void claude.refresh();
-    if (activeTab === "pi") void piQuota.askAnew("");
+    if (onBoard || tab === "requests") void sums.load();
+    // Only here is an account's service asked for its quota: one that is
+    // shown, or that the range is a cycle of.
+    if (client === "claude" && (onBoard || cycle))
+      void claudeQuota.askAnew(view.claudeAccount);
+    if (onBoard && client === "pi") void piQuota.askAnew("");
+    if (onBoard && client === "antigravity") void antigravity.ask();
     void state.refresh();
+    void names.refresh();
   };
   usePageRefresh(() => {
-    // What the page itself counts. No account is asked for its quota.
-    if (activeTab === "antigravity") void antigravity.readAgain();
-    else load();
+    load();
     void state.refresh();
     void names.refresh();
   });
-  const out = useRef(new Set<string>());
-  /** One that has yet to answer the turn before is left to. */
-  const inTurn = (name: string, again: () => Promise<void>) => {
-    if (out.current.has(name)) return;
-    out.current.add(name);
-    void again().finally(() => out.current.delete(name));
-  };
+  const stateAsked = useRef(false);
   const onTurn = useEffectEvent(() => {
     load(true);
-    if (quotaWanted) inTurn("claude", claude.refresh);
-    if (activeTab === "pi") inTurn("pi", pi.refresh);
-    inTurn("state", state.refresh);
+    // One that has yet to answer the turn before is left to.
+    if (stateAsked.current) return;
+    stateAsked.current = true;
+    void state.refresh().finally(() => {
+      stateAsked.current = false;
+    });
   });
   const refreshSeconds = settings?.refreshSeconds;
   useEffect(() => {
@@ -354,18 +398,17 @@ export default function Usage({
     events.watch("pricing-state", () => onPrices());
     return () => events.dispose();
   }, [visible, setError]);
-  // Whoever asked, the periods on the page are no longer the saved ones. They
-  // are read again and nothing is asked: the question this page has out is
-  // still answered to it.
+  // Whoever asked, the periods on the page are no longer the saved ones.
   const onPeriods = useEffectEvent((payload?: { changed?: boolean } | null) => {
-    if (payload?.changed !== false) void antigravity.readAgain();
+    if (payload?.changed !== false) void antigravity.load();
   });
+  const tracked = visible && onBoard && client === "antigravity";
   useEffect(() => {
-    if (!visible || activeTab !== "antigravity") return;
+    if (!tracked) return;
     const events = subscriptions((e) => setError(errorOf(e).message));
     events.watch("antigravity-quota", (payload) => onPeriods(payload));
     return () => events.dispose();
-  }, [visible, activeTab, setError]);
+  }, [tracked, setError]);
   const accounts = names.accounts.fresh ? names.accounts.value : undefined;
   const signedIn =
     accounts &&
@@ -373,7 +416,7 @@ export default function Usage({
   const lastSignedIn = useRef(signedIn);
   const onAccounts = useEffectEvent(() => {
     antigravity.forgetError();
-    if (activeTab === "antigravity") void antigravity.load();
+    if (tracked) void antigravity.load();
   });
   useEffect(() => {
     const before = lastSignedIn.current;
@@ -382,31 +425,28 @@ export default function Usage({
     if (before !== undefined) onAccounts();
   }, [signedIn]);
 
+  // --- What is done on it.
+
   const pricingDirty = useRef(false);
+  const open = sheet === "sources" || sheet === "bill";
   useEffect(() => {
-    onDirtyChange?.(sheet || billOpen || pricingDirty.current);
+    onDirtyChange?.(open || pricingDirty.current);
     return () => onDirtyChange?.(false);
-  }, [sheet, billOpen, onDirtyChange]);
+  }, [open, onDirtyChange]);
   const priceDirty = useCallback(
     (dirty: boolean) => {
       pricingDirty.current = dirty;
-      onDirtyChange?.(dirty || sheet || billOpen);
+      onDirtyChange?.(dirty || open);
     },
-    [onDirtyChange, sheet, billOpen],
+    [onDirtyChange, open],
   );
-  const selectTab = async (next: string) => {
+  const selectTab = async (next: UsageTab) => {
     if (
-      next !== activeTab &&
+      next !== tab &&
       pricingDirty.current &&
       !(await confirmAction(tr`离开定价会丢弃未保存的修改。`))
     )
       return;
-    if (next === "antigravity" || next === "claude" || next === "pi") {
-      // Those pages do not count by key.
-      if (activeEntryKey || next !== client) narrow({ entryKey: "" });
-      if (next !== client)
-        change({ client: next, provider: "", curvePick: "" });
-    }
     change({ tab: next });
   };
   const detailSequence = useRef(0);
@@ -416,7 +456,7 @@ export default function Usage({
     },
     [],
   );
-  const open = useCallback(
+  const openRecord = useCallback(
     (r: UsageRecord) => {
       const id = ++detailSequence.current;
       void command("get_usage_detail", { id: r.id })
@@ -443,7 +483,7 @@ export default function Usage({
     );
   // The providers the page can be narrowed to by name.
   const providerOptions =
-    client === "antigravity" || activeTab === "antigravity"
+    client === "antigravity"
       ? names.antigravity
       : client === "claude"
         ? names.claude
@@ -467,151 +507,137 @@ export default function Usage({
   );
   // With every client shown, the calculator opens on the one whose key the
   // page is narrowed to.
-  const keyOwner = keys.find((key) => key.id === activeEntryKey)?.client;
-  const clientStats =
-    (activeTab === "claude"
-      ? !claudeStats.lost && claudeStats.value
-      : !antigravity.lost && antigravity.value) || null;
-  const data = overview.lost ? undefined : overview.value;
-  const rankingGroups = useMemo(
-    () =>
-      activeTab === "providers"
-        ? (data?.providers ?? [])
-        : activeTab === "keys"
-          ? // Of every key, whichever one the page is narrowed to.
-            (data?.entryKeys ?? [])
-          : (data?.models ?? []).filter(
-              ({ totals }) =>
-                totals.success > 0 ||
-                Object.values(totals.tokens).some((value) => (value ?? 0) > 0) ||
-                Number(totals.cost) !== 0,
-            ),
-    [activeTab, data?.providers, data?.entryKeys, data?.models],
-  );
-  const rankingName = useCallback(
-    (id: string) =>
-      activeTab === "providers"
-        ? name(id === "session" ? null : id)
-        : activeTab === "keys"
-          ? keyLabel(id)
-          : TOOL_OPERATIONS.has(id)
-            ? (operationName(id) ?? id)
-            : id,
-    [activeTab, name, keyLabel],
-  );
-  const onRankingChange = useCallback(
-    (v: RankingView) =>
-      setView((now) => ({
-        ...now,
-        rankings: { ...now.rankings, [activeTab]: v },
-      })),
-    [activeTab, setView],
-  );
+  const keyOwner = keys.find((key) => key.id === entryKey)?.client;
   const problem =
     error ||
-    reading.error ||
-    (activeTab === "requests" && rows.error) ||
+    readings.find((reading) => reading.error)?.error ||
     state.error ||
-    state.value?.error;
-  const ranked = ["providers", "models", "keys"].includes(activeTab);
-  const ranking = view.rankings[activeTab];
+    (state.value?.error && said(state.value.error));
   const body = useKeptScroll<HTMLDivElement>(
-    `usage:${activeTab}`,
-    activeTab === "requests"
-      ? rowsScope
-      : ranked
-        ? JSON.stringify(ranking)
-        : "",
+    `usage:${tab}`,
+    tab === "requests" ? rowsScope : "",
   );
+  const syncing = syncStatus(state.value ?? null, client);
   return (
     <section className="page usage-page">
       <PageBar
         title={tr`用量`}
         end={
-          <>
-            <span
-              className="usage-sync-status"
-              aria-live="polite"
-              title={syncReason(state.value ?? null, client)}
-            >
-              {syncStatus(state.value ?? null, client)}
-            </span>
-            <select
-              className="compact"
-              aria-label={tr`用量刷新频率`}
-              value={refreshSeconds ?? 30}
-              disabled={!settings}
-              onChange={(e) => {
-                const refreshSeconds = Number(e.target.value);
-                void changeSettings(() => ({ refreshSeconds }));
-              }}
-            >
-              {[0, 5, 10, 30, 60].map((n) => (
-                <option key={n} value={n}>
-                  {n ? tr`${n} 秒刷新` : tr`手动刷新`}
-                </option>
-              ))}
-            </select>
-            <button
-              className="secondary compact"
-              disabled={overview.busy || state.value?.syncing || remote}
-              title={remote ? tr`账单导出到本机文件，仅本机实例可用` : undefined}
-              onClick={() => {
-                setBillResult("");
-                setBillOpen(true);
-              }}
-            >
-              <Download size={14} aria-hidden="true" />
-              {tr`导出账单`}
-            </button>
-            <button
-              className="icon-button"
-              title={tr`数据来源`}
-              aria-label={tr`数据来源`}
-              onClick={(e) => {
-                e.currentTarget.focus();
-                setSheet(true);
-                if (!totalled) void overview.load();
-              }}
-            >
-              <Database size={16} />
-            </button>
-            <button
-              className="icon-button"
-              title={tr`刷新用量`}
-              aria-label={tr`刷新用量`}
-              disabled={reading.busy}
-              onClick={() => {
-                refresh();
-                void names.refresh();
-              }}
-            >
-              <RefreshCw size={16} />
-            </button>
-          </>
+          tab !== "pricing" && (
+            <>
+              {syncing && (
+                <button
+                  type="button"
+                  className="usage-sync-status"
+                  aria-live="polite"
+                  title={syncReason(state.value ?? null, client)}
+                  onClick={() => setSheet("sources")}
+                >
+                  {syncing}
+                </button>
+              )}
+              <UsageTimeRange
+                range={activeRange}
+                from={from}
+                to={to}
+                live={live}
+                cycles={
+                  client === "claude" && cycles.supported ? cycles : undefined
+                }
+                picked={cycle}
+                onPick={(next) => narrow({ ...next, slots: [] })}
+              />
+              <button
+                className="icon-button"
+                title={tr`刷新用量`}
+                aria-label={tr`刷新用量`}
+                disabled={readings[0]?.busy}
+                onClick={refresh}
+              >
+                <RefreshCw size={16} />
+              </button>
+              <DetailsMenu
+                label={tr`更多操作`}
+                summary={<MoreHorizontal size={18} />}
+              >
+                <label className="usage-menu-row">
+                  {tr`自动刷新`}
+                  <select
+                    className="compact"
+                    value={refreshSeconds ?? 30}
+                    disabled={!settings}
+                    onChange={(e) => {
+                      const refreshSeconds = Number(e.target.value);
+                      void changeSettings(() => ({ refreshSeconds }));
+                    }}
+                  >
+                    {[0, 5, 10, 30, 60].map((n) => (
+                      <option key={n} value={n}>
+                        {n ? tr`${n} 秒` : tr`关闭`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {tab === "requests" && settings && (
+                  <MenuItem icon={Columns3} onPick={() => setSheet("list")}>
+                    {tr`列表设置…`}
+                  </MenuItem>
+                )}
+                <MenuItem
+                  icon={Database}
+                  onPick={() => {
+                    setSheet("sources");
+                    void sums.load();
+                  }}
+                >
+                  {tr`数据来源…`}
+                </MenuItem>
+                <MenuItem
+                  icon={Download}
+                  disabled={state.value?.syncing || remote}
+                  title={
+                    remote ? tr`账单导出到本机文件，仅本机实例可用` : undefined
+                  }
+                  onPick={() => {
+                    setTold("");
+                    setSheet("bill");
+                  }}
+                >
+                  {tr`导出账单…`}
+                </MenuItem>
+              </DetailsMenu>
+            </>
+          )
         }
-      />
-      <div className="usage-strip">
+      >
+        <Tabs
+          label={tr`用量`}
+          tabs={[
+            ["overview", tr`概览`],
+            ["requests", tr`请求`],
+            ["stability", tr`稳定性`],
+            ["pricing", tr`定价`],
+          ]}
+          shown={tab}
+          onPick={(id) => void selectTab(id)}
+        />
+      </PageBar>
+      {tab !== "pricing" && (
         <UsageFilters
           view={view}
           narrow={narrow}
-          independent={independent}
-          curved={curved}
           providers={providerOptions}
-          name={name}
+          providerName={name}
+          models={modelOptions}
           keyed={keyed}
-          entryKey={activeEntryKey}
+          entryKey={entryKey}
           keyOptions={keyOptions}
           keyLabel={keyLabel}
-          range={activeRange}
-          picked={picked}
-          cycles={cycles}
         />
-        {totalled && <UsageMetrics totals={data?.totals} />}
-      </div>
-      {billResult && (
+      )}
+      {told && (
         <p role="status" className="usage-told">
-          {billResult}
+          {told}
         </p>
       )}
       {problem && (
@@ -619,78 +645,90 @@ export default function Usage({
           {problem}
         </p>
       )}
-      <div className="usage-navigation">
-        <Tabs
-          label={tr`用量明细`}
-          tabs={[
-            ["requests", tr`请求日志`],
-            ["providers", tr`供应商`],
-            ["curves", tr`曲线`],
-            ["models", tr`模型`],
-            ...(keyed ? [["keys", "Key"] as const] : []),
-            ["claude", "Claude Code"],
-            ["antigravity", "Antigravity"],
-            ["pi", "pi"],
-            ["pricing", tr`定价`],
-          ]}
-          shown={activeTab}
-          onPick={(id) => void selectTab(id)}
-        />
-        {activeTab === "requests" && (
-          <UsageLogControls
-            status={status}
-            onStatusChange={(value) => narrow({ status: value })}
-            settings={settings}
-            change={(change) => void changeSettings(change)}
-          />
-        )}
-      </div>
       <div
         ref={body}
         className="page-body usage-body"
         // What was read for other filters stays up, dimmed, until what was
         // asked for is.
         data-stale={
-          (reading.stale && !reading.lost) ||
-          (activeTab === "requests" && rows.stale && !rows.lost) ||
+          readings.some((reading) => reading.stale && !reading.lost) ||
           undefined
         }
       >
-        {ranked && !overview.value && overview.busy ? (
-          <Skeleton rows={8} />
-        ) : activeTab === "requests" ? (
-          <UsageLogTable
-            rows={(!rows.lost && rows.value?.rows) || noRows}
-            unread={rows.lost || !rows.value}
-            busy={rows.busy}
-            settings={settings}
-            name={name}
-            open={open}
-          />
-        ) : ranked ? (
-          <UsageRanking
-            groups={rankingGroups}
-            unread={!data}
-            name={rankingName}
-            kind={
-              activeTab === "providers"
-                ? tr`供应商`
-                : activeTab === "keys"
-                  ? "Key"
-                  : tr`模型`
-            }
-            view={ranking}
-            onChange={onRankingChange}
-          />
-        ) : activeTab === "pricing" ? (
-          <Suspense fallback={null}>
+        <Suspense fallback={null}>
+          {onBoard && (
+            <>
+              {client === "claude" && (
+                <UsageClaudeQuota
+                  quota={quota}
+                  account={view.claudeAccount}
+                  onAccountChange={(claudeAccount) => change({ claudeAccount })}
+                />
+              )}
+              {client === "pi" && <UsagePiQuota quota={pi.value ?? null} />}
+              {client === "antigravity" && antigravity.value && (
+                <UsageTracks
+                  accounts={antigravity.value.accounts}
+                  error={antigravity.quotaError}
+                  currentAccountId={
+                    names.accounts.value?.accounts.find((a) => a.current)?.id ??
+                    null
+                  }
+                  visible={visible}
+                />
+              )}
+              {mixed && stats?.value && !stats.lost && stats.value.requests > 0 && (
+                <UsageTokenMix client={client} stats={stats.value} />
+              )}
+              {!main.lost && (
+                <UsageBoard
+                  view={view}
+                  split={split}
+                  splits={splits}
+                  change={change}
+                  trend={charted ? trend.value : undefined}
+                  within={
+                    hour && charted
+                      ? {
+                          slot: hour,
+                          trend: within.stale ? undefined : within.value,
+                        }
+                      : null
+                  }
+                  sums={sums.value}
+                  span={span()}
+                  charted={charted}
+                  providerName={name}
+                  keyLabel={keyLabel}
+                  onOpen={(split, id) =>
+                    narrow({
+                      tab: "requests",
+                      [split]: id,
+                      ...(split === "provider" && { curvePick: "" }),
+                    })
+                  }
+                  onPrices={() => void selectTab("pricing")}
+                />
+              )}
+            </>
+          )}
+          {tab === "requests" && (
+            <UsageLogTable
+              rows={(!rows.lost && rows.value?.rows) || noRows}
+              unread={rows.lost || !rows.value}
+              busy={rows.busy}
+              settings={settings}
+              name={name}
+              open={openRecord}
+            />
+          )}
+          {tab === "pricing" && (
             <Pricing
               onDirtyChange={priceDirty}
               filter={{ ...query(), client: client || keyOwner }}
             />
-          </Suspense>
-        ) : curved ? (
-          <Suspense fallback={null}>
+          )}
+          {tab === "stability" && (
             <UsageCurvesPanel
               curves={(!curves.lost && curves.value) || null}
               stale={curves.stale && !curves.lost}
@@ -714,61 +752,14 @@ export default function Usage({
                 });
               }}
             />
-          </Suspense>
-        ) : (
-          <Suspense fallback={null}>
-            {activeTab === "claude" && (
-              <UsageClaudeQuota
-                quota={quota}
-                account={view.claudeAccount}
-                onAccountChange={(claudeAccount) => change({ claudeAccount })}
-              />
-            )}
-            {activeTab === "pi" ? (
-              <UsagePi
-                stats={(!piStats.lost && piStats.value) || null}
-                busy={piStats.busy}
-                quota={pi.value ?? null}
-              />
-            ) : (
-              <UsageAntigravityWithSpeed
-                visible={visible}
-                client={activeTab as "claude" | "antigravity"}
-                stats={clientStats}
-                quotaError={
-                  activeTab === "antigravity" ? antigravity.quotaError : null
-                }
-                busy={reading.busy}
-                currentAccountId={
-                  names.accounts.value?.accounts.find((a) => a.current)?.id ??
-                  null
-                }
-                selectedProvider={provider}
-                providerName={name}
-                onSelectProvider={(nextProvider) =>
-                  narrow({
-                    ...(nextProvider && { client: activeTab }),
-                    provider: nextProvider,
-                    curvePick: "",
-                  })
-                }
-              />
-            )}
-          </Suspense>
-        )}
+          )}
+        </Suspense>
       </div>
-      {activeTab === "requests" && rows.value && (
+      {tab === "requests" && rows.value && (
         <UsagePagination
           page={rows.value.page}
           total={rows.value.total}
           onChange={(page) => change({ page })}
-        />
-      )}
-      {ranked && overview.value && (
-        <UsagePagination
-          page={rankingPage(ranking, rankingGroups)}
-          total={rankingGroups.length}
-          onChange={(page) => onRankingChange({ ...ranking, page })}
         />
       )}
       {selected && (
@@ -782,29 +773,36 @@ export default function Usage({
           }}
         />
       )}
-      {billOpen && (
+      {sheet === "list" && settings && (
+        <UsageListSettings
+          settings={settings}
+          change={(change) => void changeSettings(change)}
+          close={() => setSheet(null)}
+        />
+      )}
+      {sheet === "bill" && (
         <Suspense fallback={null}>
           <UsageBill
-            start={query().start ?? (data?.detailSince || undefined)}
+            start={query().start ?? (sums.value?.detailSince || undefined)}
             end={query().end}
-            close={() => setBillOpen(false)}
+            close={() => setSheet(null)}
             saved={(result) => {
-              setBillOpen(false);
-              setBillResult(
+              setSheet(null);
+              setTold(
                 result.cleaned || result.retained || result.cleanupError
-                  ? tr`已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试，清理 ${numeric(result.cleaned)} 条已导出记录与对应统计${result.retained ? tr`，保留 ${numeric(result.retained)} 条更新记录` : ""}。${result.cleanupError ?? ""}`
+                  ? tr`已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试，清理 ${numeric(result.cleaned)} 条已导出记录与对应统计${result.retained ? tr`，保留 ${numeric(result.retained)} 条更新记录` : ""}。${result.cleanupError ? said(result.cleanupError) : ""}`
                   : tr`已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试。`,
               );
-              refresh();
+              load();
             }}
           />
         </Suspense>
       )}
-      {sheet && state.value && (
+      {sheet === "sources" && state.value && (
         <Sources
           state={state.value}
-          counts={overview.value?.sources ?? {}}
-          onClose={() => setSheet(false)}
+          counts={sums.value?.sources ?? {}}
+          onClose={() => setSheet(null)}
           onChange={(s) => {
             state.set(s);
             load();
