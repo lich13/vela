@@ -294,7 +294,7 @@ fn body(told: &Told) -> Vec<String> {
         } else {
             tr!("前面的供应商没有完成请求，已改由它完成")
         }),
-        Reason::InstanceUnreachable => lines.push(tr!("期间收不到它的通知，会继续自动重连")),
+        Reason::InstanceUnreachable => lines.push(tr!("期间收不到它的通知")),
         Reason::InstanceRefused => lines.push(tr!("服务器拒绝了连接，请打开 Vela 查看原因")),
         Reason::UpdateAvailable => lines.push(tr!("打开设置查看更新内容并安装")),
         Reason::Unknown => {}

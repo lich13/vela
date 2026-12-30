@@ -1170,7 +1170,7 @@
  "服务器版本不兼容，请升级服务器上的 Vela": "The server version isn't compatible. Update Vela on the server.",
  "服务器版本不支持此操作，请升级服务器上的 Vela": "The server's version doesn't support this. Update Vela on the server.",
  "服务器的应答无法识别": "The server's response wasn't recognized",
- "期间收不到它的通知，会继续自动重连": "Its notifications can't arrive until then. Vela keeps reconnecting.",
+ "期间收不到它的通知": "Its notifications can't arrive until it is back.",
  "未保存账号": "Account not saved",
  "未入队": "Not in queue",
  "未写明 api": "api isn't specified",
