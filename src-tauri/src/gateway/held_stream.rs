@@ -1,11 +1,14 @@
 //! Keeps a client's streamed request alive while admission, retries or
 //! buffering wait, in the events of the protocol the client is speaking.
-use super::{connector::BoxError, replay::WireBody, response_decoder::Decoder, ClientId};
+use super::{
+    connector::BoxError, english::foreign, replay::WireBody, response_decoder::Decoder, ClientId,
+};
 use bytes::Bytes;
 use http_body_util::{BodyExt, StreamBody};
 use hyper::{body::Frame, header, Response};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     future::Future,
     io::{self, Write},
     time::Duration,
@@ -68,6 +71,20 @@ impl Call {
             _ => None,
         }
     }
+    /// The protocol an error at `path` is said in: OpenAI's wherever the path
+    /// is not another's.
+    pub(super) fn spoken(path: &str) -> Self {
+        let path = path.trim_end_matches('/');
+        if path == "/v1/messages" || path.starts_with("/v1/messages/") {
+            Self::Messages
+        } else if super::provider_protocol::Protocol::GeminiNative.accepts_pi(path) {
+            Self::Gemini
+        } else if super::reply::is_responses_path(path) {
+            Self::Responses
+        } else {
+            Self::Chat
+        }
+    }
     /// What is sent while there is nothing to say. Codex counts only events
     /// against its idle limit, so it gets one its parser passes over; other
     /// clients of the OpenAI and Gemini protocols get a comment line, which
@@ -83,8 +100,42 @@ impl Call {
     }
     /// The failure that ends a stream already opened, as this protocol says
     /// it. `kind` is the upstream's own name for the error where it gave one.
-    fn failure(self, status: u16, kind: Option<&str>, message: &str) -> Frame<Bytes> {
-        let (event, payload) = self.payload(status, kind, message);
+    /// The head went out before: what it would have said of the failure, its
+    /// status and when to ask again, is said in the error.
+    fn failure(
+        self,
+        status: u16,
+        kind: Option<&str>,
+        message: &str,
+        again: &Again,
+    ) -> Frame<Bytes> {
+        let message = match again.wait {
+            Some(wait) if !message.to_ascii_lowercase().contains("try again in") => {
+                Cow::from(format!("{message} Please try again in {wait}s."))
+            }
+            _ => Cow::from(message),
+        };
+        let (event, mut payload) = self.payload(status, kind, &message);
+        let error = match self {
+            Self::Responses => &mut payload["response"]["error"],
+            _ => &mut payload["error"],
+        };
+        if self == Self::Gemini {
+            if let Some(wait) = again.wait {
+                error["details"] = json!([{
+                    "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                    "retryDelay": format!("{wait}s"),
+                }]);
+            }
+        } else {
+            error["status"] = status.into();
+            if let Some(wait) = again.wait {
+                error["retry_after"] = wait.into();
+            }
+            if let Some(at) = &again.resets_at {
+                error["resets_at"] = at.clone();
+            }
+        }
         let event = event
             .map(|name| format!("event: {name}\n"))
             .unwrap_or_default();
@@ -134,9 +185,16 @@ impl Call {
             ),
         }
     }
+    /// An error as the whole answer to a request made in this protocol.
+    pub(super) fn answer(self, status: u16, kind: Option<&str>, message: &str) -> Value {
+        match self {
+            Self::Responses => Self::Chat.payload(status, kind, message).1,
+            call => call.payload(status, kind, message).1,
+        }
+    }
 }
 
-fn openai_error_code(status: u16) -> &'static str {
+pub(super) fn openai_error_code(status: u16) -> &'static str {
     match status {
         400 | 422 => "invalid_request_error",
         401 => "invalid_api_key",
@@ -153,7 +211,7 @@ fn google_status(status: u16) -> &'static str {
         401 => "UNAUTHENTICATED",
         403 => "PERMISSION_DENIED",
         404 => "NOT_FOUND",
-        429 => "RESOURCE_EXHAUSTED",
+        402 | 429 => "RESOURCE_EXHAUSTED",
         504 => "DEADLINE_EXCEEDED",
         _ => "UNAVAILABLE",
     }
@@ -163,6 +221,7 @@ pub(super) fn anthropic_error_type(status: u16) -> &'static str {
     match status {
         400 | 422 => "invalid_request_error",
         401 => "authentication_error",
+        402 => "billing_error",
         403 => "permission_error",
         404 => "not_found_error",
         413 => "request_too_large",
@@ -172,11 +231,22 @@ pub(super) fn anthropic_error_type(status: u16) -> &'static str {
     }
 }
 
+/// When the client may ask again, as the answer it did not see the head of
+/// says.
+#[derive(Default)]
+struct Again {
+    /// Seconds from now, as `Retry-After` gives them.
+    wait: Option<u64>,
+    /// The time the upstream names in its error, as it names it.
+    resets_at: Option<Value>,
+}
+
 fn fallback_failure(call: Call, status: u16) -> Frame<Bytes> {
     call.failure(
         status,
         None,
         &format!("Upstream request failed (HTTP {status})"),
+        &Again::default(),
     )
 }
 
@@ -192,18 +262,24 @@ async fn response_error_frame(
     } else {
         fallback_status
     };
+    let mut again = Again {
+        wait: response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(super::circuit::retry_after)
+            .map(|wait| wait.as_secs().max(1)),
+        resets_at: None,
+    };
     // Inside a stream pi sees no status, and of Chat's error no more than
     // its message: whatever it decides by is put in the message.
     let pi = client == ClientId::Pi;
-    let fail = |kind: Option<&str>, message: &str| {
+    let fail = |kind: Option<&str>, message: &str, again: &Again| {
         if pi {
-            call.failure(
-                effective_status,
-                kind,
-                &format!("{effective_status} {message}"),
-            )
+            let message = format!("{effective_status} {message}");
+            call.failure(effective_status, kind, &message, again)
         } else {
-            call.failure(effective_status, kind, message)
+            call.failure(effective_status, kind, message, again)
         }
     };
     if let Some(said) = response
@@ -211,7 +287,7 @@ async fn response_error_frame(
         .get::<super::forward::Said>()
         .filter(|_| pi)
     {
-        return fail(None, &said.for_pi());
+        return fail(None, &said.for_pi(), &again);
     }
     let encoding = super::forward::content_encoding(response.headers()).unwrap_or("");
     let (mut decoder, unsupported) = Decoder::new(
@@ -244,12 +320,17 @@ async fn response_error_frame(
     let bytes = std::mem::take(&mut decoder.sink().buf);
     if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
         let err_obj = value.get("error").unwrap_or(&value);
+        again.resets_at = err_obj
+            .get("resets_at")
+            .filter(|at| at.is_number())
+            .cloned();
+        // An answer that is no error may hold a text of any script.
         let text = |key: &str| {
             err_obj
                 .get(key)
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && !foreign(s))
         };
         let raw_type = text("type");
         // The gateway's own errors are named for the client by their status.
@@ -263,16 +344,17 @@ async fn response_error_frame(
                 .get("message")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && !foreign(s))
         });
         if let Some(message) = raw_message {
-            return fail(kind, message);
+            return fail(kind, message, &again);
         }
         if let Some(kind) = kind.filter(|kind| *kind != "message") {
             return call.failure(
                 effective_status,
                 Some(kind),
                 &format!("Upstream request failed (HTTP {effective_status})"),
+                &again,
             );
         }
     }
@@ -283,7 +365,7 @@ async fn response_error_frame(
             if !trimmed.is_empty() && !lower.starts_with("<!doctype") && !lower.starts_with("<html")
             {
                 let snippet: String = trimmed.chars().take(512).collect();
-                return fail(None, &snippet);
+                return fail(None, &snippet, &again);
             }
         }
     }

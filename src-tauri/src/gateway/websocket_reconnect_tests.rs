@@ -1247,7 +1247,7 @@ async fn http_200_application_failures_end_explicitly_without_polluting_provider
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         assert!(std::str::from_utf8(&bytes)
             .unwrap()
-            .contains(code::UPSTREAM_REJECTED));
+            .contains("fixture application failure"));
     }
 
     assert_eq!(hits.load(Ordering::SeqCst), 3);

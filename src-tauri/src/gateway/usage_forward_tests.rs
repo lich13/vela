@@ -1310,7 +1310,13 @@ async fn a_lingering_upstream_is_awaited_unless_the_stream_may_end_at_message_st
             .unwrap()
             .unwrap()
             .to_bytes();
-        assert_eq!(bytes.as_ref(), all.as_slice());
+        // A compressed stream is sent on decoded.
+        let sent = if shape == Lingering::Gzip {
+            MESSAGES_BLOCK.backup
+        } else {
+            all.as_slice()
+        };
+        assert_eq!(bytes.as_ref(), sent);
 
         let rows = recorded(&fixture.usage, 1).await;
         let attempt = &rows[0].attempts[0];

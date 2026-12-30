@@ -224,6 +224,11 @@ async fn recorded(service: &Service, count: usize) -> Vec<Record> {
 }
 
 fn assert_success(record: &Record, expected_bytes: usize) {
+    assert_relayed(record, expected_bytes, expected_bytes);
+}
+
+/// The answer came whole as `upstream` bytes and went on as `downstream`.
+fn assert_relayed(record: &Record, upstream: usize, downstream: usize) {
     assert!(record.completed);
     assert_eq!(record.attempts.len(), 1);
     let attempt = record.final_attempt().unwrap();
@@ -233,8 +238,8 @@ fn assert_success(record: &Record, expected_bytes: usize) {
     assert!(end.terminal_received);
     let transfer = attempt.transfer.as_ref().unwrap();
     assert!(transfer.terminal_handed_off);
-    assert_eq!(transfer.upstream_bytes, expected_bytes as u64);
-    assert_eq!(transfer.downstream_bytes, expected_bytes as u64);
+    assert_eq!(transfer.upstream_bytes, upstream as u64);
+    assert_eq!(transfer.downstream_bytes, downstream as u64);
     assert!(transfer.upstream_eof);
     assert_eq!(transfer.downstream_error, None);
 }
@@ -734,7 +739,7 @@ fn fragmented(payload: Vec<u8>, width: usize) -> WireBody {
 }
 
 #[tokio::test]
-async fn compressed_sse_preserves_encoded_wire_bytes_and_terminal_usage_over_tcp() {
+async fn compressed_sse_is_sent_decoded_with_its_terminal_usage_over_tcp() {
     let payload = [
         CREATED,
         COMPLETED,
@@ -764,14 +769,14 @@ async fn compressed_sse_preserves_encoded_wire_bytes_and_terminal_usage_over_tcp
         let fixture = Fixture::started(&upstream).await;
         let (mut sender, task) = connection(&fixture).await;
         let response = request(&mut sender, &fixture, "fixture-compressed").await;
-        assert_eq!(response.headers()["content-encoding"], encoding);
-        assert_eq!(body_bytes(response).await.as_ref(), encoded.as_slice());
+        assert!(!response.headers().contains_key("content-encoding"));
+        assert_eq!(body_bytes(response).await.as_ref(), payload.as_slice());
         let rows = recorded(&fixture.usage, 1).await;
         drop(sender);
         task.abort();
         let _ = task.await;
         fixture.stop().await;
-        assert_success(&rows[0], encoded.len());
+        assert_relayed(&rows[0], encoded.len(), payload.len());
         assert_eq!(rows[0].final_attempt().unwrap().tokens.input, Some(11));
         assert_eq!(rows[0].final_attempt().unwrap().tokens.output, Some(2));
     }

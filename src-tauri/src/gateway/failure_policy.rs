@@ -327,7 +327,7 @@ pub(crate) fn unavailable_429(status: Option<u16>, d: &mut Details) {
     }
 }
 
-fn message_kind(text: &str) -> Option<ErrorBasis> {
+pub(super) fn message_kind(text: &str) -> Option<ErrorBasis> {
     use ErrorBasis::*;
     if !positive_message(text) {
         return None;
@@ -598,25 +598,7 @@ fn classification(error: &Value) -> (Option<ErrorBasis>, Option<HealthScope>) {
         && error
             .get("message")
             .and_then(Value::as_str)
-            .is_some_and(|message| {
-                let lower = message.to_lowercase();
-                positive_message(message)
-                    && pool_kind(&lower).is_none()
-                    && [
-                        "organization",
-                        "project",
-                        "workspace",
-                        "account",
-                        // words: off
-                        "组织",
-                        "项目",
-                        "账户",
-                        "账号",
-                        // words: on
-                    ]
-                    .iter()
-                    .any(|s| lower.contains(s))
-            })
+            .is_some_and(names_account)
     {
         Some(HealthScope::Provider)
     } else {
@@ -625,8 +607,29 @@ fn classification(error: &Value) -> (Option<ErrorBasis>, Option<HealthScope>) {
     (basis, scope)
 }
 
+/// Whether a message says the limit or fault it tells of is the account's.
+pub(super) fn names_account(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    positive_message(message)
+        && pool_kind(&lower).is_none()
+        && [
+            "organization",
+            "project",
+            "workspace",
+            "account",
+            // words: off
+            "组织",
+            "项目",
+            "账户",
+            "账号",
+            // words: on
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
+}
+
 /// Where a failure of `basis` is settled when nothing more particular says.
-fn default_scope(basis: ErrorBasis) -> Option<HealthScope> {
+pub(super) fn default_scope(basis: ErrorBasis) -> Option<HealthScope> {
     use ErrorBasis::*;
     match basis {
         InvalidRequest | RequestTooLarge | SafetyRejection => Some(HealthScope::Request),

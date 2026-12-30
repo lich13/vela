@@ -3,8 +3,9 @@ use super::{
     attempt::{follows, Selection, Trail},
     circuit,
     connector::{self, BoxError},
-    english::english,
+    english::{self, english, unsized_and_plain, Audience, Filter},
     health_settlement::observe_protocol,
+    held_stream::Call,
     model::{Delegated, RetryClass, Settings},
     plan::{admission_budget, plan, Plan},
     relay::{
@@ -14,7 +15,7 @@ use super::{
     replay::{self, Replay, WireBody},
     reply::{
         answer, count_tokens_not_found, internal, is_count_tokens_path, is_messages_path,
-        quota_spent, rejection, words,
+        quota_spent, refused, rejection, words,
     },
     routing::{self, Requirement},
     upstream::{upstream_request, Unbuilt},
@@ -1113,7 +1114,15 @@ impl Exchange<'_> {
         // upstream response does.
         let answer = |last: &mut Option<Response<WireBody>>| {
             if last.is_none() || kind != code::HTTP {
-                *last = Some(rejection(route.client_id, status, kind, &details, false));
+                *last = Some(rejection(
+                    route.client_id,
+                    Call::spoken(self.parts.uri.path()),
+                    status,
+                    kind,
+                    &details,
+                    false,
+                    retry_after,
+                ));
             }
         };
         if !can_retry {
@@ -3105,10 +3114,12 @@ impl Exchange<'_> {
             // and leave the provider endless mode fixed.
             return Err(End::reply(rejection(
                 attempt.route.client_id,
+                Call::spoken(self.parts.uri.path()),
                 Some(opening.status.as_u16()),
                 code::UPSTREAM_REJECTED,
                 &details,
                 model_unavailable,
+                attempt.protocol.observation.retry_after,
             )));
         }
         let Attempt {
@@ -3252,10 +3263,13 @@ impl Exchange<'_> {
             }
             // Rejected initialization frames are never a successful client response.
             // The upstream payload remains available in the error log.
-            self.last = Some(error(
-                StatusCode::BAD_GATEWAY,
-                code::UPSTREAM_REJECTED,
-                english!("The provider refused the request."),
+            self.last = Some(refused(
+                Call::spoken(self.parts.uri.path()),
+                None,
+                &protocol.observation.error,
+                initial_model_error,
+                None,
+                cooldown,
             ));
             if !policy.retryable && !initial_compact_error {
                 self.trail
@@ -3456,6 +3470,14 @@ impl Exchange<'_> {
         let (attempt, opening) = self.unsearched(attempt, opening)?;
         Ok(Accepted::Stream(attempt, Box::new(opening)))
     }
+    /// Who the answer is told to.
+    fn audience(&self) -> Audience {
+        Audience::new(
+            caller(self.gateway, &self.parts.extensions),
+            self.parts.uri.path(),
+            self.failure_rules.clone(),
+        )
+    }
     /// Starts the relay task for an accepted response and returns its head.
     fn hand_over(mut self, mut attempt: Attempt, opening: Opening) -> Response<WireBody> {
         self.request_budget.delivering();
@@ -3518,6 +3540,18 @@ impl Exchange<'_> {
         let cfg = self.settings.clone();
         let neutral = status.as_u16() >= 400;
         let end_at_stop = ends_at_message_stop(&route, status, &response_parts.headers);
+        // A stream may say an error at any time; any other answer says one
+        // only where it was read as one already.
+        let events = event_stream(&response_parts.headers);
+        let english = (events || protocol.explicit_failure())
+            .then(|| {
+                let encoding = content_encoding(&response_parts.headers).unwrap_or("");
+                Filter::new(self.audience(), encoding, events)
+            })
+            .flatten();
+        if english.is_some() {
+            unsized_and_plain(&mut response_parts.headers);
+        }
         if rerouted {
             self.gateway.record(
                 Some(&route.provider.id),
@@ -3542,6 +3576,7 @@ impl Exchange<'_> {
             tx,
             ack: ack_rx,
             seq: 0,
+            english,
         };
         let empty = ended && !failed && prefix.is_empty();
         if empty {
@@ -3684,19 +3719,21 @@ async fn forward(gateway: Gateway, request: Request<Incoming>) -> Response<WireB
             .iter()
             .any(|p| p.buffer_complete_response || p.endless_mode)
     });
+    let client = caller(&gateway, request.extensions());
+    // An error is told in English, wherever the stream it may end in began.
+    let told = |started| {
+        let path = request.uri().path().to_owned();
+        async move {
+            let response = forward_inner(gateway.clone(), request, started).await;
+            english::told(&gateway, client, &path, response).await
+        }
+    };
     if let Some(call) = call {
         let (started, received) = tokio::sync::oneshot::channel();
-        let client = caller(&gateway, request.extensions());
         // Keep the unboxed forwarding state out of the waiting future.
-        super::held_stream::waiting(
-            Box::pin(forward_inner(gateway, request, Some(started))),
-            received,
-            call,
-            client,
-        )
-        .await
+        super::held_stream::waiting(Box::pin(told(Some(started))), received, call, client).await
     } else {
-        forward_inner(gateway, request, None).await
+        told(None).await
     }
 }
 async fn forward_inner(

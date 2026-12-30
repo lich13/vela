@@ -339,6 +339,7 @@ pub(super) fn accept(
         .unwrap_or_default();
     let headers = request.headers().clone();
     let uri = request.uri().clone();
+    let caller = forward::caller(&gateway, request.extensions());
     let entry_key = request
         .extensions()
         .get::<forward::EntryKeyId>()
@@ -367,6 +368,11 @@ pub(super) fn accept(
             activity,
             settings.idle_seconds,
         );
+        client.audience = Some(super::english::Audience::new(
+            caller,
+            uri.path(),
+            settings.custom_failure_rules.as_slice().into(),
+        ));
         let Some(mut stop) = stop else {
             return;
         };

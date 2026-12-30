@@ -41,6 +41,17 @@ impl<W: Write> Decoder<W> {
             Self::Zstd(d) => d.write_all(bytes).and_then(|()| d.flush()),
         }
     }
+    /// Hands the sink what the bytes fed so far decode to, which some of the
+    /// decoders keep until more come.
+    pub fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            Self::Brotli(d) => d.flush(),
+            Self::Gzip(d) => d.flush(),
+            Self::Deflate(d) => d.flush(),
+            Self::Zstd(d) => d.flush(),
+        }
+    }
     pub fn finish(&mut self) -> io::Result<()> {
         match self {
             Self::Plain(_) => Ok(()),
