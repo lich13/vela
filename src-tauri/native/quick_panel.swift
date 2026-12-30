@@ -1836,10 +1836,13 @@ struct ProviderRow: View, Equatable {
         guard provider.showCodexPolicies, provider.showNewThreads else { return true }
         let words = [t("压缩后"), t("新线程"), provider.concurrencyLabel, provider.rpmLabel].joined()
         let font = NSFont.systemFont(ofSize: PanelType.xs.rawValue, weight: .medium)
-        let marks: CGFloat = provider.handoffAfterCompaction || provider.takeNewThreads ? 24 : 0
-        // The padding of the four, what is between them, and the two icons.
-        let around: CGFloat = 4 * 14 + 5 * 4 + 2 * 24 + marks
-        return (words as NSString).size(withAttributes: [.font: font]).width + around <= 354
+        let marked = provider.handoffAfterCompaction || provider.takeNewThreads
+        // The padding of the four (56), what is between them (20), the two
+        // icons (48) and a mark (24). Added up here, as an older compiler
+        // takes too long over the sum.
+        let around: CGFloat = marked ? 148 : 124
+        let width = (words as NSString).size(withAttributes: [.font: font]).width
+        return width + around <= 354
     }
 
     @ViewBuilder
