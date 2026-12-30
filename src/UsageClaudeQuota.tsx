@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import "./styles/usage-clients.css";
 import { date } from "./usage-format";
 import QuotaWindow, {
@@ -41,7 +42,7 @@ function ClaudeWindow({
       ends={window.resetsAt}
       restartedAt={window.restartedAt}
       remainingTitle={
-        window.severity ? `官方状态：${window.severity}` : undefined
+        window.severity ? tr`官方状态：${window.severity}` : undefined
       }
       locked={window.lockedReason}
       cost={
@@ -57,9 +58,9 @@ function ClaudeWindow({
       }
     >
       {usage && (
-        <WindowStats usage={usage} title="本机直连会话在此周期内的用量">
+        <WindowStats usage={usage} title={tr`本机直连会话在此周期内的用量`}>
           <div>
-            <dt>思考</dt>
+            <dt>{tr`思考`}</dt>
             {/* Thinking the sessions did not report is unknown, not none. */}
             {usage.reasoningReported ? (
               <dd title={numeric(usage.reasoningTokens)}>
@@ -72,9 +73,9 @@ function ClaudeWindow({
         </WindowStats>
       )}
       {shares.length > 0 && (
-        <ul className="usage-claude-shares" aria-label={`${window.label} 来源`}>
+        <ul className="usage-claude-shares" aria-label={tr`${window.label} 来源`}>
           {shares.map((item) => (
-            <li key={item.key} title={`占已用 ${share(item.percent)}`}>
+            <li key={item.key} title={tr`占已用 ${share(item.percent)}`}>
               <span>{item.name}</span>
               <b>{share(item.percentOfLimit)}</b>
             </li>
@@ -137,35 +138,34 @@ export default function UsageClaudeQuota({
   const extra = quota?.extra;
 
   return (
-    <section className="usage-quota" aria-label="Claude 官方额度">
+    <section className="usage-quota" aria-label={tr`Claude 官方额度`}>
       <header className="group-heading">
         <div className="usage-claude-head-title">
-          <h2>官方额度</h2>
+          <h2>{tr`官方额度`}</h2>
           {lowest && (
             <span
               className="usage-quota-left"
               data-tone={quotaTone(lowest.remaining)}
               title={
-                `各周期中剩余最少的是「${lowest.window.label}」：已用 ${clamp(lowest.window.usedPercent).toFixed(1)}%` +
+                tr`各周期中剩余最少的是「${lowest.window.label}」：已用 ${clamp(lowest.window.usedPercent).toFixed(1)}%` +
                 (lowest.window.resetsAt == null
                   ? ""
-                  : `，${date(lowest.window.resetsAt)} 重置`)
+                  : tr`，${date(lowest.window.resetsAt)} 重置`)
               }
             >
-              最低剩余 {formatRemainingPercent(lowest.remaining)} ·{" "}
-              {lowest.window.label}
+              {tr`最低剩余 ${formatRemainingPercent(lowest.remaining)} · ${lowest.window.label}`}
             </span>
           )}
         </div>
         {(updated != null || accounts.length > 1 || accountMeta) && (
           <div className="usage-claude-head-meta">
             {updated != null && (
-              <span className="usage-claude-meta">更新于 {date(updated)}</span>
+              <span className="usage-claude-meta">{tr`更新于 ${date(updated)}`}</span>
             )}
             {accounts.length > 1 ? (
               <select
                 className="compact"
-                aria-label="Claude 用量账号"
+                aria-label={tr`Claude 用量账号`}
                 value={chosen}
                 onChange={(e) => {
                   const next = accounts.find(
@@ -175,10 +175,10 @@ export default function UsageClaudeQuota({
                   onAccountChange?.(next && !next.current ? next.key : "");
                 }}
               >
-                {!current && <option value="">选择账号</option>}
+                {!current && <option value="">{tr`选择账号`}</option>}
                 {accounts.map((item) => (
                   <option key={item.key} value={item.key}>
-                    {item.current ? `${item.name}（当前）` : item.name}
+                    {item.current ? tr`${item.name}（当前）` : item.name}
                   </option>
                 ))}
               </select>
@@ -190,17 +190,17 @@ export default function UsageClaudeQuota({
           </div>
         )}
       </header>
-      {!quota && <p className="usage-empty">正在读取官方额度…</p>}
+      {!quota && <p className="usage-empty">{tr`正在读取官方额度…`}</p>}
       {quota?.error && (
         <p className="form-error" role="alert">
           {quota.error}
         </p>
       )}
       {quota && foreign && windows.length === 0 && (
-        <p className="usage-empty">未获取当前周期 · 切换到此账号后更新</p>
+        <p className="usage-empty">{tr`未获取当前周期 · 切换到此账号后更新`}</p>
       )}
       {!foreign && !quota?.error && windows.length === 0 && told.length > 0 && (
-        <p className="usage-empty">没有进行中的周期</p>
+        <p className="usage-empty">{tr`没有进行中的周期`}</p>
       )}
       {windows.length > 0 && (
         <div className="group usage-claude-windows">
@@ -219,14 +219,14 @@ export default function UsageClaudeQuota({
           title={
             extra.usedPercent == null
               ? undefined
-              : `已用 ${share(extra.usedPercent)}`
+              : tr`已用 ${share(extra.usedPercent)}`
           }
         >
-          <span>超额用量</span>
+          <span>{tr`超额用量`}</span>
           <strong>
             {amount(extra.used, extra.currency)} /{" "}
             {extra.limit == null
-              ? "未设上限"
+              ? tr`未设上限`
               : amount(extra.limit, extra.currency)}
           </strong>
         </p>

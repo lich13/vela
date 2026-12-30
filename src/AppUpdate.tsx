@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { Download, ExternalLink, RotateCw } from "lucide-react";
 import { downloadAndRestart, restartToInstall } from "./app-update";
@@ -39,14 +40,14 @@ export default function AppUpdate({
   };
   const shownError = error || failure;
   return (
-    <section className="app-update" aria-label={`v${version} 更新`}>
+    <section className="app-update" aria-label={tr`v${version} 更新`}>
       {update.notes && <div className="app-update-notes">{update.notes}</div>}
       {install?.phase === "downloading" && (
         <div className="app-update-progress">
           {install.total ? (
             <>
               <progress
-                aria-label="下载进度"
+                aria-label={tr`下载进度`}
                 value={install.received}
                 max={install.total}
               />
@@ -60,20 +61,20 @@ export default function AppUpdate({
             </>
           ) : (
             <>
-              <progress aria-label="下载进度" />
-              <span>已下载 {megabytes(install.received)} MB</span>
+              <progress aria-label={tr`下载进度`} />
+              <span>{tr`已下载 ${megabytes(install.received)} MB`}</span>
             </>
           )}
         </div>
       )}
       {install?.phase === "installing" && (
         <p className="settings-update-status" role="status">
-          正在安装并重新启动…
+          {tr`正在安装并重新启动…`}
         </p>
       )}
       {downloaded && (
         <p className="settings-update-status" role="status">
-          已下载，重新启动后完成更新
+          {tr`已下载，重新启动后完成更新`}
         </p>
       )}
       {shownError && (
@@ -89,7 +90,7 @@ export default function AppUpdate({
             onClick={() => act(restartToInstall)}
           >
             <RotateCw size={15} />
-            重新启动并安装
+            {tr`重新启动并安装`}
           </button>
         ) : (
           <button
@@ -99,12 +100,12 @@ export default function AppUpdate({
             onClick={() => act(downloadAndRestart)}
           >
             <Download size={15} />
-            下载并重新启动
+            {tr`下载并重新启动`}
           </button>
         )}
         <button type="button" className="secondary" onClick={openRelease}>
           <ExternalLink size={15} />
-          在 GitHub 查看
+          {tr`在 GitHub 查看`}
         </button>
       </div>
     </section>

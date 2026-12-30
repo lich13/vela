@@ -1229,7 +1229,7 @@ impl Tray {
         menu.append(&MenuItem::with_id(
             app,
             QUIT,
-            "退出 Vela",
+            crate::i18n::tr!("退出 Vela"),
             true,
             None::<&str>,
         )?)?;

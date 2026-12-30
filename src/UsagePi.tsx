@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import UsageAntigravity from "./UsageAntigravity";
 import UsagePiQuota from "./UsagePiQuota";
 import {
@@ -39,10 +40,10 @@ export default function UsagePi({
       ...group,
       label:
         group.id === "vela"
-          ? "经 Vela"
+          ? tr`经 Vela`
           : linked[group.id]
-            ? `经 Vela · 接入 ${clientName(linked[group.id])}`
-            : `本机会话 · ${group.label ?? group.id}`,
+            ? tr`经 Vela · 接入 ${clientName(linked[group.id])}`
+            : tr`本机会话 · ${group.label ?? group.id}`,
     })),
   };
   return (

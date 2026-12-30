@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { Suspense, lazy, useRef } from "react";
 import ClientSelection from "./ClientSelection";
 import CodexAccounts from "./CodexAccounts";
@@ -45,7 +46,7 @@ export default function AccountsPage({
     if (next === client) return;
     if (
       dirty.current &&
-      !(await confirmAction("切换客户端会丢弃未保存的表单。"))
+      !(await confirmAction(tr`切换客户端会丢弃未保存的表单。`))
     )
       return;
     select(next);
@@ -74,7 +75,7 @@ export default function AccountsPage({
       key={client}
       fallback={
         <section className="page accounts-page">
-          <PageBar title="账号">{clients}</PageBar>
+          <PageBar title={tr`账号`}>{clients}</PageBar>
           <div className="page-body">
             <Skeleton rows={3} />
           </div>

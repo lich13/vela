@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type {
   ClientId,
   GatewayAccounts,
@@ -6,8 +7,8 @@ import type {
 } from "./types";
 
 export const ACCOUNT_KIND_NAMES: Record<ProviderKind, string> = {
-  chatgpt_account: "ChatGPT 账号",
-  deepseek_account: "DeepSeek 账号",
+  chatgpt_account: tr`ChatGPT 账号`,
+  deepseek_account: tr`DeepSeek 账号`,
 };
 
 const KIND_CLIENT: Record<ProviderKind, ClientId> = {
@@ -23,8 +24,8 @@ export const accountKinds = (clientId: ClientId, accounts?: GatewayAccounts) =>
 export function accountSummary(provider: Provider): string {
   if (!provider.kind) return "";
   const status = provider.account;
-  if (status && !status.available) return status.message ?? "账号不可用";
-  if (provider.kind === "deepseek_account") return "DeepSeek Harness 当前登录";
+  if (status && !status.available) return status.message ?? tr`账号不可用`;
+  if (provider.kind === "deepseek_account") return tr`DeepSeek Harness 当前登录`;
   return status?.label || ACCOUNT_KIND_NAMES[provider.kind];
 }
 
@@ -39,9 +40,9 @@ export function followedKey(
   if (!provider.keyFrom) return null;
   const status = provider.account;
   return status?.available
-    ? { text: `跟随 DSH · …${status.label}`, failing: false }
+    ? { text: tr`跟随 DSH · …${status.label}`, failing: false }
     : {
-        text: `跟随 DSH · ${status?.message ?? "DSH 当前没有可用的 Key"}`,
+        text: tr`跟随 DSH · ${status?.message ?? tr`DSH 当前没有可用的 Key`}`,
         failing: true,
       };
 }
@@ -70,8 +71,8 @@ export default function AccountProviderFields({
     return (
       <p className="muted account-provider-status" role="status">
         {login?.available
-          ? "使用 DeepSeek Harness 当前登录的账号，只承接搜索、抓取、语音识别和语音合成"
-          : (login?.message ?? "请在 DeepSeek Harness 中重新登录")}
+          ? tr`使用 DeepSeek Harness 当前登录的账号，只承接搜索、抓取、语音识别和语音合成`
+          : (login?.message ?? tr`请在 DeepSeek Harness 中重新登录`)}
       </p>
     );
   }
@@ -79,19 +80,19 @@ export default function AccountProviderFields({
   const bound = logins.find((login) => login.id === account);
   const status = !account
     ? logins.length
-      ? "使用账号列表中保存的登录转发到 ChatGPT，不续期，也不代为登录"
-      : "账号列表中没有 ChatGPT 账号，请先在账号页登录或导入"
+      ? tr`使用账号列表中保存的登录转发到 ChatGPT，不续期，也不代为登录`
+      : tr`账号列表中没有 ChatGPT 账号，请先在账号页登录或导入`
     : !bound
-      ? "绑定的 ChatGPT 账号已不在账号列表中，请重新选择"
+      ? tr`绑定的 ChatGPT 账号已不在账号列表中，请重新选择`
       : !bound.available
-        ? (bound.message ?? "该账号的登录已不可用")
+        ? (bound.message ?? tr`该账号的登录已不可用`)
         : bound.expiresAt
-          ? `登录有效至 ${expiry(bound.expiresAt)}，过期后不续期`
-          : "登录有效，过期后不续期";
+          ? tr`登录有效至 ${expiry(bound.expiresAt)}，过期后不续期`
+          : tr`登录有效，过期后不续期`;
   const failing = Boolean(account) && (!bound || !bound.available);
   return (
     <label>
-      绑定账号
+      {tr`绑定账号`}
       <select
         required
         value={account}
@@ -99,18 +100,18 @@ export default function AccountProviderFields({
         onChange={(e) => onAccountChange(e.target.value)}
       >
         <option value="" disabled>
-          选择 ChatGPT 账号
+          {tr`选择 ChatGPT 账号`}
         </option>
         {logins.map(
           (login) =>
             login.id && (
               <option key={login.id} value={login.id}>
                 {login.label}
-                {login.available ? "" : "（已过期）"}
+                {login.available ? "" : tr`（已过期）`}
               </option>
             ),
         )}
-        {account && !bound && <option value={account}>已不在账号列表中</option>}
+        {account && !bound && <option value={account}>{tr`已不在账号列表中`}</option>}
       </select>
       <small
         className={`account-provider-status ${failing ? "inline-error" : "muted"}`}

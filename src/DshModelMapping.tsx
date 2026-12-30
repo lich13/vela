@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useMemo } from "react";
 import { useDshCatalog } from "./dsh-catalog";
 import EditBar from "./EditBar";
@@ -49,7 +50,7 @@ export default function DshModelMapping({
           ),
         },
         revision,
-        "模型映射已保存",
+        tr`模型映射已保存`,
       ),
   });
   const { models: mapping, manual } = edit.value;
@@ -95,27 +96,27 @@ export default function DshModelMapping({
               <span>{name || id}</span>
               {name !== id && <small className="muted">{id}</small>}
               <select
-                aria-label={`${name || id} 上游模型`}
+                aria-label={tr`${name || id} 上游模型`}
                 disabled={busy}
                 value={manual.includes(id) ? MANUAL : value}
                 onChange={(e) => pick(id, e.target.value)}
               >
-                <option value="">不承接</option>
+                <option value="">{tr`不承接`}</option>
                 {options.map((model) => (
                   <option key={model} value={model}>
                     {model}
                   </option>
                 ))}
-                <option value={MANUAL}>手动填写…</option>
+                <option value={MANUAL}>{tr`手动填写…`}</option>
               </select>
             </label>
             {manual.includes(id) && (
               <input
-                aria-label={`${name || id} 自定义模型 ID`}
+                aria-label={tr`${name || id} 自定义模型 ID`}
                 value={value}
                 maxLength={256}
                 disabled={busy}
-                placeholder="完整模型 ID"
+                placeholder={tr`完整模型 ID`}
                 onChange={(e) => update(id, e.target.value)}
               />
             )}
@@ -124,7 +125,7 @@ export default function DshModelMapping({
       })}
       {!rows.length && (
         <p className="muted">
-          {catalog.loading ? "正在读取模型…" : "没有可用模型"}
+          {catalog.loading ? tr`正在读取模型…` : tr`没有可用模型`}
         </p>
       )}
       <div className="model-mapping-actions">
@@ -134,7 +135,7 @@ export default function DshModelMapping({
           disabled={catalog.loading || busy}
           onClick={() => void catalog.refresh()}
         >
-          刷新官方模型
+          {tr`刷新官方模型`}
         </button>
         <button
           type="button"
@@ -142,12 +143,12 @@ export default function DshModelMapping({
           disabled={loading || busy}
           onClick={() => void load(true)}
         >
-          刷新供应商模型
+          {tr`刷新供应商模型`}
         </button>
       </div>
       {(catalog.error || listError) && (
         <p className="form-error" role="alert">
-          {[catalog.error, listError].filter(Boolean).join("；")}
+          {[catalog.error, listError].filter(Boolean).join(tr`；`)}
         </p>
       )}
       <EditBar edit={edit} disabled={disabled} />

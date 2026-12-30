@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { AlertTriangle, Split } from "lucide-react";
 import {
@@ -24,9 +25,9 @@ const DAY = 24 * 60 * 60 * 1000;
 function reloginOf(item: PiAccountItem, now: number) {
   if (item.signInEndsAt == null) return null;
   const left = item.signInEndsAt - now;
-  if (left <= 0) return "登录约已满 7 天，需在 pi 重新 /login";
-  if (left < DAY) return "1 天内需在 pi 重新 /login";
-  return `约 ${Math.round(left / DAY)} 天后需在 pi 重新 /login`;
+  if (left <= 0) return tr`登录约已满 7 天，需在 pi 重新 /login`;
+  if (left < DAY) return tr`1 天内需在 pi 重新 /login`;
+  return tr`约 ${Math.round(left / DAY)} 天后需在 pi 重新 /login`;
 }
 
 const logins = live<void, PiAuthState>({
@@ -80,7 +81,7 @@ export default function PiAccounts({
     detail: (item) =>
       [labelOf(item.provider), item.email].filter(Boolean).join(" · "),
     deletion: (item) =>
-      `确定要删除「${item.name}」吗？这份登录只保存在 Vela，删除后需在 pi 中重新登录才能再次使用。`,
+      tr`确定要删除「${item.name}」吗？这份登录只保存在 Vela，删除后需在 pi 中重新登录才能再次使用。`,
   });
 
   const now = Date.now();
@@ -89,13 +90,13 @@ export default function PiAccounts({
       key={item.id}
       name={item.name}
       current={item.current}
-      currentLabel="当前登录"
+      currentLabel={tr`当前登录`}
       tags={item.plan && <span className="tag">{item.plan}</span>}
       details={[
         item.kind === "oauth" ? "OAuth" : "API Key",
         item.email,
         // pi renews an access token only when it uses the login.
-        item.stale && "待 pi 使用时续期",
+        item.stale && tr`待 pi 使用时续期`,
         reloginOf(item, now),
       ]}
       quota={quota.find((q) => q.id === item.id)}
@@ -108,7 +109,7 @@ export default function PiAccounts({
               expectedRevision: state!.revision,
             }),
           () =>
-            `已切换到 ${item.name}；pi 的下一个请求即使用此账号，当前对话的提示缓存会失效`,
+            tr`已切换到 ${item.name}；pi 的下一个请求即使用此账号，当前对话的提示缓存会失效`,
         )
       }
     >
@@ -116,7 +117,7 @@ export default function PiAccounts({
         item,
         item.splittable && (
           <MenuItem icon={Split} onPick={() => setSplitting(item)}>
-            不是同一个账号
+            {tr`不是同一个账号`}
           </MenuItem>
         ),
       )}
@@ -148,7 +149,7 @@ export default function PiAccounts({
       {state?.unreadable && (
         <div className="banner warning" role="note">
           <AlertTriangle size={14} />
-          <span>auth.json 无法完整读取，暂不保存也不能切换账号。</span>
+          <span>{tr`auth.json 无法完整读取，暂不保存也不能切换账号。`}</span>
         </div>
       )}
       {groups.length ? (
@@ -158,14 +159,14 @@ export default function PiAccounts({
             title={group.label}
             label={group.label}
             count={group.accounts.length}
-            aside={!group.loginPresent && <span className="tag">未登录</span>}
+            aside={!group.loginPresent && <span className="tag">{tr`未登录`}</span>}
           >
             {group.accounts.map(row)}
           </AccountList>
         ))
       ) : (
         <AccountList
-          label="pi 账号列表"
+          label={tr`pi 账号列表`}
           count={state && all.length}
           empty={
             <AccountsEmpty
@@ -174,8 +175,8 @@ export default function PiAccounts({
               readError={readError}
               retry={() => void refresh()}
               search={search}
-              searchHint="尝试其他名称、邮箱或服务商"
-              hint="在终端运行 pi 并用 /login 登录后，Vela 会自动识别并加入列表。"
+              searchHint={tr`尝试其他名称、邮箱或服务商`}
+              hint={tr`在终端运行 pi 并用 /login 登录后，Vela 会自动识别并加入列表。`}
             />
           }
         />
@@ -184,10 +185,10 @@ export default function PiAccounts({
       {dialog}
       {splitting && state && (
         <AccountConfirm
-          title="不是同一个账号"
-          text={`「${splitting.name}」现在的登录将另存为一个新账号，「${splitting.name}」恢复为之前的登录。`}
-          action="拆分"
-          notice="已拆分为两个账号"
+          title={tr`不是同一个账号`}
+          text={tr`「${splitting.name}」现在的登录将另存为一个新账号，「${splitting.name}」恢复为之前的登录。`}
+          action={tr`拆分`}
+          notice={tr`已拆分为两个账号`}
           busy={busy}
           close={() => setSplitting(null)}
           run={run}

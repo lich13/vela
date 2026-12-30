@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import "./styles/usage-forms.css";
 import { useState } from "react";
 import Modal from "./Modal";
@@ -41,7 +42,7 @@ export default function UsageBill({
   const display = (value: string) => value.replace("T", " ");
   return (
     <Modal
-      title="导出账单"
+      title={tr`导出账单`}
       close={close}
       busy={busy}
       className="usage-bill-modal"
@@ -77,14 +78,14 @@ export default function UsageBill({
         }}
       >
         <label>
-          客户端
+          {tr`客户端`}
           <select
             value={clients}
             disabled={busy}
             onChange={(e) => setClients(e.target.value)}
           >
-            <option value="all">Claude Code、Antigravity 与 pi</option>
-            <option value="both">Claude Code 与 Antigravity</option>
+            <option value="all">{tr`Claude Code、Antigravity 与 pi`}</option>
+            <option value="both">{tr`Claude Code 与 Antigravity`}</option>
             <option value="claude">Claude Code</option>
             <option value="antigravity">Antigravity</option>
             <option value="pi">pi</option>
@@ -92,7 +93,7 @@ export default function UsageBill({
         </label>
         <div className="usage-bill-times">
           <label>
-            开始
+            {tr`开始`}
             <input
               type="datetime-local"
               step="1"
@@ -109,7 +110,7 @@ export default function UsageBill({
             />
           </label>
           <label>
-            结束
+            {tr`结束`}
             <input
               type="datetime-local"
               step="1"
@@ -133,16 +134,16 @@ export default function UsageBill({
             disabled={busy}
             onChange={(e) => setClean(e.target.checked)}
           />
-          <span>删除历史记录用量</span>
+          <span>{tr`删除历史记录用量`}</span>
         </label>
         <dl className="usage-bill-scope">
-          <dt>时区</dt>
+          <dt>{tr`时区`}</dt>
           <dd>{zone}</dd>
           {clean && (
             <>
-              <dt>清理范围</dt>
+              <dt>{tr`清理范围`}</dt>
               <dd>
-                {`所选客户端 ${display(from)} 至 ${display(to)} 的已导出明细与统计汇总。`}
+                {tr`所选客户端 ${display(from)} 至 ${display(to)} 的已导出明细与统计汇总。`}
               </dd>
             </>
           )}
@@ -154,10 +155,10 @@ export default function UsageBill({
         )}
         <div className="modal-actions">
           <button type="button" disabled={busy} onClick={close}>
-            取消
+            {tr`取消`}
           </button>
           <button className="primary" disabled={busy || !valid}>
-            {busy ? "正在导出…" : clean ? "导出并清理" : "开始导出"}
+            {busy ? tr`正在导出…` : clean ? tr`导出并清理` : tr`开始导出`}
           </button>
         </div>
       </form>

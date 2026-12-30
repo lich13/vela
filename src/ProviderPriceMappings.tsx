@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import "./styles/usage-forms.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
@@ -74,12 +75,12 @@ export default function ProviderPriceMappings({
     if (
       !busy &&
       (JSON.stringify(draft) === original.current ||
-        (await confirmAction("放弃未保存的计价映射？")))
+        (await confirmAction(tr`放弃未保存的计价映射？`)))
     )
       close();
   };
   return (
-    <Drawer title="供应商计价映射" onClose={() => void leave()}>
+    <Drawer title={tr`供应商计价映射`} onClose={() => void leave()}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -90,7 +91,7 @@ export default function ProviderPriceMappings({
             toModel: r.toModel.trim(),
           }));
           if (rules.some((r) => !r.provider || !r.fromModel || !r.toModel)) {
-            setError("请填写供应商和完整模型 ID");
+            setError(tr`请填写供应商和完整模型 ID`);
             return;
           }
           void save(
@@ -115,18 +116,18 @@ export default function ProviderPriceMappings({
                 <label>
                   <input
                     type="checkbox"
-                    aria-label={`启用映射 ${index + 1}`}
+                    aria-label={tr`启用映射 ${index + 1}`}
                     checked={rule.enabled}
                     onChange={(e) =>
                       change(id, { enabled: e.target.checked })
                     }
                   />
-                  启用
+                  {tr`启用`}
                 </label>
                 <button
                   type="button"
                   className="icon-button"
-                  aria-label={`删除映射 ${index + 1}`}
+                  aria-label={tr`删除映射 ${index + 1}`}
                   onClick={() =>
                     setEntries((prev) => prev.filter((entry) => entry.id !== id))
                   }
@@ -136,7 +137,7 @@ export default function ProviderPriceMappings({
               </div>
               <div className="usage-price-fields">
                 <label className="usage-field">
-                  客户端
+                  {tr`客户端`}
                   <select
                     value={rule.client}
                     onChange={(e) =>
@@ -156,19 +157,19 @@ export default function ProviderPriceMappings({
                   </select>
                 </label>
                 <label className="usage-field">
-                  供应商
+                  {tr`供应商`}
                   <select
                     value={rule.provider}
                     onChange={(e) =>
                       change(id, { provider: e.target.value })
                     }
                   >
-                    <option value="">选择供应商</option>
+                    <option value="">{tr`选择供应商`}</option>
                     {!(providers[rule.client] ?? []).some(
                       (p) => p.id === rule.provider,
                     ) &&
                       rule.provider && (
-                        <option value={rule.provider}>已删除供应商</option>
+                        <option value={rule.provider}>{tr`已删除供应商`}</option>
                       )}
                     {(providers[rule.client] ?? []).map((p) => (
                       <option key={p.id} value={p.id}>
@@ -179,7 +180,7 @@ export default function ProviderPriceMappings({
                 </label>
               </div>
               <label className="usage-field">
-                匹配字段
+                {tr`匹配字段`}
                 <select
                   value={rule.matchOn}
                   onChange={(e) =>
@@ -188,12 +189,12 @@ export default function ProviderPriceMappings({
                     })
                   }
                 >
-                  <option value="request">请求模型</option>
-                  <option value="response">收到的响应模型</option>
+                  <option value="request">{tr`请求模型`}</option>
+                  <option value="response">{tr`收到的响应模型`}</option>
                 </select>
               </label>
               <label className="usage-field">
-                精确模型 ID
+                {tr`精确模型 ID`}
                 <input
                   required
                   maxLength={256}
@@ -202,7 +203,7 @@ export default function ProviderPriceMappings({
                 />
               </label>
               <label className="usage-field">
-                计价模型
+                {tr`计价模型`}
                 <input
                   required
                   maxLength={256}
@@ -248,7 +249,7 @@ export default function ProviderPriceMappings({
           }
         >
           <Plus size={14} />
-          添加映射
+          {tr`添加映射`}
         </button>
         {error && (
           <p role="alert" className="form-error">
@@ -262,10 +263,10 @@ export default function ProviderPriceMappings({
             disabled={busy}
             onClick={() => void leave()}
           >
-            取消
+            {tr`取消`}
           </button>
           <button className="primary" disabled={busy}>
-            {busy ? "保存中…" : retry ? "重试" : "保存"}
+            {busy ? tr`保存中…` : retry ? tr`重试` : tr`保存`}
           </button>
         </div>
       </form>

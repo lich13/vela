@@ -87,6 +87,12 @@ pub struct View {
     pub error: Option<String>,
     pub syncing: bool,
     pub revision: String,
+    /// History being priced anew, or how that ended last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reprice: Option<super::reprice::Progress>,
+    /// The second source, which fills in what the first leaves out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models_dev: Option<crate::models_dev::View>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -866,6 +872,8 @@ impl Pricing {
             error: s.config_error.clone().or_else(|| s.error.clone()),
             syncing: s.syncing,
             revision: s.revision.clone(),
+            reprice: None,
+            models_dev: Some(self.models_dev.view()),
         }
     }
     async fn download(&self, source: &str, hash_url: &str, force: bool) -> Result<()> {

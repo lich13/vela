@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { subscriptions } from "./subscriptions";
 import { useCallback, useEffect, useState } from "react";
 import { command } from "./bridge";
@@ -117,12 +118,12 @@ export default function ProviderImports({
       </div>
     ) : null;
   return (
-    <Modal title="导入供应商" close={cancel} busy={busy} compact>
+    <Modal title={tr`导入供应商`} close={cancel} busy={busy} compact>
       {active.provider && (
         <dl className="import-preview">
           <div>
             <dt>
-              <label htmlFor="import-client">平台</label>
+              <label htmlFor="import-client">{tr`平台`}</label>
             </dt>
             <dd>
               <select
@@ -139,7 +140,7 @@ export default function ProviderImports({
                 }}
               >
                 <option value="" disabled>
-                  选择平台
+                  {tr`选择平台`}
                 </option>
                 {clients.map((id) => (
                   <option key={id} value={id}>
@@ -151,7 +152,7 @@ export default function ProviderImports({
           </div>
           <div>
             <dt>
-              <label htmlFor="import-protocol">协议</label>
+              <label htmlFor="import-protocol">{tr`协议`}</label>
             </dt>
             <dd>
               <select
@@ -161,13 +162,13 @@ export default function ProviderImports({
                 onChange={(e) => setProtocol(e.target.value as GrokProtocol)}
               >
                 <option value="" disabled>
-                  选择协议
+                  {tr`选择协议`}
                 </option>
                 {protocol &&
                   clientId &&
                   !clientProtocols[clientId].includes(protocol) && (
                     <option value={protocol} disabled>
-                      {protocolNames[protocol]}（不兼容）
+                      {tr`${protocolNames[protocol]}（不兼容）`}
                     </option>
                   )}
                 {(clientId ? clientProtocols[clientId] : []).map((p) => (
@@ -179,11 +180,11 @@ export default function ProviderImports({
             </dd>
           </div>
           <div>
-            <dt>名称</dt>
+            <dt>{tr`名称`}</dt>
             <dd>{active.provider.name}</dd>
           </div>
           <div>
-            <dt>地址</dt>
+            <dt>{tr`地址`}</dt>
             <dd>{active.provider.baseUrl}</dd>
           </div>
           <div>
@@ -199,7 +200,7 @@ export default function ProviderImports({
       )}
       <div className="modal-actions">
         <button className="secondary" disabled={busy} onClick={cancel}>
-          取消
+          {tr`取消`}
         </button>
         <button
           className="primary"
@@ -223,7 +224,7 @@ export default function ProviderImports({
             })
               .then(() => {
                 dismiss();
-                notify("已添加供应商");
+                notify(tr`已添加供应商`);
               })
               .catch(async (e) => {
                 setError(errorOf(e).message);
@@ -237,7 +238,7 @@ export default function ProviderImports({
               .finally(() => setBusy(false));
           }}
         >
-          {busy ? "正在导入…" : "导入"}
+          {busy ? tr`正在导入…` : tr`导入`}
         </button>
       </div>
     </Modal>

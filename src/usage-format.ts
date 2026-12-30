@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { Attempt, Tokens } from "./usage-types";
 
 const DATE_FORMAT = new Intl.DateTimeFormat("zh-CN", {
@@ -93,28 +94,28 @@ export function missingReason(
     a.transport === "cli_file" &&
     (a.operation ?? "model") === "model"
   )
-    return "CLI 未记录";
+    return tr`CLI 未记录`;
   if (
     field === "first_token" &&
     (!["proxy", "antigravity"].includes(source) ||
       !a.stream ||
       (a.operation ?? "model") !== "model")
   )
-    return "不适用";
+    return tr`不适用`;
   const kind = a.availability?.[field] ?? a.usageStatus ?? "historical_missing";
   return (
     (
       {
-        upstream_unreported: "上游未报告",
-        partial: "上游未报告",
-        reported: "上游未报告",
-        ended_early: "提前结束",
-        parse_incomplete: "解析不完整",
-        historical_missing: "历史缺失",
-        not_applicable: "不适用",
-        session_supplemented: "会话补齐",
+        upstream_unreported: tr`上游未报告`,
+        partial: tr`上游未报告`,
+        reported: tr`上游未报告`,
+        ended_early: tr`提前结束`,
+        parse_incomplete: tr`解析不完整`,
+        historical_missing: tr`历史缺失`,
+        not_applicable: tr`不适用`,
+        session_supplemented: tr`会话补齐`,
       } as Record<string, string>
-    )[kind] ?? "历史缺失"
+    )[kind] ?? tr`历史缺失`
   );
 }
 
@@ -154,9 +155,9 @@ export function modelRelation(
     mapped,
     mismatch,
     title: [
-      `请求模型 ${a.requestedModel || "—"}`,
-      `上游请求模型 ${sent || "—"}`,
-      `收到的响应模型 ${a.responseModel || "—"}`,
+      tr`请求模型 ${a.requestedModel || "—"}`,
+      tr`上游请求模型 ${sent || "—"}`,
+      tr`收到的响应模型 ${a.responseModel || "—"}`,
     ].join(" · "),
   };
 }

@@ -1,3 +1,4 @@
+import { cjk, tr } from "./i18n";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -260,13 +261,13 @@ const capsuleNumber = (n: number) => {
 };
 const amount = (p: QuotaPlan) =>
   p.unlimited
-    ? "无限制"
+    ? tr`无限制`
     : p.remaining == null
-      ? "未返回剩余额度"
+      ? tr`未返回剩余额度`
       : `${number(p.remaining)} ${p.unit}`;
-const capsuleAmount = (p: QuotaPlan, missing = "未返回剩余额度") =>
+const capsuleAmount = (p: QuotaPlan, missing = tr`未返回剩余额度`) =>
   p.unlimited
-    ? "无限制"
+    ? tr`无限制`
     : p.remaining == null
       ? missing
       : `${capsuleNumber(p.remaining)} ${p.unit}`;
@@ -360,16 +361,16 @@ function quotaTone(
   return "normal";
 }
 
-function QuotaPlans({ plans, label = "周期" }: { plans: QuotaPlan[]; label?: string }) {
+function QuotaPlans({ plans, label = tr`周期` }: { plans: QuotaPlan[]; label?: string }) {
   if (!plans.length) return null;
   const unit = plans.every((p) => p.unit === plans[0].unit) ? plans[0].unit : null;
   const value = (n: number | null, p: QuotaPlan) =>
     n == null ? "—" : `${number(n)}${unit ? "" : ` ${p.unit}`}`;
   return <table className="quota-plan-table">
-    <thead><tr><th scope="col">{label}{unit && <span className="quota-unit">{unit}</span>}</th><th scope="col">剩余</th><th scope="col">已用 / 上限</th></tr></thead>
+    <thead><tr><th scope="col">{label}{unit && <span className="quota-unit">{unit}</span>}</th><th scope="col">{tr`剩余`}</th><th scope="col">{tr`已用 / 上限`}</th></tr></thead>
     <tbody>{plans.map((p, i) => <tr key={i}>
-      <th scope="row"><span>{p.name}</span>{p.resetAt && <time title={date(p.resetAt) || p.resetAt}>重置 {resetTime(p.resetAt) || p.resetAt}</time>}</th>
-      <td>{p.unlimited ? "无限制" : value(p.remaining, p)}</td>
+      <th scope="row"><span>{p.name}</span>{p.resetAt && <time title={date(p.resetAt) || p.resetAt}>{tr`重置`} {resetTime(p.resetAt) || p.resetAt}</time>}</th>
+      <td>{p.unlimited ? tr`无限制` : value(p.remaining, p)}</td>
       <td>{value(p.used, p)}<span className="quota-separator"> / </span>{p.unlimited ? "∞" : value(p.total, p)}</td>
     </tr>)}</tbody>
   </table>;
@@ -416,25 +417,25 @@ export function QuotaInfo({
   }, [retryAt]);
   const loading = quota?.state === "loading";
   const keyStatus = quota?.keyStatus;
-  const keyOnly = quota?.source === "newapi" && quota.plans[0]?.name === "Key 额度";
+  const keyOnly = quota?.source === "newapi" && quota.plans[0]?.name === cjk`Key 额度`;
   const formatHeadline = (fmt: (p: QuotaPlan) => string) =>
     quota?.plans[0]
       ? keyOnly
         ? quota.plans[0].unlimited
-          ? "Key 配额无限制"
-          : `Key 剩余 ${fmt(quota.plans[0])}`
-        : `${quota.plans[0].unlimited ? "" : "剩余 "}${fmt(quota.plans[0])}`
+          ? tr`Key 配额无限制`
+          : tr`Key 剩余 ${fmt(quota.plans[0])}`
+        : `${quota.plans[0].unlimited ? "" : tr`剩余 `}${fmt(quota.plans[0])}`
       : (keyStatus ??
         (quota?.state === "unsupported"
-          ? "不可查询"
+          ? tr`不可查询`
           : quota?.state === "error"
-            ? "查询失败"
+            ? tr`查询失败`
             : loading
-              ? "查询中…"
-              : "未查询"));
+              ? tr`查询中…`
+              : tr`未查询`));
   const headline = formatHeadline(amount);
   const compactHeadline = terse && quota?.plans[0]
-    ? capsuleAmount(quota.plans[0], "未返回额度")
+    ? capsuleAmount(quota.plans[0], tr`未返回额度`)
     : formatHeadline(capsuleAmount);
   const source = quota?.source ? QUOTA_SOURCES[quota.source] : "";
   const expiry = quota?.expiresAtUnix
@@ -454,9 +455,9 @@ export function QuotaInfo({
     currentSubscription?.name && !isWalletPlaceholderName(currentSubscription.name)
       ? currentSubscription.name
       : null;
-  const subscriptionLabel = subscriptionName || (subscriptions.length > 1 ? `${subscriptions.length} 个套餐` : null);
+  const subscriptionLabel = subscriptionName || (subscriptions.length > 1 ? tr`${subscriptions.length} 个套餐` : null);
   const repeatedSubscriptionSummary = quota?.source === "sub2api" && subscriptions.length === 1 &&
-    subscriptions[0].plans.length > 0 && quota.plans[0]?.name === (subscriptions[0].name ?? "订阅");
+    subscriptions[0].plans.length > 0 && quota.plans[0]?.name === (subscriptions[0].name ?? cjk`订阅`);
   const standalonePlans = (quota?.plans ?? []).filter((plan, index) => {
     // Sub2API's single-subscription summary combines the most restrictive
     // remaining amount with a different window's usage. It belongs only in the
@@ -471,7 +472,7 @@ export function QuotaInfo({
       <div
         className="quota-compact"
         data-tone={tone}
-        aria-label={`${provider.name} 额度`}
+        aria-label={tr`${provider.name} 额度`}
       >
         {named && subscriptionLabel && <span className="quota-subscription" title={subscriptionLabel}>{subscriptionLabel}</span>}
           <button className="quota-value" title={headline} onClick={details ?? (() => setShowDetails(true))}>
@@ -479,13 +480,13 @@ export function QuotaInfo({
           </button>
         <button
           className={`icon-button${quota?.error ? " quota-query-error" : ""}`}
-          title={quota?.error ?? "刷新额度"}
+          title={quota?.error ?? tr`刷新额度`}
           disabled={
             loading ||
             Boolean(quota?.retryAt && quota.retryAt > Date.now() / 1000)
           }
           onClick={refresh}
-          aria-label={`刷新 ${provider.name} 额度`}
+          aria-label={tr`刷新 ${provider.name} 额度`}
         >
           <RefreshCw size={13} className={loading ? "spin" : ""} />
         </button>
@@ -493,7 +494,7 @@ export function QuotaInfo({
       {showDetails && (
         <Modal
           compact
-          title={`${provider.name} 额度`}
+          title={tr`${provider.name} 额度`}
           close={() => setShowDetails(false)}
         >
           <QuotaInfo provider={provider} quota={quota} refresh={refresh} />
@@ -502,14 +503,14 @@ export function QuotaInfo({
       </>
     );
   return (
-    <div className="quota-area" aria-label={`${provider.name} 额度`}>
-      {keyOnly && <div className="quota-key-status">账户余额未开放</div>}
+    <div className="quota-area" aria-label={tr`${provider.name} 额度`}>
+      {keyOnly && <div className="quota-key-status">{tr`账户余额未开放`}</div>}
       <div className="quota-summary">
         <strong className="quota-headline">{headline}</strong>
         <div className="quota-freshness">
         {source && <span>{source}</span>}
         {quota?.successAt != null && (
-          <time dateTime={new Date(quota.successAt * 1000).toISOString()} title={`更新于 ${date(quota.successAt * 1000)}`}>
+          <time dateTime={new Date(quota.successAt * 1000).toISOString()} title={tr`更新于 ${date(quota.successAt * 1000)}`}>
             {refreshedTime(quota.successAt)}
           </time>
         )}
@@ -517,8 +518,8 @@ export function QuotaInfo({
           className="icon-button"
           disabled={loading || Boolean(quota?.retryAt && quota.retryAt > Date.now() / 1000)}
           onClick={refresh}
-          aria-label={`刷新 ${provider.name} 额度`}
-          title="刷新额度"
+          aria-label={tr`刷新 ${provider.name} 额度`}
+          title={tr`刷新额度`}
         >
           <RefreshCw size={14} className={loading ? "spin" : ""} />
         </button>
@@ -530,23 +531,23 @@ export function QuotaInfo({
       {quota?.error && (
         <div className="quota-error" role="status">
           {quota.error}
-          {quota.retryAt ? ` · ${date(quota.retryAt * 1000)} 后重试` : ""}
+          {quota.retryAt ? tr` · ${date(quota.retryAt * 1000)} 后重试` : ""}
         </div>
       )}
-      {subscriptions.map((subscription, i) => <section className="quota-subscription-detail" key={i} aria-label={subscription.name ?? "未识别套餐"}>
+      {subscriptions.map((subscription, i) => <section className="quota-subscription-detail" key={i} aria-label={subscription.name ?? tr`未识别套餐`}>
         <div className="quota-subscription-heading">
-          <strong>{subscription.name ?? "未识别套餐"}</strong>
-          {subscription.status && subscription.status !== "active" && <span className="quota-warning">{({ expired: "已到期", disabled: "已禁用", cancelled: "已取消", canceled: "已取消" } as Record<string, string>)[subscription.status] ?? subscription.status}</span>}
-          {subscription.expiresAt && <time title={`套餐到期 ${date(subscription.expiresAt)}`}>到期 {shortDate(subscription.expiresAt)}</time>}
+          <strong>{subscription.name ?? tr`未识别套餐`}</strong>
+          {subscription.status && subscription.status !== "active" && <span className="quota-warning">{({ expired: tr`已到期`, disabled: tr`已禁用`, cancelled: tr`已取消`, canceled: tr`已取消` } as Record<string, string>)[subscription.status] ?? subscription.status}</span>}
+          {subscription.expiresAt && <time title={tr`套餐到期 ${date(subscription.expiresAt)}`}>{tr`到期 ${shortDate(subscription.expiresAt)}`}</time>}
         </div>
         <QuotaPlans plans={subscription.plans} />
       </section>)}
-      {standalonePlans.length > 0 && <section className="quota-subscription-detail" aria-label="额度窗口"><QuotaPlans plans={standalonePlans} label="额度" /></section>}
-      {expiry && <div className="quota-key-expiry">Key 到期 <time title={expiryTitle || undefined}>{expiry}</time></div>}
+      {standalonePlans.length > 0 && <section className="quota-subscription-detail" aria-label={tr`额度窗口`}><QuotaPlans plans={standalonePlans} label={tr`额度`} /></section>}
+      {expiry && <div className="quota-key-expiry">{tr`Key 到期`} <time title={expiryTitle || undefined}>{expiry}</time></div>}
       {quota && (quota.today || quota.totalUsage) && <details className="quota-usage">
-        <summary>用量统计</summary>
-        <table><thead><tr><th scope="col">时间</th><th scope="col">请求</th><th scope="col">Token</th><th scope="col">费用</th></tr></thead>
-          <tbody>{([["今日", quota.today], ["累计", quota.totalUsage]] as const).map(([label, usage]) => usage && <tr key={label}>
+        <summary>{tr`用量统计`}</summary>
+        <table><thead><tr><th scope="col">{tr`时间`}</th><th scope="col">{tr`请求`}</th><th scope="col">Token</th><th scope="col">{tr`费用`}</th></tr></thead>
+          <tbody>{([[tr`今日`, quota.today], [tr`累计`, quota.totalUsage]] as const).map(([label, usage]) => usage && <tr key={label}>
             <th scope="row">{label}</th>
             {[usage.requests, usage.tokens, usage.cost].map((n, index) => <td key={index}><span tabIndex={n == null ? undefined : 0} title={n == null ? undefined : number(n)}>{index === 2 ? n == null ? "—" : number(n) : compactNumber(n)}</span></td>)}
           </tr>)}</tbody>

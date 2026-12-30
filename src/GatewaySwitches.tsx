@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { Pi, Power } from "lucide-react";
 import type { gatewayActions } from "./gateway-actions";
 import type { GatewayState } from "./types";
@@ -28,13 +29,13 @@ export default function GatewaySwitches({
           onClick={stop}
         >
           <Power size={15} />
-          处理事务
+          {tr`处理事务`}
         </button>
       ) : (
         <div
           className="segmented"
           role="group"
-          aria-label={label("运行状态")}
+          aria-label={label(tr`运行状态`)}
         >
           {runs.map(([to, text, title]) => (
             <button
@@ -51,11 +52,11 @@ export default function GatewaySwitches({
           ))}
         </div>
       )}
-      <div className="segmented" role="group" aria-label={label("路由模式")}>
+      <div className="segmented" role="group" aria-label={label(tr`路由模式`)}>
         {(
           [
-            ["manual", "手动"],
-            ["auto", "自动"],
+            ["manual", tr`手动`],
+            ["auto", tr`自动`],
           ] as const
         ).map(([to, text]) => (
           <button

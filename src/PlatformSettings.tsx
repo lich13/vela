@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { Fragment, useState } from "react";
 import { command } from "./bridge";
 import { clientName, clients, quickClientName } from "./ClientSelection";
@@ -22,7 +23,7 @@ export default function PlatformSettings({
     [error, setError] = useTransientError();
   // A change comes back as the event every window hears.
   const prefs = useQuickPreferences((e) => setError(errorOf(e).message));
-  const rows = [{ id: "local", name: "本机" }, ...state.machines];
+  const rows = [{ id: "local", name: tr`本机` }, ...state.machines];
   const set = async (instance: string, id: ClientId, on: boolean) => {
     const hidden = hiddenClients(prefs, instance);
     const next = on ? hidden.filter((c) => c !== id) : [...hidden, id];
@@ -45,7 +46,7 @@ export default function PlatformSettings({
     }
   };
   return (
-    <SettingsGroup title="启用平台" disabled={busy || prefs === null}>
+    <SettingsGroup title={tr`启用平台`} disabled={busy || prefs === null}>
       <div className="platform-table">
         <span />
         {clients.map((id) => (

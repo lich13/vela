@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useState } from "react";
 import { Plus, RefreshCw, Search, X } from "lucide-react";
 import { command } from "./bridge";
@@ -14,7 +15,7 @@ const price = (value: string | null | undefined) =>
 const efforts = (metadata: { reasoningEfforts: object | null } | null) =>
   sortEfforts(Object.keys(metadata?.reasoningEfforts ?? {}));
 const priceSource = (source: string) =>
-  ({ fixed: "固定价格", sub2api: "Wei-Shaw", models_dev: "models.dev" })[
+  ({ fixed: tr`固定价格`, sub2api: "Wei-Shaw", models_dev: "models.dev" })[
     source
   ] ?? source;
 
@@ -133,11 +134,11 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
       }}
     >
       <div className="model-picker-heading">
-        <strong>编辑参数 · {custom.id}</strong>
+        <strong>{tr`编辑参数 · ${custom.id}`}</strong>
         <button
           type="button"
           className="icon-button"
-          aria-label="关闭参数编辑"
+          aria-label={tr`关闭参数编辑`}
           onClick={() => setCustom(null)}
         >
           <X size={16} />
@@ -145,7 +146,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
       </div>
       <div className="model-input-row">
         <label>
-          上下文 / Token
+          {tr`上下文 / Token`}
           <input
             inputMode="numeric"
             value={custom.context}
@@ -156,23 +157,23 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
               })
             }
             maxLength={10}
-            placeholder="例如 1050000"
+            placeholder={tr`例如 1050000`}
           />
         </label>
         <label>
-          推理档位
+          {tr`推理档位`}
           <input
             value={custom.efforts}
             onChange={(e) =>
               setCustom({ ...custom, efforts: e.target.value })
             }
             maxLength={200}
-            placeholder="空格分隔，例如 low medium high xhigh max"
+            placeholder={tr`空格分隔，例如 low medium high xhigh max`}
           />
         </label>
         {pi && (
           <label>
-            输出上限
+            {tr`输出上限`}
             <input
               inputMode="numeric"
               value={custom.output}
@@ -183,13 +184,13 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                 })
               }
               maxLength={10}
-              placeholder="例如 32000"
+              placeholder={tr`例如 32000`}
             />
           </label>
         )}
         {pi && (
           <label>
-            图片输入
+            {tr`图片输入`}
             <select
               value={custom.images}
               onChange={(e) =>
@@ -199,9 +200,9 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                 })
               }
             >
-              <option value="">默认</option>
-              <option value="yes">支持</option>
-              <option value="no">不支持</option>
+              <option value="">{tr`默认`}</option>
+              <option value="yes">{tr`支持`}</option>
+              <option value="no">{tr`不支持`}</option>
             </select>
           </label>
         )}
@@ -216,7 +217,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
             customOutput === 0
           }
         >
-          保存
+          {tr`保存`}
         </button>
         <button
           type="button"
@@ -225,7 +226,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
           }
           onClick={() => void saveCustom(null, null)}
         >
-          恢复默认
+          {tr`恢复默认`}
         </button>
       </div>
     </form>
@@ -233,10 +234,10 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
   const searcher = (
     <div className="model-picker">
       <div className="model-picker-heading">
-        <strong>{picker ? `指定来源 · ${picker}` : "添加模型"}</strong>
+        <strong>{picker ? tr`指定来源 · ${picker}` : tr`添加模型`}</strong>
         <button
           className="icon-button"
-          aria-label="关闭模型搜索"
+          aria-label={tr`关闭模型搜索`}
           onClick={() => {
             setAdding(false);
             setPicker(null);
@@ -254,24 +255,24 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
           }}
         >
           <label>
-            模型 ID
+            {tr`模型 ID`}
             <input
               value={manual}
               onChange={(e) => setManual(e.target.value)}
               maxLength={256}
-              placeholder="直接输入模型 ID"
+              placeholder={tr`直接输入模型 ID`}
             />
           </label>
-          <button disabled={busy || !manual.trim()}>添加 ID</button>
+          <button disabled={busy || !manual.trim()}>{tr`添加 ID`}</button>
         </form>
       )}
       <label className="search">
         <Search size={16} />
         <input
-          aria-label="搜索 models.dev"
+          aria-label={tr`搜索 models.dev`}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="搜索模型 ID 或名称"
+          placeholder={tr`搜索模型 ID 或名称`}
         />
       </label>
       {hits?.error && (
@@ -280,9 +281,9 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
         </p>
       )}
       {searching ? (
-        <p role="status">搜索中…</p>
+        <p role="status">{tr`搜索中…`}</p>
       ) : hits && !hits.error && !hits.hits.length ? (
-        <p>没有匹配模型</p>
+        <p>{tr`没有匹配模型`}</p>
       ) : (
         <ul className="model-search-results">
           {hits?.hits.map((hit) => (
@@ -311,10 +312,10 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                 }
               >
                 {picker
-                  ? "使用此来源"
+                  ? tr`使用此来源`
                   : view?.models.some((m) => m.id === hit.model && m.manual)
-                    ? "已添加"
-                    : "添加"}
+                    ? tr`已添加`
+                    : tr`添加`}
               </button>
             </li>
           ))}
@@ -323,12 +324,12 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
     </div>
   );
   return (
-    <section className="gateway-models" aria-label="网关模型列表">
+    <section className="gateway-models" aria-label={tr`网关模型列表`}>
       <div className="model-panel-heading">
         <p className="muted">
           {view
-            ? `${view.models.length} 个模型 · ${view.providers.length} 家在队供应商`
-            : "读取模型列表…"}
+            ? tr`${view.models.length} 个模型 · ${view.providers.length} 家在队供应商`
+            : tr`读取模型列表…`}
         </p>
         <div className="model-actions">
           <button
@@ -338,7 +339,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
             }
           >
             <RefreshCw size={14} />
-            刷新全部供应商
+            {tr`刷新全部供应商`}
           </button>
           <button
             disabled={busy}
@@ -349,7 +350,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
               })
             }
           >
-            刷新 models.dev
+            {tr`刷新 models.dev`}
           </button>
           {!view?.passthrough && (
             <button
@@ -362,7 +363,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
               }}
             >
               <Plus size={14} />
-              添加模型
+              {tr`添加模型`}
             </button>
           )}
         </div>
@@ -375,11 +376,9 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
       {view && (
         <>
           <p className="model-index muted">
-            models.dev：{view.modelsDev.providers} 家 /{" "}
-            {view.modelsDev.models.toLocaleString()} 条
-            {view.modelsDev.updatedAt
+            {tr`models.dev：${view.modelsDev.providers} 家 / ${view.modelsDev.models.toLocaleString()} 条${view.modelsDev.updatedAt
               ? ` · ${new Date(view.modelsDev.updatedAt).toLocaleString()}`
-              : " · 尚无索引"}
+              : tr` · 尚无索引`}`}
             {view.modelsDev.error && ` · ${view.modelsDev.error}`}
           </p>
           {adding && searcher}
@@ -396,10 +395,10 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                         )}
                       </strong>
                       <span className="muted">
-                        <span title="上下文">
+                        <span title={tr`上下文`}>
                           {compact(model.metadata?.context)}
                         </span>
-                        <span title="推理档位">
+                        <span title={tr`推理档位`}>
                           {efforts(model.metadata).join(" · ") || "—"}
                         </span>
                         {model.price && (
@@ -408,11 +407,8 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                               model.price.deviation ? "warning" : undefined
                             }
                           >
-                            每百万 Token：输入 ${price(model.price.inputPerM)}
-                            ，输出 ${price(model.price.outputPerM)}，缓存读 $
-                            {price(model.price.cacheReadPerM)}（
-                            {priceSource(model.price.source)}
-                            {model.price.deviation && "，偏差≥25%"}）
+                            {tr`每百万 Token：输入 $${price(model.price.inputPerM)}，输出 $${price(model.price.outputPerM)}，缓存读 $${price(model.price.cacheReadPerM)}（${priceSource(model.price.source)}`}
+                            {model.price.deviation && tr`，偏差≥25%`}{tr`）`}
                           </span>
                         )}
                       </span>
@@ -420,10 +416,10 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                         {model.providers.map((p) => (
                           <span key={p.id}>{p.name}</span>
                         ))}
-                        {model.manual && <span>手动</span>}
+                        {model.manual && <span>{tr`手动`}</span>}
                         {model.manual && !model.providers.length && (
-                          <span title="供应商尚未声明支持此模型，路由仍按原规则判断">
-                            未声明支持
+                          <span title={tr`供应商尚未声明支持此模型，路由仍按原规则判断`}>
+                            {tr`未声明支持`}
                           </span>
                         )}
                         {model.source && <span>{model.source}</span>}
@@ -435,7 +431,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                         disabled={busy}
                         title={
                           model.custom
-                            ? "已手动设置上下文或推理档位"
+                            ? tr`已手动设置上下文或推理档位`
                             : undefined
                         }
                         onClick={() => {
@@ -455,17 +451,17 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                           setAdding(false);
                         }}
                       >
-                        {model.custom ? "已改参数" : "编辑参数"}
+                        {model.custom ? tr`已改参数` : tr`编辑参数`}
                       </button>
                       {clientId === "agy" && (
                         <button
                           className="text-button"
                           disabled={busy}
                           aria-pressed={!!model.first}
-                          title="agy 启动时使用列表中的第一个模型"
+                          title={tr`agy 启动时使用列表中的第一个模型`}
                           onClick={() => void edit("first", model.id)}
                         >
-                          {model.first ? "取消默认" : "设为默认"}
+                          {model.first ? tr`取消默认` : tr`设为默认`}
                         </button>
                       )}
                       {!view.passthrough && (
@@ -479,7 +475,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                             setSearch(model.id);
                           }}
                         >
-                          指定来源
+                          {tr`指定来源`}
                         </button>
                       )}
                       {!view.passthrough && model.pinned && (
@@ -488,7 +484,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                           disabled={busy}
                           onClick={() => void edit("unpin", model.id)}
                         >
-                          取消指定
+                          {tr`取消指定`}
                         </button>
                       )}
                       {!view.passthrough && model.manual && (
@@ -497,7 +493,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                           disabled={busy}
                           onClick={() => void edit("remove", model.id)}
                         >
-                          移除
+                          {tr`移除`}
                         </button>
                       )}
                     </div>
@@ -509,7 +505,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
             </ul>
           ) : (
             <p className="group model-empty">
-              尚无模型。刷新供应商，或添加明确的模型 ID。
+              {tr`尚无模型。刷新供应商，或添加明确的模型 ID。`}
             </p>
           )}
           <div className="model-provider-status">
@@ -517,7 +513,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
               <button
                 key={p.id}
                 disabled={busy}
-                title={p.error ?? "刷新此供应商"}
+                title={p.error ?? tr`刷新此供应商`}
                 onClick={() =>
                   void run(() =>
                     command("refresh_gateway_models", {
@@ -532,12 +528,12 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                   className={p.stale || p.error ? "model-deviation" : "muted"}
                 >
                   {p.stale
-                    ? "配置已变更，需刷新"
+                    ? tr`配置已变更，需刷新`
                     : p.error
-                      ? "获取失败"
+                      ? tr`获取失败`
                       : p.checkedAt
-                        ? `已获取 ${new Date(p.checkedAt * 1000).toLocaleTimeString()}`
-                        : "尚未获取"}
+                        ? tr`已获取 ${new Date(p.checkedAt * 1000).toLocaleTimeString()}`
+                        : tr`尚未获取`}
                 </span>
               </button>
             ))}

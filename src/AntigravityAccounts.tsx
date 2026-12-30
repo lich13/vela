@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { Info } from "lucide-react";
 import {
@@ -40,7 +41,7 @@ export default function AntigravityAccounts({
       (next) =>
         notice(next) +
         (next.relaunchFailed
-          ? "；自动重启 Antigravity 失败，请手动打开应用"
+          ? tr`；自动重启 Antigravity 失败，请手动打开应用`
           : ""),
       fail,
     );
@@ -56,7 +57,7 @@ export default function AntigravityAccounts({
     setError,
     onDirtyChange,
     deletion: (item) =>
-      `确定要从多账号库中删除「${item.name}」吗？正在使用中的账号无法直接删除。`,
+      tr`确定要从多账号库中删除「${item.name}」吗？正在使用中的账号无法直接删除。`,
     shared: false,
   });
 
@@ -70,7 +71,7 @@ export default function AntigravityAccounts({
     <AccountsView
       clients={clients}
       client="Antigravity"
-      refreshLabel="刷新 Antigravity 认证状态"
+      refreshLabel={tr`刷新 Antigravity 认证状态`}
       busy={busy}
       count={state && accounts.length}
       readError={readError}
@@ -85,10 +86,10 @@ export default function AntigravityAccounts({
               expectedRevision: state!.revision,
             }),
           ({ added, skipped }) => {
-            const kept = skipped ? `${skipped} 个账号已存在` : "";
+            const kept = skipped ? tr`${skipped} 个账号已存在` : "";
             return added
-              ? `已导入 ${added} 个账号` + (kept && `，${kept}，未改动`)
-              : `没有新账号可导入${kept && `，${kept}`}`;
+              ? tr`已导入 ${added} 个账号` + (kept && tr`，${kept}，未改动`)
+              : tr`没有新账号可导入${kept && tr`，${kept}`}`;
           },
         )
       }
@@ -98,15 +99,12 @@ export default function AntigravityAccounts({
         <div className="banner" role="note">
           <Info size={14} />
           <span>
-            有 {state.cliSessions} 个 agy 会话正在运行。agy 与 Antigravity app
-            共用同一份登录，每个会话沿用启动时的账号，并在刷新令牌时（约每小时）把它写回。切换账号时
-            Vela 会一并关闭这些会话，切换后请重新打开；在 Antigravity
-            里重新登录前请先自行退出它们。
+            {tr`有 ${state.cliSessions} 个 agy 会话正在运行。agy 与 Antigravity app 共用同一份登录，每个会话沿用启动时的账号，并在刷新令牌时（约每小时）把它写回。切换账号时 Vela 会一并关闭这些会话，切换后请重新打开；在 Antigravity 里重新登录前请先自行退出它们。`}
           </span>
         </div>
       )}
       <AccountList
-        label="Antigravity 账号列表"
+        label={tr`Antigravity 账号列表`}
         count={state && accounts.length}
         empty={
           !shown.length && (
@@ -116,7 +114,7 @@ export default function AntigravityAccounts({
               readError={readError}
               retry={() => void refresh()}
               search={search}
-              hint="在 Antigravity app 内登录后，Vela 会自动识别并加入切换列表。"
+              hint={tr`在 Antigravity app 内登录后，Vela 会自动识别并加入切换列表。`}
             />
           )
         }
@@ -126,7 +124,7 @@ export default function AntigravityAccounts({
             key={item.id}
             name={item.name}
             current={item.current && state!.oauthPresent}
-            currentLabel="当前生效"
+            currentLabel={tr`当前生效`}
             details={[item.email ?? item.sourceType]}
             quota={quota.find((q) => q.id === item.id)}
             switchDisabled={busy}
@@ -139,12 +137,12 @@ export default function AntigravityAccounts({
                   }),
                 (next) =>
                   (next.appRestarted
-                    ? `已切换到 ${item.name} 并自动重启 Antigravity`
-                    : `已切换到 ${item.name}`) +
+                    ? tr`已切换到 ${item.name} 并自动重启 Antigravity`
+                    : tr`已切换到 ${item.name}`) +
                   (next.cliClosed
-                    ? `；已关闭 ${next.cliClosed} 个 agy 会话`
+                    ? tr`；已关闭 ${next.cliClosed} 个 agy 会话`
                     : remote
-                      ? "；运行中的 agy 需重新启动后生效"
+                      ? tr`；运行中的 agy 需重新启动后生效`
                       : ""),
               )
             }

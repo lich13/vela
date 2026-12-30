@@ -471,6 +471,8 @@ pub(super) const CODES: &[Code] = &[
         category: SafetyRejection,
     },
 ];
+// What an upstream may say, none of it shown.
+// words: off
 pub(super) const MSG_0: &[&str] = &[
     "request too large",
     "request_too_large",
@@ -813,6 +815,7 @@ pub(super) const RPM_NEGATIVES: &[&str] = &[
     "没有超",
     "未超",
 ];
+// words: on
 /// How OpenAI opens a refusal of one request field. The model it names is
 /// where the field is refused, not a model that is missing.
 pub(super) const PARAMETER_PREFIXES: &[&str] = &[

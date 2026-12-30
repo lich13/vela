@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { command } from "./bridge";
@@ -16,9 +17,9 @@ export function useAccountCopies() {
 
 /** What is told of a copy once the other instance has answered. */
 const TOLD = {
-  added: (name: string) => `已复制到「${name}」`,
-  updated: (name: string) => `「${name}」已有此账号，已更新登录`,
-  skipped: (name: string) => `「${name}」已有此账号，未改动`,
+  added: (name: string) => tr`已复制到「${name}」`,
+  updated: (name: string) => tr`「${name}」已有此账号，已更新登录`,
+  skipped: (name: string) => tr`「${name}」已有此账号，未改动`,
 };
 
 /**
@@ -63,21 +64,21 @@ export default function AccountCopy({
     }
   };
   return (
-    <Modal title="复制账号" close={close} busy={busy} compact>
+    <Modal title={tr`复制账号`} close={close} busy={busy} compact>
       {error && (
         <div className="inline-error" role="alert">
           {error}
         </div>
       )}
       <p className="confirmation-message">
-        把「{account.name}」连同登录凭据复制到：
+        {tr`把「${account.name}」连同登录凭据复制到：`}
       </p>
       {sharedLogin && (
         <div className="banner warning" role="note">
           <AlertTriangle size={14} />
           <span>
             {
-              "复制过去的登录与这里是同一份：在另一台机器上使用后，先刷新令牌的一方会让另一方的登录失效。请不要在两台机器上同时使用它。"
+              tr`复制过去的登录与这里是同一份：在另一台机器上使用后，先刷新令牌的一方会让另一方的登录失效。请不要在两台机器上同时使用它。`
             }
           </span>
         </div>

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { limitLabel, rpmWaitLabel } from "./limit-labels";
 import type { Provider, GatewayState } from "./types";
 function pendingHealth(h: Provider["health"]) {
@@ -28,17 +29,17 @@ export function providerRuntimeStatus(
     (w) => w.providerId === p.id && w.existingOwner,
   );
   if (capacity)
-    return `${limit || "临时限流"} · 原供应商等待${capacity.retryIn}秒${p.quotaChecking ? " · 正在核验额度" : ""}`;
+    return tr`${limit || tr`临时限流`} · 原供应商等待${capacity.retryIn}秒${p.quotaChecking ? tr` · 正在核验额度` : ""}`;
   if (
     p.health.state !== "closed" ||
     p.modelHealth.some((m) => m.health.state !== "closed")
   )
     return providerStatus(p);
   const reconnect = state.websocketRetries.find((w) => w.providerId === p.id);
-  if (reconnect) return `WS 断开 · 重连${reconnect.retryIn}秒`;
+  if (reconnect) return tr`WS 断开 · 重连${reconnect.retryIn}秒`;
   const retry = state.transientRetries.find((w) => w.providerId === p.id);
   if (retry)
-    return `${causeText(p) || "上游波动"} · 原线路重试${retry.retryIn}秒`;
+    return tr`${causeText(p) || tr`上游波动`} · 原线路重试${retry.retryIn}秒`;
   return providerStatus(p);
 }
 export function providerHandoffStatus(
@@ -48,10 +49,10 @@ export function providerHandoffStatus(
   const waiting = state.handoffWaiting.find((w) => w.providerId === p.id);
   return waiting
     ? {
-        awaiting_compaction: "待压缩后接管",
-        awaiting_request: "待下一请求接管",
-        capacity_full: "接管名额已满",
-        claim_in_flight: "正在尝试接管",
+        awaiting_compaction: tr`待压缩后接管`,
+        awaiting_request: tr`待下一请求接管`,
+        capacity_full: tr`接管名额已满`,
+        claim_in_flight: tr`正在尝试接管`,
       }[waiting.state]
     : "";
 }
@@ -61,26 +62,26 @@ function causeText(p: Provider): string {
   const limit = limitLabel(c);
   if (limit) return limit;
   const codes: Record<string, string> = {
-    FIRST_BYTE_TIMEOUT: "首字超时",
-    CONNECT_TIMEOUT: "连接超时",
-    WS_HANDSHAKE_TIMEOUT: "WS 握手超时",
-    TLS_HANDSHAKE_FAILED: "TLS 失败",
-    TLS: "TLS 失败",
-    STREAM_TIMEOUT: "流超时",
-    STREAM_INTERRUPTED: "连接中断",
-    CONNECTION_FAILED: "连接失败",
-    NETWORK: "连接失败",
+    FIRST_BYTE_TIMEOUT: tr`首字超时`,
+    CONNECT_TIMEOUT: tr`连接超时`,
+    WS_HANDSHAKE_TIMEOUT: tr`WS 握手超时`,
+    TLS_HANDSHAKE_FAILED: tr`TLS 失败`,
+    TLS: tr`TLS 失败`,
+    STREAM_TIMEOUT: tr`流超时`,
+    STREAM_INTERRUPTED: tr`连接中断`,
+    CONNECTION_FAILED: tr`连接失败`,
+    NETWORK: tr`连接失败`,
   };
   if (codes[c.code]) return codes[c.code];
-  if (c.reason === "authentication") return "认证失败";
-  if (c.status != null && c.status >= 400) return `上游 ${c.status}`;
+  if (c.reason === "authentication") return tr`认证失败`;
+  if (c.status != null && c.status >= 400) return tr`上游 ${c.status}`;
   if (c.wsCloseCode != null) return `WS ${c.wsCloseCode}`;
   return (
     (
       {
-        capacity: "容量不足",
-        network: "连接失败",
-        upstream_service: "上游异常",
+        capacity: tr`容量不足`,
+        network: tr`连接失败`,
+        upstream_service: tr`上游异常`,
       } as Record<string, string>
     )[c.reason] ?? ""
   );
@@ -101,11 +102,11 @@ function providerStatus(p: Provider): string {
   const seconds =
     h.retryIn >= Number.MAX_SAFE_INTEGER ? null : Math.max(0, h.retryIn);
   const wait = (s: number | null) =>
-    s === null ? "" : s ? `等待${s}秒` : "待请求探测";
+    s === null ? "" : s ? tr`等待${s}秒` : tr`待请求探测`;
   if (h.probeInFlight)
-    return ["恢复探测中", reason].filter(Boolean).join(" · ");
+    return [tr`恢复探测中`, reason].filter(Boolean).join(" · ");
   if (h.state === "open")
-    return ["熔断", reason, wait(seconds)].filter(Boolean).join(" · ");
+    return [tr`熔断`, reason, wait(seconds)].filter(Boolean).join(" · ");
   if (
     h.cooldownReason === "capacity_retry" ||
     h.cooldownReason === "rate_limit" ||
@@ -114,8 +115,8 @@ function providerStatus(p: Provider): string {
     return [
       limitLabel(h.cause) ||
         (h.cause?.status === 429 || h.cooldownReason === "rate_limit"
-          ? "限流 429"
-          : "容量不足"),
+          ? tr`限流 429`
+          : tr`容量不足`),
       wait(seconds),
     ]
       .filter(Boolean)
@@ -124,14 +125,14 @@ function providerStatus(p: Provider): string {
     h.cooldownReason === "single_provider_protected" ||
     h.cooldownReason === "retry_after"
   )
-    return [reason || "单供应商保护", seconds === null ? "" : `冷却${seconds}秒`]
+    return [reason || tr`单供应商保护`, seconds === null ? "" : tr`冷却${seconds}秒`]
       .filter(Boolean)
       .join(" · ");
   if (h.state === "half_open")
-    return ["待请求探测", reason].filter(Boolean).join(" · ");
+    return [tr`待请求探测`, reason].filter(Boolean).join(" · ");
   if (p.rpmLimited)
-    return `${rpmWaitLabel(p.rpmWaitReason)} · 等待${Math.max(1, p.rpmRetryIn)}秒`;
+    return tr`${rpmWaitLabel(p.rpmWaitReason)} · 等待${Math.max(1, p.rpmRetryIn)}秒`;
   if (p.maxConcurrency > 0 && p.activeRequests >= p.maxConcurrency)
-    return `并发已满 · ${p.activeRequests}/${p.maxConcurrency}`;
+    return tr`并发已满 · ${p.activeRequests}/${p.maxConcurrency}`;
   return "";
 }

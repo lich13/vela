@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { ReactNode } from "react";
 import { Check, ChevronRight, SquarePen } from "lucide-react";
 import ConnectionTestIcon from "./ConnectionTestIcon";
@@ -76,8 +77,8 @@ export default function QuickProvider({
   // is chosen.
   const [by, inUse, says] =
     auto || p.specialOnly
-      ? (["queue", p.queued, p.queued ? "已入队" : "未入队"] as const)
-      : (["select", selected, selected ? "已选择" : "选择"] as const);
+      ? (["queue", p.queued, p.queued ? tr`已入队` : tr`未入队`] as const)
+      : (["select", selected, selected ? tr`已选择` : tr`选择`] as const);
   return (
     <>
       <div className="quick-provider-main">
@@ -110,10 +111,10 @@ export default function QuickProvider({
           aria-pressed={inUse}
           title={
             by === "select"
-              ? "手动模式只使用所选供应商"
+              ? tr`手动模式只使用所选供应商`
               : p.queued
-                ? "移出队列"
-                : "加入队列"
+                ? tr`移出队列`
+                : tr`加入队列`
           }
           onClick={() => use(by)}
         >
@@ -122,9 +123,9 @@ export default function QuickProvider({
         <button
           type="button"
           className="icon-button quick-more"
-          aria-label={`${open ? "收起" : "展开"} ${p.name} 的设置`}
+          aria-label={tr`${open ? tr`收起` : tr`展开`} ${p.name} 的设置`}
           aria-expanded={open}
-          title={open ? "收起" : "展开接收范围、上限、编辑与测试"}
+          title={open ? tr`收起` : tr`展开接收范围、上限、编辑与测试`}
           onClick={toggle}
         >
           <ChevronRight size={14} />
@@ -132,13 +133,13 @@ export default function QuickProvider({
       </div>
       {(p.specialOnly || handoff || fault) && (
         <div className="quick-provider-says">
-          {p.specialOnly && <span className="provider-binding">仅特殊请求</span>}
+          {p.specialOnly && <span className="provider-binding">{tr`仅特殊请求`}</span>}
           {handoff && <span className="provider-handoff">{handoff}</span>}
           {fault && (
             <button
               type="button"
               className="quick-provider-alert"
-              title={`${fault}（点击查看日志）`}
+              title={tr`${fault}（点击查看日志）`}
               onClick={() =>
                 openMain({
                   page: "logs",
@@ -154,12 +155,12 @@ export default function QuickProvider({
             <button
               type="button"
               className="quick-provider-reset"
-              aria-label={`${p.name} 重置熔断`}
-              title="重置熔断"
+              aria-label={tr`${p.name} 重置熔断`}
+              title={tr`重置熔断`}
               disabled={busy}
               onClick={reset}
             >
-              重置
+              {tr`重置`}
             </button>
           )}
         </div>
@@ -179,8 +180,8 @@ export default function QuickProvider({
             type="button"
             className="icon-button"
             disabled={busy}
-            aria-label={`${p.name} 编辑 API`}
-            title="编辑 API"
+            aria-label={tr`${p.name} 编辑 API`}
+            title={tr`编辑 API`}
             onClick={() => openMain({ page: "gateway", providerAction: "edit" })}
           >
             <SquarePen size={14} />
@@ -189,8 +190,8 @@ export default function QuickProvider({
             type="button"
             className="icon-button"
             disabled={busy}
-            aria-label={`${p.name} 连接测试`}
-            title="连接测试"
+            aria-label={tr`${p.name} 连接测试`}
+            title={tr`连接测试`}
             onClick={() =>
               openMain({ page: "gateway", providerAction: "testing" })
             }

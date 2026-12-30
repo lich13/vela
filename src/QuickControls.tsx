@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { subscriptions } from "./subscriptions";
 import { useEffect, useRef, useState } from "react";
 import { Loader2, MoreHorizontal, SquarePower, TriangleAlert } from "lucide-react";
@@ -84,7 +85,7 @@ export default function QuickControls({
         expectedRevision: state.revision,
       });
       setState(next);
-      notify(next.enabled ? "已开启合盖不休眠" : "已恢复电池休眠设置");
+      notify(next.enabled ? tr`已开启合盖不休眠` : tr`已恢复电池休眠设置`);
     } catch (e) {
       setToggleError(errorOf(e).message);
     } finally {
@@ -97,7 +98,7 @@ export default function QuickControls({
     try {
       const r = await command("force_quit_agent_clients", { target });
       notify(
-        `已退出 ${r.terminated} 个进程${r.failed ? `，${r.failed} 个未能退出` : ""}${r.terminalCleanupFailed ? "；部分终端未能安全恢复，请重新打开对应终端" : ""}`,
+        tr`已退出 ${r.terminated} 个进程${r.failed ? tr`，${r.failed} 个未能退出` : ""}${r.terminalCleanupFailed ? tr`；部分终端未能安全恢复，请重新打开对应终端` : ""}`,
       );
     } catch (e) {
       error(errorOf(e).message);
@@ -110,14 +111,14 @@ export default function QuickControls({
       {(state?.supported || readError) && (
         <span
           className="quick-power"
-          title={readError || "用电池时合上盖子也不休眠"}
+          title={readError || tr`用电池时合上盖子也不休眠`}
         >
           <Switch
             checked={state?.enabled ?? false}
             disabled={disabled || powerBusy || !!readError || !state}
             onChange={() => void toggle()}
           >
-            合盖不休眠
+            {tr`合盖不休眠`}
           </Switch>
           {readError && (
             <TriangleAlert
@@ -130,7 +131,7 @@ export default function QuickControls({
         </span>
       )}
       <DetailsMenu
-        label={quitBusy ? `正在退出 ${clients[quitBusy]}…` : "退出客户端"}
+        label={quitBusy ? tr`正在退出 ${clients[quitBusy]}…` : tr`退出客户端`}
         summary={
           quitBusy ? (
             <Loader2 size={14} className="spin" />
@@ -146,14 +147,14 @@ export default function QuickControls({
             disabled={disabled || quitBusy !== null}
             onPick={() => void quit(target)}
           >
-            退出 {clients[target]}
+            {tr`退出 ${clients[target]}`}
           </MenuItem>
         ))}
       </DetailsMenu>
       {powerError && (
         <QuickToast
           error
-          closeLabel="关闭电源告警"
+          closeLabel={tr`关闭电源告警`}
           close={() => {
             setToggleError("");
             setPowerAlert("");

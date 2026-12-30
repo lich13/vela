@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import {
   parseTree,
   printParseErrorCode,
@@ -47,13 +48,13 @@ export function piSyntax(text: string, key: PiFileKey): AppError | null {
   const first = errors[0];
   if (!first) {
     if (root?.type === "object") return null;
-    return { code: "CONFIG_TYPE", message: "配置须为 JSON 对象" };
+    return { code: "CONFIG_TYPE", message: tr`配置须为 JSON 对象` };
   }
   const before = text.slice(0, first.offset);
   const line = before.split("\n").length;
   return {
     code: "JSON",
-    message: `JSON 格式错误（${printParseErrorCode(first.error)}）`,
+    message: tr`JSON 格式错误（${printParseErrorCode(first.error)}）`,
     line,
     column: first.offset - before.lastIndexOf("\n"),
   };

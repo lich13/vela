@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { CalendarClock, RotateCcw, Snowflake, X } from "lucide-react";
 import type { ClientFreeze } from "./bridge-contracts";
@@ -15,20 +16,20 @@ import { localSecond } from "./usage-format";
 /** The providers held back that a row names before it only counts them. */
 const NAMED = 2;
 const stages = [
-  ["receiving", "接收中"],
-  ["waiting", "等待发送"],
-  ["headers", "等待响应"],
-  ["streaming", "传输中"],
-  ["finishing", "收尾中"],
+  ["receiving", tr`接收中`],
+  ["waiting", tr`等待发送`],
+  ["headers", tr`等待响应`],
+  ["streaming", tr`传输中`],
+  ["finishing", tr`收尾中`],
 ] as const;
 
 const standing = (state: GatewayState): string => {
-  if (!state.running && state.recoveryPending) return "有未完成的事务";
+  if (!state.running && state.recoveryPending) return tr`有未完成的事务`;
   if (state.running || state.piOnly) {
     const requests = state.pendingRequests.length;
     return [
-      state.running ? "运行中" : "仅为 pi 运行",
-      requests > 0 && `${requests} 个请求`,
+      state.running ? tr`运行中` : tr`仅为 pi 运行`,
+      requests > 0 && tr`${requests} 个请求`,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -36,8 +37,8 @@ const standing = (state: GatewayState): string => {
   // These two are read into the gateway as they are first taken over.
   return (state.clientId === "grok" && !state.grokManaged) ||
     (state.clientId === "dsh" && !state.dshProfile)
-    ? "未接入"
-    : "已停用";
+    ? tr`未接入`
+    : tr`已停用`;
 };
 
 /** Whether a provider may be sent a request that nothing takes over. */
@@ -71,7 +72,7 @@ function Exit({
           go({ page: "gateway", clientId, dialog: { kind: "provider" } })
         }
       >
-        添加供应商
+        {tr`添加供应商`}
       </button>
     );
   if (state.mode === "manual") {
@@ -80,7 +81,7 @@ function Exit({
     return (
       <select
         className="platform-exit"
-        aria-label={`${name} 供应商`}
+        aria-label={tr`${name} 供应商`}
         value={chosen ? state.selected! : ""}
         disabled={disabled || !offered.length}
         onChange={(e) => {
@@ -90,7 +91,7 @@ function Exit({
       >
         {!chosen && (
           <option value="" disabled>
-            {offered.length ? "选择供应商" : "没有可选的供应商"}
+            {offered.length ? tr`选择供应商` : tr`没有可选的供应商`}
           </option>
         )}
         {offered.map((p) => (
@@ -110,13 +111,13 @@ function Exit({
         {shown.name}
       </span>
       <small>
-        {last ? "最近使用" : "队列首位"} · 共 {queue.length} 家
+        {tr`${last ? tr`最近使用` : tr`队列首位`} · 共 ${queue.length} 家`}
       </small>
     </span>
   ) : (
     <span className="platform-exit">
-      <span className="platform-exit-name warning">队列为空</span>
-      <small>在网关页把供应商加入队列</small>
+      <span className="platform-exit-name warning">{tr`队列为空`}</span>
+      <small>{tr`在网关页把供应商加入队列`}</small>
     </span>
   );
 }
@@ -154,21 +155,21 @@ function FreezeNote({
           const at = new Date(time).getTime();
           void (Number.isFinite(at)
             ? resume(Math.trunc(at))
-            : attempt(() => Promise.reject({ message: "请选择有效的恢复时间" })));
+            : attempt(() => Promise.reject({ message: tr`请选择有效的恢复时间` })));
         }}
       >
         <CalendarClock size={13} aria-hidden="true" />
         <input
           type="datetime-local"
           step="1"
-          aria-label="恢复时间"
+          aria-label={tr`恢复时间`}
           value={time}
           required
           autoFocus
           onChange={(e) => setTime(e.target.value)}
         />
         <button className="primary compact" disabled={disabled}>
-          保存
+          {tr`保存`}
         </button>
         <button
           type="button"
@@ -176,7 +177,7 @@ function FreezeNote({
           disabled={disabled}
           onClick={() => setTime(null)}
         >
-          取消
+          {tr`取消`}
         </button>
       </form>
     );
@@ -187,14 +188,13 @@ function FreezeNote({
         <span>
           <time dateTime={new Date(resumeAt).toISOString()}>
             {localSecond(resumeAt).replace("T", " ")}
-          </time>{" "}
-          自动恢复
+          </time>{tr`自动恢复`}
         </span>
         <button
           type="button"
           className="icon-button"
-          aria-label={`取消 ${name} 定时恢复`}
-          title="取消定时恢复"
+          aria-label={tr`取消 ${name} 定时恢复`}
+          title={tr`取消定时恢复`}
           disabled={disabled}
           onClick={() => void resume(null)}
         >
@@ -253,8 +253,8 @@ export default function Platform({
   const ready = !!freeze?.frozen && !draining;
   const status = freeze?.frozen
     ? [
-        ready ? "已冻结" : "等待收尾",
-        freeze.queued > 0 && `暂存 ${freeze.queued}`,
+        ready ? tr`已冻结` : tr`等待收尾`,
+        freeze.queued > 0 && tr`暂存 ${freeze.queued}`,
       ]
         .filter(Boolean)
         .join(" · ")
@@ -270,7 +270,7 @@ export default function Platform({
     <button
       type="button"
       className="platform-name"
-      title={`打开 ${name} 网关`}
+      title={tr`打开 ${name} 网关`}
       onClick={() => go({ page: "gateway", clientId })}
     >
       <span className="dot" />
@@ -280,10 +280,10 @@ export default function Platform({
           {state
             ? status
             : offline
-              ? "离线"
+              ? tr`离线`
               : readError
-                ? "读取失败"
-                : "正在读取…"}
+                ? tr`读取失败`
+                : tr`正在读取…`}
         </small>
       </span>
     </button>
@@ -301,7 +301,7 @@ export default function Platform({
                 className="text-button"
                 onClick={() => void refresh()}
               >
-                重试
+                {tr`重试`}
               </button>
             </p>
           </div>
@@ -324,7 +324,7 @@ export default function Platform({
   const reset = (p: Provider) =>
     run(async () => {
       await edit({ op: "reset", id: p.id });
-      notify("已重置熔断");
+      notify(tr`已重置熔断`);
     });
   // Held back among those that may be sent something: the one chosen, or
   // those queued; what is only taken over counts wherever it is queued.
@@ -371,8 +371,8 @@ export default function Platform({
           <button
             type="button"
             className="icon-button"
-            aria-label={freeze.resumeAt === null ? "定时恢复" : "修改时间"}
-            title={freeze.resumeAt === null ? "定时恢复" : "修改恢复时间"}
+            aria-label={freeze.resumeAt === null ? tr`定时恢复` : tr`修改时间`}
+            title={freeze.resumeAt === null ? tr`定时恢复` : tr`修改恢复时间`}
             disabled={control.busy || offline}
             onClick={() =>
               setTime(localSecond(freeze.resumeAt ?? Date.now()))
@@ -387,10 +387,10 @@ export default function Platform({
           disabled={!freeze || control.busy || draining || offline}
           title={
             draining
-              ? "进行中的请求收尾后才能解冻"
+              ? tr`进行中的请求收尾后才能解冻`
               : freeze?.frozen
-                ? `恢复 ${name} 的请求`
-                : `暂存 ${name} 的新请求，等进行中的请求收尾`
+                ? tr`恢复 ${name} 的请求`
+                : tr`暂存 ${name} 的新请求，等进行中的请求收尾`
           }
           onClick={() =>
             void attempt(async () => {
@@ -399,7 +399,7 @@ export default function Platform({
             })
           }
         >
-          {freeze?.frozen ? "解冻" : "冻结"}
+          {freeze?.frozen ? tr`解冻` : tr`冻结`}
         </button>
       </span>
       {(pending || held.length > 0 || errors.length > 0) && (
@@ -428,24 +428,24 @@ export default function Platform({
               <button
                 type="button"
                 className="text-button"
-                aria-label={`重置 ${p.name}`}
+                aria-label={tr`重置 ${p.name}`}
                 disabled={busy || offline}
                 onClick={() => reset(p)}
               >
                 <RotateCcw size={13} />
-                重置
+                {tr`重置`}
               </button>
             </div>
           ))}
           {held.length > NAMED && (
             <div className="platform-note">
-              <span>另有 {held.length - NAMED} 家暂不可用</span>
+              <span>{tr`另有 ${held.length - NAMED} 家暂不可用`}</span>
               <button
                 type="button"
                 className="text-button"
                 onClick={() => go({ page: "gateway", clientId })}
               >
-                查看
+                {tr`查看`}
               </button>
             </div>
           )}

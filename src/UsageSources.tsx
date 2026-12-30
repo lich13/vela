@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import "./styles/usage-forms.css";
 import { useState } from "react";
 import { Drawer } from "./Drawer";
@@ -48,38 +49,34 @@ export default function Sources({
     draft.autoSync !== state.settings.autoSync;
   const close = async () => {
     if (busy) return;
-    if (dirty && !(await confirmAction("放弃未保存的设置？"))) return;
+    if (dirty && !(await confirmAction(tr`放弃未保存的设置？`))) return;
     onClose();
   };
   return (
-    <Drawer title="数据来源" onClose={() => void close()}>
+    <Drawer title={tr`数据来源`} onClose={() => void close()}>
       <div className="group usage-source-list">
         {["proxy", "codex", "claude", "grok", "antigravity", "pi"].map((id) => (
           <div key={id}>
-            <b>{id === "proxy" ? "网关" : clientName(id)}</b>
-            <span>{numeric(counts[id] ?? 0)} 条</span>
+            <b>{id === "proxy" ? tr`网关` : clientName(id)}</b>
+            <span>{tr`${numeric(counts[id] ?? 0)} 条`}</span>
             {state.reports[id] && (
               <span>
-                导入 {numeric(state.reports[id].imported)} · 合并{" "}
-                {numeric(state.reports[id].merged ?? 0)} · 待核对{" "}
-                {numeric(state.reports[id].pending ?? 0)}
-                {state.syncing
+                {tr`导入 ${numeric(state.reports[id].imported)} · 合并 ${numeric(state.reports[id].merged ?? 0)} · 待核对 ${numeric(state.reports[id].pending ?? 0)}${state.syncing
                   ? ` · ${state.reports[id].files}/${state.reports[id].totalFiles ?? 0}`
-                  : ""}
+                  : ""}`}
               </span>
             )}
             {!!state.reports[id]?.historicalBefore && (
-              <span>历史日汇总已保留</span>
+              <span>{tr`历史日汇总已保留`}</span>
             )}
             {state.reports[id]?.completedAt && (
               <time>{date(state.reports[id].completedAt!)}</time>
             )}
             {!!state.reports[id]?.errors && (
               <span className="form-error">
-                {state.reports[id].errors} 项未同步
-                {state.reports[id].lastError
-                  ? `：${state.reports[id].lastError}`
-                  : ""}
+                {tr`${state.reports[id].errors} 项未同步${state.reports[id].lastError
+                  ? tr`：${state.reports[id].lastError}`
+                  : ""}`}
               </span>
             )}
           </div>
@@ -91,68 +88,68 @@ export default function Sources({
           disabled={busy || state.syncing}
           onClick={() => void run("sync_usage")}
         >
-          同步会话
+          {tr`同步会话`}
         </button>
         <button
           className="secondary compact"
           disabled={busy || state.syncing}
           onClick={() =>
-            void confirmAction("重建 Codex 会话用量？网关记录和会话文件已清理的记录会保留。", "重建").then(
+            void confirmAction(tr`重建 Codex 会话用量？网关记录和会话文件已清理的记录会保留。`, tr`重建`).then(
               (ok) => {
                 if (ok) return run("sync_usage", { rebuild: "codex" });
               },
             )
           }
         >
-          重建 Codex 用量
+          {tr`重建 Codex 用量`}
         </button>
         <button
           className="secondary compact"
           disabled={busy || state.syncing}
           onClick={() =>
             void confirmAction(
-              "重建 Claude Code 会话用量？网关记录和会话文件已清理的记录会保留。",
-              "重建",
+              tr`重建 Claude Code 会话用量？网关记录和会话文件已清理的记录会保留。`,
+              tr`重建`,
             ).then((ok) => {
               if (ok) return run("sync_usage", { rebuild: "claude" });
             })
           }
         >
-          重建 Claude 用量
+          {tr`重建 Claude 用量`}
         </button>
         <button
           className="secondary compact"
           disabled={busy || state.syncing}
           onClick={() =>
             void confirmAction(
-              "重建 Grok Build 轮次汇总？网关记录和会话文件已清理的记录会保留。",
-              "重建",
+              tr`重建 Grok Build 轮次汇总？网关记录和会话文件已清理的记录会保留。`,
+              tr`重建`,
             ).then((ok) => {
               if (ok) return run("sync_usage", { rebuild: "grok" });
             })
           }
         >
-          重建 Grok 用量
+          {tr`重建 Grok 用量`}
         </button>
         <button
           className="secondary compact"
           disabled={busy || state.syncing}
           onClick={() =>
-            void confirmAction("重建 pi 会话用量？网关记录和会话文件已清理的记录会保留。", "重建").then(
+            void confirmAction(tr`重建 pi 会话用量？网关记录和会话文件已清理的记录会保留。`, tr`重建`).then(
               (ok) => {
                 if (ok) return run("sync_usage", { rebuild: "pi" });
               },
             )
           }
         >
-          重建 pi 用量
+          {tr`重建 pi 用量`}
         </button>
         <button
           className="secondary compact"
           disabled={busy || state.syncing}
           onClick={() => void run("sync_usage", { rebuild: "antigravity" })}
         >
-          补全 Antigravity 历史
+          {tr`补全 Antigravity 历史`}
         </button>
       </div>
       <form
@@ -163,7 +160,7 @@ export default function Sources({
       >
         <div className="group">
           <label className="group-row">
-            <span className="row-copy">记录网关用量</span>
+            <span className="row-copy">{tr`记录网关用量`}</span>
             <input
               type="checkbox"
               checked={draft.recording}
@@ -173,7 +170,7 @@ export default function Sources({
             />
           </label>
           <label className="group-row">
-            <span className="row-copy">自动同步会话</span>
+            <span className="row-copy">{tr`自动同步会话`}</span>
             <input
               type="checkbox"
               checked={draft.autoSync}
@@ -193,10 +190,10 @@ export default function Sources({
             disabled={busy}
             onClick={() => void close()}
           >
-            关闭
+            {tr`关闭`}
           </button>
           <button className="primary" disabled={busy}>
-            保存
+            {tr`保存`}
           </button>
         </div>
       </form>

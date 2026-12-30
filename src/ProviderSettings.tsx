@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useMemo, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import EditBar from "./EditBar";
@@ -47,9 +48,9 @@ export default function ProviderSettings({
     same,
     problem: ({ limited, selected, custom }) =>
       custom.trim()
-        ? "请先添加手填模型，或清空输入"
+        ? tr`请先添加手填模型，或清空输入`
         : limited && !selected.length
-          ? "白名单至少选择一个模型"
+          ? tr`白名单至少选择一个模型`
           : "",
     save: ({ value: { limited, selected }, revision }) =>
       save(
@@ -59,7 +60,7 @@ export default function ProviderSettings({
           allowedModels: limited ? selected : null,
         },
         revision,
-        "白名单已保存",
+        tr`白名单已保存`,
       ),
   });
   const { limited, selected, custom } = edit.value;
@@ -80,7 +81,7 @@ export default function ProviderSettings({
       .map((v) => v.trim())
       .filter(Boolean);
     if (values.some(isInvalidModelId)) {
-      edit.setError("请输入完整模型 ID，不支持通配符");
+      edit.setError(tr`请输入完整模型 ID，不支持通配符`);
       return;
     }
     change({
@@ -101,14 +102,14 @@ export default function ProviderSettings({
         void edit.submit();
       }}
     >
-      <div className="segmented" role="group" aria-label="模型规则">
+      <div className="segmented" role="group" aria-label={tr`模型规则`}>
         <button
           type="button"
           aria-pressed={!limited}
           disabled={saving}
           onClick={() => change({ limited: false })}
         >
-          不限模型
+          {tr`不限模型`}
         </button>
         <button
           type="button"
@@ -116,15 +117,15 @@ export default function ProviderSettings({
           disabled={saving}
           onClick={() => change({ limited: true })}
         >
-          白名单
+          {tr`白名单`}
         </button>
       </div>
       <div className="model-search">
         <div className="search">
           <Search size={15} />
           <input
-            aria-label="搜索模型"
-            placeholder="搜索模型 ID"
+            aria-label={tr`搜索模型`}
+            placeholder={tr`搜索模型 ID`}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -132,7 +133,7 @@ export default function ProviderSettings({
         <button
           type="button"
           className="icon-button"
-          aria-label="刷新模型列表"
+          aria-label={tr`刷新模型列表`}
           disabled={
             loading ||
             !!(catalog?.retryAt && catalog.retryAt > Date.now() / 1000)
@@ -149,13 +150,13 @@ export default function ProviderSettings({
       )}
       {catalog?.stale && (
         <p className="muted">
-          配置已变化，当前显示旧缓存；手动刷新后才用于本地模型并集。
+          {tr`配置已变化，当前显示旧缓存；手动刷新后才用于本地模型并集。`}
         </p>
       )}
-      <div className="model-options" aria-label="可选模型">
+      <div className="model-options" aria-label={tr`可选模型`}>
         {!models.length && (
           <div className="model-empty">
-            {loading ? "正在读取模型…" : "没有匹配模型"}
+            {loading ? tr`正在读取模型…` : tr`没有匹配模型`}
           </div>
         )}
         {models.map((model) => (
@@ -167,13 +168,13 @@ export default function ProviderSettings({
                 ? [
                     meta.name,
                     meta.context
-                      ? `上下文 ${meta.context.toLocaleString()}`
+                      ? tr`上下文 ${meta.context.toLocaleString()}`
                       : null,
                     meta.output
-                      ? `输出上限 ${meta.output.toLocaleString()}`
+                      ? tr`输出上限 ${meta.output.toLocaleString()}`
                       : null,
                     meta.reasoningEfforts
-                      ? `推理档位 ${sortEfforts(Object.keys(meta.reasoningEfforts)).join(" / ")}`
+                      ? tr`推理档位 ${sortEfforts(Object.keys(meta.reasoningEfforts)).join(" / ")}`
                       : null,
                     `models.dev · ${meta.sources.join(" / ")}`,
                   ]
@@ -200,7 +201,7 @@ export default function ProviderSettings({
         ))}
       </div>
       <label className="model-manual">
-        手动添加模型 ID
+        {tr`手动添加模型 ID`}
         <textarea
           rows={2}
           value={custom}
@@ -214,7 +215,7 @@ export default function ProviderSettings({
         disabled={saving || !custom.trim()}
         onClick={add}
       >
-        添加到白名单
+        {tr`添加到白名单`}
       </button>
       <EditBar edit={edit} disabled={disabled} />
     </form>

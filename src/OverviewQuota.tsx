@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { RefreshCw } from "lucide-react";
 import { command } from "./bridge";
 import type { OfficialQuota } from "./bridge-contracts";
@@ -21,14 +22,14 @@ function Remaining({ label, period }: { label: string; period: Period }) {
     <div
       className="quota-period"
       data-tone={left === null ? "unknown" : quotaTone(left)}
-      title={end == null ? "未返回重置时间" : `${date(end)} 重置`}
+      title={end == null ? tr`未返回重置时间` : tr`${date(end)} 重置`}
     >
       <span>{label}</span>
       <strong>{left === null ? "—" : `${Math.round(left)}%`}</strong>
-      {end != null && <small>{shortTime(end)} 重置</small>}
+      {end != null && <small>{tr`${shortTime(end)} 重置`}</small>}
       <div
         role="meter"
-        aria-label={`${label} 剩余`}
+        aria-label={tr`${label} 剩余`}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={left ?? undefined}
@@ -56,9 +57,9 @@ function Account({
   return (
     <div className="quota-account">
       <div className="quota-account-name">
-        <span title={account.name ?? undefined}>{account.name ?? "账号"}</span>
+        <span title={account.name ?? undefined}>{account.name ?? tr`账号`}</span>
         {account.plan && <span className="tag">{account.plan}</span>}
-        {several && account.current && <small>当前</small>}
+        {several && account.current && <small>{tr`当前`}</small>}
       </div>
       {account.note && (
         <p className={account.expired ? "form-error" : "muted"}>{account.note}</p>
@@ -70,7 +71,7 @@ function Account({
           ))}
         </div>
       ) : (
-        !account.note && <p className="muted">尚未查询</p>
+        !account.note && <p className="muted">{tr`尚未查询`}</p>
       )}
     </div>
   );
@@ -112,14 +113,14 @@ export default function OverviewQuota({ offline }: { offline: boolean }) {
       onClick={refresh}
     >
       <RefreshCw size={13} className={reading ? "spin" : undefined} />
-      {reading ? "正在查询" : "刷新"}
+      {reading ? tr`正在查询` : tr`刷新`}
     </button>
   );
   return (
-    <section className="overview-quota" aria-label="官方额度">
+    <section className="overview-quota" aria-label={tr`官方额度`}>
       <div className="group-heading">
-        <h2>官方额度</h2>
-        {read > 0 && <small className="muted">更新于 {shortTime(read)}</small>}
+        <h2>{tr`官方额度`}</h2>
+        {read > 0 && <small className="muted">{tr`更新于 ${shortTime(read)}`}</small>}
         {button}
       </div>
       <div className="group">
@@ -129,14 +130,14 @@ export default function OverviewQuota({ offline }: { offline: boolean }) {
           </p>
         )}
         {!value && !readError && (
-          <div className="group-row" role="status" aria-label="正在读取官方额度">
+          <div className="group-row" role="status" aria-label={tr`正在读取官方额度`}>
             <span className="skeleton" style={{ width: "40%" }} />
           </div>
         )}
         {[...said].map(([text, of]) => (
           <p key={text} className="form-error" role="alert">
             {of.length < clients.length &&
-              `${of.map((c) => clientName(c.client)).join("、")}：`}
+              tr`${of.map((c) => clientName(c.client)).join(tr`、`)}：`}
             {text}
           </p>
         ))}
@@ -145,7 +146,7 @@ export default function OverviewQuota({ offline }: { offline: boolean }) {
             key={client}
             className="quota-client"
             data-client={client}
-            aria-label={`${clientName(client)} 官方额度`}
+            aria-label={tr`${clientName(client)} 官方额度`}
           >
             <h3>
               <span className="dot" />
@@ -163,12 +164,12 @@ export default function OverviewQuota({ offline }: { offline: boolean }) {
         {value && !listed.length && !said.size && (
           <div className="empty">
             {asked ? (
-              <p>各客户端都没有已登录的官方账号</p>
+              <p>{tr`各客户端都没有已登录的官方账号`}</p>
             ) : reading ? (
-              <p>正在查询官方账号的剩余额度…</p>
+              <p>{tr`正在查询官方账号的剩余额度…`}</p>
             ) : (
               <p>
-                还没有查询过。只在点“刷新”或右键打开托盘菜单时，才向各账号的官方服务查询剩余额度。
+                {tr`还没有查询过。只在点“刷新”或右键打开托盘菜单时，才向各账号的官方服务查询剩余额度。`}
               </p>
             )}
           </div>

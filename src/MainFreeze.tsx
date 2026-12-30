@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { createContext, use, type ReactNode } from "react";
 import { Snowflake } from "lucide-react";
 import { useInstance } from "./instance";
@@ -36,26 +37,26 @@ export default function SidebarFreeze() {
   } = useFreeze();
   // Why a server does not answer is told once, over the page.
   const offline = instance.connection.status === "offline";
-  const text = readError && !offline ? "重试" : state?.frozen ? "解冻" : "冻结";
+  const text = readError && !offline ? tr`重试` : state?.frozen ? tr`解冻` : tr`冻结`;
   return (
     <>
       <IceLayer ready={!!state?.frozen && !draining} motion={motion} />
       <section
         className="sidebar-freeze"
         data-tone={offline ? "neutral" : tone}
-        aria-label="全局冻结"
+        aria-label={tr`全局冻结`}
       >
         <Snowflake size={16} aria-hidden="true" />
-        <span role="status">{offline ? "全局冻结" : label}</span>
+        <span role="status">{offline ? tr`全局冻结` : label}</span>
         <button
           type="button"
           className="secondary compact"
-          aria-label={text === "冻结" ? "全局冻结" : undefined}
+          aria-label={text === tr`冻结` ? tr`全局冻结` : undefined}
           title={
             draining
-              ? "进行中的请求收尾后才能解冻"
-              : text === "冻结"
-                ? "暂存所有平台的新请求，等进行中的请求收尾"
+              ? tr`进行中的请求收尾后才能解冻`
+              : text === tr`冻结`
+                ? tr`暂存所有平台的新请求，等进行中的请求收尾`
                 : undefined
           }
           disabled={offline || (!state && !readError) || busy || draining}

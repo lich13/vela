@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { command } from "./bridge";
@@ -32,12 +33,12 @@ const rules: Omit<Parameters<typeof Rules>[0], "editing" | "tools"> = {
   lists: [
     [
       "additionalDirectories",
-      "额外访问目录",
-      "允许在当前工作区之外访问的目录路径",
+      tr`额外访问目录`,
+      tr`允许在当前工作区之外访问的目录路径`,
     ],
   ],
 };
-const environment = "环境变量";
+const environment = tr`环境变量`;
 const forms: Record<string, Field[]> = { ...fields, [environment]: [] };
 function Environment({ editing }: { editing: Editing }) {
   const [name, setName] = useState("");
@@ -72,7 +73,7 @@ function Environment({ editing }: { editing: Editing }) {
                   {!field.options?.some(([value]) => value === v) && (
                     <option value={String(v)}>
                       {field.warnUnknown
-                        ? `未列出的值（${String(v)}），保存时原样保留`
+                        ? tr`未列出的值（${String(v)}），保存时原样保留`
                         : String(v)}
                     </option>
                   )}
@@ -92,7 +93,7 @@ function Environment({ editing }: { editing: Editing }) {
                 />
               )}
               <Remove
-                label={`删除 ${key}`}
+                label={tr`删除 ${key}`}
                 disabled={editing.guarded && managed(path)}
                 onClick={() => editing.change(path, undefined)}
               />
@@ -119,8 +120,8 @@ function Environment({ editing }: { editing: Editing }) {
         }}
       >
         <input
-          aria-label="新环境变量名称"
-          placeholder="变量名称（可输入中文搜索候选）"
+          aria-label={tr`新环境变量名称`}
+          placeholder={tr`变量名称（可输入中文搜索候选）`}
           list="claude-env-suggestions"
           autoComplete="off"
           spellCheck={false}
@@ -128,7 +129,7 @@ function Environment({ editing }: { editing: Editing }) {
           onChange={(e) => setName(e.target.value)}
         />
         <button className="secondary" disabled={!valid}>
-          添加
+          {tr`添加`}
         </button>
       </form>
     </div>
@@ -178,7 +179,7 @@ export default function ClaudeSettings({
         clientId: "claude",
       });
       const id = gateway.selected ?? gateway.providers[0]?.id;
-      if (!id) throw new Error("请先添加 Claude 供应商");
+      if (!id) throw new Error(tr`请先添加 Claude 供应商`);
       const list = await command("list_provider_models", {
         clientId: "claude",
         providerId: id,
@@ -193,10 +194,10 @@ export default function ClaudeSettings({
   };
   return (
     <JsonSettings
-      label="Claude 配置分组"
+      label={tr`Claude 配置分组`}
       fields={forms}
       others={({ env }) => [
-        ...ruleEntries("权限", rules),
+        ...ruleEntries(tr`权限`, rules),
         ...(env && typeof env === "object" && !Array.isArray(env)
           ? Object.keys(env).map((key) => ({
               group: environment,
@@ -222,7 +223,7 @@ export default function ClaudeSettings({
             ))}
           </datalist>
           <Settings fields={forms[group]} editing={editing} />
-          {group === "模型" && (
+          {group === tr`模型` && (
             <button
               type="button"
               className="text-button"
@@ -230,19 +231,19 @@ export default function ClaudeSettings({
               onClick={() => void loadModels(setError)}
             >
               <RefreshCw size={14} className={loading ? "spin" : ""} />
-              读取模型
+              {tr`读取模型`}
             </button>
           )}
-          {group === "权限" && (
+          {group === tr`权限` && (
             <Rules
               editing={editing}
               tools={[
-                ["Bash", "Bash · 终端命令"],
-                ["Read", "Read · 读取文件"],
-                ["Edit", "Edit · 编辑文件"],
-                ["Write", "Write · 写入文件"],
-                ["WebFetch", "WebFetch · 读取网页"],
-                ["Agent", "Agent · 启动子代理"],
+                ["Bash", tr`Bash · 终端命令`],
+                ["Read", tr`Read · 读取文件`],
+                ["Edit", tr`Edit · 编辑文件`],
+                ["Write", tr`Write · 写入文件`],
+                ["WebFetch", tr`WebFetch · 读取网页`],
+                ["Agent", tr`Agent · 启动子代理`],
               ]}
               {...rules}
             />

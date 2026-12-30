@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { ChevronLeft, ChevronRight, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { command } from "./bridge";
@@ -255,8 +256,8 @@ export default function EventLog({
   const known = (r: EventRecord) => names.get(`${r.clientId}:${r.providerId}`);
   const name = (r: EventRecord) =>
     r.providerId
-      ? (known(r)?.name ?? `供应商 ${r.providerId.slice(0, 8)}`)
-      : "系统";
+      ? (known(r)?.name ?? tr`供应商 ${r.providerId.slice(0, 8)}`)
+      : tr`系统`;
   const providers = useMemo(() => {
     const found = new Map<string, string>();
     for (const { id, clientId, name } of names.values())
@@ -265,7 +266,7 @@ export default function EventLog({
     // Those deleted since are known by the events they left, or by having
     // been asked for.
     for (const id of [filters.providerId, ...items.map((r) => r.providerId)])
-      if (id && !found.has(id)) found.set(id, `供应商 ${id.slice(0, 8)}`);
+      if (id && !found.has(id)) found.set(id, tr`供应商 ${id.slice(0, 8)}`);
     return Array.from(found, ([id, name]) => ({ id, name }));
   }, [names, filters.clientId, filters.providerId, read?.items]);
 
@@ -298,7 +299,7 @@ export default function EventLog({
     setSelected(null);
   };
   const clear = async () => {
-    if (!(await confirmAction("清空全部日志（包含全部来源）？", "清空"))) return;
+    if (!(await confirmAction(tr`清空全部日志（包含全部来源）？`, tr`清空`))) return;
     setClearing(true);
     try {
       await command("clear_app_events");
@@ -324,21 +325,21 @@ export default function EventLog({
   return (
     <section className="page event-page">
       <PageBar
-        title="日志"
+        title={tr`日志`}
         end={
           <>
             <button
               className="icon-button"
-              title="刷新日志"
-              aria-label="刷新日志"
+              title={tr`刷新日志`}
+              aria-label={tr`刷新日志`}
               onClick={refresh}
             >
               <RefreshCw size={16} />
             </button>
             <button
               className="icon-button"
-              title="清空全部日志"
-              aria-label="清空全部日志"
+              title={tr`清空全部日志`}
+              aria-label={tr`清空全部日志`}
               disabled={clearing}
               onClick={() => void clear()}
             >
@@ -348,7 +349,7 @@ export default function EventLog({
         }
       >
         <Tabs
-          label="日志来源"
+          label={tr`日志来源`}
           tabs={origins}
           shown={origin}
           onPick={(origin) => {
@@ -391,11 +392,11 @@ export default function EventLog({
         <table className="event-table">
           <thead>
             <tr>
-              <th>时间</th>
-              <th>客户端 / 供应商</th>
-              <th>状态</th>
-              <th>错误摘要</th>
-              <th>处理结果</th>
+              <th>{tr`时间`}</th>
+              <th>{tr`客户端 / 供应商`}</th>
+              <th>{tr`状态`}</th>
+              <th>{tr`错误摘要`}</th>
+              <th>{tr`处理结果`}</th>
             </tr>
           </thead>
           <tbody>
@@ -421,16 +422,16 @@ export default function EventLog({
         </table>
         {read && !waiting && items.length === 0 && (
           <p className="event-empty">
-            {narrowed ? "没有符合筛选条件的日志" : "暂无日志"}
+            {narrowed ? tr`没有符合筛选条件的日志` : tr`暂无日志`}
           </p>
         )}
       </div>
       {read && (
         <div className="event-pagination">
-          <span>{read.total.toLocaleString()} 条</span>
+          <span>{tr`${read.total.toLocaleString()} 条`}</span>
           <button
             className="icon-button"
-            aria-label="上一页"
+            aria-label={tr`上一页`}
             disabled={read.page <= 1}
             onClick={() => turn(read.page - 1)}
           >
@@ -441,7 +442,7 @@ export default function EventLog({
           </span>
           <button
             className="icon-button"
-            aria-label="下一页"
+            aria-label={tr`下一页`}
             disabled={read.page >= pages}
             onClick={() => turn(read.page + 1)}
           >

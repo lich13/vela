@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Play, Snowflake } from "lucide-react";
 import { command } from "./bridge";
@@ -108,16 +109,16 @@ export function useGatewayFreeze(surface: "quick" | "main") {
             ? "yellow"
             : "ice";
   const label = readError
-    ? "状态异常"
+    ? tr`状态异常`
     : !state
-      ? "读取状态"
+      ? tr`读取状态`
       : state.partial
-        ? "部分冻结"
+        ? tr`部分冻结`
         : !state.frozen
-          ? "未冻结"
+          ? tr`未冻结`
           : draining
-            ? "等待收尾"
-            : "可休眠";
+            ? tr`等待收尾`
+            : tr`可休眠`;
   const edit = async (action: () => Promise<GatewayFreeze>) => {
     if (locked.current) return;
     locked.current = true;
@@ -257,12 +258,12 @@ export default function QuickFreeze({
   const stages = state
     ? (
         [
-          ["接收中", state.receiving],
-          ["等待发送", state.waiting],
-          ["等待响应", state.headers],
-          ["传输中", state.streaming],
-          ["收尾中", state.finishing],
-          ["暂存", state.queued],
+          [tr`接收中`, state.receiving],
+          [tr`等待发送`, state.waiting],
+          [tr`等待响应`, state.headers],
+          [tr`传输中`, state.streaming],
+          [tr`收尾中`, state.finishing],
+          [tr`暂存`, state.queued],
         ] as const
       )
         .filter(([, count]) => count > 0)
@@ -276,10 +277,10 @@ export default function QuickFreeze({
       <section
         className="quick-freeze"
         data-tone={away ? "neutral" : tone}
-        aria-label="全局冻结"
+        aria-label={tr`全局冻结`}
       >
         <i className="dot" />
-        <strong role="status">{away ? "未连接" : label}</strong>
+        <strong role="status">{away ? tr`未连接` : label}</strong>
         {readError && !away ? (
           <span className="error" role="alert" title={readError}>
             {readError}
@@ -295,10 +296,10 @@ export default function QuickFreeze({
           }
           title={
             draining
-              ? "进行中的请求收尾后才能解冻"
+              ? tr`进行中的请求收尾后才能解冻`
               : frozen || readError
                 ? undefined
-                : "暂存所有平台的新请求，等进行中的请求收尾"
+                : tr`暂存所有平台的新请求，等进行中的请求收尾`
           }
           onClick={() => void toggle()}
         >
@@ -307,7 +308,7 @@ export default function QuickFreeze({
           ) : (
             <Snowflake size={13} />
           )}
-          {readError && !away ? "重试" : frozen ? "解冻" : "全局冻结"}
+          {readError && !away ? tr`重试` : frozen ? tr`解冻` : tr`全局冻结`}
         </button>
       </section>
       {actionError && (

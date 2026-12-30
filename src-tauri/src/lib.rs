@@ -22,6 +22,8 @@ mod exchange_template;
 mod exchange_template_tests;
 mod gateway;
 #[cfg(feature = "desktop")]
+mod i18n;
+#[cfg(feature = "desktop")]
 mod instances;
 // macOS keeps logins in its keychain; the cached read is tested everywhere.
 #[cfg(any(target_os = "macos", test))]
@@ -318,14 +320,20 @@ fn application_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         "Vela",
         true,
         &[
-            &PredefinedMenuItem::about(app, Some("关于 Vela"), None)?,
+            &PredefinedMenuItem::about(app, Some(&i18n::tr!("关于 Vela")), None)?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::services(app, None)?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::hide(app, None)?,
             &PredefinedMenuItem::hide_others(app, None)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "app-quit", "退出 Vela", true, Some("CmdOrCtrl+Q"))?,
+            &MenuItem::with_id(
+                app,
+                "app-quit",
+                i18n::tr!("退出 Vela"),
+                true,
+                Some("CmdOrCtrl+Q"),
+            )?,
         ],
     )?;
     menu.insert(&application, 0)?;
@@ -425,6 +433,7 @@ async fn call(
             notifications::on_manual_open(&app);
         }
         main_window::repaint_windows(&app, &preferences.theme);
+        i18n::choose(&preferences.language);
         #[cfg(target_os = "macos")]
         app.state::<Arc<server::Control>>()
             .set(r.inner(), preferences.remote_control)?;
@@ -797,6 +806,7 @@ pub fn run() {
             let start_silently = start_silently && relaunch.is_none();
             let updates = Arc::new(update::Service::new(relaunch));
             app.manage(updates.clone());
+            i18n::choose(&runtime.core.lock().preferences().language);
             app.manage(quick::Panel::new(&runtime.data)?);
             app.manage(runtime.clone());
             let instances = instances::Service::new(
@@ -1005,6 +1015,7 @@ pub fn run() {
             commands::remove_power_helper,
             commands::force_quit_agent_clients,
             commands::get_startup_error,
+            i18n::get_language,
             notifications::notification_permission,
             notifications::test_notification,
             notifications::open_notification_settings,

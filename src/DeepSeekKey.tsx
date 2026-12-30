@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import type { DeepSeekKeyResult, DshDeepSeekKey } from "./bridge-contracts";
@@ -14,26 +15,26 @@ const named = (results: DeepSeekKeyResult[], status: DeepSeekKeyResult["status"]
   results
     .filter((r) => r.status === status)
     .map((r) => clientName(r.clientId))
-    .join("、");
+    .join(tr`、`);
 /** What went well of one answer: the platforms added to, then those that had the key. */
 function summary(results: DeepSeekKeyResult[]) {
   const added = named(results, "added"),
     exists = named(results, "exists");
-  return [added && `已添加到 ${added}`, exists && `${exists} 已存在`]
+  return [added && tr`已添加到 ${added}`, exists && tr`${exists} 已存在`]
     .filter(Boolean)
-    .join("；");
+    .join(tr`；`);
 }
 
 /** Where DSH keeps the key it is set up with, and how far it is in use there. */
 function origin(key: DshDeepSeekKey): string {
   const file = key.source === "env" ? ".env" : ".credentials.yaml";
   const use = {
-    all: "，各 profile 的新会话都在使用",
-    some: "，部分 profile 的新会话在使用",
-    none: "，目前没有 profile 的新会话使用",
+    all: tr`，各 profile 的新会话都在使用`,
+    some: tr`，部分 profile 的新会话在使用`,
+    none: tr`，目前没有 profile 的新会话使用`,
     unknown: "",
   }[key.inUse];
-  return `读自 DSH 的 ${file}${use}。Vela 不保存这个 Key，DSH 换 Key 后自动跟随。`;
+  return tr`读自 DSH 的 ${file}${use}。Vela 不保存这个 Key，DSH 换 Key 后自动跟随。`;
 }
 
 /**
@@ -113,7 +114,7 @@ export default function DeepSeekKey({
     </label>
   );
   return (
-    <Modal title="添加 DeepSeek Key" close={close} busy={busy} compact>
+    <Modal title={tr`添加 DeepSeek Key`} close={close} busy={busy} compact>
       <form
         className="gateway-form"
         onSubmit={(e) => {
@@ -148,14 +149,14 @@ export default function DeepSeekKey({
           <div
             className="provider-switches"
             role="radiogroup"
-            aria-label="Key 来源"
+            aria-label={tr`Key 来源`}
           >
             {option(
               "deepseek-key-source",
               true,
               following,
               () => setSource("dsh"),
-              `使用 DSH 当前的 Key（…${dsh.masked}）`,
+              tr`使用 DSH 当前的 Key（…${dsh.masked}）`,
             )}
             {following && <small className="muted">{origin(dsh)}</small>}
             {option(
@@ -163,7 +164,7 @@ export default function DeepSeekKey({
               false,
               following,
               () => setSource("typed"),
-              "手动输入",
+              tr`手动输入`,
             )}
           </div>
         )}
@@ -183,30 +184,30 @@ export default function DeepSeekKey({
                   // Typed while DSH's was still being read: it stays the one.
                   setSource("typed");
                 }}
-                placeholder="输入 Key"
+                placeholder={tr`输入 Key`}
               />
             </label>
             {follows && !dsh?.available && (
               <small className="muted">
                 {reading
-                  ? "正在读取 DSH 的 Key…"
-                  : `没有可跟随的 DSH Key：${unread || dsh?.message || "DSH 未设置官方 Key"}`}
+                  ? tr`正在读取 DSH 的 Key…`
+                  : tr`没有可跟随的 DSH Key：${unread || dsh?.message || tr`DSH 未设置官方 Key`}`}
               </small>
             )}
           </div>
         )}
         {follows ? (
-          <div className="provider-switches" role="radiogroup" aria-label="用途">
+          <div className="provider-switches" role="radiogroup" aria-label={tr`用途`}>
             {option(
               "deepseek-key-use",
               false,
               ordinary,
               setOrdinary,
-              "只接特殊请求（默认）",
+              tr`只接特殊请求（默认）`,
             )}
             {!ordinary && (
               <small className="muted">
-                承接压缩、辅助、搜索等请求，不处理普通对话
+                {tr`承接压缩、辅助、搜索等请求，不处理普通对话`}
               </small>
             )}
             {option(
@@ -214,22 +215,21 @@ export default function DeepSeekKey({
               true,
               ordinary,
               setOrdinary,
-              "也接普通对话",
+              tr`也接普通对话`,
             )}
             {ordinary && (
               <small className="muted">
-                加入自动队列，与其他供应商一起处理普通对话，也承接压缩、辅助、搜索等请求
+                {tr`加入自动队列，与其他供应商一起处理普通对话，也承接压缩、辅助、搜索等请求`}
               </small>
             )}
           </div>
         ) : (
           <p className="muted confirmation-message">
-            会在所选平台各添加一个「仅特殊请求」的 DeepSeek
-            供应商，用来承接压缩、辅助、搜索等请求，不处理普通对话。
+            {tr`会在所选平台各添加一个「仅特殊请求」的 DeepSeek 供应商，用来承接压缩、辅助、搜索等请求，不处理普通对话。`}
           </p>
         )}
         <label>
-          名称（可选）
+          {tr`名称（可选）`}
           <input
             value={name}
             maxLength={120}
@@ -238,7 +238,7 @@ export default function DeepSeekKey({
             placeholder="DeepSeek"
           />
         </label>
-        <div className="provider-switches" role="group" aria-label="添加到的平台">
+        <div className="provider-switches" role="group" aria-label={tr`添加到的平台`}>
           {clients.map((id) => (
             <label key={id} className="provider-option">
               <input
@@ -266,7 +266,7 @@ export default function DeepSeekKey({
           <div className="form-error" role="alert">
             {failed.map((r) => (
               <div key={r.clientId}>
-                {clientName(r.clientId)}：{r.message || "添加失败"}
+                {tr`${clientName(r.clientId)}：`}{r.message || tr`添加失败`}
               </div>
             ))}
           </div>
@@ -283,13 +283,13 @@ export default function DeepSeekKey({
             disabled={busy}
             onClick={close}
           >
-            取消
+            {tr`取消`}
           </button>
           <button
             className="primary"
             disabled={busy || !ready}
           >
-            {busy ? "添加中…" : failed.length ? "重试" : "添加"}
+            {busy ? tr`添加中…` : failed.length ? tr`重试` : tr`添加`}
           </button>
         </footer>
       </form>

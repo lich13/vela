@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useRef, useState } from "react";
 import { CalendarDays, ChevronDown } from "lucide-react";
 import {
@@ -62,7 +63,7 @@ export default function UsageFilters({
         .join(" ")}
     >
       <select
-        aria-label="用量客户端"
+        aria-label={tr`用量客户端`}
         value={client}
         disabled={independent}
         onChange={(e) =>
@@ -74,7 +75,7 @@ export default function UsageFilters({
           })
         }
       >
-        <option value="">全部客户端</option>
+        <option value="">{tr`全部客户端`}</option>
         {clients.map((id) => (
           <option key={id} value={id}>
             {id === "dsh" ? "DeepSeek Harness" : clientName(id)}
@@ -82,11 +83,11 @@ export default function UsageFilters({
         ))}
       </select>
       <select
-        aria-label="用量供应商"
+        aria-label={tr`用量供应商`}
         value={provider}
         onChange={(e) => narrow({ provider: e.target.value, curvePick: "" })}
       >
-        <option value="">全部供应商</option>
+        <option value="">{tr`全部供应商`}</option>
         {Object.entries(providers).map(([id, n]) => (
           <option key={id} value={id}>
             {n}
@@ -103,16 +104,16 @@ export default function UsageFilters({
         {(["antigravity", "claude", "pi"].includes(client) ||
           tab === "antigravity" ||
           provider === "session") && (
-          <option value="session">本机会话（未归属）</option>
+          <option value="session">{tr`本机会话（未归属）`}</option>
         )}
       </select>
       <select
-        aria-label="请求类型"
+        aria-label={tr`请求类型`}
         value={operation}
         disabled={curved}
         onChange={(e) => narrow({ operation: e.target.value })}
       >
-        <option value="">全部类型</option>
+        <option value="">{tr`全部类型`}</option>
         {Object.entries(OPERATION_LABELS).map(([value, label]) => (
           <option key={value} value={value}>
             {label.short}
@@ -121,13 +122,13 @@ export default function UsageFilters({
       </select>
       {keyed && (
         <select
-          aria-label="用量 Key"
+          aria-label={tr`用量 Key`}
           value={entryKey}
           disabled={independent || curved}
           onChange={(e) => narrow({ entryKey: e.target.value })}
         >
-          <option value="">全部 Key</option>
-          <option value={ownEntryKey}>本机 Key</option>
+          <option value="">{tr`全部 Key`}</option>
+          <option value={ownEntryKey}>{tr`本机 Key`}</option>
           {keyOptions.map((id) => (
             <option key={id} value={id}>
               {keyLabel(id)}
@@ -139,7 +140,7 @@ export default function UsageFilters({
         ref={timeButton}
         type="button"
         className="usage-time-button"
-        aria-label="用量时间范围"
+        aria-label={tr`用量时间范围`}
         aria-haspopup="dialog"
         aria-expanded={timeOpen}
         title={picked ? cycleExact(picked) : undefined}

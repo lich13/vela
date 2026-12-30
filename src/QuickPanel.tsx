@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Loader2, Pin, TriangleAlert, X } from "lucide-react";
 import { command, preview } from "./bridge";
@@ -209,9 +210,9 @@ function QuickShell({
         <button
           type="button"
           className="icon-button"
-          aria-label={prefs.pinned ? "取消固定面板" : "固定面板"}
+          aria-label={prefs.pinned ? tr`取消固定面板` : tr`固定面板`}
           aria-pressed={prefs.pinned}
-          title={prefs.pinned ? "取消固定面板" : "固定面板"}
+          title={prefs.pinned ? tr`取消固定面板` : tr`固定面板`}
           onClick={() =>
             void command("set_quick", { pinned: !prefs.pinned })
               .then(setPrefs)
@@ -223,8 +224,8 @@ function QuickShell({
         <button
           type="button"
           className="icon-button"
-          aria-label="关闭快捷面板"
-          title="关闭快捷面板"
+          aria-label={tr`关闭快捷面板`}
+          title={tr`关闭快捷面板`}
           onClick={() =>
             void command("hide_quick").catch((e) =>
               setShellError(errorOf(e).message),
@@ -266,7 +267,7 @@ function QuickShell({
       <footer className="quick-foot">
         <div className="quick-toasts" ref={setToasts} />
         <button type="button" onClick={() => open({ page: null })}>
-          打开 Vela <ArrowUpRight size={12} />
+          {tr`打开 Vela`} <ArrowUpRight size={12} />
         </button>
         <button
           type="button"
@@ -274,7 +275,7 @@ function QuickShell({
             open({ page: "gateway", ...(clientVisible && { clientId: shown }) })
           }
         >
-          管理供应商
+          {tr`管理供应商`}
         </button>
         <span className="quick-spacer" />
         {/* Quitting clients and the lid setting act on this machine only. */}
@@ -477,7 +478,7 @@ function QuickContent({
     if (!state) return;
     if (importable) {
       attach();
-      notify(`请先在主窗口导入并接入 ${name}`);
+      notify(tr`请先在主窗口导入并接入 ${name}`);
       return;
     }
     const { turn, stop } = gatewayActions({
@@ -500,46 +501,46 @@ function QuickContent({
       await edit({ op: "select", id });
       notify(
         state.running || state.piOnly
-          ? "供应商已切换，新请求已生效"
+          ? tr`供应商已切换，新请求已生效`
           : clientId === "dsh"
-            ? "已选择供应商，可在接入面板启用路由"
+            ? tr`已选择供应商，可在接入面板启用路由`
             : // None writes a file of its client's until its gateway is on:
               // Claude Code's is left alone while it keeps its own login.
               clientId === "agy" || clientId === "pi" || state.officialLogin
-              ? "已选择供应商，启用网关后生效"
-              : `配置已切换，请重新打开 ${clientName(clientId)}`,
+              ? tr`已选择供应商，启用网关后生效`
+              : tr`配置已切换，请重新打开 ${clientName(clientId)}`,
       );
     });
 
   const note: Note | null = connecting
-    ? { title: "连接中…", busy: true }
+    ? { title: tr`连接中…`, busy: true }
     : status === "offline"
       ? {
-          title: "离线",
+          title: tr`离线`,
           detail: instance.state.connection.error,
-          next: ["重试", () => void select(instance.state.active)],
+          next: [tr`重试`, () => void select(instance.state.active)],
         }
       : !clientVisible
           ? {
-              title: "未显示平台",
-              next: ["设置平台", () => open({ page: "settings" })],
+              title: tr`未显示平台`,
+              next: [tr`设置平台`, () => open({ page: "settings" })],
             }
           : !state
             ? readError
               ? {
-                  title: "无法读取供应商",
+                  title: tr`无法读取供应商`,
                   detail: readError,
-                  next: ["重试", () => void refresh()],
+                  next: [tr`重试`, () => void refresh()],
                 }
-              : { title: "正在读取供应商…", busy: true }
+              : { title: tr`正在读取供应商…`, busy: true }
             : importable && !state.piOnly
               ? {
-                  title: `尚未接入 ${name}`,
-                  detail: `请先在主窗口导入并接入 ${name}`,
-                  next: ["导入并接入", attach],
+                  title: tr`尚未接入 ${name}`,
+                  detail: tr`请先在主窗口导入并接入 ${name}`,
+                  next: [tr`导入并接入`, attach],
                 }
               : !state.providers.length
-                ? { title: "尚无供应商", next: ["添加供应商", attach] }
+                ? { title: tr`尚无供应商`, next: [tr`添加供应商`, attach] }
                 : null;
   const settled =
     status === "offline" ||
@@ -602,7 +603,7 @@ function QuickContent({
                 reset={() =>
                   run(async () => {
                     await edit({ op: "reset", id: p.id });
-                    notify("已重置熔断");
+                    notify(tr`已重置熔断`);
                   })
                 }
                 openMain={(to) => open({ ...to, clientId, providerId: p.id })}
@@ -620,16 +621,16 @@ function QuickContent({
         <div className="quick-gateway">
           <strong className={state.running ? "online" : undefined}>
             {state.running
-              ? "运行中"
+              ? tr`运行中`
               : state.piOnly
-                ? "仅为 pi 运行"
-                : "已停用"}
+                ? tr`仅为 pi 运行`
+                : tr`已停用`}
           </strong>
           {state.waitingRequests > 0 && (
-            <span className="warning">等待 {state.waitingRequests}</span>
+            <span className="warning">{tr`等待 ${state.waitingRequests}`}</span>
           )}
           <span className="quick-spacer" />
-          <div className="segmented" role="group" aria-label="路由模式">
+          <div className="segmented" role="group" aria-label={tr`路由模式`}>
             {(["manual", "auto"] as const).map((mode) => (
               <button
                 key={mode}
@@ -641,20 +642,20 @@ function QuickContent({
                     run(() => edit({ op: "mode", mode }));
                 }}
               >
-                {mode === "auto" ? "自动" : "手动"}
+                {mode === "auto" ? tr`自动` : tr`手动`}
               </button>
             ))}
           </div>
           <Switch
             checked={state.running}
             disabled={busy || !instance.takeover(clientId)}
-            label={state.running ? "停用网关" : "启用网关"}
+            label={state.running ? tr`停用网关` : tr`启用网关`}
             title={
               instance.takeover(clientId)
                 ? state.running
-                  ? "停用网关"
-                  : "启用网关"
-                : `服务器版暂不支持接管 ${name}`
+                  ? tr`停用网关`
+                  : tr`启用网关`
+                : tr`服务器版暂不支持接管 ${name}`
             }
             onChange={power}
           />
@@ -694,7 +695,7 @@ function QuickContent({
       )}
       {detail && (
         <ModalFrame
-          title={`${detail.name} 额度`}
+          title={tr`${detail.name} 额度`}
           close={() => setDetailId("")}
           backdrop
           className="modal compact-modal quick-detail"

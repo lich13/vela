@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { Suspense, lazy, useEffect, useState } from "react";
 import {
   errorOf,
@@ -87,7 +88,7 @@ export default function ConfigEditor({
   const choose = async (id: ConfigClientId) => {
     if (
       id !== clientId &&
-      (await settleDrafts("切换客户端会丢弃未保存的修改。"))
+      (await settleDrafts(tr`切换客户端会丢弃未保存的修改。`))
     )
       prefer(id);
   };
@@ -100,9 +101,9 @@ export default function ConfigEditor({
   if (!clientId)
     return (
       <section className="page">
-        <PageBar title="配置" />
+        <PageBar title={tr`配置`} />
         <div className="empty">
-          当前实例未启用任何平台，请在设置的“启用平台”中勾选
+          {tr`当前实例未启用任何平台，请在设置的“启用平台”中勾选`}
         </div>
       </section>
     );
@@ -196,8 +197,8 @@ function Editor({
     draftCodes,
     saved: (doc, before) =>
       clientId === "codex" || (clientId === "claude" && restarts(before, doc))
-        ? `配置已保存，请重新打开 ${clientName(clientId)}`
-        : "配置已保存",
+        ? tr`配置已保存，请重新打开 ${clientName(clientId)}`
+        : tr`配置已保存`,
     onDirty,
     onMessage,
   });
@@ -215,24 +216,24 @@ function Editor({
     <ConfigFrame
       platforms={platforms}
       file={file}
-      source={doc?.missing ? undefined : json ? "JSON" : "原文"}
+      source={doc?.missing ? undefined : json ? "JSON" : tr`原文`}
       json={json ? {} : undefined}
       restore={!!doc?.canRestore && !doc.missing}
       files={
         <>
           {clientId === "antigravity" && (
             <select
-              aria-label="Antigravity 配置文件"
+              aria-label={tr`Antigravity 配置文件`}
               value={antigravityFile}
               disabled={file.busy}
               onChange={async (e) => {
                 const next = e.target.value as AntigravityFile;
-                if (await settleDrafts("切换文件会丢弃未保存的修改。"))
+                if (await settleDrafts(tr`切换文件会丢弃未保存的修改。`))
                   setFile(next);
               }}
             >
-              <option value="app">App 配置</option>
-              <option value="cli">CLI 配置</option>
+              <option value="app">{tr`App 配置`}</option>
+              <option value="cli">{tr`CLI 配置`}</option>
             </select>
           )}
           <span className="config-name" title={doc?.path}>
@@ -243,7 +244,7 @@ function Editor({
     >
       {doc?.missing ? (
         <div className="empty">
-          尚未找到 Antigravity CLI 配置文件，首次运行 agy 后生成
+          {tr`尚未找到 Antigravity CLI 配置文件，首次运行 agy 后生成`}
         </div>
       ) : !file.visual ? (
         <ConfigSource
@@ -254,11 +255,11 @@ function Editor({
           maskSecrets={json && !file.revealed}
           onSave={() => void file.save()}
           validateText={validate}
-          ariaLabel={json ? "JSON 编辑器" : "TOML 编辑器"}
+          ariaLabel={json ? tr`JSON 编辑器` : tr`TOML 编辑器`}
           onLoadError={(e) => file.setProblem(errorOf(e))}
         />
       ) : (
-        <Suspense fallback={<Skeleton rows={6} label="正在读取配置…" />}>
+        <Suspense fallback={<Skeleton rows={6} label={tr`正在读取配置…`} />}>
           {clientId === "claude" ? (
             <ClaudeSettings
               text={text}

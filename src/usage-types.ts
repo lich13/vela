@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { ClientId } from "./types";
 import type { UsageOperation } from "./usage-operations";
 
@@ -276,6 +277,11 @@ export type UsageFilter = {
   page?: number;
   /** A handed-out gateway key's id, or `ownEntryKey` for requests with none. */
   entryKey?: string;
+  /**
+   * A list has every request any of whose attempts were the provider's or the
+   * model's, and not only those they completed.
+   */
+  anyAttempt?: boolean;
 };
 /** Stands for the client's own gateway key where a key's id is asked or answered. */
 export const ownEntryKey = "default";
@@ -488,6 +494,76 @@ export type Dashboard = {
   detailSince: number;
   sources: Record<string, number>;
 };
+/** What the chart and the table under it are split by. */
+export type TrendSplit = "model" | "provider" | "client" | "entryKey";
+export type TrendSeries = {
+  /**
+   * A model, a provider's or client's id, or a key's (`ownEntryKey` for the
+   * client's own). Empty for the ones past the first hundred, summed.
+   */
+  id: string;
+  totals: Totals;
+  /** Slot, cost in dollars, tokens and requests, of the slots with any. */
+  points: [slot: number, cost: string, tokens: number, requests: number][];
+};
+/** What was used over time. */
+export type UsageTrend = {
+  unit: "hour" | "day" | "month";
+  /** Where each slot begins, by the instance's clock; the last ends at `end`. */
+  slots: number[];
+  end: number;
+  totals: Totals;
+  /** The costliest first. */
+  series: TrendSeries[];
+  /**
+   * The same filter over as long a time right before. Null where the filter
+   * has no beginning, or nothing is known of then.
+   */
+  previous: Totals | null;
+  detailSince: number;
+  /** Requests that are counted but no longer kept one by one: no list has them. */
+  archived: number;
+};
+export type UnpricedModel = {
+  model: string;
+  clients: string[];
+  requests: number;
+  tokens: Tokens;
+  lastAt: number;
+};
+export type UnpricedUsage = {
+  /** Each counted once, whatever number of its attempts has no price. */
+  requests: number;
+  models: UnpricedModel[];
+};
+/** Which history to price anew, and by which prices. */
+export type RepriceScope = {
+  /** Settings that are not saved yet: tried only, never written with. */
+  config?: PricingConfig | null;
+  start?: number | null;
+  end?: number | null;
+  client?: string | null;
+  models?: string[] | null;
+  /** Only what has no price yet. */
+  unpriced?: boolean;
+};
+export type RepricePreview = {
+  /** What `reprice_usage` is asked with; null where unsaved settings were tried. */
+  token: string | null;
+  /** Requests whose cost would change. */
+  requests: number;
+  before: string;
+  after: string;
+  /** Requests kept only as a day's sum, which stay as they are. */
+  archived: number;
+  models: { model: string; requests: number; before: string; after: string }[];
+};
+export type RepriceProgress = {
+  done: number;
+  total: number;
+  finishedAt: number | null;
+  error: string | null;
+};
 export type UsagePage = {
   rows: UsageRecord[];
   total: number;
@@ -679,6 +755,10 @@ export type PricingView = {
   error: string | null;
   syncing: boolean;
   revision: string;
+  /** History being priced anew, or how that ended last. */
+  reprice?: RepriceProgress;
+  /** The second source, which fills in what the first leaves out. */
+  modelsDev?: ModelsDevState;
 };
 export type CalculatorModel = {
   model: string;
@@ -717,7 +797,7 @@ export const compact = (n: number | null | undefined) => {
   return `${value}${units[power]}`;
 };
 export const money = (n: string | null | undefined) =>
-  n == null ? "未定价" : "$" + Number(n).toFixed(4);
+  n == null ? tr`未定价` : "$" + Number(n).toFixed(4);
 /** True when nothing in the bucket could be priced, so its cost says nothing. */
 const allUnpriced = (
   costUsd: string,
@@ -731,7 +811,7 @@ export function formatCostOrUnpriced(
   requests: number,
 ): string {
   return allUnpriced(costUsd, unpricedRequests, requests)
-    ? "未定价"
+    ? tr`未定价`
     : money(costUsd);
 }
 export const tokenTotal = (t: Tokens) =>
@@ -774,8 +854,8 @@ export function firstTokenLabel(ms: number | null | undefined): string {
 export function firstTokenTitle(t: Totals | null | undefined): string {
   const ms = averageFirstToken(t);
   return ms == null
-    ? "无首字样本"
-    : `${(ms / 1000).toFixed(3)}s · ${numeric(t?.firstTokenSamples)} 个有效样本`;
+    ? tr`无首字样本`
+    : tr`${(ms / 1000).toFixed(3)}s · ${numeric(t?.firstTokenSamples)} 个有效样本`;
 }
 
 export type BillRequest = {

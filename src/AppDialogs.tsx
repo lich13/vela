@@ -1,3 +1,4 @@
+import { LOCALE_NAMES, tr } from "./i18n";
 import {
   useEffect,
   useId,
@@ -26,7 +27,7 @@ import {
 } from "lucide-react";
 import AgentUpdates from "./AgentUpdates";
 import AppUpdate from "./AppUpdate";
-import { command, local } from "./bridge";
+import { command, local, native } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { useInstance } from "./instance";
 import NotificationPermission from "./NotificationPermission";
@@ -106,7 +107,7 @@ export function AddAccount({
   return (
     <div className="modal-content">
       {!target && (
-        <div className="segmented wide" role="group" aria-label="添加方式">
+        <div className="segmented wide" role="group" aria-label={tr`添加方式`}>
           {(["login", "import"] as const).map((t) => (
             <button
               key={t}
@@ -114,7 +115,7 @@ export function AddAccount({
               aria-pressed={tab === t}
               onClick={() => setTab(t)}
             >
-              {t === "login" ? "ChatGPT 登录" : "导入凭据"}
+              {t === "login" ? tr`ChatGPT 登录` : tr`导入凭据`}
             </button>
           ))}
         </div>
@@ -129,7 +130,7 @@ export function AddAccount({
             </div>
           </div>
           <h3 className="center">
-            {target ? target.name : "连接你的 ChatGPT 账号"}
+            {target ? target.name : tr`连接你的 ChatGPT 账号`}
           </h3>
           {login.message && login.phase !== "idle" && (
             <div
@@ -145,7 +146,7 @@ export function AddAccount({
           )}
           {login.code && running && (
             <div className="device-code">
-              <span>设备码</span>
+              <span>{tr`设备码`}</span>
               <strong>{login.code}</strong>
             </div>
           )}
@@ -161,7 +162,7 @@ export function AddAccount({
                     })
                   }
                 >
-                  打开登录页面
+                  {tr`打开登录页面`}
                   <ExternalLink size={15} />
                 </button>
                 {login.mode === "device" && (
@@ -171,7 +172,7 @@ export function AddAccount({
                         key={kind}
                         type="button"
                         className="secondary"
-                        aria-label={kind === "url" ? "复制链接" : "复制设备码"}
+                        aria-label={kind === "url" ? tr`复制链接` : tr`复制设备码`}
                         disabled={busy || !canCopy || !login[kind]}
                         onClick={() =>
                           void perform(async () => {
@@ -187,10 +188,10 @@ export function AddAccount({
                           <Copy size={15} />
                         )}
                         {copied === kind
-                          ? "已复制"
+                          ? tr`已复制`
                           : kind === "url"
-                            ? "复制链接"
-                            : "复制设备码"}
+                            ? tr`复制链接`
+                            : tr`复制设备码`}
                       </button>
                     ))}
                   </div>
@@ -203,7 +204,7 @@ export function AddAccount({
                       const cancelling: LoginState = {
                         ...login,
                         phase: "cancelling",
-                        message: "正在取消登录…",
+                        message: tr`正在取消登录…`,
                       };
                       setLogin(cancelling);
                       try {
@@ -217,7 +218,7 @@ export function AddAccount({
                     })
                   }
                 >
-                  取消登录
+                  {tr`取消登录`}
                 </button>
               </>
             ) : (
@@ -235,7 +236,7 @@ export function AddAccount({
                     }
                   >
                     <LogIn size={16} />
-                    使用浏览器登录
+                    {tr`使用浏览器登录`}
                   </button>
                 )}
                 <button
@@ -243,7 +244,7 @@ export function AddAccount({
                   disabled={busy}
                   onClick={() => void perform(startDevice)}
                 >
-                  使用设备码
+                  {tr`使用设备码`}
                   <ChevronRight size={15} />
                 </button>
               </>
@@ -254,10 +255,10 @@ export function AddAccount({
         <>
           <div className="import-area">
             <FileInput size={26} />
-            <h3>导入 Codex、Sub2API 或 CLIProxyAPI</h3>
+            <h3>{tr`导入 Codex、Sub2API 或 CLIProxyAPI`}</h3>
             <button className="primary" disabled={busy} onClick={onImport}>
               <FolderOpen size={16} />
-              选择凭据文件
+              {tr`选择凭据文件`}
             </button>
           </div>
           <button
@@ -267,7 +268,7 @@ export function AddAccount({
               void perform(async () => onDone(await command("import_current")))
             }
           >
-            从当前 Codex 目录导入
+            {tr`从当前 Codex 目录导入`}
           </button>
         </>
       )}
@@ -312,12 +313,23 @@ function CheckRow({
   );
 }
 
+function reloadWindow(language: Preferences["language"]) {
+  if (native) location.reload();
+  // A preview keeps nothing it was told but what its address says.
+  else {
+    const params = new URLSearchParams(location.search);
+    params.set("lang", language);
+    location.search = params.toString();
+  }
+}
+
 export function SettingsForm({
   preferences,
   onThemePreview,
   onDirtyChange,
   onCloseDirtyChange,
   confirmPlatformChange,
+  confirmReload,
   appUpdate = null,
   appInstall = null,
   onDone,
@@ -328,6 +340,8 @@ export function SettingsForm({
   onCloseDirtyChange?: (dirty: boolean) => void;
   /** Asked before the platforms of the instance shown change under its pages. */
   confirmPlatformChange?: () => Promise<boolean>;
+  /** Asked before the window is loaded anew, in another language. */
+  confirmReload?: () => Promise<boolean>;
   /** The latest answer of an update check, the app's own included. */
   appUpdate?: UpdateInfo | null;
   /** Where an install of Vela stands, as the app keeps it. */
@@ -351,6 +365,7 @@ export function SettingsForm({
   const { remote } = useInstance();
   const nonThemeDirty =
     prefs.systemNotifications !== preferences.systemNotifications ||
+    prefs.language !== preferences.language ||
     prefs.remoteControl !== preferences.remoteControl ||
     prefs.autoCheckUpdates !== preferences.autoCheckUpdates;
   const isDirty = prefs.theme !== preferences.theme || nonThemeDirty;
@@ -378,21 +393,32 @@ export function SettingsForm({
       noValidate
       onSubmit={(e) => {
         e.preventDefault();
-        setBusy(true);
-        // The look and the notification switch are saved on this machine.
-        void (remote ? local.command : command)("set_preferences", {
-          preferences: prefs,
-        })
-          .then(onDone)
-          .catch((e) => setError(errorOf(e).message))
-          .finally(() => setBusy(false));
+        void (async () => {
+          const reload = prefs.language !== preferences.language;
+          if (reload && confirmReload && !(await confirmReload())) return;
+          setBusy(true);
+          try {
+            // The look and the notification switch are saved on this machine.
+            const saved = await (remote ? local.command : command)(
+              "set_preferences",
+              { preferences: prefs },
+            );
+            // Labels are made as the pages load, in one language.
+            if (reload) reloadWindow(prefs.language);
+            else onDone(saved);
+          } catch (e) {
+            setError(errorOf(e).message);
+          } finally {
+            setBusy(false);
+          }
+        })();
       }}
     >
       <div className="settings-groups">
-        <SettingsGroup title="外观">
+        <SettingsGroup title={tr`外观`}>
           <div className="group-row">
-            <span className="row-copy">主题</span>
-            <div className="segmented" role="group" aria-label="主题">
+            <span className="row-copy">{tr`主题`}</span>
+            <div className="segmented" role="group" aria-label={tr`主题`}>
               {(["system", "dark", "light"] as const).map((t) => (
                 <button
                   key={t}
@@ -410,15 +436,35 @@ export function SettingsForm({
                   ) : (
                     <Sun size={14} />
                   )}
-                  {{ system: "跟随系统", dark: "深色", light: "浅色" }[t]}
+                  {{ system: tr`跟随系统`, dark: tr`深色`, light: tr`浅色` }[t]}
                 </button>
               ))}
             </div>
           </div>
+          <label className="group-row">
+            <span className="row-copy">{tr`语言`}</span>
+            <select
+              value={prefs.language}
+              onChange={(e) =>
+                setPrefs({
+                  ...prefs,
+                  language: e.target.value as Preferences["language"],
+                })
+              }
+            >
+              <option value="system">{tr`跟随系统`}</option>
+              {/* Each in its own words, for whoever reads no other. */}
+              {Object.entries(LOCALE_NAMES).map(([locale, name]) => (
+                <option key={locale} value={locale} lang={locale}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
         </SettingsGroup>
-        <SettingsGroup title="通知">
+        <SettingsGroup title={tr`通知`}>
           <CheckRow
-            name="系统提醒"
+            name={tr`系统提醒`}
             checked={prefs.systemNotifications}
             onChange={(systemNotifications) =>
               setPrefs({ ...prefs, systemNotifications })
@@ -427,13 +473,13 @@ export function SettingsForm({
           <NotificationPermission />
         </SettingsGroup>
         <PlatformSettings confirmChange={confirmPlatformChange} />
-        <SettingsGroup title={onMac ? "启动与远程控制" : "启动"}>
+        <SettingsGroup title={onMac ? tr`启动与远程控制` : tr`启动`}>
           <StartupSettings />
           {/* Only a Mac's app can be the far end of another machine. */}
           {onMac && (
             <CheckRow
-              name="允许其他设备经 SSH 控制这台 Mac"
-              hint="开启后，其他设备上的 Vela 可以经 SSH 登录本机当前用户来查看和操作这里的网关、账号、配置和用量；Vela 需保持打开，系统设置里需开启“远程登录”。"
+              name={tr`允许其他设备经 SSH 控制这台 Mac`}
+              hint={tr`开启后，其他设备上的 Vela 可以经 SSH 登录本机当前用户来查看和操作这里的网关、账号、配置和用量；Vela 需保持打开，系统设置里需开启“远程登录”。`}
               checked={prefs.remoteControl}
               onChange={(remoteControl) =>
                 setPrefs({ ...prefs, remoteControl })
@@ -443,10 +489,10 @@ export function SettingsForm({
         </SettingsGroup>
         {/* The lid setting belongs to this machine, not to the server shown. */}
         {!remote && <PowerSettings />}
-        <SettingsGroup title="更新">
+        <SettingsGroup title={tr`更新`}>
           <CheckRow
-            name="自动检查更新"
-            hint="启动后和之后每天检查一次 GitHub 上的新版本；下载只在你确认后进行。"
+            name={tr`自动检查更新`}
+            hint={tr`启动后和之后每天检查一次 GitHub 上的新版本；下载只在你确认后进行。`}
             checked={prefs.autoCheckUpdates}
             onChange={(autoCheckUpdates) =>
               setPrefs({ ...prefs, autoCheckUpdates })
@@ -456,7 +502,7 @@ export function SettingsForm({
             <span className="row-copy">
               <span>Vela</span>
               {checked && update && !update.hasUpdate && (
-                <small role="status">已是最新版本</small>
+                <small role="status">{tr`已是最新版本`}</small>
               )}
             </span>
             {update?.hasUpdate && (
@@ -467,7 +513,7 @@ export function SettingsForm({
                 disabled={installing}
                 onClick={() => setUpdateOpen(!updateOpen)}
               >
-                更新到 v{update.latestVersion}
+                {tr`更新到 v${update.latestVersion}`}
                 <ChevronRight
                   size={14}
                   className={
@@ -485,7 +531,7 @@ export function SettingsForm({
               onClick={checkForUpdates}
             >
               <RefreshCw size={14} className={checking ? "spin" : undefined} />
-              检查更新
+              {tr`检查更新`}
             </button>
             <button type="button" className="secondary" onClick={openGitHub}>
               <Github size={14} />
@@ -509,7 +555,7 @@ export function SettingsForm({
           </p>
         )}
         <button className="primary" disabled={busy}>
-          保存设置
+          {tr`保存设置`}
         </button>
       </div>
     </form>
@@ -552,7 +598,7 @@ export function AccountEdit({
     >
       {dialog.action === "rename" ? (
         <label className="field">
-          账号名称
+          {tr`账号名称`}
           <input
             autoFocus
             required
@@ -563,7 +609,7 @@ export function AccountEdit({
         </label>
       ) : (
         <p className="delete-copy">
-          从列表删除「{dialog.account.name}」？若当前 Codex 登录文件属于该账号，将一并删除。
+          {tr`从列表删除「${dialog.account.name}」？若当前 Codex 登录文件属于该账号，将一并删除。`}
         </p>
       )}
       {error && (
@@ -577,7 +623,7 @@ export function AccountEdit({
         }
         disabled={busy}
       >
-        {dialog.action === "rename" ? "保存名称" : "删除账号"}
+        {dialog.action === "rename" ? tr`保存名称` : tr`删除账号`}
       </button>
     </form>
   );

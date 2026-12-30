@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useMemo, useState } from "react";
 import { command } from "./bridge";
 import { errorOf, type ClientId, type GatewayState } from "./types";
@@ -6,15 +7,15 @@ import { formatBytes } from "./usage-format";
 /** How many are listed until all of them are asked for. */
 const FEW = 2;
 const phases: Record<string, string> = {
-  admission: "等待准入",
-  headers: "等待首字节",
-  buffering: "缓冲响应",
-  capacity: "容量等待",
-  retry: "等待重试",
-  ws_wait: "等待重连",
-  compaction: "压缩中",
-  frozen: "已暂存",
-  held: "断网暂存",
+  admission: tr`等待准入`,
+  headers: tr`等待首字节`,
+  buffering: tr`缓冲响应`,
+  capacity: tr`容量等待`,
+  retry: tr`等待重试`,
+  ws_wait: tr`等待重连`,
+  compaction: tr`压缩中`,
+  frozen: tr`已暂存`,
+  held: tr`断网暂存`,
 };
 export default function QuickWaits({
   gateway,
@@ -73,10 +74,10 @@ export default function QuickWaits({
       });
       notify(
         outcome === "resent"
-          ? "已打断并重发"
+          ? tr`已打断并重发`
           : outcome === "ended"
-            ? "回应已开始交付，已中止，需由客户端重试"
-            : "等待已结束",
+            ? tr`回应已开始交付，已中止，需由客户端重试`
+            : tr`等待已结束`,
       );
     } catch (e) {
       error(errorOf(e).message);
@@ -85,11 +86,11 @@ export default function QuickWaits({
     }
   };
   return (
-    <section className="quick-long-waits group" aria-label="长时间等待">
+    <section className="quick-long-waits group" aria-label={tr`长时间等待`}>
       {(all ? requests : requests.slice(0, FEW)).map((r) => {
         const provider =
           gateway.providers.find((p) => p.id === r.providerId)?.name ??
-          "等待供应商";
+          tr`等待供应商`;
         const silent =
           r.silentSeconds != null ? r.silentSeconds + elapsed(r.phase) : 0;
         return (
@@ -98,7 +99,7 @@ export default function QuickWaits({
               <div className="quick-wait-identity">
                 <strong title={provider}>{provider}</strong>
                 <span title={r.model ?? undefined}>
-                  {r.model ?? "未指定模型"}
+                  {r.model ?? tr`未指定模型`}
                 </span>
                 <time>
                   {new Date(r.startedAt * 1000).toLocaleTimeString("zh-CN", {
@@ -109,18 +110,17 @@ export default function QuickWaits({
               <div className="quick-wait-timing">
                 <span>{phases[r.phase] ?? r.phase}</span>
                 <span>
-                  本次 {r.attemptSeconds + elapsed(r.phase)} 秒 · 总计{" "}
-                  {r.elapsedSeconds + elapsed(r.phase)} 秒
+                  {tr`本次 ${r.attemptSeconds + elapsed(r.phase)} 秒 · 总计 ${r.elapsedSeconds + elapsed(r.phase)} 秒`}
                   {r.remainingSeconds != null &&
-                    ` · 剩余 ${Math.max(0, r.remainingSeconds - elapsed(r.phase))} 秒`}
+                    tr` · 剩余 ${Math.max(0, r.remainingSeconds - elapsed(r.phase))} 秒`}
                 </span>
               </div>
               {r.receivedBytes != null && (
                 <div className="quick-wait-transfer">
-                  <span>已收 {formatBytes(r.receivedBytes)}</span>
+                  <span>{tr`已收 ${formatBytes(r.receivedBytes)}`}</span>
                   <span>
                     {silent >= 5
-                      ? `静默 ${silent} 秒`
+                      ? tr`静默 ${silent} 秒`
                       : `${formatBytes(r.bytesPerSecond ?? 0)}/s`}
                   </span>
                 </div>
@@ -132,7 +132,7 @@ export default function QuickWaits({
               disabled={busy.includes(r.requestId)}
               onClick={() => void resend(r.requestId)}
             >
-              {busy.includes(r.requestId) ? "重发中…" : "重发"}
+              {busy.includes(r.requestId) ? tr`重发中…` : tr`重发`}
             </button>
           </div>
         );
@@ -147,7 +147,7 @@ export default function QuickWaits({
             refit();
           }}
         >
-          {all ? "收起" : `其余 ${requests.length - FEW} 个请求`}
+          {all ? tr`收起` : tr`其余 ${requests.length - FEW} 个请求`}
         </button>
       )}
     </section>

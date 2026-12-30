@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import "./styles/usage-forms.css";
 import {
   OPERATION_LABELS,
@@ -46,52 +47,52 @@ import {
 } from "./usage-types";
 
 const outcomes: Record<string, string> = {
-  success: "已完成",
-  limited: "正常结束",
-  rejected: "请求被拒绝",
-  model_unavailable: "模型不支持",
-  cancelled: "已取消",
-  failure: "请求失败",
-  failed: "请求失败",
+  success: tr`已完成`,
+  limited: tr`正常结束`,
+  rejected: tr`请求被拒绝`,
+  model_unavailable: tr`模型不支持`,
+  cancelled: tr`已取消`,
+  failure: tr`请求失败`,
+  failed: tr`请求失败`,
   // A failure pi tried again on its own.
-  retried: "失败，pi 已重试",
-  in_progress: "进行中",
-  pending: "等待中",
-  unknown: "结果未确认",
-  completed: "会话完成",
-  reported: "会话已报告",
+  retried: tr`失败，pi 已重试`,
+  in_progress: tr`进行中`,
+  pending: tr`等待中`,
+  unknown: tr`结果未确认`,
+  completed: tr`会话完成`,
+  reported: tr`会话已报告`,
 };
 const failoverLabels: Record<string, string> = {
-  initial: "初次分配",
-  proactive_handoff: "主动压缩交接",
-  failure_fallback: "失败后重新选商",
-  cursor_pinned: "响应游标固定",
-  unknown_owner: "归属未确认",
-  delegated: "指定供应商承接",
-  rate_limit: "临时限流",
-  account_rejected: "账号明确拒绝",
-  model_unavailable: "模型不可用",
-  upstream_service: "上游服务错误",
-  transport: "连接或传输错误",
-  protocol: "协议错误",
-  model: "模型限制",
-  conversation_policy: "线程接管策略",
-  health: "健康限制",
-  capacity: "并发容量",
-  rpm: "RPM 限制",
-  rest: "限流静默",
-  forwarded: "已开始交付响应",
-  no_eligible_provider: "没有合格替代",
-  attempts_exhausted: "重试次数耗尽",
-  permanent_rejection: "明确拒绝",
-  replay_unsafe: "请求可能已发送，未自动重放",
-  cancelled: "转发已取消",
-  stopped: "网关停止",
-  admission_rejected: "准入受限",
-  capacity_retry: "容量重试",
-  retry_after: "上游重试限制",
-  transient_retry: "短暂错误重试",
-  admission: "等待准入",
+  initial: tr`初次分配`,
+  proactive_handoff: tr`主动压缩交接`,
+  failure_fallback: tr`失败后重新选商`,
+  cursor_pinned: tr`响应游标固定`,
+  unknown_owner: tr`归属未确认`,
+  delegated: tr`指定供应商承接`,
+  rate_limit: tr`临时限流`,
+  account_rejected: tr`账号明确拒绝`,
+  model_unavailable: tr`模型不可用`,
+  upstream_service: tr`上游服务错误`,
+  transport: tr`连接或传输错误`,
+  protocol: tr`协议错误`,
+  model: tr`模型限制`,
+  conversation_policy: tr`线程接管策略`,
+  health: tr`健康限制`,
+  capacity: tr`并发容量`,
+  rpm: tr`RPM 限制`,
+  rest: tr`限流静默`,
+  forwarded: tr`已开始交付响应`,
+  no_eligible_provider: tr`没有合格替代`,
+  attempts_exhausted: tr`重试次数耗尽`,
+  permanent_rejection: tr`明确拒绝`,
+  replay_unsafe: tr`请求可能已发送，未自动重放`,
+  cancelled: tr`转发已取消`,
+  stopped: tr`网关停止`,
+  admission_rejected: tr`准入受限`,
+  capacity_retry: tr`容量重试`,
+  retry_after: tr`上游重试限制`,
+  transient_retry: tr`短暂错误重试`,
+  admission: tr`等待准入`,
 };
 export default function Detail({
   record: r,
@@ -126,7 +127,7 @@ export default function Detail({
   );
   return (
     <Drawer
-      title={r.source === "grok" ? "Grok 轮次详情" : "请求详情"}
+      title={r.source === "grok" ? tr`Grok 轮次详情` : tr`请求详情`}
       onClose={onClose}
     >
       <div className="usage-detail-status">
@@ -134,109 +135,109 @@ export default function Detail({
           {a.status == null
             ? r.source === "proxy"
               ? "—"
-              : "会话"
+              : tr`会话`
             : `HTTP ${a.status}`}
         </b>
-        <span>{outcomes[a.outcome] ?? "结果未确认"}</span>
+        <span>{outcomes[a.outcome] ?? tr`结果未确认`}</span>
         <span>{clientName(r.client)}</span>
-        {r.detailArchived && <span>细节已归档</span>}
+        {r.detailArchived && <span>{tr`细节已归档`}</span>}
       </div>
       <AttemptDetails
         a={a}
         name={name}
         source={r.source}
         metadata={[
-          ["客户端", clientName(r.client)],
+          [tr`客户端`, clientName(r.client)],
           [
-            "来源",
-            r.source === "proxy" ? "网关" : clientName(r.source) + " 会话",
+            tr`来源`,
+            r.source === "proxy" ? tr`网关` : clientName(r.source) + tr` 会话`,
           ],
           // Only a request that came in with a handed-out key says so.
           ...(r.entryKey
-            ? ([["访问 Key", keyName(r.entryKey)]] as [
+            ? ([[tr`访问 Key`, keyName(r.entryKey)]] as [
                 string,
                 React.ReactNode,
               ][])
             : []),
-          [r.source === "grok" ? "轮次 ID" : "请求 ID", r.id],
+          [r.source === "grok" ? tr`轮次 ID` : tr`请求 ID`, r.id],
           ...(r.source === "grok"
-            ? ([["模型调用", numeric(tries)]] as [string, React.ReactNode][])
+            ? ([[tr`模型调用`, numeric(tries)]] as [string, React.ReactNode][])
             : []),
           ...(r.failoverEvidence
             ? ([
                 [
-                  "故障转移阶段",
-                  failoverLabels[r.failoverEvidence.stage] ?? "未记录",
+                  tr`故障转移阶段`,
+                  failoverLabels[r.failoverEvidence.stage] ?? tr`未记录`,
                 ],
                 [
-                  "失败分类",
+                  tr`失败分类`,
                   r.failoverEvidence.failure
                     ? (failoverLabels[r.failoverEvidence.failure] ??
-                      "故障原因未确认")
-                    : "未记录",
+                      tr`故障原因未确认`)
+                    : tr`未记录`,
                 ],
                 [
-                  "候选观察",
-                  `${r.failoverEvidence.eligibleCandidates} 个可用候选`,
+                  tr`候选观察`,
+                  tr`${r.failoverEvidence.eligibleCandidates} 个可用候选`,
                 ],
                 ...Object.entries(r.failoverEvidence.exclusions).map(
                   ([reason, count]) => [
-                    `排除 · ${failoverLabels[reason] ?? reason}`,
-                    `${count} 个`,
+                    tr`排除 · ${failoverLabels[reason] ?? reason}`,
+                    tr`${count} 个`,
                   ],
                 ),
                 ...(r.failoverEvidence.wait
                   ? [
                       [
-                        "等待依据",
-                        `${failoverLabels[r.failoverEvidence.wait.kind] ?? "未记录"} · ${r.failoverEvidence.wait.seconds} 秒`,
+                        tr`等待依据`,
+                        tr`${failoverLabels[r.failoverEvidence.wait.kind] ?? tr`未记录`} · ${r.failoverEvidence.wait.seconds} 秒`,
                       ],
                     ]
                   : []),
                 [
-                  "转发退出",
+                  tr`转发退出`,
                   r.failoverEvidence.exit
-                    ? (failoverLabels[r.failoverEvidence.exit] ?? "未记录")
-                    : "未记录",
+                    ? (failoverLabels[r.failoverEvidence.exit] ?? tr`未记录`)
+                    : tr`未记录`,
                 ],
               ] as [string, React.ReactNode][])
             : []),
           [
-            "列表时间依据",
+            tr`列表时间依据`,
             r.source !== "proxy"
-              ? "会话事件时间"
+              ? tr`会话事件时间`
               : a.transfer?.terminalAt != null
-                ? "协议终态"
+                ? tr`协议终态`
                 : a.transfer?.endedAt
-                  ? "本地结束"
-                  : "历史开始时间（缺少结束记录）",
+                  ? tr`本地结束`
+                  : tr`历史开始时间（缺少结束记录）`,
           ],
           [
-            "数据归属",
+            tr`数据归属`,
             r.deduplication === "ambiguous"
-              ? "关联未确认，未计入合计"
+              ? tr`关联未确认，未计入合计`
               : r.duplicateOf
-                ? "已合并"
+                ? tr`已合并`
                 : r.deduplication === "response_id"
-                  ? "响应 ID 合并"
+                  ? tr`响应 ID 合并`
                   : r.deduplication === "strict_match"
-                    ? "严格匹配合并"
-                    : "独立记录",
+                    ? tr`严格匹配合并`
+                    : tr`独立记录`,
           ],
         ]}
       />
       {r.attempts.length > 1 && (
         <>
-          <h3>{r.source === "grok" ? "模型用量" : "此前尝试"}</h3>
+          <h3>{r.source === "grok" ? tr`模型用量` : tr`此前尝试`}</h3>
           <dl className="detail-grid">
-            <dt>{r.source === "grok" ? "估算费用" : "全部尝试费用"}</dt>
+            <dt>{r.source === "grok" ? tr`估算费用` : tr`全部尝试费用`}</dt>
             <dd>
               {r.attempts.some((a) => !a.price || a.compactedUnpriced)
-                ? "含未定价项 · "
+                ? tr`含未定价项 · `
                 : ""}
               {r.source === "grok" ? "—" : money(String(total))}
             </dd>
-            <dt>{r.source === "grok" ? "模型调用" : "实际尝试"}</dt>
+            <dt>{r.source === "grok" ? tr`模型调用` : tr`实际尝试`}</dt>
             <dd>{numeric(tries)}</dd>
           </dl>
           {(r.source === "grok" ? r.attempts : r.attempts.slice(0, -1)).map(
@@ -245,7 +246,7 @@ export default function Detail({
                 <summary>
                   {i + 1} · {name(attempt.provider)} · {attempt.status ?? "—"}
                   {(attempt.repeatCount ?? 1) > 1
-                    ? ` · 合并 ${compact(attempt.repeatCount)} 次`
+                    ? tr` · 合并 ${compact(attempt.repeatCount)} 次`
                     : ""}
                 </summary>
                 <AttemptDetails a={attempt} name={name} source={r.source} />
@@ -259,28 +260,28 @@ export default function Detail({
 }
 // What one use of a tool a model's provider ran costs, by its rate's key.
 const toolRates: Record<string, string> = {
-  tool_web_search: "每次网页搜索",
-  tool_x_search: "每次 X 搜索",
-  tool_x_posts: "每条 X 帖子",
-  tool_x_users: "每个 X 账号",
-  tool_web_fetch: "每次网页抓取",
-  tool_code_execution: "每次代码执行",
-  tool_grounding_queries: "每次 Grounding 查询",
-  tool_grounded_request: "每次 Grounding 请求",
+  tool_web_search: tr`每次网页搜索`,
+  tool_x_search: tr`每次 X 搜索`,
+  tool_x_posts: tr`每条 X 帖子`,
+  tool_x_users: tr`每个 X 账号`,
+  tool_web_fetch: tr`每次网页抓取`,
+  tool_code_execution: tr`每次代码执行`,
+  tool_grounding_queries: tr`每次 Grounding 查询`,
+  tool_grounded_request: tr`每次 Grounding 请求`,
   // A metered tool's rate is for many of its unit.
-  cost_per_1000_pages: "每千页",
-  cost_per_hour: "每小时",
-  cost_per_10000_characters: "每万字",
+  cost_per_1000_pages: tr`每千页`,
+  cost_per_hour: tr`每小时`,
+  cost_per_10000_characters: tr`每万字`,
 };
 // What a tool's request is counted in, and how its price reads.
 const toolUnits: Record<
   "request" | ToolUnit,
   { name: string; basis: string }
 > = {
-  request: { name: "次", basis: "按次" },
-  page: { name: "页", basis: "按页" },
-  second: { name: "秒", basis: "按秒" },
-  character: { name: "字", basis: "按字" },
+  request: { name: tr`次`, basis: tr`按次` },
+  page: { name: tr`页`, basis: tr`按页` },
+  second: { name: tr`秒`, basis: tr`按秒` },
+  character: { name: tr`字`, basis: tr`按字` },
 };
 /**
  * The tools a model's provider ran for the response, as detail rows; those
@@ -292,58 +293,58 @@ function toolRows(
 ): [string, string][] {
   if (!t) return [];
   const times = (n: number | undefined, tool?: string) =>
-    `${numeric(n ?? 0)} 次${tool && unpriced.has(tool) ? "（未计价）" : ""}`;
+    tr`${numeric(n ?? 0)} 次${tool && unpriced.has(tool) ? tr`（未计价）` : ""}`;
   const fetched = [
-    t.xPosts ? `帖子 ${numeric(t.xPosts)}` : null,
-    t.xUsers ? `账号 ${numeric(t.xUsers)}` : null,
+    t.xPosts ? tr`帖子 ${numeric(t.xPosts)}` : null,
+    t.xUsers ? tr`账号 ${numeric(t.xUsers)}` : null,
   ]
     .filter(Boolean)
-    .join("、");
+    .join(tr`、`);
   const rows: [string, string | false | undefined][] = [
-    ["网页搜索", !!t.webSearch && times(t.webSearch)],
+    [tr`网页搜索`, !!t.webSearch && times(t.webSearch)],
     [
-      "X 搜索",
+      tr`X 搜索`,
       !!(t.xSearch || fetched) &&
-        times(t.xSearch) + (fetched ? `（${fetched}）` : ""),
+        times(t.xSearch) + (fetched ? tr`（${fetched}）` : ""),
     ],
-    ["网页抓取", !!t.webFetch && times(t.webFetch)],
-    ["代码执行", !!t.codeExecution && times(t.codeExecution, "code_execution")],
-    ["Grounding 查询", !!t.groundingQueries && times(t.groundingQueries)],
-    ["页数", t.pages != null && `${numeric(t.pages)} 页`],
-    ["音频时长", t.audioMs != null && seconds(t.audioMs, 3)],
+    [tr`网页抓取`, !!t.webFetch && times(t.webFetch)],
+    [tr`代码执行`, !!t.codeExecution && times(t.codeExecution, "code_execution")],
+    [tr`Grounding 查询`, !!t.groundingQueries && times(t.groundingQueries)],
+    [tr`页数`, t.pages != null && tr`${numeric(t.pages)} 页`],
+    [tr`音频时长`, t.audioMs != null && seconds(t.audioMs, 3)],
     [
-      "计费字数",
-      t.characters != null && `${numeric(t.characters)} 字（汉字按 2 字计）`,
+      tr`计费字数`,
+      t.characters != null && tr`${numeric(t.characters)} 字（汉字按 2 字计）`,
     ],
     [
-      "工具提示 Token",
+      tr`工具提示 Token`,
       t.toolPromptTokens != null && numeric(t.toolPromptTokens),
     ],
   ];
   const shown = rows.filter((row): row is [string, string] => !!row[1]);
   if (shown.length && t.evidence === "partial") {
-    shown.push(["计数完整性", "响应未读完，次数可能偏少"]);
+    shown.push([tr`计数完整性`, tr`响应未读完，次数可能偏少`]);
   }
   return shown;
 }
 function rateLabel(key: string) {
   if (toolRates[key]) return toolRates[key];
   const labels: Record<string, string> = {
-    input_cost_per_token: "输入",
-    output_cost_per_token: "输出",
-    cache_read_input_token_cost: "缓存读取",
-    cache_creation_input_token_cost: "缓存写入",
-    cache_creation_input_token_cost_above_1hr: "缓存写入（1 小时）",
-    input_cost_per_image_token: "图片输入",
-    output_cost_per_image_token: "图片输出",
-    input_cost_per_audio_token: "音频输入",
-    output_cost_per_audio_token: "音频输出",
+    input_cost_per_token: tr`输入`,
+    output_cost_per_token: tr`输出`,
+    cache_read_input_token_cost: tr`缓存读取`,
+    cache_creation_input_token_cost: tr`缓存写入`,
+    cache_creation_input_token_cost_above_1hr: tr`缓存写入（1 小时）`,
+    input_cost_per_image_token: tr`图片输入`,
+    output_cost_per_image_token: tr`图片输出`,
+    input_cost_per_audio_token: tr`音频输入`,
+    output_cost_per_audio_token: tr`音频输出`,
   };
   const tiers: Record<string, string> = {
-    batches: "批处理",
-    flex: "弹性",
-    priority: "优先",
-    ultrafast: "极速",
+    batches: tr`批处理`,
+    flex: tr`弹性`,
+    priority: tr`优先`,
+    ultrafast: tr`极速`,
     fast: "fast",
   };
   const tier = key.match(/_(batches|flex|priority|ultrafast|fast)$/)?.[1];
@@ -353,8 +354,8 @@ function rateLabel(key: string) {
     ? base.replace(/_above_(100|200|272)k_tokens$/, "")
     : base;
   return [
-    labels[name] ?? "其他",
-    threshold ? `上下文 > ${threshold}K` : null,
+    labels[name] ?? tr`其他`,
+    threshold ? tr`上下文 > ${threshold}K` : null,
     tier ? tiers[tier] : null,
   ]
     .filter(Boolean)
@@ -375,10 +376,10 @@ function TokenField({
     value == null
       ? missingReason(a, field, source)
       : a.usageSources?.[field]
-        ? "会话补齐"
+        ? tr`会话补齐`
         : source === "proxy"
-          ? "上游已报告"
-          : "会话已报告";
+          ? tr`上游已报告`
+          : tr`会话已报告`;
   return (
     <span
       tabIndex={0}
@@ -458,76 +459,76 @@ function AttemptDetails({
   const subscription = a.subscription || a.price?.source === "subscription";
   const upstream = a.price?.basis?.upstream_cost_usd;
   const priceMark = subscription
-    ? "订阅"
+    ? tr`订阅`
     : upstream != null
-      ? "上游报价"
+      ? tr`上游报价`
       : null;
   return (
     <>
-      <h3>基本信息</h3>
+      <h3>{tr`基本信息`}</h3>
       <DetailFields
         items={[
-          ["供应商", name(a.provider)],
+          [tr`供应商`, name(a.provider)],
           ...(source === "antigravity"
             ? ([
-                ["服务来源", a.apiProvider],
-                ["模型名称", a.modelDisplayName],
-                ["思考强度", a.reasoningEffort],
-                ...(a.errorCode ? [["错误码", a.errorCode]] : []),
+                [tr`服务来源`, a.apiProvider],
+                [tr`模型名称`, a.modelDisplayName],
+                [tr`思考强度`, a.reasoningEffort],
+                ...(a.errorCode ? [[tr`错误码`, a.errorCode]] : []),
               ] as [string, React.ReactNode][])
             : source === "pi"
               ? ([
-                  ["pi 供应商", a.apiProvider],
-                  ["思考强度", a.reasoningEffort],
+                  [tr`pi 供应商`, a.apiProvider],
+                  [tr`思考强度`, a.reasoningEffort],
                   // What the provider answered a request that failed.
-                  ...(a.status != null ? [["状态码", a.status]] : []),
-                  ...(a.errorCode ? [["错误码", a.errorCode]] : []),
+                  ...(a.status != null ? [[tr`状态码`, a.status]] : []),
+                  ...(a.errorCode ? [[tr`错误码`, a.errorCode]] : []),
                 ] as [string, React.ReactNode][])
               : []),
           [
-            "开始时间",
+            tr`开始时间`,
             a.availability?.attempt_start === "upstream_unreported"
               ? "—"
               : preciseDate(a.startedAt),
           ],
           [
-            "请求类型",
+            tr`请求类型`,
             operationName(a.operation) ??
               (a.operation === "compaction" || a.compactionKind
-                ? "压缩"
-                : "生成"),
+                ? tr`压缩`
+                : tr`生成`),
           ],
           [
-            "用量采集",
+            tr`用量采集`,
             (
               {
-                reported: "上游已报告",
-                partial: "部分字段未报告",
-                upstream_unreported: "上游未报告",
-                ended_early: "提前结束",
-                parse_incomplete: "解析不完整",
-                session_supplemented: "会话补齐",
+                reported: tr`上游已报告`,
+                partial: tr`部分字段未报告`,
+                upstream_unreported: tr`上游未报告`,
+                ended_early: tr`提前结束`,
+                parse_incomplete: tr`解析不完整`,
+                session_supplemented: tr`会话补齐`,
               } as Record<string, string>
-            )[a.usageStatus ?? ""] ?? "历史记录",
+            )[a.usageStatus ?? ""] ?? tr`历史记录`,
           ],
           ...(source === "proxy"
-            ? [["结束原因", endReason(a)] as [string, string]]
+            ? [[tr`结束原因`, endReason(a)] as [string, string]]
             : []),
           ...(a.end
             ? [
                 [
-                  "结束阶段",
+                  tr`结束阶段`,
                   a.end.terminalReceived
-                    ? "已收到协议终态"
+                    ? tr`已收到协议终态`
                     : a.end.responseStarted
-                      ? "读取上游响应"
-                      : "等待上游响应",
+                      ? tr`读取上游响应`
+                      : tr`等待上游响应`,
                 ] as [string, string],
               ]
             : []),
           ...(a.routingDecision
             ? [
-                ["线程调度", routingReason(a.routingDecision)] as [
+                [tr`线程调度`, routingReason(a.routingDecision)] as [
                   string,
                   string,
                 ],
@@ -535,20 +536,20 @@ function AttemptDetails({
             : []),
           ...(a.routingEvidence
             ? ([
-                ["输入证据", routingInput(a.routingEvidence.input)],
+                [tr`输入证据`, routingInput(a.routingEvidence.input)],
                 ...(a.routingEvidence.identity
-                  ? [["线程身份", routingIdentity(a.routingEvidence.identity)]]
+                  ? [[tr`线程身份`, routingIdentity(a.routingEvidence.identity)]]
                   : []),
                 ...(a.routingEvidence.boundary
-                  ? [["边界状态", routingBoundary(a.routingEvidence.boundary)]]
+                  ? [[tr`边界状态`, routingBoundary(a.routingEvidence.boundary)]]
                   : []),
                 ...(a.routingEvidence.hasToolDeclarations
-                  ? [["初始化声明", "包含工具声明"]]
+                  ? [[tr`初始化声明`, tr`包含工具声明`]]
                   : []),
                 ...(a.routingEvidence.restriction
                   ? [
                       [
-                        "准入限制",
+                        tr`准入限制`,
                         routingRestriction(a.routingEvidence.restriction),
                       ],
                     ]
@@ -557,7 +558,7 @@ function AttemptDetails({
             : []),
           ...(a.routingOutcome
             ? [
-                ["最终路由结果", routingOutcome(a.routingOutcome)] as [
+                [tr`最终路由结果`, routingOutcome(a.routingOutcome)] as [
                   string,
                   string,
                 ],
@@ -566,37 +567,37 @@ function AttemptDetails({
           ...(a.transfer
             ? ([
                 [
-                  "请求进入",
+                  tr`请求进入`,
                   a.transfer.receivedAt == null
                     ? "—"
                     : preciseDate(a.transfer.receivedAt),
                 ],
-                ["上游发送", preciseDate(a.transfer.sentAt)],
+                [tr`上游发送`, preciseDate(a.transfer.sentAt)],
                 [
-                  "收到首字节",
+                  tr`收到首字节`,
                   a.transfer.firstByteAt == null
                     ? "—"
                     : preciseDate(a.transfer.firstByteAt),
                 ],
                 [
-                  "协议终态",
+                  tr`协议终态`,
                   a.transfer.terminalAt == null
                     ? "—"
                     : preciseDate(a.transfer.terminalAt),
                 ],
-                ["本地结束", preciseDate(a.transfer.endedAt)],
+                [tr`本地结束`, preciseDate(a.transfer.endedAt)],
                 ...(a.transfer.terminalEvent
-                  ? [["终态事件", a.transfer.terminalEvent]]
+                  ? [[tr`终态事件`, a.transfer.terminalEvent]]
                   : []),
                 ...(a.transfer.terminalStatus
-                  ? [["终态状态", a.transfer.terminalStatus]]
+                  ? [[tr`终态状态`, a.transfer.terminalStatus]]
                   : []),
                 ...(a.transfer.incompleteReason
                   ? [
                       [
-                        "未完成原因",
+                        tr`未完成原因`,
                         a.transfer.incompleteReason === "unrecognized"
-                          ? "未识别"
+                          ? tr`未识别`
                           : a.transfer.incompleteReason,
                       ],
                     ]
@@ -604,30 +605,30 @@ function AttemptDetails({
                 ...(a.transfer.upstreamClientRequestHash
                   ? [
                       [
-                        "上游关联摘要",
+                        tr`上游关联摘要`,
                         a.transfer.upstreamClientRequestHash.slice(0, 12),
                       ],
                     ]
                   : []),
-                ["上游读取", `${numeric(a.transfer.upstreamBytes)} B`],
+                [tr`上游读取`, `${numeric(a.transfer.upstreamBytes)} B`],
                 [
                   a.transport === "websocket"
-                    ? "交给 WebSocket 层"
-                    : "交给 HTTP 层",
+                    ? tr`交给 WebSocket 层`
+                    : tr`交给 HTTP 层`,
                   `${numeric(a.transfer.downstreamBytes)} B`,
                 ],
                 ...(a.transfer.connection
                   ? [
                       [
-                        "连接序号",
-                        `${a.transfer.connection.id.slice(0, 12)} · 请求 ${a.transfer.connection.requestSequence}`,
+                        tr`连接序号`,
+                        tr`${a.transfer.connection.id.slice(0, 12)} · 请求 ${a.transfer.connection.requestSequence}`,
                       ],
                       [
-                        "连接累计 socket 写出",
-                        `${numeric(a.transfer.connection.socketWrittenBytes)} B（含 HTTP 头，未确认客户端接收）`,
+                        tr`连接累计 socket 写出`,
+                        tr`${numeric(a.transfer.connection.socketWrittenBytes)} B（含 HTTP 头，未确认客户端接收）`,
                       ],
                       [
-                        "连接事件顺序",
+                        tr`连接事件顺序`,
                         a.transfer.connection.events
                           .map(
                             (e) =>
@@ -637,50 +638,50 @@ function AttemptDetails({
                       ],
                     ]
                   : []),
-                ["终态已交出", a.transfer.terminalHandedOff ? "是" : "未确认"],
+                [tr`终态已交出`, a.transfer.terminalHandedOff ? tr`是` : tr`未确认`],
                 [
-                  "上游结束",
+                  tr`上游结束`,
                   (
                     {
-                      EOF: "正常 EOF",
-                      DISCONNECTED: "连接中断",
-                      TIMEOUT: "无进展超时",
-                      CONNECT_FAILED: "连接失败",
+                      EOF: tr`正常 EOF`,
+                      DISCONNECTED: tr`连接中断`,
+                      TIMEOUT: tr`无进展超时`,
+                      CONNECT_FAILED: tr`连接失败`,
                     } as Record<string, string>
                   )[a.transfer.upstreamEnd ?? ""] ?? "—",
                 ],
                 [
-                  "WS 关闭码",
+                  tr`WS 关闭码`,
                   a.transfer.wsCloseCode == null
                     ? "—"
                     : String(a.transfer.wsCloseCode),
                 ],
-                ["下游错误", a.transfer.downstreamError ?? "—"],
-                ["超时阶段", a.transfer.timeoutPhase ?? "—"],
+                [tr`下游错误`, a.transfer.downstreamError ?? "—"],
+                [tr`超时阶段`, a.transfer.timeoutPhase ?? "—"],
                 [
-                  "超时阈值",
+                  tr`超时阈值`,
                   a.transfer.timeoutSeconds == null
                     ? "—"
-                    : `${a.transfer.timeoutSeconds} 秒`,
+                    : tr`${a.transfer.timeoutSeconds} 秒`,
                 ],
                 [
-                  "距最后进展",
+                  tr`距最后进展`,
                   a.transfer.lastProgressMs == null
                     ? "—"
                     : `${a.transfer.lastProgressMs} ms`,
                 ],
               ] as [string, string][])
             : []),
-          ["请求模型", a.requestedModel],
+          [tr`请求模型`, a.requestedModel],
           ...(a.upstreamModel
             ? [
                 [
-                  "上游请求模型",
+                  tr`上游请求模型`,
                   relation.mapped ? (
                     <>
                       {a.upstreamModel}{" "}
                       <span className="tag" title={relation.title}>
-                        映射
+                        {tr`映射`}
                       </span>
                     </>
                   ) : (
@@ -690,52 +691,52 @@ function AttemptDetails({
               ]
             : []),
           [
-            "收到的响应模型",
+            tr`收到的响应模型`,
             relation.mismatch ? (
               <>
                 {a.responseModel}{" "}
                 <span className="tag warning" title={relation.title}>
-                  响应不一致
+                  {tr`响应不一致`}
                 </span>
               </>
             ) : (
               a.responseModel
             ),
           ],
-          ["中断状态", interruptionLabel(a) || null],
+          [tr`中断状态`, interruptionLabel(a) || null],
           [
-            "请求速度",
+            tr`请求速度`,
             a.requestedSpeed === "fast" && !a.responseSpeed
-              ? "fast（仅观察到请求）"
+              ? tr`fast（仅观察到请求）`
               : a.requestedSpeed,
           ],
-          ["响应速度", a.responseSpeed],
-          ["服务层级", a.serviceTier],
+          [tr`响应速度`, a.responseSpeed],
+          [tr`服务层级`, a.serviceTier],
           ...metadata,
         ]}
       />
       <h3>Token</h3>
       {interruption(a) === "partial" && (
         <p className="form-error">
-          上游可能在断开后继续生成并计费，本地不估算。
+          {tr`上游可能在断开后继续生成并计费，本地不估算。`}
         </p>
       )}
       <DetailFields
         items={[
           [
-            "原始输入",
+            tr`原始输入`,
             a.rawInputTokens == null ? "—" : numeric(a.rawInputTokens),
           ],
           [
-            "输入口径",
+            tr`输入口径`,
             a.inputBasis === "exclusive"
-              ? "不含缓存"
+              ? tr`不含缓存`
               : a.inputBasis === "inclusive"
-                ? "含缓存"
-                : "未知",
+                ? tr`含缓存`
+                : tr`未知`,
           ],
           [
-            "推理（输出子集）",
+            tr`推理（输出子集）`,
             <TokenField
               a={a}
               field="reasoning"
@@ -744,37 +745,37 @@ function AttemptDetails({
             />,
           ],
           [
-            "缓存写入 · 5m",
+            tr`缓存写入 · 5m`,
             a.tokens.cacheWrite5m == null
               ? "—"
               : numeric(a.tokens.cacheWrite5m),
           ],
           [
-            "缓存写入 · 1h",
+            tr`缓存写入 · 1h`,
             a.tokens.cacheWrite1h == null
               ? "—"
               : numeric(a.tokens.cacheWrite1h),
           ],
           [
-            "解析依据",
+            tr`解析依据`,
             a.parseReasons
               ?.map(
                 (reason) =>
                   (
                     ({
                       cache_write_total_below_ttl_details:
-                        "缓存写总数小于 TTL 明细合计",
+                        tr`缓存写总数小于 TTL 明细合计`,
                       prompt_cache_total_mismatch:
-                        "缓存命中与未命中之和不等于原始输入",
-                      attempt_time_unreported: "未报告尝试耗时",
-                      reasoning_exceeds_output: "推理 token 超过输出 token",
+                        tr`缓存命中与未命中之和不等于原始输入`,
+                      attempt_time_unreported: tr`未报告尝试耗时`,
+                      reasoning_exceeds_output: tr`推理 token 超过输出 token`,
                     }) as Record<string, string>
                   )[reason] ?? reason,
               )
-              .join("；"),
+              .join(tr`；`),
           ],
           [
-            "输入",
+            tr`输入`,
             <TokenField
               a={a}
               field="input"
@@ -783,7 +784,7 @@ function AttemptDetails({
             />,
           ],
           [
-            "输出",
+            tr`输出`,
             <TokenField
               a={a}
               field="output"
@@ -792,7 +793,7 @@ function AttemptDetails({
             />,
           ],
           [
-            "缓存读取",
+            tr`缓存读取`,
             <TokenField
               a={a}
               field="cache_read"
@@ -801,7 +802,7 @@ function AttemptDetails({
             />,
           ],
           [
-            "缓存写入",
+            tr`缓存写入`,
             <TokenField
               a={a}
               field="cache_write"
@@ -812,29 +813,29 @@ function AttemptDetails({
           ...(a.usageSources && Object.keys(a.usageSources).length
             ? [
                 [
-                  "补齐字段",
+                  tr`补齐字段`,
                   Object.keys(a.usageSources)
                     .map(
                       (key) =>
                         (
                           ({
-                            inclusive_input: "完整输入",
-                            input: "输入",
-                            output: "输出",
-                            reasoning: "推理",
-                            cache_read: "缓存读取",
-                            cache_write: "缓存写入",
-                            cache_write_5m: "短时缓存写入",
-                            cache_write_1h: "长时缓存写入",
-                            image_input: "图片输入",
-                            image_cache_read: "图片缓存读取",
-                            image_output: "图片输出",
-                            audio_input: "音频输入",
-                            audio_output: "音频输出",
+                            inclusive_input: tr`完整输入`,
+                            input: tr`输入`,
+                            output: tr`输出`,
+                            reasoning: tr`推理`,
+                            cache_read: tr`缓存读取`,
+                            cache_write: tr`缓存写入`,
+                            cache_write_5m: tr`短时缓存写入`,
+                            cache_write_1h: tr`长时缓存写入`,
+                            image_input: tr`图片输入`,
+                            image_cache_read: tr`图片缓存读取`,
+                            image_output: tr`图片输出`,
+                            audio_input: tr`音频输入`,
+                            audio_output: tr`音频输出`,
                           }) as Record<string, string>
                         )[key] ?? key,
                     )
-                    .join("、"),
+                    .join(tr`、`),
                 ] as [string, string],
               ]
             : []),
@@ -842,15 +843,15 @@ function AttemptDetails({
       />
       {hosted.length > 0 && (
         <>
-          <h3>{metered ? "计量" : "服务端工具"}</h3>
+          <h3>{metered ? tr`计量` : tr`服务端工具`}</h3>
           <DetailFields items={hosted} />
         </>
       )}
-      <h3>费用</h3>
+      <h3>{tr`费用`}</h3>
       <DetailFields
         items={[
           [
-            "估算费用",
+            tr`估算费用`,
             a.price ? (
               <>
                 {money(a.price.cost)}
@@ -862,62 +863,62 @@ function AttemptDetails({
                 )}
               </>
             ) : (
-              "未定价"
+              tr`未定价`
             ),
           ],
           ...(toolFees && !subscription
             ? [
                 [
-                  "工具费",
+                  tr`工具费`,
                   money(toolFees.cost),
-                  "服务端工具按次计费，已乘倍率并计入估算费用",
+                  tr`服务端工具按次计费，已乘倍率并计入估算费用`,
                 ] as [string, string, string],
               ]
             : []),
-          ["倍率", a.price?.multiplier],
-          ["计价模型", a.pricingModel],
+          [tr`倍率`, a.price?.multiplier],
+          [tr`计价模型`, a.pricingModel],
           [
-            "计价依据",
+            tr`计价依据`,
             subscription
-              ? "订阅账号（费用记 0）"
+              ? tr`订阅账号（费用记 0）`
               : upstream != null
-                ? "上游报价（含 Token 与工具）"
+                ? tr`上游报价（含 Token 与工具）`
                 : a.pricingBasis === "provider_mapping"
-                  ? "供应商精确映射（估算）"
+                  ? tr`供应商精确映射（估算）`
                   : a.pricingBasis === "compacted"
-                    ? "重试消耗汇总（估算）"
+                    ? tr`重试消耗汇总（估算）`
                     : a.pricingBasis === "request"
-                      ? "请求模型（估算）"
+                      ? tr`请求模型（估算）`
                       : tool
                         ? `${tool}${unit.basis}`
-                        : "收到的响应模型（估算）",
+                        : tr`收到的响应模型（估算）`,
           ],
-          ["价格版本", a.price?.version],
+          [tr`价格版本`, a.price?.version],
           [
-            "价格来源",
+            tr`价格来源`,
             a.price?.source === "subscription"
-              ? "订阅"
+              ? tr`订阅`
               : a.price?.source === "upstream"
-                ? "上游报价"
+                ? tr`上游报价`
                 : a.price?.source,
           ],
           [
-            "价格匹配",
+            tr`价格匹配`,
             a.price?.basis?.models_dev_match
-              ? `${a.price.basis.models_dev_match.providers.join("、")} / ${a.price.basis.models_dev_match.model} · ${a.price.basis.models_dev_match.matchedBy}`
+              ? `${a.price.basis.models_dev_match.providers.join(tr`、`)} / ${a.price.basis.models_dev_match.model} · ${a.price.basis.models_dev_match.matchedBy}`
               : a.price?.basis?.price_match
                 ? `${a.price.basis.price_match.model} · ${a.price.basis.price_match.matchedBy}`
                 : null,
           ],
           [
-            "上下文阶梯",
+            tr`上下文阶梯`,
             a.price?.basis?.models_dev_context_threshold == null
               ? null
               : `>${a.price.basis.models_dev_context_threshold} token`,
           ],
-          ["未定价原因", a.price ? null : unpricedReason(a)],
+          [tr`未定价原因`, a.price ? null : unpricedReason(a)],
           ...(a.mappingRevision
-            ? [["映射版本", a.mappingRevision] as [string, string]]
+            ? [[tr`映射版本`, a.mappingRevision] as [string, string]]
             : []),
         ]}
       />
@@ -925,15 +926,14 @@ function AttemptDetails({
         <details>
           <summary>
             {tool
-              ? `${unit.basis}计费`
+              ? tr`${unit.basis}计费`
               : upstream != null
-                ? "上游报价"
-                : "单价 / 百万 Token"}
+                ? tr`上游报价`
+                : tr`单价 / 百万 Token`}
           </summary>
           {perRequest != null && (
             <p>
-              {a.price.basis?.quantity ?? 1} 次 × {dollars(perRequest)} ×{" "}
-              {a.price.multiplier}
+              {tr`${a.price.basis?.quantity ?? 1} 次 × ${dollars(perRequest)} × ${a.price.multiplier}`}
             </p>
           )}
           {perMany != null && (
@@ -950,7 +950,7 @@ function AttemptDetails({
           <DetailFields
             items={Object.entries(a.price.rates).map(([key, value]) => [
               key === "cost_per_request"
-                ? `每次${tool ?? "搜索"}`
+                ? tr`每次${tool ?? tr`搜索`}`
                 : rateLabel(key),
               dollars(
                 value,
@@ -960,11 +960,11 @@ function AttemptDetails({
           />
         </details>
       )}
-      <h3>性能</h3>
+      <h3>{tr`性能`}</h3>
       <DetailFields
         items={[
           [
-            "总耗时",
+            tr`总耗时`,
             elapsed == null ? (
               <span tabIndex={0} title={missingReason(a, "duration", source)}>
                 —
@@ -978,7 +978,7 @@ function AttemptDetails({
             ),
           ],
           [
-            "首字",
+            tr`首字`,
             first != null ? (
               seconds(first, 3)
             ) : inferredFirst != null ? (
@@ -995,7 +995,7 @@ function AttemptDetails({
             ),
           ],
           [
-            "输出 TPS",
+            tr`输出 TPS`,
             tps == null ? (
               rated && timing.speedNote ? (
                 <span tabIndex={0} title={timing.speedNote}>
@@ -1015,11 +1015,11 @@ function AttemptDetails({
           ...(source === "antigravity"
             ? ([
                 [
-                  "生成耗时",
+                  tr`生成耗时`,
                   a.generationMs == null ? "—" : seconds(a.generationMs, 3),
                 ],
                 [
-                  "生成 TPS",
+                  tr`生成 TPS`,
                   generatedSpeed == null
                     ? "—"
                     : `${generatedSpeed.toFixed(1)} tok/s`,
@@ -1028,22 +1028,22 @@ function AttemptDetails({
               ] as [string, React.ReactNode, string?][])
             : []),
           [
-            "传输",
+            tr`传输`,
             (
               {
-                local_api: "本地接口",
-                history_file: "历史文件",
-                cli_file: "CLI 会话文件",
+                local_api: tr`本地接口`,
+                history_file: tr`历史文件`,
+                cli_file: tr`CLI 会话文件`,
                 // pi's session files: whether the request went through Vela.
                 ...(source === "pi" && {
-                  session: "会话文件 · 经 Vela",
-                  session_direct: "会话文件 · 直连",
-                  session_unrouted: "会话文件 · 待核对",
+                  session: tr`会话文件 · 经 Vela`,
+                  session_direct: tr`会话文件 · 直连`,
+                  session_unrouted: tr`会话文件 · 待核对`,
                 }),
               } as Record<string, string>
             )[a.transport] ?? a.transport,
           ],
-          ["流式", a.stream ? "是" : "否"],
+          [tr`流式`, a.stream ? tr`是` : tr`否`],
         ]}
       />
     </>
@@ -1051,35 +1051,35 @@ function AttemptDetails({
 }
 
 function endReason(a: Attempt): string {
-  if (!a.end) return "历史结束原因未记录";
+  if (!a.end) return tr`历史结束原因未记录`;
   if (a.end.terminalReceived && a.transfer?.terminalHandedOff === false) {
-    return "上游已结束，下游未完成交付";
+    return tr`上游已结束，下游未完成交付`;
   }
   if (a.end.cause === "client_disconnected") {
     return a.end.terminalReceived && ["success", "limited"].includes(a.outcome)
-      ? "上游已完成，客户端随后断开"
+      ? tr`上游已完成，客户端随后断开`
       : a.end.terminalReceived
-        ? "上游已结束，客户端随后断开"
-        : "客户端断开，完成状态未知";
+        ? tr`上游已结束，客户端随后断开`
+        : tr`客户端断开，完成状态未知`;
   }
   return (
     (
       {
-        completed: "上游已完成",
-        application_error: "上游返回应用错误",
-        upstream_incomplete: "上游未完成，原因未确认",
-        upstream_rejected: "上游拒绝请求",
-        client_cancelled: "生成已取消",
-        downstream_write_timeout: "写入下游超时，完成状态未知",
-        downstream_transport_error: "下游传输异常，完成状态未知",
-        gateway_stopped: "网关停止",
-        upstream_disconnected: "上游提前断开",
-        connect_failed: "上游连接失败",
-        first_byte_timeout: "等待上游响应超时",
-        stream_timeout: "读取上游流超时",
-        parse_incomplete: "响应解析不完整",
-        unsettled: "结束原因未确认",
+        completed: tr`上游已完成`,
+        application_error: tr`上游返回应用错误`,
+        upstream_incomplete: tr`上游未完成，原因未确认`,
+        upstream_rejected: tr`上游拒绝请求`,
+        client_cancelled: tr`生成已取消`,
+        downstream_write_timeout: tr`写入下游超时，完成状态未知`,
+        downstream_transport_error: tr`下游传输异常，完成状态未知`,
+        gateway_stopped: tr`网关停止`,
+        upstream_disconnected: tr`上游提前断开`,
+        connect_failed: tr`上游连接失败`,
+        first_byte_timeout: tr`等待上游响应超时`,
+        stream_timeout: tr`读取上游流超时`,
+        parse_incomplete: tr`响应解析不完整`,
+        unsettled: tr`结束原因未确认`,
       } as Record<string, string>
-    )[a.end.cause] ?? "结束原因未确认"
+    )[a.end.cause] ?? tr`结束原因未确认`
   );
 }

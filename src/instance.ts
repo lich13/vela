@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useSyncExternalStore } from "react";
 import type {
   InstanceState,
@@ -129,7 +130,7 @@ export const otherInstances = (
   state: InstanceState,
   shown: string,
 ): { id: string; name: string }[] => [
-  ...(shown === "local" ? [] : [{ id: "local", name: "本机" }]),
+  ...(shown === "local" ? [] : [{ id: "local", name: tr`本机` }]),
   ...state.machines
     .filter((machine) => machine.id !== shown)
     .map(({ id, name }) => ({ id, name })),

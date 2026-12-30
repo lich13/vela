@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { command } from "./bridge";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import EditBar from "./EditBar";
@@ -61,48 +62,48 @@ export default function Advanced({
   const baseRevision = useRef(revision);
   const formId = useId();
   const basic: [NumberField, string][] = [
-    ["port", "共享本地端口"],
-    ["endpointProbeSeconds", "端点测速间隔 / 秒"],
+    ["port", tr`共享本地端口`],
+    ["endpointProbeSeconds", tr`端点测速间隔 / 秒`],
   ];
   // The few that decide how long a client is kept waiting; the rest folds.
   const main: [NumberField, string][] = [
-    ["firstByteSeconds", "首字节 / 秒"],
-    ["retryBudgetSeconds", "排队与重试等待 / 秒"],
-    ["maxRetries", "最大重试次数"],
-    ["cooldownSeconds", "熔断等待 / 秒"],
+    ["firstByteSeconds", tr`首字节 / 秒`],
+    ["retryBudgetSeconds", tr`排队与重试等待 / 秒`],
+    ["maxRetries", tr`最大重试次数`],
+    ["cooldownSeconds", tr`熔断等待 / 秒`],
   ];
   const groups: {
     name: string;
     fields: [NumberField, string][];
   }[] = [
     {
-      name: "限流与容量",
+      name: tr`限流与容量`,
       fields: [
-        ["rateLimitSeconds", "限流基础等待 / 秒"],
-        ["capacityRetrySeconds", "容量错误等待 / 秒"],
+        ["rateLimitSeconds", tr`限流基础等待 / 秒`],
+        ["capacityRetrySeconds", tr`容量错误等待 / 秒`],
       ],
     },
     {
-      name: "额度与认证",
-      fields: [["hardFailureCooldownSeconds", "额度／认证冷却 / 秒"]],
+      name: tr`额度与认证`,
+      fields: [["hardFailureCooldownSeconds", tr`额度／认证冷却 / 秒`]],
     },
     {
-      name: "服务与网络故障",
+      name: tr`服务与网络故障`,
       fields: [
-        ["failureThreshold", "连续失败阈值"],
-        ["transientFailureThreshold", "5xx 连续失败阈值"],
-        ["successThreshold", "恢复成功次数"],
-        ["queueSeconds", "排队等待 / 秒"],
-        ["maxWaiting", "最多等待请求"],
-        ["connectSeconds", "连接超时 / 秒"],
-        ["compactionSeconds", "压缩首字 / 秒"],
-        ["idleSeconds", "流静默 / 秒"],
+        ["failureThreshold", tr`连续失败阈值`],
+        ["transientFailureThreshold", tr`5xx 连续失败阈值`],
+        ["successThreshold", tr`恢复成功次数`],
+        ["queueSeconds", tr`排队等待 / 秒`],
+        ["maxWaiting", tr`最多等待请求`],
+        ["connectSeconds", tr`连接超时 / 秒`],
+        ["compactionSeconds", tr`压缩首字 / 秒`],
+        ["idleSeconds", tr`流静默 / 秒`],
         ...(clientId === "claude"
-          ? [["stallSeconds", "传输中静默 / 秒"] as [NumberField, string]]
+          ? [["stallSeconds", tr`传输中静默 / 秒`] as [NumberField, string]]
           : []),
         ...(clientId === "codex"
           ? [
-              ["websocketRetrySeconds", "WebSocket 断开等待 / 秒"] as [
+              ["websocketRetrySeconds", tr`WebSocket 断开等待 / 秒`] as [
                 NumberField,
                 string,
               ],
@@ -164,7 +165,7 @@ export default function Advanced({
   const form = useRef<HTMLFormElement>(null);
   const submit = async () => {
     if (Object.keys(rawValues).length > 0) {
-      setError("请填写有效整数参数");
+      setError(tr`请填写有效整数参数`);
       return false;
     }
     if (!form.current?.reportValidity()) return false;
@@ -220,10 +221,10 @@ export default function Advanced({
         onChange={(e) => updateNumberField(key, e.target.value)}
       />
       <span className="policy-unit">
-        {label.includes(" / 秒")
-          ? "秒"
+        {key.endsWith("Seconds")
+          ? tr`秒`
           : key === "maxWaiting"
-            ? "个"
+            ? tr`个`
             : [
                   "maxRetries",
                   "failureThreshold",
@@ -231,7 +232,7 @@ export default function Advanced({
                   "successThreshold",
                   "networkProbeAttempts",
                 ].includes(key)
-              ? "次"
+              ? tr`次`
               : ""}
       </span>
     </label>
@@ -245,9 +246,9 @@ export default function Advanced({
   const networkProbe = (
     <>
       <label className="policy-parameter">
-        <span>断网探测与暂存</span>
+        <span>{tr`断网探测与暂存`}</span>
         <input
-          aria-label="断网探测与暂存"
+          aria-label={tr`断网探测与暂存`}
           form={formId}
           type="checkbox"
           disabled={busy}
@@ -255,8 +256,8 @@ export default function Advanced({
           onChange={(e) => updateDraft({ networkProbe: e.target.checked })}
         />
       </label>
-      {draft.networkProbe && field(["networkProbeAttempts", "探测次数"])}
-      {draft.networkProbe && field(["holdIdleSeconds", "断网时静默 / 秒"])}
+      {draft.networkProbe && field(["networkProbeAttempts", tr`探测次数`])}
+      {draft.networkProbe && field(["holdIdleSeconds", tr`断网时静默 / 秒`])}
     </>
   );
   const saveRow = (
@@ -276,17 +277,17 @@ export default function Advanced({
           void submit();
         }}
       />
-      <section className="gateway-section" aria-label="故障策略">
+      <section className="gateway-section" aria-label={tr`故障策略`}>
         <div className="group-heading">
-          <h3>故障策略</h3>
+          <h3>{tr`故障策略`}</h3>
         </div>
         <div className="group">
           {fields(main, networkProbe)}
           <details className="failure-all">
             <summary>
-              全部参数
+              {tr`全部参数`}
               {rules.length > 0 && (
-                <span className="muted">{`自定义规则 ${rules.length} 条`}</span>
+                <span className="muted">{tr`自定义规则 ${rules.length} 条`}</span>
               )}
             </summary>
             <FailureRules
@@ -307,9 +308,9 @@ export default function Advanced({
         </div>
         {policyEdited && saveRow}
       </section>
-      <section className="gateway-section" aria-label="高级设置">
+      <section className="gateway-section" aria-label={tr`高级设置`}>
         <div className="group-heading">
-          <h3>高级设置</h3>
+          <h3>{tr`高级设置`}</h3>
         </div>
         <div className="group">
           {fields(basic)}
@@ -346,15 +347,15 @@ function FailureRules({
           {error}
         </div>
       )}
-      <h4>自定义规则</h4>
+      <h4>{tr`自定义规则`}</h4>
       {rules.map((rule) => (
         <div className="custom-failure-rule" key={rule.id}>
-          <span>{rule.matchKind === "code" ? "错误码" : "关键词"}</span>
+          <span>{rule.matchKind === "code" ? tr`错误码` : tr`关键词`}</span>
           <code>{rule.value}</code>
           <span>{categoryLabel(rule.category)}</span>
           <button
             className="icon-button"
-            aria-label={`编辑 ${rule.value}`}
+            aria-label={tr`编辑 ${rule.value}`}
             onClick={() => setEditing(rule)}
           >
             <Pencil size={14} />
@@ -362,7 +363,7 @@ function FailureRules({
           <button
             className="icon-button"
             disabled={deleting !== ""}
-            aria-label={`删除 ${rule.value}`}
+            aria-label={tr`删除 ${rule.value}`}
             onClick={async () => {
               setDeleting(rule.id);
               setError("");
@@ -390,7 +391,7 @@ function FailureRules({
         onClick={() => setEditing({})}
       >
         <Plus size={14} />
-        添加匹配条件
+        {tr`添加匹配条件`}
       </button>
       {editing && (
         <FailureRuleDialog

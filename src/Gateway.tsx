@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { ChevronRight, Network, Plus, SlidersHorizontal } from "lucide-react";
 import {
   useCallback,
@@ -92,9 +93,9 @@ export default function Gateway({
   if (!clientId)
     return (
       <section className="page">
-        <PageBar title="网关" />
+        <PageBar title={tr`网关`} />
         <div className="empty">
-          当前实例未启用任何平台，请在设置的“启用平台”中勾选
+          {tr`当前实例未启用任何平台，请在设置的“启用平台”中勾选`}
         </div>
       </section>
     );
@@ -108,7 +109,7 @@ export default function Gateway({
       onClientChange={async (id) => {
         if (
           id !== clientId &&
-          (await settleDrafts("有未保存的修改，切换前要保存吗？"))
+          (await settleDrafts(tr`有未保存的修改，切换前要保存吗？`))
         )
           prefer(id);
       }}
@@ -209,7 +210,7 @@ function GatewayContent({
       next === SETTINGS || shown === SETTINGS || next.provider !== id;
     if (
       (other || (at && at !== tab)) &&
-      !(await settleDrafts("有未保存的修改，切换前要保存吗？"))
+      !(await settleDrafts(tr`有未保存的修改，切换前要保存吗？`))
     )
       return;
     show(next);
@@ -222,7 +223,7 @@ function GatewayContent({
     });
   };
   const back = useCallback(async () => {
-    if (!(await settleDrafts("有未保存的修改，返回前要保存吗？"))) return;
+    if (!(await settleDrafts(tr`有未保存的修改，返回前要保存吗？`))) return;
     setOpened(false);
     setVisit((n) => n + 1);
     // With no list to go back to, it is to how one is begun.
@@ -240,7 +241,7 @@ function GatewayContent({
     if (focus.dialog) return setDialog(focus.dialog);
     if (!focus.id) return;
     const p = state.providers.find((p) => p.id === focus.id);
-    if (!p) return setError("该供应商已不存在，请刷新后重试");
+    if (!p) return setError(tr`该供应商已不存在，请刷新后重试`);
     show({ provider: p.id });
     setOpened(true);
     // Which models it is sent are set in the whitelist, or in the model
@@ -291,7 +292,7 @@ function GatewayContent({
   const saveSettings = useCallback(
     async (settings: GatewaySettings, revision: EditRevision) => {
       await action(() => edit({ op: "settings", settings }, revision), false);
-      notify("网关参数已保存");
+      notify(tr`网关参数已保存`);
     },
     [action, edit, notify],
   );
@@ -311,10 +312,10 @@ function GatewayContent({
   const duplicate = (p: Provider) =>
     run(async () => {
       await edit({ op: "duplicateProvider", id: p.id });
-      notify("已创建副本");
+      notify(tr`已创建副本`);
     });
   const remove = async (p: Provider) => {
-    if (await confirmAction(`删除供应商“${p.name}”？`, "删除"))
+    if (await confirmAction(tr`删除供应商“${p.name}”？`, tr`删除`))
       run(async () => {
         await edit({ op: "deleteProvider", id: p.id });
         // What was being edited of it goes with it.
@@ -342,7 +343,7 @@ function GatewayContent({
       case "reset":
         return run(async () => {
           await edit({ op: "reset", id });
-          notify("已重置熔断");
+          notify(tr`已重置熔断`);
         });
       case "testing":
         return setDialog({ kind: "testing", item: p });
@@ -377,14 +378,14 @@ function GatewayContent({
     [clientId, setError],
   );
   const dismiss = useCallback(async () => {
-    if (!(await settleDrafts("放弃未保存的修改？"))) return;
+    if (!(await settleDrafts(tr`放弃未保存的修改？`))) return;
     show(null);
     setOpened(false);
   }, [show]);
 
   const bar = (
     <PageBar
-      title="网关"
+      title={tr`网关`}
       end={
         state &&
         actions && (
@@ -417,7 +418,7 @@ function GatewayContent({
           <LoadFailure message={readError} retry={() => void refresh()} />
         ) : (
           <div className="page-body">
-            <Skeleton rows={3} label="正在读取网关…" />
+            <Skeleton rows={3} label={tr`正在读取网关…`} />
           </div>
         )}
       </section>
@@ -457,10 +458,10 @@ function GatewayContent({
       >
         <div className="gateway-list" ref={list}>
           <div className="group-heading">
-            <h2>供应商</h2>
+            <h2>{tr`供应商`}</h2>
             {state.waitingRequests > 0 && (
               <span className="status-pill warning">
-                等待 {state.waitingRequests}
+                {tr`等待 ${state.waitingRequests}`}
               </span>
             )}
           </div>
@@ -498,7 +499,7 @@ function GatewayContent({
                 )}
               </SortableProviders>
             ) : (
-              <p className="gateway-none muted">尚未添加供应商</p>
+              <p className="gateway-none muted">{tr`尚未添加供应商`}</p>
             )}
           </div>
           <button
@@ -508,7 +509,7 @@ function GatewayContent({
             onClick={() => void go(SETTINGS)}
           >
             <SlidersHorizontal size={15} />
-            网关设置
+            {tr`网关设置`}
             <ChevronRight size={14} />
           </button>
         </div>
@@ -554,9 +555,9 @@ function GatewayContent({
           ) : (
             <div className="empty">
               <Network size={24} />
-              <strong>添加第一家供应商</strong>
+              <strong>{tr`添加第一家供应商`}</strong>
               <p>
-                {`${quickClientName(clientId)} 的请求发给手动选中的一家，或按顺序自动切换`}
+                {tr`${quickClientName(clientId)} 的请求发给手动选中的一家，或按顺序自动切换`}
               </p>
               <button
                 type="button"
@@ -565,7 +566,7 @@ function GatewayContent({
                 onClick={() => setDialog({ kind: "provider" })}
               >
                 <Plus size={15} />
-                添加供应商
+                {tr`添加供应商`}
               </button>
             </div>
           )}

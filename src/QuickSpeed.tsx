@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { quickClientName } from "./ClientSelection";
 import { enabledClients, useQuickPreferences } from "./enabled-clients";
@@ -54,17 +55,17 @@ export default function QuickSpeed() {
   const hidden = speed ? undefined : ({ visibility: "hidden" } as const);
   if (!dials)
     return (
-      <section className="quick-speed-line" aria-label="实时速率" style={hidden}>
-        总速率 <span title={`$${last.costPerHour}/h`}>{speedLabel(last)}</span>
+      <section className="quick-speed-line" aria-label={tr`实时速率`} style={hidden}>
+        {tr`总速率`} <span title={`$${last.costPerHour}/h`}>{speedLabel(last)}</span>
       </section>
     );
   return (
-    <section className="quick-speed group" aria-label="实时速率" style={hidden}>
+    <section className="quick-speed group" aria-label={tr`实时速率`} style={hidden}>
       <Speedometer
         size="large"
         rate={last}
-        label="总速率"
-        name="总速率"
+        label={tr`总速率`}
+        name={tr`总速率`}
         marks={last.dial}
       />
       <div className="quick-speed-clients">
@@ -74,7 +75,7 @@ export default function QuickSpeed() {
             <Speedometer
               key={id}
               rate={last.clients.find((c) => c.id === usageName(id)) ?? idleRate}
-              label={`${name} 速率`}
+              label={tr`${name} 速率`}
               name={name}
               color={speedColors[usageName(id)]}
             />

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useMemo } from "react";
 import { command } from "./bridge";
 import { currentShowing, useInstance } from "./instance";
@@ -13,7 +14,7 @@ export function pinned(): typeof command {
   const begun = currentShowing();
   return async (name, ...params) => {
     if (currentShowing() !== begun)
-      throw { code: "CONFLICT", message: "已切换实例，操作没有完成" };
+      throw { code: "CONFLICT", message: tr`已切换实例，操作没有完成` };
     return command(name, ...params);
   };
 }

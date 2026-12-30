@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { ProviderEdit } from "./SortableProviders";
 import type { Provider } from "./types";
 
@@ -5,8 +6,8 @@ import type { Provider } from "./types";
 export type Cap = "concurrency" | "rpm";
 
 export const CAP_NAMES: Record<Cap, string> = {
-  concurrency: "并发上限",
-  rpm: "RPM 上限",
+  concurrency: tr`并发上限`,
+  rpm: tr`RPM 上限`,
 };
 /** A provider's cap as its field shows it. */
 export const capOf = (p: Provider, cap: Cap) =>
@@ -14,7 +15,7 @@ export const capOf = (p: Provider, cap: Cap) =>
 export const capProblem = (value: string) =>
   /^\d+$/.test(value) && Number(value) <= 100000
     ? ""
-    : "请输入 0–100000 的整数";
+    : tr`请输入 0–100000 的整数`;
 export const capEdit = (id: string, cap: Cap, value: string): ProviderEdit =>
   cap === "rpm"
     ? { op: "rpmProvider", id, maxRpm: Number(value) }

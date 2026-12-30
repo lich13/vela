@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import "./styles/usage-forms.css";
 import { subscriptions } from "./subscriptions";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -33,10 +34,10 @@ import type {
   UsageFilter,
 } from "./usage-types";
 const fields = [
-  ["input_cost_per_token", "输入"],
-  ["output_cost_per_token", "输出"],
-  ["cache_read_input_token_cost", "缓存读取"],
-  ["cache_creation_input_token_cost", "缓存写入"],
+  ["input_cost_per_token", tr`输入`],
+  ["output_cost_per_token", tr`输出`],
+  ["cache_read_input_token_cost", tr`缓存读取`],
+  ["cache_creation_input_token_cost", tr`缓存写入`],
 ];
 function shiftDecimal(raw: unknown, shift: number): string | null {
   if (raw == null) return null;
@@ -72,7 +73,7 @@ function millions(v: unknown) {
 /** What a drawer is told of prices that are no longer the ones it opened on. */
 const changedElsewhere = {
   code: "CONFLICT",
-  message: "价格已在别处修改，你的输入已保留；再次保存会写到最新的价格上",
+  message: tr`价格已在别处修改，你的输入已保留；再次保存会写到最新的价格上`,
 };
 /**
  * The prices a drawer's changes are made to: the ones it opened on, so that
@@ -215,7 +216,7 @@ export default function Pricing({
       try {
         now = await command("get_pricing");
       } catch (reloadError) {
-        setError(`${message}（重新读取价格失败：${errorOf(reloadError).message}）`);
+        setError(tr`${message}（重新读取价格失败：${errorOf(reloadError).message}）`);
         throw e;
       }
       setView(now);
@@ -241,13 +242,13 @@ export default function Pricing({
   const importFile = async (file: File | undefined) => {
     if (!file || !view) return;
     if (file.size > 8 * 1024 * 1024) {
-      setError("价格文件超过 8 MB");
+      setError(tr`价格文件超过 8 MB`);
       return;
     }
     try {
       const data: unknown = JSON.parse(await file.text());
       if (!data || typeof data !== "object" || Array.isArray(data))
-        throw new Error("请选择模型价格 JSON 对象");
+        throw new Error(tr`请选择模型价格 JSON 对象`);
       await save({
         ...view.config,
         fixed: { ...view.config.fixed, ...(data as PricingConfig["fixed"]) },
@@ -260,8 +261,8 @@ export default function Pricing({
     <section className="usage-pricing">
       <div className="usage-pricing-toolbar">
         <UsageSearch
-          label="搜索价格模型"
-          placeholder="搜索模型"
+          label={tr`搜索价格模型`}
+          placeholder={tr`搜索模型`}
           onSearch={setSearch}
         />
         <button
@@ -273,7 +274,7 @@ export default function Pricing({
           }}
         >
           <Plus size={15} />
-          添加
+          {tr`添加`}
         </button>
         <button
           className="secondary compact"
@@ -282,7 +283,7 @@ export default function Pricing({
             setSync(true);
           }}
         >
-          自动同步
+          {tr`自动同步`}
         </button>
         <button
           className="secondary compact"
@@ -291,7 +292,7 @@ export default function Pricing({
             setBilling(true);
           }}
         >
-          计费设置
+          {tr`计费设置`}
         </button>
         <button
           className="secondary compact"
@@ -299,7 +300,7 @@ export default function Pricing({
           disabled={busy}
         >
           <Download size={14} />
-          立即更新
+          {tr`立即更新`}
         </button>
         <button
           className="secondary compact"
@@ -308,12 +309,12 @@ export default function Pricing({
             setCalculator(true);
           }}
         >
-          倍率换算
+          {tr`倍率换算`}
         </button>
         <input
           ref={priceFile}
           hidden
-          aria-label="导入价格 JSON"
+          aria-label={tr`导入价格 JSON`}
           type="file"
           accept="application/json,.json"
           onChange={(e) => {
@@ -322,11 +323,11 @@ export default function Pricing({
           }}
         />
         <DetailsMenu
-          label="定价高级操作"
+          label={tr`定价高级操作`}
           summary={<MoreHorizontal size={16} aria-hidden="true" />}
         >
           <MenuItem icon={Upload} onPick={() => priceFile.current?.click()}>
-            导入
+            {tr`导入`}
           </MenuItem>
           {/* The directory of a server cannot be opened on this machine. */}
           {!remote && (
@@ -334,14 +335,14 @@ export default function Pricing({
               icon={FolderOpen}
               onPick={() => void action("open_pricing_directory")}
             >
-              打开定价目录
+              {tr`打开定价目录`}
             </MenuItem>
           )}
           <MenuItem
             icon={RefreshCw}
             onPick={() => void action("reload_pricing")}
           >
-            重新载入
+            {tr`重新载入`}
           </MenuItem>
         </DetailsMenu>
       </div>
@@ -362,12 +363,12 @@ export default function Pricing({
           }}
         >
           <RefreshCw size={14} />
-          刷新 models.dev
+          {tr`刷新 models.dev`}
         </button>
         <span className="muted">
           {catalog?.updatedAt
-            ? `models.dev · ${new Date(catalog.updatedAt).toLocaleString("zh-CN")} · ${catalog.models.toLocaleString()} 个模型`
-            : "models.dev · 尚无缓存"}
+            ? tr`models.dev · ${new Date(catalog.updatedAt).toLocaleString("zh-CN")} · ${catalog.models.toLocaleString()} 个模型`
+            : tr`models.dev · 尚无缓存`}
         </span>
       </div>
       {catalog?.error && (
@@ -383,11 +384,11 @@ export default function Pricing({
       <table className="usage-table usage-price-table">
         <thead>
           <tr>
-            <th>模型</th>
+            <th>{tr`模型`}</th>
             {fields.map(([k, n]) => (
-              <th key={k} className="is-end">{n} / 百万</th>
+              <th key={k} className="is-end">{tr`${n} / 百万`}</th>
             ))}
-            <th>来源</th>
+            <th>{tr`来源`}</th>
             <th />
           </tr>
         </thead>
@@ -417,13 +418,13 @@ export default function Pricing({
                   title={
                     row.matchedBy === "exact"
                       ? row.matchedModel
-                      : `${row.matchedModel} · ${{ known_alias: "已知别名", user_alias: "自定义映射", normalized: "名称匹配", pinned: "指定来源" }[row.matchedBy] ?? "来源匹配"}`
+                      : `${row.matchedModel} · ${{ known_alias: tr`已知别名`, user_alias: tr`自定义映射`, normalized: tr`名称匹配`, pinned: tr`指定来源` }[row.matchedBy] ?? tr`来源匹配`}`
                   }
                 >
                   {{
-                    fixed: "固定",
+                    fixed: tr`固定`,
                     sub2api: "Sub2API",
-                    sub2api_builtin: "Sub2API 内置",
+                    sub2api_builtin: tr`Sub2API 内置`,
                     "models.dev": "models.dev",
                   }[row.source] ?? row.source}
                 </td>
@@ -431,17 +432,17 @@ export default function Pricing({
                   <button
                     className="text-button"
                     disabled={busy}
-                    aria-label={`核对价格 ${id}`}
+                    aria-label={tr`核对价格 ${id}`}
                     onClick={() => setComparison(id)}
                   >
-                    核对
+                    {tr`核对`}
                   </button>
                   <button
                     className="icon-button"
                     disabled={busy || !view}
-                    aria-label={`删除价格 ${id}`}
+                    aria-label={tr`删除价格 ${id}`}
                     onClick={() =>
-                      void confirmAction(`删除 ${id} 的价格？`, "删除").then(
+                      void confirmAction(tr`删除 ${id} 的价格？`, tr`删除`).then(
                         (ok) => {
                         if (ok && view) {
                           const config = structuredClone(view.config);
@@ -468,19 +469,19 @@ export default function Pricing({
           disabled={loading}
           onClick={() => void loadMore()}
         >
-          显示更多（{page.total - page.rows.length}）
+          {tr`显示更多（${page.total - page.rows.length}）`}
         </button>
       )}
       <details className="usage-price-source">
-        <summary>{view?.source ?? "价格来源"}</summary>
+        <summary>{view?.source ?? tr`价格来源`}</summary>
         <dl className="detail-grid">
-          <dt>最后检查</dt>
+          <dt>{tr`最后检查`}</dt>
           <dd>
             {view?.checkedAt
               ? new Date(view.checkedAt).toLocaleString()
-              : "尚未检查"}
+              : tr`尚未检查`}
           </dd>
-          <dt>价格更新</dt>
+          <dt>{tr`价格更新`}</dt>
           <dd>
             {view?.updatedAt ? new Date(view.updatedAt).toLocaleString() : "—"}
           </dd>
@@ -555,7 +556,7 @@ function PriceReference({
     let active = true;
     const count = Number(context);
     if (!Number.isSafeInteger(count) || count < 0) {
-      setError("请输入有效上下文 token 数");
+      setError(tr`请输入有效上下文 token 数`);
       return;
     }
     void command("compare_model_prices", { model, context: count })
@@ -571,23 +572,23 @@ function PriceReference({
     };
   }, [model, context]);
   const labels: Record<string, string> = {
-      input: "输入",
-      output: "输出",
-      cache_read: "缓存读",
-      cache_write: "缓存写",
+      input: tr`输入`,
+      output: tr`输出`,
+      cache_read: tr`缓存读`,
+      cache_write: tr`缓存写`,
     },
     levels: Record<string, string> = {
-      equal: "一致",
-      close: "低于 25%",
-      deviation: "偏差",
-      severe: "严重",
-      zero_conflict: "零价冲突",
+      equal: tr`一致`,
+      close: tr`低于 25%`,
+      deviation: tr`偏差`,
+      severe: tr`严重`,
+      zero_conflict: tr`零价冲突`,
     };
   return (
-    <Drawer title="价格核对 · 当前参考" onClose={onClose}>
+    <Drawer title={tr`价格核对 · 当前参考`} onClose={onClose}>
       <p>{model}</p>
       <label className="usage-field">
-        完整输入 token
+        {tr`完整输入 token`}
         <input
           type="number"
           min="0"
@@ -603,16 +604,16 @@ function PriceReference({
       {view?.reason && <p>{view.reason}</p>}
       {view?.referenceAt && (
         <p className="muted">
-          目录更新：{new Date(view.referenceAt).toLocaleString("zh-CN")}
+          {tr`目录更新：${new Date(view.referenceAt).toLocaleString("zh-CN")}`}
         </p>
       )}
       <table className="usage-table">
         <thead>
           <tr>
-            <th>项目</th>
-            <th className="is-end">当前价格 / 百万</th>
-            <th className="is-end">models.dev / 百万</th>
-            <th>偏差</th>
+            <th>{tr`项目`}</th>
+            <th className="is-end">{tr`当前价格 / 百万`}</th>
+            <th className="is-end">{tr`models.dev / 百万`}</th>
+            <th>{tr`偏差`}</th>
           </tr>
         </thead>
         <tbody>
@@ -666,24 +667,24 @@ function PriceEditor({
     fields.some(([k]) => values[k] !== initialValues[k]);
   const close = async () => {
     if (busy) return;
-    if (dirty && !(await confirmAction("放弃未保存的价格修改？"))) return;
+    if (dirty && !(await confirmAction(tr`放弃未保存的价格修改？`))) return;
     onClose();
   };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       const id = name.trim();
-      if (!id) throw new Error("请输入模型 ID");
+      if (!id) throw new Error(tr`请输入模型 ID`);
       const p = JSON.parse(advanced) as Record<string, unknown>;
       if (!p || typeof p !== "object" || Array.isArray(p))
-        throw new Error("高级价格必须为 JSON 对象");
+        throw new Error(tr`高级价格必须为 JSON 对象`);
       for (const [k] of fields) {
         if (values[k] === "") {
           delete p[k];
           continue;
         }
         if (!/^\d+(\.\d+)?$/.test(values[k]))
-          throw new Error("单价必须为非负数");
+          throw new Error(tr`单价必须为非负数`);
         const [whole, fraction = ""] = values[k].split(".");
         const digits = whole.padStart(7, "0");
         p[k] = digits.slice(0, -6) + "." + digits.slice(-6) + fraction;
@@ -703,10 +704,10 @@ function PriceEditor({
     }
   };
   return (
-    <Drawer title={model ? "编辑价格" : "添加价格"} onClose={() => void close()}>
+    <Drawer title={model ? tr`编辑价格` : tr`添加价格`} onClose={() => void close()}>
       <form onSubmit={(e) => void submit(e)}>
         <label className="usage-field">
-          模型 ID
+          {tr`模型 ID`}
           <input
             required
             value={name}
@@ -717,20 +718,20 @@ function PriceEditor({
         <div className="usage-price-fields">
           {fields.map(([k, n]) => (
             <label className="usage-field" key={k}>
-              {n} · USD / 百万 Token
+              {tr`${n} · USD / 百万 Token`}
               <input
                 inputMode="decimal"
                 value={values[k]}
                 onChange={(e) => setValues({ ...values, [k]: e.target.value })}
-                placeholder="未定价"
+                placeholder={tr`未定价`}
               />
             </label>
           ))}
         </div>
         <details>
-          <summary>分层、缓存时长与媒体价格</summary>
+          <summary>{tr`分层、缓存时长与媒体价格`}</summary>
           <textarea
-            aria-label="高级价格 JSON"
+            aria-label={tr`高级价格 JSON`}
             className="usage-json"
             value={advanced}
             onChange={(e) => setAdvanced(e.target.value)}
@@ -760,7 +761,7 @@ function PriceEditor({
                 }
               }}
             >
-              恢复自动价格
+              {tr`恢复自动价格`}
             </button>
           )}
           <button
@@ -769,10 +770,10 @@ function PriceEditor({
             disabled={busy}
             onClick={() => void close()}
           >
-            取消
+            {tr`取消`}
           </button>
           <button className="primary" disabled={busy}>
-            保存
+            {tr`保存`}
           </button>
         </div>
       </form>
@@ -802,7 +803,7 @@ function SyncPrices({
     if (busy) return;
     if (
       JSON.stringify(draft) !== original &&
-      !(await confirmAction("放弃未保存的同步设置？"))
+      !(await confirmAction(tr`放弃未保存的同步设置？`))
     )
       return;
     onClose();
@@ -829,10 +830,10 @@ function SyncPrices({
     });
   };
   return (
-    <Drawer title="价格自动同步" onClose={() => void close()}>
+    <Drawer title={tr`价格自动同步`} onClose={() => void close()}>
       <div className="group">
         <label className="group-row">
-          <span className="row-copy">自动更新</span>
+          <span className="row-copy">{tr`自动更新`}</span>
           <input
             type="checkbox"
             checked={draft.autoUpdate}
@@ -843,8 +844,8 @@ function SyncPrices({
         </label>
       </div>
       <UsageSearch
-        label="搜索同步模型"
-        placeholder="搜索模型"
+        label={tr`搜索同步模型`}
+        placeholder={tr`搜索模型`}
         onSearch={(text) => {
           setSearch(text);
           setShown(100);
@@ -861,7 +862,7 @@ function SyncPrices({
             })
           }
         >
-          全选结果
+          {tr`全选结果`}
         </button>
         <button
           className="secondary compact"
@@ -872,13 +873,13 @@ function SyncPrices({
             })
           }
         >
-          清空结果
+          {tr`清空结果`}
         </button>
         <button
           className="secondary compact"
           onClick={() => setDraft({ ...draft, selected: null, excluded: [] })}
         >
-          全部模型
+          {tr`全部模型`}
         </button>
       </div>
       <div className="usage-price-picker">
@@ -892,8 +893,8 @@ function SyncPrices({
             <span>{id}</span>
             <button
               className="icon-button"
-              title="排除自动同步"
-              aria-label={`排除 ${id}`}
+              title={tr`排除自动同步`}
+              aria-label={tr`排除 ${id}`}
               onClick={() =>
                 setDraft({
                   ...draft,
@@ -910,7 +911,7 @@ function SyncPrices({
             className="usage-load-more"
             onClick={() => setShown((count) => count + 100)}
           >
-            显示更多（{ids.length - shown}）
+            {tr`显示更多（${ids.length - shown}）`}
           </button>
         )}
       </div>
@@ -925,7 +926,7 @@ function SyncPrices({
           disabled={busy}
           onClick={() => void update()}
         >
-          立即更新
+          {tr`立即更新`}
         </button>
         <button
           disabled={busy}
@@ -943,7 +944,7 @@ function SyncPrices({
             }
           }}
         >
-          保存
+          {tr`保存`}
         </button>
       </div>
     </Drawer>
@@ -989,12 +990,12 @@ function BillingSettings({
       !busy &&
       (!draft ||
         JSON.stringify(draft) === original ||
-        (await confirmAction("放弃未保存的计费设置？")))
+        (await confirmAction(tr`放弃未保存的计费设置？`)))
     )
       onClose();
   };
   return (
-    <Drawer title="计费设置" onClose={() => void close()}>
+    <Drawer title={tr`计费设置`} onClose={() => void close()}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -1010,7 +1011,7 @@ function BillingSettings({
         {draft && (
           <div className="group">
             <label className="group-row">
-              <span className="row-copy">计价模型</span>
+              <span className="row-copy">{tr`计价模型`}</span>
               <select
                 value={draft.pricingModel}
                 onChange={(e) =>
@@ -1020,12 +1021,12 @@ function BillingSettings({
                   })
                 }
               >
-                <option value="response">优先响应模型</option>
-                <option value="request">优先请求模型</option>
+                <option value="response">{tr`优先响应模型`}</option>
+                <option value="request">{tr`优先请求模型`}</option>
               </select>
             </label>
             <label className="group-row">
-              <span className="row-copy">成本倍率</span>
+              <span className="row-copy">{tr`成本倍率`}</span>
               <input
                 type="number"
                 min="0"
@@ -1049,7 +1050,7 @@ function BillingSettings({
               onMappings();
             }}
           >
-            供应商映射
+            {tr`供应商映射`}
           </button>
         </div>
         {(error || readError) && (
@@ -1064,10 +1065,10 @@ function BillingSettings({
             disabled={busy}
             onClick={() => void close()}
           >
-            取消
+            {tr`取消`}
           </button>
           <button className="primary" disabled={busy || !draft}>
-            {busy ? "保存中…" : "保存"}
+            {busy ? tr`保存中…` : tr`保存`}
           </button>
         </div>
       </form>

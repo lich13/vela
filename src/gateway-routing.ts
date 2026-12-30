@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { ClientId, GatewayState, Provider } from "./types";
 
 /** Which providers a gateway sends to, as `Store` in Rust decides it. */
@@ -25,10 +26,10 @@ function takeovers(clientId: ClientId, p: Provider): string[] {
     clientId === "dsh" ||
     (clientId === "grok" && (p.protocol ?? "responses") === "responses");
   return [
-    ...(delegating && p.takeCompaction ? ["压缩"] : []),
-    ...(delegating && p.takeAuxiliary ? ["辅助"] : []),
-    ...(searching && p.takeWebSearch ? ["搜索"] : []),
-    ...(clientId === "dsh" && p.takeWebFetch ? ["抓取"] : []),
+    ...(delegating && p.takeCompaction ? [tr`压缩`] : []),
+    ...(delegating && p.takeAuxiliary ? [tr`辅助`] : []),
+    ...(searching && p.takeWebSearch ? [tr`搜索`] : []),
+    ...(clientId === "dsh" && p.takeWebFetch ? [tr`抓取`] : []),
   ];
 }
 
@@ -46,10 +47,10 @@ export const receivingOf = (
       : "all";
 
 const CONVERSATIONS: Record<Receiving, string> = {
-  all: "对话",
-  new: "新对话",
-  compacted: "压缩后的对话",
-  both: "新对话与压缩后的对话",
+  all: tr`对话`,
+  new: tr`新对话`,
+  compacted: tr`压缩后的对话`,
+  both: tr`新对话与压缩后的对话`,
 };
 
 /** What a provider is used for, as its row says it. */
@@ -78,6 +79,6 @@ export function idleTakeover(
 ): string {
   if (!takeovers(clientId, p).length || takesOver(p, routing)) return "";
   return p.specialOnly || routing.mode === "auto"
-    ? "未入队，接管未生效"
-    : "手动模式未选择，接管未生效";
+    ? tr`未入队，接管未生效`
+    : tr`手动模式未选择，接管未生效`;
 }

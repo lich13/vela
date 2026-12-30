@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import {
   clientName,
   type CurveFailures,
@@ -11,10 +12,10 @@ import {
  * vision, in both themes.
  */
 export const kinds = [
-  { key: "limited", label: "429 限流" },
+  { key: "limited", label: tr`429 限流` },
   { key: "server", label: "5xx" },
-  { key: "rejected", label: "其他 4xx" },
-  { key: "broken", label: "中断" },
+  { key: "rejected", label: tr`其他 4xx` },
+  { key: "broken", label: tr`中断` },
 ] as const;
 /** With fewer than this in a bucket, what the bucket says is drawn faint. */
 export const few = 5;
@@ -88,8 +89,8 @@ export function labelOf(row: Series, name: (id: string) => string) {
   const client = row.id.slice("session:".length);
   if (client.startsWith("pi:")) return `pi · ${client.slice("pi:".length)}`;
   return client === "antigravity"
-    ? "Antigravity 本机会话（未归属）"
-    : `${clientName(client)} 本机会话`;
+    ? tr`Antigravity 本机会话（未归属）`
+    : tr`${clientName(client)} 本机会话`;
 }
 
 export function percent(share: number | null) {
@@ -111,9 +112,9 @@ export const clock = (at: number) => {
 };
 export function stepLabel(step: number) {
   const minutes = Math.round(step / 60_000);
-  if (minutes < 60) return `${minutes} 分钟`;
-  if (minutes < 1440) return `${minutes / 60} 小时`;
-  return "1 天";
+  if (minutes < 60) return tr`${minutes} 分钟`;
+  if (minutes < 1440) return tr`${minutes / 60} 小时`;
+  return tr`1 天`;
 }
 
 export type Point = {

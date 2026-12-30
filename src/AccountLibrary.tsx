@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState, type ReactNode } from "react";
 import {
   AlertTriangle,
@@ -117,11 +118,11 @@ export function importNotice({
   updated: number;
   skipped: number;
 }) {
-  const kept = skipped ? `${skipped} 个账号本机的登录相同或更新` : "";
+  const kept = skipped ? tr`${skipped} 个账号本机的登录相同或更新` : "";
   return added || updated
-    ? `已导入 ${added} 个账号，更新 ${updated} 个` +
-        (kept && `；${kept}，未改动`)
-    : `没有可导入的账号${kept && `，${kept}`}`;
+    ? tr`已导入 ${added} 个账号，更新 ${updated} 个` +
+        (kept && tr`；${kept}，未改动`)
+    : tr`没有可导入的账号${kept && tr`，${kept}`}`;
 }
 
 /**
@@ -134,14 +135,14 @@ export function AccountsView({
   busy = false,
   count,
   readError,
-  refreshLabel = `刷新 ${client} 账号`,
+  refreshLabel = tr`刷新 ${client} 账号`,
   onRefresh,
   search,
   onSearch,
   onImport,
-  importHint = "从 Vela 导出的文件导入账号",
+  importHint = tr`从 Vela 导出的文件导入账号`,
   onExport,
-  exportHint = "选择账号并导出为一个文件",
+  exportHint = tr`选择账号并导出为一个文件`,
   add,
   children,
 }: {
@@ -169,14 +170,14 @@ export function AccountsView({
   return (
     <section className="page accounts-page">
       <PageBar
-        title="账号"
+        title={tr`账号`}
         end={
           <>
             <label className="search">
               <Search size={14} />
               <input
-                aria-label="搜索账号"
-                placeholder="搜索账号"
+                aria-label={tr`搜索账号`}
+                placeholder={tr`搜索账号`}
                 value={search}
                 onChange={(e) => onSearch(e.target.value)}
               />
@@ -186,7 +187,7 @@ export function AccountsView({
                 type="button"
                 className="icon-button"
                 aria-label={refreshLabel}
-                title="刷新"
+                title={tr`刷新`}
                 disabled={busy}
                 onClick={onRefresh}
               >
@@ -196,29 +197,29 @@ export function AccountsView({
             <div
               className="account-exchange"
               role="group"
-              aria-label="账号导入导出"
+              aria-label={tr`账号导入导出`}
             >
               <button
                 type="button"
                 className="secondary"
-                aria-label={`导入 ${client} 账号`}
+                aria-label={tr`导入 ${client} 账号`}
                 title={importHint}
                 disabled={busy || count == null}
                 onClick={onImport}
               >
                 <FileInput size={14} />
-                <span>导入</span>
+                <span>{tr`导入`}</span>
               </button>
               <button
                 type="button"
                 className="secondary"
-                aria-label={`导出 ${client} 账号`}
+                aria-label={tr`导出 ${client} 账号`}
                 title={exportHint}
                 disabled={busy || !count}
                 onClick={onExport}
               >
                 <FileOutput size={14} />
-                <span>导出</span>
+                <span>{tr`导出`}</span>
               </button>
             </div>
             {add}
@@ -242,7 +243,7 @@ export function AccountsView({
 
 /** Accounts under a heading that counts them. */
 export function AccountList({
-  title = "已保存账号",
+  title = tr`已保存账号`,
   label,
   count,
   aside,
@@ -278,8 +279,8 @@ export function AccountsEmpty({
   readError,
   retry,
   search,
-  searchHint = "尝试其他名称或邮箱",
-  title = `尚无已保存的 ${client} 账号`,
+  searchHint = tr`尝试其他名称或邮箱`,
+  title = tr`尚无已保存的 ${client} 账号`,
   hint,
   children,
 }: {
@@ -299,7 +300,7 @@ export function AccountsEmpty({
   children?: ReactNode;
 }) {
   if (loading && !readError)
-    return <Skeleton rows={3} label={`正在读取 ${client} 账号…`} />;
+    return <Skeleton rows={3} label={tr`正在读取 ${client} 账号…`} />;
   return (
     <div className="group">
       {loading ? (
@@ -307,7 +308,7 @@ export function AccountsEmpty({
       ) : (
         <div className="empty">
           <Users size={24} />
-          <h3>{search ? "没有找到匹配账号" : title}</h3>
+          <h3>{search ? tr`没有找到匹配账号` : title}</h3>
           <p>{search ? searchHint : hint}</p>
           {!search && children}
         </div>
@@ -373,10 +374,10 @@ export function AccountRow({
             type="button"
             className="secondary compact"
             disabled={switchDisabled}
-            aria-label={"切换到 " + name}
+            aria-label={tr`切换到 ` + name}
             onClick={onSwitch}
           >
-            切换
+            {tr`切换`}
           </button>
         )}
         <AccountMenu name={name}>{children}</AccountMenu>
@@ -452,12 +453,12 @@ export function useAccountActions<
     items: (item: Item, more?: ReactNode) => (
       <>
         <MenuItem icon={Pencil} onPick={() => setOpen({ type: "rename", item })}>
-          重命名
+          {tr`重命名`}
         </MenuItem>
         {more}
         {copies && (
           <MenuItem icon={Copy} onPick={() => setOpen({ type: "copy", item })}>
-            复制到其他实例
+            {tr`复制到其他实例`}
           </MenuItem>
         )}
         <MenuItem
@@ -465,11 +466,11 @@ export function useAccountActions<
           danger
           disabled={shared && item.current}
           title={
-            shared && item.current ? "正在使用中的账号无法直接删除" : undefined
+            shared && item.current ? tr`正在使用中的账号无法直接删除` : undefined
           }
           onPick={() => setOpen({ type: "delete", item })}
         >
-          删除
+          {tr`删除`}
         </MenuItem>
       </>
     ),
@@ -517,11 +518,11 @@ export function useAccountActions<
       />
     ) : (
       <AccountConfirm
-        title="删除账号"
+        title={tr`删除账号`}
         text={deletion(open.item)}
-        action="删除"
+        action={tr`删除`}
         danger
-        notice="已删除账号"
+        notice={tr`已删除账号`}
         busy={busy}
         close={close}
         run={run}
@@ -560,23 +561,23 @@ function AccountRename<State>({
   useDirtyReport(dirty, onDirtyChange);
   const requestClose = async () => {
     if (busy) return;
-    if (dirty && !(await confirmAction("放弃未保存的修改？"))) return;
+    if (dirty && !(await confirmAction(tr`放弃未保存的修改？`))) return;
     close();
   };
   return (
-    <AppModal title="重命名账号" onClose={() => void requestClose()}>
+    <AppModal title={tr`重命名账号`} onClose={() => void requestClose()}>
       <form
         className="modal-content account-form"
         onSubmit={(e) => {
           e.preventDefault();
           setError("");
-          void run(() => rename(name), () => "已重命名账号", setError).then(
+          void run(() => rename(name), () => tr`已重命名账号`, setError).then(
             (done) => done && close(),
           );
         }}
       >
         <label className="field">
-          新名称
+          {tr`新名称`}
           <input
             required
             value={name}
@@ -590,10 +591,10 @@ function AccountRename<State>({
         )}
         <div className="modal-actions">
           <button type="button" onClick={() => void requestClose()}>
-            取消
+            {tr`取消`}
           </button>
           <button type="submit" className="primary" disabled={busy}>
-            保存
+            {tr`保存`}
           </button>
         </div>
       </form>
@@ -646,7 +647,7 @@ export function AccountConfirm<State>({
         )}
         <div className="modal-actions">
           <button type="button" disabled={busy} onClick={close}>
-            取消
+            {tr`取消`}
           </button>
           <button
             type="button"
@@ -698,7 +699,7 @@ function AccountExport({
   // Accounts removed while the picker is open drop out of the selection.
   const ids = accounts.map((a) => a.id).filter((id) => checked.includes(id));
   return (
-    <Modal title="导出账号" close={close} busy={busy}>
+    <Modal title={tr`导出账号`} close={close} busy={busy}>
       {error && (
         <div className="inline-error" role="alert">
           {error}
@@ -709,7 +710,7 @@ function AccountExport({
           <AlertTriangle size={14} />
           <span>
             {
-              "导出的登录与本机是同一份：在另一台机器上使用后，先刷新令牌的一方会让另一方的登录失效。迁移账号后请不要在两台机器上同时使用它。"
+              tr`导出的登录与本机是同一份：在另一台机器上使用后，先刷新令牌的一方会让另一方的登录失效。迁移账号后请不要在两台机器上同时使用它。`
             }
           </span>
         </div>
@@ -723,7 +724,7 @@ function AccountExport({
             setChecked(e.target.checked ? accounts.map((a) => a.id) : [])
           }
         />
-        全选<span>已选 {ids.length}</span>
+        {tr`全选`}<span>{tr`已选 ${ids.length}`}</span>
       </label>
       <div className="exchange-list">
         {accounts.map((item) => (
@@ -754,7 +755,7 @@ function AccountExport({
           disabled={busy}
           onClick={close}
         >
-          取消
+          {tr`取消`}
         </button>
         <button
           type="button"
@@ -766,12 +767,12 @@ function AccountExport({
               const count = await write(ids);
               // The save dialog was dismissed: keep the picker open.
               if (count == null) return;
-              notify(`已导出 ${count} 个账号；文件包含登录凭据，请妥善保管`);
+              notify(tr`已导出 ${count} 个账号；文件包含登录凭据，请妥善保管`);
               close();
             }, setError);
           }}
         >
-          导出所选
+          {tr`导出所选`}
         </button>
       </div>
     </Modal>

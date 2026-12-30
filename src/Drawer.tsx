@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { type ComponentProps, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useDialogFocus } from "./Modal";
@@ -61,7 +62,7 @@ export function Drawer({
         </h2>
         <button
           className="icon-button"
-          aria-label="关闭详情"
+          aria-label={tr`关闭详情`}
           disabled={busy}
           onClick={onClose}
         >

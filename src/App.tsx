@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import {
   Suspense,
   lazy,
@@ -70,12 +71,12 @@ const SettingsForm = lazy(async () => ({
 }));
 
 const NAV = [
-  ["overview", "总览", LayoutDashboard],
-  ["gateway", "网关", Network],
-  ["usage", "用量", ChartNoAxesCombined],
-  ["logs", "日志", ScrollText],
-  ["accounts", "账号", Users],
-  ["config", "配置", FileCode2],
+  ["overview", tr`总览`, LayoutDashboard],
+  ["gateway", tr`网关`, Network],
+  ["usage", tr`用量`, ChartNoAxesCombined],
+  ["logs", tr`日志`, ScrollText],
+  ["accounts", tr`账号`, Users],
+  ["config", tr`配置`, FileCode2],
 ] as const satisfies readonly (readonly [string, string, LucideIcon])[];
 export type Page = (typeof NAV)[number][0];
 /** Where the window can be sent by name, and the shortcut that goes there. */
@@ -84,7 +85,7 @@ const PLACES = [
     ([page, name, icon], index) =>
       [page, name, icon, shortcut(String(index + 1))] as const,
   ),
-  ["settings", "设置", Settings, shortcut(",")] as const,
+  ["settings", tr`设置`, Settings, shortcut(",")] as const,
 ];
 const isPage = (name: string): name is Page =>
   NAV.some(([page]) => page === name);
@@ -246,8 +247,8 @@ function Shell({
   const leaveInstance = useCallback(
     async () =>
       (await flushTestPrompt()) &&
-      (!unsaved(true) || (await confirmAction("切换实例会丢弃未保存的修改。"))) &&
-      settleDrafts("切换实例会丢弃未保存的修改。"),
+      (!unsaved(true) || (await confirmAction(tr`切换实例会丢弃未保存的修改。`))) &&
+      settleDrafts(tr`切换实例会丢弃未保存的修改。`),
     [unsaved],
   );
   const closeSettings = () => {
@@ -298,8 +299,8 @@ function Shell({
       if (
         !(await leave(
           pageRef.current === "config" && !stays
-            ? "离开配置页会丢弃未保存的草稿。"
-            : "离开当前页面会丢弃未保存的表单。",
+            ? tr`离开配置页会丢弃未保存的草稿。`
+            : tr`离开当前页面会丢弃未保存的表单。`,
           stays,
         )) ||
         stays
@@ -315,14 +316,14 @@ function Shell({
   /** Opens the settings over the page shown, which stays as it is. */
   const openSettings = useCallback(async () => {
     if (settingsOpen.current) return;
-    if (await leave("打开设置会丢弃未保存的草稿。", true)) setSettings(true);
+    if (await leave(tr`打开设置会丢弃未保存的草稿。`, true)) setSettings(true);
   }, [leave]);
   /** Sends the window where something shown in it points. */
   const go = useCallback(
     async (to: Destination) => {
       if (to.page === "settings") return openSettings();
       if ("clientId" in to) {
-        if (!(await leave("离开当前页面会丢弃未保存的表单。"))) return;
+        if (!(await leave(tr`离开当前页面会丢弃未保存的表单。`))) return;
         const { clientId, dialog, provider } = to;
         show("gateway");
         setFocusProvider({
@@ -332,11 +333,11 @@ function Shell({
           sequence: Date.now(),
         });
       } else if ("of" in to) {
-        if (!(await leave("离开当前页面会丢弃未保存的表单。"))) return;
+        if (!(await leave(tr`离开当前页面会丢弃未保存的表单。`))) return;
         show("usage");
         setFocusUsage({ ...to.of, sequence: Date.now() });
       } else if ("event" in to) {
-        if (!(await leave("查看日志会丢弃未保存的草稿。"))) return;
+        if (!(await leave(tr`查看日志会丢弃未保存的草稿。`))) return;
         show("logs");
         setFocusEvent({ ...to.event, sequence: Date.now() });
       } else await navigate(to.page);
@@ -360,7 +361,15 @@ function Shell({
         (pageRef.current === "gateway" && drafts.current.has("gateway")) ||
         ((pageRef.current === "gateway" || pageRef.current === "config") &&
           hasDrafts())
-      ) || confirmAction("更改启用平台可能会丢弃当前页面未保存的修改。"),
+      ) || confirmAction(tr`更改启用平台可能会丢弃当前页面未保存的修改。`),
+    [],
+  );
+  const confirmReload = useCallback(
+    async () =>
+      !(
+        hasDrafts() ||
+        [...drafts.current].some((name) => name !== "dialog")
+      ) || confirmAction(tr`切换语言会重新载入窗口，放弃未保存的修改？`),
     [],
   );
   useEffect(() => {
@@ -380,7 +389,7 @@ function Shell({
       events.watch("provider-settings", async (p) => {
         if (
           !(await leave(
-            `${p.action === "testing" ? "打开连接测试" : p.action === "edit" ? "打开编辑 API" : "打开白名单"}会丢弃未保存的草稿。`,
+            tr`${p.action === "testing" ? tr`打开连接测试` : p.action === "edit" ? tr`打开编辑 API` : tr`打开白名单`}会丢弃未保存的草稿。`,
           ))
         )
           return;
@@ -388,7 +397,7 @@ function Shell({
         setFocusProvider({ ...p, sequence: Date.now() });
       }),
       events.watch("event-log", async (p) => {
-        if (!(await leave("查看日志会丢弃未保存的草稿。"))) return;
+        if (!(await leave(tr`查看日志会丢弃未保存的草稿。`))) return;
         show("logs");
         setFocusEvent({ ...p, sequence: Date.now() });
       }),
@@ -416,7 +425,7 @@ function Shell({
           if (!(await flushTestPrompt(restoreIfHidden))) return;
           if (anyUnsaved()) {
             await restoreIfHidden();
-            const question = "关闭窗口会丢弃未保存的修改。";
+            const question = tr`关闭窗口会丢弃未保存的修改。`;
             if (unsaved(true) && !(await confirmAction(question))) return;
             if (!(await settleDrafts(question))) return;
           }
@@ -465,7 +474,7 @@ function Shell({
         if (update && !receivedAppUpdate) setAppUpdate(update);
         if (install && !receivedAppInstall) setAppInstall(install);
         if (relaunch?.error) setError(relaunch.error);
-        else if (relaunch) setMessage(`已更新到 v${relaunch.version}`);
+        else if (relaunch) setMessage(tr`已更新到 v${relaunch.version}`);
       })
       .catch(() => {});
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -589,7 +598,7 @@ function Shell({
           confirm={leaveInstance}
           onDirtyChange={draftChanged.instance}
         />
-        <nav aria-label="主导航">
+        <nav aria-label={tr`主导航`}>
           {NAV.map(([id, name, Icon], index) => (
             <button
               key={id}
@@ -616,14 +625,14 @@ function Shell({
             onClick={() => void openSettings()}
           >
             <Settings size={16} />
-            设置
+            {tr`设置`}
             <span className="version">
               {appUpdate?.hasUpdate && (
                 <span
                   className="update-dot"
                   role="img"
-                  aria-label={`新版本 v${appUpdate.latestVersion}`}
-                  title={`新版本 v${appUpdate.latestVersion}`}
+                  aria-label={tr`新版本 v${appUpdate.latestVersion}`}
+                  title={tr`新版本 v${appUpdate.latestVersion}`}
                 />
               )}
               v{version}
@@ -638,8 +647,8 @@ function Shell({
           <div className="banner error global-error" role="alert">
             <CloudOff size={15} />
             <span>
-              「{instance.machines.find((m) => m.id === instance.active)?.name}」已离线
-              {instance.connection.error && `：${instance.connection.error}`}
+              {tr`「${instance.machines.find((m) => m.id === instance.active)?.name}」已离线`}
+              {instance.connection.error && tr`：${instance.connection.error}`}
             </span>
           </div>
         )}
@@ -650,7 +659,7 @@ function Shell({
             <button
               type="button"
               className="icon-button"
-              aria-label="关闭提示"
+              aria-label={tr`关闭提示`}
               onClick={() => {
                 setError("");
                 if (state?.error) setDismissedStateError(state.error);
@@ -668,7 +677,7 @@ function Shell({
           {message}
           <button
             type="button"
-            aria-label="关闭成功提示"
+            aria-label={tr`关闭成功提示`}
             className="icon-button"
             onClick={() => setMessage("")}
           >
@@ -692,12 +701,12 @@ function Shell({
       {settings && state && (
         <Suspense fallback={null}>
           <AppModal
-            title="设置"
+            title={tr`设置`}
             onClose={() => {
               void (async () => {
                 if (
                   settingsCloseDirty.current &&
-                  !(await confirmAction("放弃未保存的修改？"))
+                  !(await confirmAction(tr`放弃未保存的修改？`))
                 )
                   return;
                 closeSettings();
@@ -713,6 +722,7 @@ function Shell({
                 onDirtyChange={draftChanged.dialog}
                 onCloseDirtyChange={settingsCloseDraftChanged}
                 confirmPlatformChange={confirmPlatformChange}
+                confirmReload={confirmReload}
                 appUpdate={appUpdate}
                 appInstall={appInstall}
                 onDone={(s) => {
@@ -724,7 +734,7 @@ function Shell({
               />
             ) : (
               <p className="modal-content settings-update-status" role="status">
-                正在读取本机设置…
+                {tr`正在读取本机设置…`}
               </p>
             )}
           </AppModal>

@@ -21,6 +21,11 @@ fn build_seeds() {
             "resources/usage-builtin-prices.json",
             "usage-builtin-prices.json.gz",
         ),
+        // Only the desktop app shows what is said in another language.
+        #[cfg(feature = "desktop")]
+        ("locales/zh-Hant.json", "zh-Hant.json.gz"),
+        #[cfg(feature = "desktop")]
+        ("locales/en.json", "en.json.gz"),
     ] {
         println!("cargo:rerun-if-changed={src}");
         let raw = std::fs::read(src).unwrap_or_else(|e| panic!("read {src}: {e}"));

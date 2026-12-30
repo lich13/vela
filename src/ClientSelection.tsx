@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { flushTestPrompt } from "./provider-test-prompt";
 import { useCallback, useState } from "react";
 import { GATEWAY_CLIENTS, type ClientId, type ConfigClientId } from "./types";
@@ -33,7 +34,7 @@ export function useClientSelection() {
       if (!(await flushTestPrompt())) return false;
       if (
         (dirty || document.querySelector("[data-provider-draft]")) &&
-        !(await confirmAction("切换客户端会丢弃未保存的修改。"))
+        !(await confirmAction(tr`切换客户端会丢弃未保存的修改。`))
       )
         return false;
       try {
@@ -73,7 +74,7 @@ export default function ClientSelection<C extends ConfigClientId = ClientId>({
 }) {
   const items: readonly ConfigClientId[] = visibleClients ?? GATEWAY_CLIENTS;
   return (
-    <nav className="segmented client-selection" aria-label="客户端">
+    <nav className="segmented client-selection" aria-label={tr`客户端`}>
       {items.map((id) => (
         <button
           key={id}

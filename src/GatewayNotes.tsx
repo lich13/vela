@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { dshWebNotes } from "./dsh-web-tools";
 import { useInstance } from "./instance";
@@ -11,30 +12,30 @@ import type { ClientId, GatewayState } from "./types";
 export const agyUnwired = (shell: GatewayState["agyShell"]) =>
   !!shell && !shell.profiles.length && !shell.command;
 export const agyUnwiredText =
-  "未找到 PowerShell 配置文件，agy 仍直连；创建 Microsoft.PowerShell_profile.ps1 后重新启用";
+  tr`未找到 PowerShell 配置文件，agy 仍直连；创建 Microsoft.PowerShell_profile.ps1 后重新启用`;
 
 /** What there is to know of how agy reaches the gateway. */
 function agyNotes(shell: GatewayState["agyShell"], server: boolean): string[] {
-  if (server) return ["服务器版暂不支持接管 agy"];
+  if (server) return [tr`服务器版暂不支持接管 agy`];
   if (!shell)
     return [
-      "仅终端里的 agy 经过网关：启用后在 shell 启动文件写入 agy 函数，Antigravity app 不经过网关",
+      tr`仅终端里的 agy 经过网关：启用后在 shell 启动文件写入 agy 函数，Antigravity app 不经过网关`,
     ];
   if (agyUnwired(shell)) return [agyUnwiredText];
   return [
     ...(shell.unlistedModel && shell.fallbackModel
       ? [
-          `agy 已保存的模型“${shell.unlistedModel}”可能不在网关模型列表中，agy 会改用“${shell.fallbackModel}”`,
+          tr`agy 已保存的模型“${shell.unlistedModel}”可能不在网关模型列表中，agy 会改用“${shell.fallbackModel}”`,
         ]
       : []),
     ...(shell.profiles.length
       ? [
-          `agy 函数已写入 ${shell.profiles.join("、")}`,
+          tr`agy 函数已写入 ${shell.profiles.join(tr`、`)}`,
           ...(shell.command
-            ? [`其他 shell 可手动运行：${shell.command}`]
+            ? [tr`其他 shell 可手动运行：${shell.command}`]
             : []),
         ]
-      : [`未能写入 shell 启动文件，可手动运行：${shell.command}`]),
+      : [tr`未能写入 shell 启动文件，可手动运行：${shell.command}`]),
   ];
 }
 
@@ -46,7 +47,7 @@ function gatewayNotes(
 ): string[] {
   return [
     ...(state.piOnly && !state.listener.runningClients.includes("pi")
-      ? ["pi 网关未启用，接入节点将在其启用后写入"]
+      ? [tr`pi 网关未启用，接入节点将在其启用后写入`]
       : []),
     // Claude Code is left to its own login, yet its file still names an
     // address to connect to.
@@ -54,7 +55,7 @@ function gatewayNotes(
     state.officialLogin &&
     !state.running &&
     ["provider", "unmatched", "gateway"].includes(state.current.kind)
-      ? ["settings.json 仍有连接地址，官方登录未生效"]
+      ? [tr`settings.json 仍有连接地址，官方登录未生效`]
       : []),
     ...(clientId === "agy" ? agyNotes(state.agyShell, server) : []),
     ...(clientId === "pi" ? piNodeNotes(state.pi) : []),
@@ -94,7 +95,7 @@ export default function GatewayNotes({
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         >
-          {open ? "收起" : `展开 ${notes.length} 条`}
+          {open ? tr`收起` : tr`展开 ${notes.length} 条`}
         </button>
       )}
     </div>

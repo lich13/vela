@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { Suspense, lazy, useState, type ReactNode } from "react";
 import {
   Check,
@@ -56,7 +57,7 @@ export function useInstanceSelect(confirm?: () => Promise<boolean>) {
     pending,
     select,
     options: [
-      { id: "local", name: "本机" },
+      { id: "local", name: tr`本机` },
       ...state.machines.map(({ id, name }) => ({ id, name })),
     ],
     status: connecting
@@ -69,9 +70,9 @@ export function useInstanceSelect(confirm?: () => Promise<boolean>) {
   };
 }
 const statusLabel = {
-  connecting: "连接中",
-  connected: "已连接",
-  offline: "离线",
+  connecting: tr`连接中`,
+  connected: tr`已连接`,
+  offline: tr`离线`,
   local: "",
 };
 
@@ -97,7 +98,7 @@ export function InstanceMenu({
   return (
     <DetailsMenu
       className="instance-menu"
-      label={`当前实例：${current}`}
+      label={tr`当前实例：${current}`}
       summary={
         <>
           {remote ? <Server size={15} /> : <Monitor size={15} />}
@@ -143,7 +144,7 @@ export default function InstanceSwitch({
     <div className="instance-switch">
       <InstanceMenu {...instances} connected={status === "connected"}>
         <MenuItem icon={Settings2} onPick={() => setManaging(true)}>
-          管理实例
+          {tr`管理实例`}
         </MenuItem>
       </InstanceMenu>
       {status === "connected" && (
@@ -166,7 +167,7 @@ export default function InstanceSwitch({
               className="text-button"
               onClick={() => void select(state.active)}
             >
-              重试
+              {tr`重试`}
             </button>
           )}
         </div>

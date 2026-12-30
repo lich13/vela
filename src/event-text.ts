@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { EventRecord } from "./EventLog";
 import { limitLabel, quotaCheckLabel } from "./limit-labels";
 import { routingOutcome } from "./routing-labels";
@@ -5,25 +6,25 @@ import { routingOutcome } from "./routing-labels";
 // What an event of the log says in a line, wherever it is listed.
 
 export const reasons = {
-  model_unavailable: "模型不支持",
-  authentication: "认证失败",
-  upstream_service: "上游服务异常",
-  network: "连接失败",
-  rate_limit: "上游限流",
-  capacity: "容量不足",
-  failover_exhausted: "请求未完成",
-  failover: "自动换商",
-  circuit_open: "供应商熔断",
-  thread_handoff: "线程已接管",
-  thread_routing: "线程路由结果",
-  config_conflict: "配置冲突",
-  startup_recovery: "启动恢复失败",
-  account_sync: "账号同步异常",
-  protocol_error: "返回了应用错误",
-  request_interrupted: "请求交付提前结束",
-  network_hold: "断网暂存",
-  network_restored: "网络已恢复",
-  instance_link: "实例连接",
+  model_unavailable: tr`模型不支持`,
+  authentication: tr`认证失败`,
+  upstream_service: tr`上游服务异常`,
+  network: tr`连接失败`,
+  rate_limit: tr`上游限流`,
+  capacity: tr`容量不足`,
+  failover_exhausted: tr`请求未完成`,
+  failover: tr`自动换商`,
+  circuit_open: tr`供应商熔断`,
+  thread_handoff: tr`线程已接管`,
+  thread_routing: tr`线程路由结果`,
+  config_conflict: tr`配置冲突`,
+  startup_recovery: tr`启动恢复失败`,
+  account_sync: tr`账号同步异常`,
+  protocol_error: tr`返回了应用错误`,
+  request_interrupted: tr`请求交付提前结束`,
+  network_hold: tr`断网暂存`,
+  network_restored: tr`网络已恢复`,
+  instance_link: tr`实例连接`,
 } as const;
 
 /** Events the summary names by what happened; their records may carry a narrower code. */
@@ -44,10 +45,10 @@ export function reasonText(r: EventRecord) {
     !r.details.delivery.terminalHandedOff &&
     r.reason === "request_interrupted"
   )
-    return "上游已结束，下游未完成交付";
+    return tr`上游已结束，下游未完成交付`;
   if (r.reason === "circuit_open") {
-    if (r.details?.healthScope === "model") return "模型熔断";
-    return r.details?.healthScope === "provider" ? "供应商熔断" : "熔断";
+    if (r.details?.healthScope === "model") return tr`模型熔断`;
+    return r.details?.healthScope === "provider" ? tr`供应商熔断` : tr`熔断`;
   }
   if (r.origin === "upstream" || r.details?.quotaCheck) {
     const limit = limitLabel(r.details);
@@ -58,15 +59,15 @@ export function reasonText(r: EventRecord) {
 
 export function circuitTrigger(r: EventRecord) {
   const c = r.details?.circuit;
-  if (!c) return "触发条件未记录";
+  if (!c) return tr`触发条件未记录`;
   switch (c.trigger) {
     case "transient_failures":
     case "consecutive_failures":
-      return `连续失败 ${c.failures}/${c.failureThreshold}`;
+      return tr`连续失败 ${c.failures}/${c.failureThreshold}`;
     case "probe_failed":
-      return "恢复探测失败";
+      return tr`恢复探测失败`;
     default:
-      return "触发条件未记录";
+      return tr`触发条件未记录`;
   }
 }
 

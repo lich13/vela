@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useCallback, useId, useRef, useState } from "react";
 import { confirmAction } from "./confirmation";
 import type { SaveProvider } from "./gateway-edit";
@@ -10,8 +11,8 @@ import { useWindowDialog } from "./window-dialogs";
 
 // What else is set of a provider needs one that is saved.
 const TABS: Tab<FormTab>[] = [
-  ["connection", "连接"],
-  ["uses", "用途"],
+  ["connection", tr`连接`],
+  ["uses", tr`用途`],
 ];
 
 /** Fills in a provider by hand and adds it. */
@@ -51,19 +52,19 @@ export default function GatewayProviderDialog({
   const leave = async () => {
     if (
       !busy &&
-      (!dirty.current || (await confirmAction("放弃未保存的修改？")))
+      (!dirty.current || (await confirmAction(tr`放弃未保存的修改？`)))
     )
       close();
   };
   return (
     <Modal
-      title="添加供应商"
+      title={tr`添加供应商`}
       close={() => void leave()}
       busy={busy}
       className="provider-dialog"
     >
       <Tabs
-        label="供应商设置"
+        label={tr`供应商设置`}
         className="provider-tabs"
         tabs={TABS}
         shown={tab}

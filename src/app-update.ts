@@ -1,8 +1,9 @@
+import { tr } from "./i18n";
 import { command } from "./bridge";
 import { confirmAction } from "./confirmation";
 
-const RESTART = "会停止网关并重新启动 Vela，进行中的请求会中断。";
-const DROPPED = "未保存的修改会丢失。";
+const RESTART = tr`会停止网关并重新启动 Vela，进行中的请求会中断。`;
+const DROPPED = tr`未保存的修改会丢失。`;
 
 let unsaved: () => boolean = () => false;
 
@@ -27,8 +28,8 @@ async function restart(version: string, ask: boolean) {
   if (
     (ask || drafts) &&
     !(await confirmAction(
-      `更新已下载。${RESTART}${drafts ? DROPPED : ""}`,
-      "重新启动",
+      tr`更新已下载。${RESTART}${drafts ? DROPPED : ""}`,
+      tr`重新启动`,
     ))
   )
     return;
@@ -43,7 +44,7 @@ export async function downloadAndRestart(version: string) {
   if (
     !(await confirmAction(
       `${RESTART}${unsaved() ? DROPPED : ""}`,
-      "下载并重新启动",
+      tr`下载并重新启动`,
     ))
   )
     return;

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -140,7 +141,7 @@ export default function CodexAccounts({
         expectedRevision: state.authRevision,
       });
       setState(s);
-      notify("文件已切换，请重新打开 Codex");
+      notify(tr`文件已切换，请重新打开 Codex`);
     });
   const useOfficial = (a: Account) =>
     void action(async () => {
@@ -151,14 +152,14 @@ export default function CodexAccounts({
         expectedConfigRevision: state.configRevision,
       });
       setState(s);
-      notify("官方账号已启用，请重新打开 Codex");
+      notify(tr`官方账号已启用，请重新打开 Codex`);
     });
   const disableOfficial = () =>
     void action(async () => {
       if (!state) return;
       const s = await command("disable_official_account");
       setState(s);
-      notify("官方连接已关闭，配置已恢复");
+      notify(tr`官方连接已关闭，配置已恢复`);
     });
   const quota = useAccountQuota("codex");
   const accounts =
@@ -174,13 +175,13 @@ export default function CodexAccounts({
       <button
         type="button"
         className={style}
-        aria-label="添加账号"
-        title="添加账号"
+        aria-label={tr`添加账号`}
+        title={tr`添加账号`}
         disabled={!state}
         onClick={() => setDialog("add")}
       >
         <Plus size={14} />
-        <span>添加账号</span>
+        <span>{tr`添加账号`}</span>
       </button>
     );
   return (
@@ -193,8 +194,8 @@ export default function CodexAccounts({
       onSearch={setSearch}
       onImport={() => setExchangeMode("import")}
       onExport={() => setExchangeMode("export")}
-      importHint="从账号文件导入"
-      exportHint="选择账号并导出为文件"
+      importHint={tr`从账号文件导入`}
+      exportHint={tr`选择账号并导出为文件`}
       add={add("primary")}
     >
       {(state?.currentState === "unsaved" ||
@@ -203,10 +204,10 @@ export default function CodexAccounts({
         <div className="banner">
           <span>
             {state.currentState === "unsaved"
-              ? "当前文件中的账号尚未保存"
+              ? tr`当前文件中的账号尚未保存`
               : state.currentState === "missing"
-                ? "尚无 auth.json，可添加账号或登录 ChatGPT"
-                : "auth.json 无法识别，请重新导入或登录"}
+                ? tr`尚无 auth.json，可添加账号或登录 ChatGPT`
+                : tr`auth.json 无法识别，请重新导入或登录`}
           </span>
           {state.currentState === "unsaved" && (
             <button
@@ -217,7 +218,7 @@ export default function CodexAccounts({
                 )
               }
             >
-              保存当前账号
+              {tr`保存当前账号`}
             </button>
           )}
         </div>
@@ -242,25 +243,25 @@ export default function CodexAccounts({
               onClick={disableOfficial}
               disabled={busy}
             >
-              关闭官方连接
+              {tr`关闭官方连接`}
             </button>
           )}
         </div>
       ) : official?.enabled ? (
         <div className="banner">
           <Shield size={14} />
-          <span>官方账号已启用</span>
+          <span>{tr`官方账号已启用`}</span>
           <button
             className="text-button"
             onClick={disableOfficial}
             disabled={busy}
           >
-            关闭官方连接
+            {tr`关闭官方连接`}
           </button>
         </div>
       ) : null}
       <AccountList
-        label="Codex 账号列表"
+        label={tr`Codex 账号列表`}
         count={state && state.accounts.length}
         empty={
           !accounts.length && (
@@ -270,11 +271,11 @@ export default function CodexAccounts({
               readError={loadError}
               retry={retry}
               search={search}
-              title="从你的第一个账号开始"
+              title={tr`从你的第一个账号开始`}
               hint={
                 remote
-                  ? "服务器上还没有保存的账号，可点“导入”从本机文件添加。"
-                  : "登录 ChatGPT，或导入已有 auth.json。"
+                  ? tr`服务器上还没有保存的账号，可点“导入”从本机文件添加。`
+                  : tr`登录 ChatGPT，或导入已有 auth.json。`
               }
             >
               {add("secondary")}
@@ -290,7 +291,7 @@ export default function CodexAccounts({
               key={a.id}
               name={a.name}
               current={a.current}
-              currentLabel="当前文件"
+              currentLabel={tr`当前文件`}
               tags={
                 <>
                   {chatgpt && (
@@ -298,14 +299,14 @@ export default function CodexAccounts({
                       className="tag"
                       title={
                         a.subscription?.stale
-                          ? "凭据需刷新，套餐信息可能已变化"
+                          ? tr`凭据需刷新，套餐信息可能已变化`
                           : undefined
                       }
                     >
-                      {a.subscription?.label || "未识别"}
+                      {a.subscription?.label || tr`未识别`}
                     </span>
                   )}
-                  {connected && <span className="tag">官方连接</span>}
+                  {connected && <span className="tag">{tr`官方连接`}</span>}
                 </>
               }
               details={[chatgpt ? "ChatGPT" : "API Key", a.email]}
@@ -317,7 +318,7 @@ export default function CodexAccounts({
                 icon={Pencil}
                 onPick={() => setDialog({ action: "rename", account: a })}
               >
-                重命名
+                {tr`重命名`}
               </MenuItem>
               {chatgpt && (
                 <MenuItem
@@ -325,7 +326,7 @@ export default function CodexAccounts({
                   disabled={busy || (!connected && official?.enabled)}
                   onPick={() => (connected ? disableOfficial() : useOfficial(a))}
                 >
-                  {connected ? "关闭官方连接" : "使用官方账号"}
+                  {connected ? tr`关闭官方连接` : tr`使用官方账号`}
                 </MenuItem>
               )}
               {chatgpt && !remote && (
@@ -334,13 +335,13 @@ export default function CodexAccounts({
                   disabled={busy || signingIn}
                   onPick={() => setDialog({ action: "refresh", account: a })}
                 >
-                  设备码刷新
+                  {tr`设备码刷新`}
                 </MenuItem>
               )}
               {/* Only a ChatGPT login is handed to another instance. */}
               {copies && chatgpt && (
                 <MenuItem icon={Copy} onPick={() => setCopying(a)}>
-                  复制到其他实例
+                  {tr`复制到其他实例`}
                 </MenuItem>
               )}
               <MenuItem
@@ -348,7 +349,7 @@ export default function CodexAccounts({
                 danger
                 onPick={() => setDialog({ action: "delete", account: a })}
               >
-                删除
+                {tr`删除`}
               </MenuItem>
             </AccountRow>
           );
@@ -359,19 +360,19 @@ export default function CodexAccounts({
           <AppModal
             title={
               dialog === "add"
-                ? "添加账号"
+                ? tr`添加账号`
                 : dialog.action === "refresh"
-                  ? "刷新账号凭据"
+                  ? tr`刷新账号凭据`
                   : dialog.action === "rename"
-                    ? "重命名账号"
-                    : "删除账号"
+                    ? tr`重命名账号`
+                    : tr`删除账号`
             }
             busy={editBusy}
             onClose={() => {
               void (async () => {
                 if (
                   dirty.current.dialog &&
-                  !(await confirmAction("放弃未保存的修改？"))
+                  !(await confirmAction(tr`放弃未保存的修改？`))
                 )
                   return;
                 closeDialog();

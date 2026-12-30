@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { AlertTriangle, Info } from "lucide-react";
 import {
@@ -36,8 +37,8 @@ function GatewayNote() {
       <Info size={14} />
       <span>
         {gateway.officialLogin === false
-          ? "Claude 网关接管中：Claude Code 的请求走网关供应商；停用网关后直连所选供应商，在网关页打开“官方登录”后才使用官方账号。"
-          : "Claude 网关接管中：Claude Code 的请求走网关供应商，官方账号在停用网关后才用于请求。"}
+          ? tr`Claude 网关接管中：Claude Code 的请求走网关供应商；停用网关后直连所选供应商，在网关页打开“官方登录”后才使用官方账号。`
+          : tr`Claude 网关接管中：Claude Code 的请求走网关供应商，官方账号在停用网关后才用于请求。`}
       </span>
     </div>
   );
@@ -65,7 +66,7 @@ export default function ClaudeAccounts({
     setError,
     onDirtyChange,
     deletion: (item) =>
-      `确定要删除「${item.name}」吗？这份登录只保存在 Vela，删除后需在 Claude Code 里重新 /login 才能再次使用。正在使用中的账号无法直接删除。`,
+      tr`确定要删除「${item.name}」吗？这份登录只保存在 Vela，删除后需在 Claude Code 里重新 /login 才能再次使用。正在使用中的账号无法直接删除。`,
   });
   // One email can hold a login in several organizations, so those match too.
   const shown = accounts.filter((a) =>
@@ -109,13 +110,13 @@ export default function ClaudeAccounts({
           <AlertTriangle size={14} />
           <span>
             {
-              "Claude Code 当前的登录无法识别账号，未加入列表。运行一次 claude 后点“刷新”；识别之前不能切换，以免丢失这份登录。"
+              tr`Claude Code 当前的登录无法识别账号，未加入列表。运行一次 claude 后点“刷新”；识别之前不能切换，以免丢失这份登录。`
             }
           </span>
         </div>
       )}
       <AccountList
-        label="Claude 账号列表"
+        label={tr`Claude 账号列表`}
         count={state && accounts.length}
         empty={
           !shown.length && (
@@ -125,7 +126,7 @@ export default function ClaudeAccounts({
               readError={readError}
               retry={() => void refresh()}
               search={search}
-              hint="在终端运行 claude 并用 /login 登录后，Vela 会自动识别并加入切换列表。"
+              hint={tr`在终端运行 claude 并用 /login 登录后，Vela 会自动识别并加入切换列表。`}
             />
           )
         }
@@ -135,12 +136,12 @@ export default function ClaudeAccounts({
             key={item.id}
             name={item.name}
             current={item.current}
-            currentLabel="当前登录"
+            currentLabel={tr`当前登录`}
             tags={
               <>
                 {item.plan && <span className="tag">{item.plan}</span>}
                 {item.expired && (
-                  <span className="status-pill warning">登录已过期</span>
+                  <span className="status-pill warning">{tr`登录已过期`}</span>
                 )}
               </>
             }
@@ -157,9 +158,9 @@ export default function ClaudeAccounts({
                     expectedRevision: state!.revision,
                   }),
                 (next) =>
-                  `已切换到 ${item.name}；运行中的 Claude Code 需重新打开后生效` +
+                  tr`已切换到 ${item.name}；运行中的 Claude Code 需重新打开后生效` +
                   (next.profilePending
-                    ? "；账号资料会在稍后或 Claude Code 下次启动时更新"
+                    ? tr`；账号资料会在稍后或 Claude Code 下次启动时更新`
                     : ""),
               )
             }

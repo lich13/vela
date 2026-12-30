@@ -1,8 +1,9 @@
+import { tr } from "./i18n";
 import type { DshWebTools, DshWebToolState } from "./types";
 
 const tools = [
-  ["search", "网络搜索"],
-  ["fetch", "网页抓取"],
+  ["search", tr`网络搜索`],
+  ["fetch", tr`网页抓取`],
 ] as const;
 
 /**
@@ -21,12 +22,12 @@ export function dshWebNotes(web: DshWebTools | null | undefined): string[] {
         ? web.profiles
             .filter((p) => p[key] === state)
             .map((p) => p.profile)
-            .join("、")
+            .join(tr`、`)
         : "";
     notes.push(
       state === "conflict"
-        ? `${names ? `${names} ` : ""}已自行设置${label}地址，${label}请求不经网关`
-        : `${names || "DSH"} 的 web 插件配置无法读取，${label}请求不经网关`,
+        ? tr`${names ? `${names} ` : ""}已自行设置${label}地址，${label}请求不经网关`
+        : tr`${names || "DSH"} 的 web 插件配置无法读取，${label}请求不经网关`,
     );
   }
   return notes;

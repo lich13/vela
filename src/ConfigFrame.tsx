@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { ReactNode } from "react";
 import {
   Braces,
@@ -50,7 +51,7 @@ export function Tool({
 /** What is there while an editor is fetched, and while its file is read. */
 export const ConfigWaiting = ({ platforms }: { platforms: Platforms }) => (
   <section className="page config-page">
-    <PageBar title="配置">
+    <PageBar title={tr`配置`}>
       <ClientSelection {...platforms} />
     </PageBar>
   </section>
@@ -77,7 +78,7 @@ export default function ConfigFrame({
   /** Which of the platform's files is shown. */
   files: ReactNode;
   /** What the source is called; none for a file without a form. */
-  source?: "JSON" | "原文";
+  source?: string;
   /** A JSON file: which of its values are masked, and whether it takes comments. */
   json?: { secret?: (path: Path) => boolean; jsonc?: boolean };
   /** Whether the file as it was before the last save can be put into the draft. */
@@ -105,11 +106,11 @@ export default function ConfigFrame({
   return (
     <section className="page config-page">
       <PageBar
-        title="配置"
+        title={tr`配置`}
         end={
           <>
             {source && !readOnly && (
-              <div className="segmented" role="group" aria-label="编辑方式">
+              <div className="segmented" role="group" aria-label={tr`编辑方式`}>
                 {[true, false].map((visual) => (
                   <button
                     key={String(visual)}
@@ -118,17 +119,17 @@ export default function ConfigFrame({
                     disabled={waiting}
                     onClick={() => void file.show(visual)}
                   >
-                    {visual ? "可视化" : source}
+                    {visual ? tr`可视化` : source}
                   </button>
                 ))}
               </div>
             )}
             <Tool
-              label={dirty ? "撤销草稿并重新读取" : "重新读取配置"}
+              label={dirty ? tr`撤销草稿并重新读取` : tr`重新读取配置`}
               icon={RotateCcw}
               disabled={busy || file.loading}
               onClick={() =>
-                void over("重新读取会丢弃未保存的草稿。", "放弃修改", () =>
+                void over(tr`重新读取会丢弃未保存的草稿。`, tr`放弃修改`, () =>
                   void file.load(),
                 )
               }
@@ -137,12 +138,12 @@ export default function ConfigFrame({
               <button
                 type="button"
                 className="primary"
-                aria-label={busy ? undefined : "保存"}
+                aria-label={busy ? undefined : tr`保存`}
                 disabled={!dirty || busy}
                 onClick={() => void file.save()}
               >
                 <Save size={14} />
-                <span>{busy ? "保存中…" : "保存"}</span>
+                <span>{busy ? tr`保存中…` : tr`保存`}</span>
               </button>
             )}
           </>
@@ -153,20 +154,20 @@ export default function ConfigFrame({
       <div className="config-bar">
         <div className="config-files">
           {files}
-          {readOnly && <span className="tag">只读</span>}
-          {dirty && <span className="tag warning">未保存</span>}
+          {readOnly && <span className="tag">{tr`只读`}</span>}
+          {dirty && <span className="tag warning">{tr`未保存`}</span>}
         </div>
         <div className="config-tools">
           {json && dirty && preview.button}
           {json && !readOnly && !file.visual && (
             <>
               <Tool
-                label="格式化 JSON"
+                label={tr`格式化 JSON`}
                 icon={Braces}
                 onClick={() => void file.rewrite(formatJson)}
               />
               <Tool
-                label={file.revealed ? "隐藏敏感值" : "显示敏感值"}
+                label={file.revealed ? tr`隐藏敏感值` : tr`显示敏感值`}
                 icon={file.revealed ? EyeOff : Eye}
                 onClick={() => file.reveal(!file.revealed)}
               />
@@ -174,11 +175,11 @@ export default function ConfigFrame({
           )}
           {restore !== undefined && !readOnly && (
             <Tool
-              label="恢复上次配置"
+              label={tr`恢复上次配置`}
               icon={History}
               disabled={!restore || busy}
               onClick={() =>
-                void over("恢复上次配置会替换当前草稿。", "恢复", file.restore)
+                void over(tr`恢复上次配置会替换当前草稿。`, tr`恢复`, file.restore)
               }
             />
           )}
@@ -187,14 +188,14 @@ export default function ConfigFrame({
       </div>
       {file.changed && error?.code !== "CONFLICT" && (
         <div className="banner warning" role="alert">
-          配置文件已被其他操作修改（如网关接管），草稿已保留。请重新读取后合并。
+          {tr`配置文件已被其他操作修改（如网关接管），草稿已保留。请重新读取后合并。`}
         </div>
       )}
       {error && (
         <div className="banner error" role="alert">
           {error.message}
-          {error.line ? `（第 ${error.line} 行）` : ""}
-          {kept && dirty && "；草稿已保留"}
+          {error.line ? tr`（第 ${error.line} 行）` : ""}
+          {kept && dirty && tr`；草稿已保留`}
         </div>
       )}
       <div className="config-body" inert={locked && busy}>
@@ -202,7 +203,7 @@ export default function ConfigFrame({
           ? children
           : file.loading && (
               <div className="config-waiting">
-                <Skeleton rows={6} label="正在读取配置…" />
+                <Skeleton rows={6} label={tr`正在读取配置…`} />
               </div>
             )}
       </div>

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect } from "react";
 import { RefreshCw } from "lucide-react";
 import { command } from "./bridge";
@@ -58,33 +59,33 @@ function Today({ offline, go }: { offline: boolean; go: Go }) {
     ? (100 * (t.cacheReadEligible ?? 0)) / t.cacheInputEligible
     : null;
   const cells: [string, string | null, string?][] = [
-    ["今日费用", t ? money(t.cost) : null, t?.cost],
+    [tr`今日费用`, t ? money(t.cost) : null, t?.cost],
     [
-      "今日 Token",
+      tr`今日 Token`,
       t ? compact(tokenTotal(t.tokens)) : null,
-      t && `${numeric(tokenTotal(t.tokens))} · ${numeric(t.requests)} 次请求`,
+      t && tr`${numeric(tokenTotal(t.tokens))} · ${numeric(t.requests)} 次请求`,
     ],
     [
-      "缓存命中率",
+      tr`缓存命中率`,
       t ? (hit === null ? "—" : `${hit.toFixed(1)}%`) : null,
       t &&
         (hit === null
-          ? "无有效缓存样本"
+          ? tr`无有效缓存样本`
           : `${numeric(t.cacheReadEligible)} / ${numeric(t.cacheInputEligible)}`),
     ],
     [
-      "平均首字",
+      tr`平均首字`,
       t ? firstTokenLabel(averageFirstToken(t)) : null,
       firstTokenTitle(t),
     ],
-    ["当前速率", speed ? speedLabel(speed) : "—", "近 5 分钟的花费，折算成每小时"],
+    [tr`当前速率`, speed ? speedLabel(speed) : "—", tr`近 5 分钟的花费，折算成每小时`],
   ];
   return (
-    <section aria-label="今日用量">
+    <section aria-label={tr`今日用量`}>
       <button
         type="button"
         className="group overview-today"
-        title="打开用量页"
+        title={tr`打开用量页`}
         onClick={() => go({ page: "usage" })}
       >
         {cells.map(([label, value, title]) => (
@@ -99,7 +100,7 @@ function Today({ offline, go }: { offline: boolean; go: Go }) {
       </button>
       {error && !offline && (
         <p className="form-error" role="alert">
-          今日用量读取失败：{error}
+          {tr`今日用量读取失败：${error}`}
         </p>
       )}
     </section>
@@ -137,13 +138,13 @@ export default function Overview({
   return (
     <section className="page overview">
       <PageBar
-        title="总览"
+        title={tr`总览`}
         end={
           <button
             type="button"
             className="icon-button"
-            aria-label="刷新"
-            title="刷新"
+            aria-label={tr`刷新`}
+            title={tr`刷新`}
             disabled={offline}
             onClick={refresh}
           >
@@ -156,20 +157,20 @@ export default function Overview({
       ) : (
         <div className="page-body">
           <Today offline={offline} go={go} />
-          <section aria-label="平台">
+          <section aria-label={tr`平台`}>
             <div className="group-heading">
-              <h2>平台</h2>
+              <h2>{tr`平台`}</h2>
             </div>
             <div className="group overview-platforms">
               {enabledClients.length === 0 && (
                 <div className="empty">
-                  <p>当前实例未启用任何平台，请在设置的“启用平台”中勾选</p>
+                  <p>{tr`当前实例未启用任何平台，请在设置的“启用平台”中勾选`}</p>
                   <button
                     type="button"
                     className="secondary"
                     onClick={() => go({ page: "settings" })}
                   >
-                    打开设置
+                    {tr`打开设置`}
                   </button>
                 </div>
               )}

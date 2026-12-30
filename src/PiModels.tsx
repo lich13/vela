@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { useTransientError } from "./transient-error";
 import type { Json, Path } from "./claude-settings";
@@ -26,50 +27,50 @@ const apis: [string, string][] = [
 
 /** What each `compat` key changes, from pi 1.9.0's models reference. */
 const compatHints: Record<string, string> = {
-  supportsStore: "是否支持 store 字段，默认按地址判断",
-  supportsDeveloperRole: "系统消息是否改用 developer 角色发送",
-  supportsReasoningEffort: "是否支持 reasoning_effort，默认按地址判断",
-  supportsUsageInStreaming: "流式响应是否支持 stream_options.include_usage",
-  supportsFinishReason: "流式响应是否带 finish_reason",
-  maxTokensField: "输出上限所用字段：max_completion_tokens 或 max_tokens",
-  requiresToolResultName: "工具结果是否必须带 name 字段",
-  requiresAssistantAfterToolResult: "工具结果后的用户消息前是否需要一条助手消息",
-  requiresNonNullAssistantContent: "无文字的助手消息是否须发送空字符串而非 null",
-  requiresToolsWithToolHistory: "历史含工具调用时，无工具的请求是否须带空 tools",
-  requiresThinkingAsText: "思考块是否须转成带 <thinking> 标记的文字",
+  supportsStore: tr`是否支持 store 字段，默认按地址判断`,
+  supportsDeveloperRole: tr`系统消息是否改用 developer 角色发送`,
+  supportsReasoningEffort: tr`是否支持 reasoning_effort，默认按地址判断`,
+  supportsUsageInStreaming: tr`流式响应是否支持 stream_options.include_usage`,
+  supportsFinishReason: tr`流式响应是否带 finish_reason`,
+  maxTokensField: tr`输出上限所用字段：max_completion_tokens 或 max_tokens`,
+  requiresToolResultName: tr`工具结果是否必须带 name 字段`,
+  requiresAssistantAfterToolResult: tr`工具结果后的用户消息前是否需要一条助手消息`,
+  requiresNonNullAssistantContent: tr`无文字的助手消息是否须发送空字符串而非 null`,
+  requiresToolsWithToolHistory: tr`历史含工具调用时，无工具的请求是否须带空 tools`,
+  requiresThinkingAsText: tr`思考块是否须转成带 <thinking> 标记的文字`,
   requiresReasoningContentOnAssistantMessages:
-    "开启推理时回放的助手消息是否都须带空 reasoning_content",
+    tr`开启推理时回放的助手消息是否都须带空 reasoning_content`,
   thinkingFormat:
-    "思考参数格式，如 openai、openrouter、deepseek、qwen、chat-template；默认按地址判断",
-  chatTemplateKwargs: "thinkingFormat 为 chat-template 时发送的 chat_template_kwargs",
-  chatTemplateArgs: "thinkingFormat 为 baseten 时发送的 chat_template_args",
-  openRouterRouting: "OpenRouter 上游路由偏好",
-  vercelGatewayRouting: "Vercel AI Gateway 上游路由偏好",
-  zaiToolStream: "z.ai 是否支持顶层 tool_stream",
-  thinkingTokenBudgetField: "限制推理 token 的顶层字段",
-  supportsThinkingTokenBudget: "同 thinkingTokenBudgetField 设为 thinking_token_budget",
-  supportsOpenAIGrammarTools: "是否支持带 Lark 或正则语法的 OpenAI 自定义工具",
-  supportsMidConvoSystemMessages: "对话中途是否接受系统消息",
-  supportsMidConvoToolAdditions: "对话中途的系统消息是否可以加入工具",
-  supportsMidConvoToolChanges: "对话中途是否可以增减工具",
-  supportsMidConvoEffort: "对话中途改思考等级时是否保留提示缓存",
-  supportsStrictMode: "工具定义是否支持 strict 字段",
-  supportsStrictTools: "是否支持 Anthropic 严格工具 schema",
-  cacheControlFormat: "提示缓存标记约定，anthropic 为 cache_control",
-  sendSessionAffinityHeaders: "是否发送会话亲和信息以提高缓存命中",
-  sessionAffinityFormat: "会话亲和请求头格式",
-  promptCacheKeyMode: "prompt_cache_key 字段：auto、enabled 或 disabled",
-  supportsLongCacheRetention: "是否支持长时提示缓存",
-  vllmPriority: "vLLM 调度优先级，越小越先处理",
-  supportsAdditionalTools: "是否支持消息锚定的 additional_tools",
-  supportsToolSearch: "是否支持客户端执行的工具搜索",
-  supportsExplicitPromptCacheMode: "是否接受 prompt_cache_options",
-  supportsMaxOutputTokens: "是否接受 max_output_tokens",
-  supportsEagerToolInputStreaming: "是否接受工具参数的即时流式输出",
-  supportsCacheControlOnTools: "工具定义上是否支持 cache_control",
-  supportsTemperature: "是否接受 temperature 字段",
-  forceAdaptiveThinking: "是否强制使用自适应思考格式",
-  allowEmptySignature: "是否原样回放空的思考签名",
+    tr`思考参数格式，如 openai、openrouter、deepseek、qwen、chat-template；默认按地址判断`,
+  chatTemplateKwargs: tr`thinkingFormat 为 chat-template 时发送的 chat_template_kwargs`,
+  chatTemplateArgs: tr`thinkingFormat 为 baseten 时发送的 chat_template_args`,
+  openRouterRouting: tr`OpenRouter 上游路由偏好`,
+  vercelGatewayRouting: tr`Vercel AI Gateway 上游路由偏好`,
+  zaiToolStream: tr`z.ai 是否支持顶层 tool_stream`,
+  thinkingTokenBudgetField: tr`限制推理 token 的顶层字段`,
+  supportsThinkingTokenBudget: tr`同 thinkingTokenBudgetField 设为 thinking_token_budget`,
+  supportsOpenAIGrammarTools: tr`是否支持带 Lark 或正则语法的 OpenAI 自定义工具`,
+  supportsMidConvoSystemMessages: tr`对话中途是否接受系统消息`,
+  supportsMidConvoToolAdditions: tr`对话中途的系统消息是否可以加入工具`,
+  supportsMidConvoToolChanges: tr`对话中途是否可以增减工具`,
+  supportsMidConvoEffort: tr`对话中途改思考等级时是否保留提示缓存`,
+  supportsStrictMode: tr`工具定义是否支持 strict 字段`,
+  supportsStrictTools: tr`是否支持 Anthropic 严格工具 schema`,
+  cacheControlFormat: tr`提示缓存标记约定，anthropic 为 cache_control`,
+  sendSessionAffinityHeaders: tr`是否发送会话亲和信息以提高缓存命中`,
+  sessionAffinityFormat: tr`会话亲和请求头格式`,
+  promptCacheKeyMode: tr`prompt_cache_key 字段：auto、enabled 或 disabled`,
+  supportsLongCacheRetention: tr`是否支持长时提示缓存`,
+  vllmPriority: tr`vLLM 调度优先级，越小越先处理`,
+  supportsAdditionalTools: tr`是否支持消息锚定的 additional_tools`,
+  supportsToolSearch: tr`是否支持客户端执行的工具搜索`,
+  supportsExplicitPromptCacheMode: tr`是否接受 prompt_cache_options`,
+  supportsMaxOutputTokens: tr`是否接受 max_output_tokens`,
+  supportsEagerToolInputStreaming: tr`是否接受工具参数的即时流式输出`,
+  supportsCacheControlOnTools: tr`工具定义上是否支持 cache_control`,
+  supportsTemperature: tr`是否接受 temperature 字段`,
+  forceAdaptiveThinking: tr`是否强制使用自适应思考格式`,
+  allowEmptySignature: tr`是否原样回放空的思考签名`,
 };
 const describeCompat = (path: Path) =>
   path.at(-1) === "compat"
@@ -79,10 +80,10 @@ const describeCompat = (path: Path) =>
       : undefined;
 
 const prices: [string, string][] = [
-  ["input", "输入价"],
-  ["output", "输出价"],
-  ["cacheRead", "缓存读"],
-  ["cacheWrite", "缓存写"],
+  ["input", tr`输入价`],
+  ["output", tr`输出价`],
+  ["cacheRead", tr`缓存读`],
+  ["cacheWrite", tr`缓存写`],
 ];
 
 const object = (value: Json | undefined) =>
@@ -210,7 +211,7 @@ function Api({
     >
       <option value="">{inherit}</option>
       {value !== undefined && !listed && (
-        <option value={String(value)}>{`未列出（${String(value)}）`}</option>
+        <option value={String(value)}>{tr`未列出（${String(value)}）`}</option>
       )}
       {apis.map(([api, name]) => (
         <option key={api} value={api}>
@@ -231,8 +232,8 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
       fixed={value !== undefined && !Array.isArray(value)}
       add={
         <AddRow
-          label="模型"
-          placeholder="模型 ID"
+          label={tr`模型`}
+          placeholder={tr`模型 ID`}
           valid={(id) => !models.some((model) => object(model)?.id === id)}
           add={(id) =>
             editing.change(
@@ -248,16 +249,16 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
           <table>
             <thead>
               <tr>
-                <th title="发给 API 的模型 ID">ID</th>
-                <th title="显示名称，也可被 --model 匹配">名称</th>
-                <th title="覆盖 provider 的协议">协议</th>
-                <th title="覆盖 provider 的地址">地址</th>
-                <th title="是否支持思考">推理</th>
-                <th title="是否接受图片输入">图片</th>
-                <th title="上下文窗口（token），默认 128000">上下文</th>
-                <th title="最大输出（token），默认 16384">输出上限</th>
+                <th title={tr`发给 API 的模型 ID`}>ID</th>
+                <th title={tr`显示名称，也可被 --model 匹配`}>{tr`名称`}</th>
+                <th title={tr`覆盖 provider 的协议`}>{tr`协议`}</th>
+                <th title={tr`覆盖 provider 的地址`}>{tr`地址`}</th>
+                <th title={tr`是否支持思考`}>{tr`推理`}</th>
+                <th title={tr`是否接受图片输入`}>{tr`图片`}</th>
+                <th title={tr`上下文窗口（token），默认 128000`}>{tr`上下文`}</th>
+                <th title={tr`最大输出（token），默认 16384`}>{tr`输出上限`}</th>
                 {prices.map(([key, name]) => (
-                  <th key={key} title={`${name}（美元 / 百万 token）`}>
+                  <th key={key} title={tr`${name}（美元 / 百万 token）`}>
                     {name}
                   </th>
                 ))}
@@ -280,7 +281,7 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
                           <Text
                             path={[...at, "id"]}
                             editing={editing}
-                            label={`模型 ${name} ID`}
+                            label={tr`模型 ${name} ID`}
                             required
                           />
                         </td>
@@ -288,29 +289,29 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
                           <Text
                             path={[...at, "name"]}
                             editing={editing}
-                            label={`模型 ${name} 名称`}
+                            label={tr`模型 ${name} 名称`}
                           />
                         </td>
                         <td>
                           <Api
                             path={[...at, "api"]}
                             editing={editing}
-                            label={`模型 ${name} 协议`}
-                            inherit="同 provider"
+                            label={tr`模型 ${name} 协议`}
+                            inherit={tr`同 provider`}
                           />
                         </td>
                         <td>
                           <Text
                             path={[...at, "baseUrl"]}
                             editing={editing}
-                            label={`模型 ${name} 地址`}
-                            placeholder="同 provider"
+                            label={tr`模型 ${name} 地址`}
+                            placeholder={tr`同 provider`}
                           />
                         </td>
                         <td>
                           <input
                             type="checkbox"
-                            aria-label={`模型 ${name} 推理`}
+                            aria-label={tr`模型 ${name} 推理`}
                             checked={row.reasoning === true}
                             onChange={(e) =>
                               editing.change(
@@ -323,7 +324,7 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
                         <td>
                           <input
                             type="checkbox"
-                            aria-label={`模型 ${name} 图片输入`}
+                            aria-label={tr`模型 ${name} 图片输入`}
                             checked={
                               Array.isArray(row.input) &&
                               row.input.includes("image")
@@ -340,7 +341,7 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
                           <Amount
                             path={[...at, "contextWindow"]}
                             editing={editing}
-                            label={`模型 ${name} 上下文`}
+                            label={tr`模型 ${name} 上下文`}
                             placeholder="128000"
                             whole
                           />
@@ -349,7 +350,7 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
                           <Amount
                             path={[...at, "maxTokens"]}
                             editing={editing}
-                            label={`模型 ${name} 输出上限`}
+                            label={tr`模型 ${name} 输出上限`}
                             placeholder="16384"
                             whole
                           />
@@ -359,7 +360,7 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
                             <Amount
                               path={[...at, "cost", key]}
                               editing={editing}
-                              label={`模型 ${name} ${label}`}
+                              label={tr`模型 ${name} ${label}`}
                               // pi takes a price only with all four rates.
                               write={(n) =>
                                 cost
@@ -379,7 +380,7 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
                     )}
                     <td>
                       <Remove
-                        label={`删除模型 ${name}`}
+                        label={tr`删除模型 ${name}`}
                         onClick={() => editing.change(at, undefined)}
                       />
                     </td>
@@ -396,25 +397,25 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
 
 /** What every provider can be set to, as the rows and the search call it. */
 const settings = {
-  name: { label: "名称", hint: "显示名称" },
+  name: { label: tr`名称`, hint: tr`显示名称` },
   baseUrl: {
-    label: "地址",
-    hint: "API 地址，也用于该 provider 的内置模型",
+    label: tr`地址`,
+    hint: tr`API 地址，也用于该 provider 的内置模型`,
   },
-  api: { label: "协议", hint: "该 provider 模型使用的 API 协议" },
-  apiKey: { label: "Key", hint: "Key 原文、$环境变量名或 !命令输出" },
+  api: { label: tr`协议`, hint: tr`该 provider 模型使用的 API 协议` },
+  apiKey: { label: "Key", hint: tr`Key 原文、$环境变量名或 !命令输出` },
   authHeader: {
-    label: "Bearer 认证",
-    hint: "以 Authorization: Bearer 发送 Key",
+    label: tr`Bearer 认证`,
+    hint: tr`以 Authorization: Bearer 发送 Key`,
   },
-  headers: { label: "自定义请求头", hint: "请求头的值写法同 Key" },
+  headers: { label: tr`自定义请求头`, hint: tr`请求头的值写法同 Key` },
   compat: {
     label: "compat",
-    hint: "与标准 API 行为的差异，按协议取用；模型的设置优先",
+    hint: tr`与标准 API 行为的差异，按协议取用；模型的设置优先`,
   },
   models: {
-    label: "模型",
-    hint: "该 provider 下的模型；只填 ID 时其余取默认",
+    label: tr`模型`,
+    hint: tr`该 provider 下的模型；只填 ID 时其余取默认`,
   },
 };
 
@@ -422,19 +423,19 @@ const settings = {
 function Managed({ provider }: { provider: { [key: string]: Json } }) {
   const models = Array.isArray(provider.models) ? provider.models : [];
   const text = (value: Json | undefined) =>
-    typeof value === "string" ? value : "默认";
+    typeof value === "string" ? value : tr`默认`;
   return (
-    <section aria-label="Vela 网关节点">
-      <h3>由 Vela 网关管理</h3>
+    <section aria-label={tr`Vela 网关节点`}>
+      <h3>{tr`由 Vela 网关管理`}</h3>
       <div className="group">
         <div className="group-row setting-row">
-          <span>地址</span>
+          <span>{tr`地址`}</span>
           <div className="setting-value">
             <code>{text(provider.baseUrl)}</code>
           </div>
         </div>
         <div className="group-row setting-row">
-          <span>协议</span>
+          <span>{tr`协议`}</span>
           <div className="setting-value">
             <code>{text(provider.api)}</code>
           </div>
@@ -444,20 +445,20 @@ function Managed({ provider }: { provider: { [key: string]: Json } }) {
           <div className="setting-value">
             <span className="config-readonly">
               {provider.apiKey === undefined ? (
-                "未设置"
+                tr`未设置`
               ) : provider.apiKey === piHiddenKey ? (
                 // Rust keeps the key: there is nothing here to show.
-                "已设置，不在页面显示"
+                tr`已设置，不在页面显示`
               ) : (
                 <>
-                  <code>••••••••</code>已设置
+                  <code>••••••••</code>{tr`已设置`}
                 </>
               )}
             </span>
           </div>
         </div>
         <div className="group-row setting-row">
-          <span>模型</span>
+          <span>{tr`模型`}</span>
           <div className="setting-value pi-managed-models">
             {models.map((model, i) => (
               <code key={i}>{String(object(model)?.id ?? "")}</code>
@@ -500,7 +501,7 @@ function Provider({
                 <label title={hint}>{label}</label>
                 <div className="setting-value">
                   {key === "api" ? (
-                    <Api {...field} inherit="默认" />
+                    <Api {...field} inherit={tr`默认`} />
                   ) : (
                     <Text {...field} />
                   )}
@@ -540,7 +541,7 @@ function Provider({
       {provider.modelOverrides !== undefined && (
         <div className="group">
           <div className="group-row setting-row">
-            <span title="覆盖内置模型的设置，键为模型 ID">模型覆盖</span>
+            <span title={tr`覆盖内置模型的设置，键为模型 ID`}>{tr`模型覆盖`}</span>
             <div className="setting-value">
               {models && (
                 <span className="node-count">{Object.keys(models).length}</span>
@@ -570,7 +571,7 @@ export default function PiModels({
   if (!value)
     return (
       <div className="banner error" role="alert">
-        请在 JSON 编辑器中修正配置
+        {tr`请在 JSON 编辑器中修正配置`}
       </div>
     );
   const editing = jsonEditing(text, onChange, setError, {
@@ -607,7 +608,7 @@ export default function PiModels({
             {value.providers !== undefined && !providers ? (
               sourceOnly
             ) : shown === undefined ? (
-              <div className="empty">暂无 provider</div>
+              <div className="empty">{tr`暂无 provider`}</div>
             ) : managed(shown) ? (
               provider && <Managed provider={provider} />
             ) : (
@@ -615,7 +616,7 @@ export default function PiModels({
                 <div className="config-title">
                   <h2>{shown}</h2>
                   <Remove
-                    label={`删除 provider ${shown}`}
+                    label={tr`删除 provider ${shown}`}
                     onClick={() =>
                       editing.change(["providers", shown], undefined)
                     }
@@ -630,7 +631,7 @@ export default function PiModels({
             )}
             {(providers || value.providers === undefined) && (
               <section>
-                <h3>添加 provider</h3>
+                <h3>{tr`添加 provider`}</h3>
                 <div className="group">
                   <AddRow
                     label=" provider"

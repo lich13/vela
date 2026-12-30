@@ -1,7 +1,8 @@
+import { tr } from "./i18n";
 /** Stands in for rows that are being read, in the room they will take. */
 export default function Skeleton({
   rows = 4,
-  label = "正在读取…",
+  label = tr`正在读取…`,
 }: {
   rows?: number;
   label?: string;

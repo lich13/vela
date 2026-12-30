@@ -1,3 +1,4 @@
+import { said, tr, type Locale } from "./i18n";
 /** `agy` is the Antigravity CLI on the gateway; `antigravity` names the app's own files and usage. */
 export type ClientId = "codex" | "claude" | "agy" | "grok" | "dsh" | "pi";
 export const GATEWAY_CLIENTS: readonly ClientId[] = [
@@ -22,6 +23,27 @@ export type Preferences = {
   remoteControl: boolean;
   /** Whether the app looks for a newer Vela after it starts and then daily. */
   autoCheckUpdates: boolean;
+  /** What the desktop app is shown in. */
+  language: "system" | Locale;
+  notices: NoticePreferences;
+};
+/** Which of what happens the app tells of, on every instance it has. */
+export type NoticePreferences = {
+  /** A provider, a gateway, a key or a client's settings needs a look. */
+  faults: boolean;
+  /** Quotas and balances running low, and logins no longer valid. */
+  quota: boolean;
+  /** What was told of is well again. */
+  recovery: boolean;
+  /** A server can no longer be reached. */
+  instances: boolean;
+  updates: boolean;
+  /** Threads taken over and providers switched. */
+  routing: boolean;
+  /** A quota is low with less than this much of it left, in percent. */
+  quotaPercent: number;
+  /** A balance is low with less than this much left, in dollars. */
+  balanceUsd: number;
 };
 export type Account = {
   id: string;
@@ -127,13 +149,17 @@ export const DEFAULT_RISK_CODES: Record<ClientId, number[]> = {
   dsh: [524],
   pi: [],
 };
-export const errorOf = (e: unknown): AppError =>
-  typeof e === "object" && e !== null && "message" in e
-    ? (e as AppError)
-    : {
-        code: "UNKNOWN",
-        message: typeof e === "string" ? e : "操作失败，请重新尝试",
-      };
+/** An error to be shown: what Rust says of it is in the language shown. */
+export const errorOf = (e: unknown): AppError => {
+  if (typeof e !== "object" || e === null || !("message" in e))
+    return {
+      code: "UNKNOWN",
+      message: typeof e === "string" ? said(e) : tr`操作失败，请重新尝试`,
+    };
+  const error = e as AppError;
+  const message = said(error.message);
+  return message === error.message ? error : { ...error, message };
+};
 
 export type GatewaySettings = {
   customFailureRules: import("./failure-policy-types").FailureRule[];

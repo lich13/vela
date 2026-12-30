@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { OfficialQuota } from "./bridge-contracts";
 import { currentInstance } from "./instance";
 import { officialQuota } from "./official-quota";
@@ -21,13 +22,13 @@ export default function AccountQuota({
   const tracks = (account?.tracks ?? []).filter((t) => t.periods.length);
   const about = [
     account?.note,
-    account?.refreshedAt && `刷新于 ${date(account.refreshedAt)}`,
+    account?.refreshedAt && tr`刷新于 ${date(account.refreshedAt)}`,
   ].filter(Boolean);
   if (!tracks.length)
     return (
       <span
         className="account-quota"
-        title={about.join("\n") || "尚未查询官方额度"}
+        title={about.join("\n") || tr`尚未查询官方额度`}
       >
         —
       </span>
@@ -46,7 +47,7 @@ export default function AccountQuota({
                 <span
                   key={label}
                   title={[
-                    bounds && `${label} 周期至 ${date(bounds.end)}`,
+                    bounds && tr`${label} 周期至 ${date(bounds.end)}`,
                     ...about,
                   ]
                     .filter(Boolean)

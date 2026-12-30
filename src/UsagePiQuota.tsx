@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { date } from "./usage-format";
 import QuotaWindow, { WindowStats } from "./UsageQuotaWindow";
 import {
@@ -14,7 +15,7 @@ function UsageStats({ usage, title }: { usage: SessionUsage; title: string }) {
   return (
     <WindowStats usage={usage} title={title}>
       <div>
-        <dt>费用</dt>
+        <dt>{tr`费用`}</dt>
         <dd title={usage.costUsd}>
           {formatCostOrUnpriced(
             usage.costUsd,
@@ -37,19 +38,19 @@ function LocalUsage({
   local: NonNullable<PiQuotaAccount["local"]>;
 }) {
   return (
-    <div className="usage-ag-window usage-claude-window" role="group" aria-label="本机用量">
+    <div className="usage-ag-window usage-claude-window" role="group" aria-label={tr`本机用量`}>
       <div className="usage-ag-window-head">
-        <span>近 30 天本机用量</span>
+        <span>{tr`近 30 天本机用量`}</span>
       </div>
       {local.exhaustedAt != null && (
         <p className="form-error" role="status">
-          额度已用尽（于 {date(local.exhaustedAt)}）
-          {local.resetsAt != null && ` · 预计 ${date(local.resetsAt)} 重置`}
+          {tr`额度已用尽（于 ${date(local.exhaustedAt)}）`}
+          {local.resetsAt != null && tr` · 预计 ${date(local.resetsAt)} 重置`}
         </p>
       )}
       <UsageStats
         usage={local.usage}
-        title={`本机直连会话自 ${date(local.since)} 起的用量`}
+        title={tr`本机直连会话自 ${date(local.since)} 起的用量`}
       />
     </div>
   );
@@ -78,7 +79,7 @@ function QuotaPeriod({
       restartedAt={period.restartedAt}
     >
       {usage && (
-        <UsageStats usage={usage} title="本机直连会话在此周期内的用量" />
+        <UsageStats usage={usage} title={tr`本机直连会话在此周期内的用量`} />
       )}
     </QuotaWindow>
   );
@@ -106,18 +107,18 @@ export default function UsagePiQuota({
       });
   }
   return (
-    <section className="usage-quota" aria-label="pi 官方额度">
+    <section className="usage-quota" aria-label={tr`pi 官方额度`}>
       <header className="group-heading">
-        <h2>官方额度</h2>
+        <h2>{tr`官方额度`}</h2>
       </header>
-      {!quota && <p className="usage-empty">正在读取官方额度…</p>}
+      {!quota && <p className="usage-empty">{tr`正在读取官方额度…`}</p>}
       {quota?.error && (
         <p className="form-error" role="alert">
           {quota.error}
         </p>
       )}
       {quota && !quota.error && groups.length === 0 && (
-        <p className="usage-empty">pi 当前没有登录</p>
+        <p className="usage-empty">{tr`pi 当前没有登录`}</p>
       )}
       {groups.map((group) => (
         <section
@@ -148,7 +149,7 @@ export default function UsagePiQuota({
                   {meta && <span className="usage-claude-meta">{meta}</span>}
                   {account.refreshedAt != null && (
                     <span className="usage-claude-meta">
-                      更新于 {date(account.refreshedAt)}
+                      {tr`更新于 ${date(account.refreshedAt)}`}
                     </span>
                   )}
                 </div>

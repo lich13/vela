@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import {
   useCallback,
   useEffect,
@@ -133,7 +134,7 @@ function SecretField({
         shown={secret.shown}
         toggle={() => void secret.toggle()}
         busy={secret.busy}
-        locked={kept ? `服务器上保存的${name}不能在本机显示` : undefined}
+        locked={kept ? tr`服务器上保存的${name}不能在本机显示` : undefined}
         required={required}
         disabled={disabled}
         value={secret.value ?? value}
@@ -264,7 +265,7 @@ export default function ProviderConnection({
   return (
     <>
       <label>
-        名称
+        {tr`名称`}
         <input
           type="text"
           maxLength={120}
@@ -272,21 +273,21 @@ export default function ProviderConnection({
           value={values.name}
           disabled={busy}
           onChange={(e) => change({ name: e.target.value })}
-          placeholder={item ? undefined : "可选"}
+          placeholder={item ? undefined : tr`可选`}
         />
       </label>
       {(kinds.length > 0 || kind) && (
         <label>
-          类型
+          {tr`类型`}
           <select
             value={kind ?? ""}
             disabled={busy || !!item}
-            title={item ? "供应商类型创建后不能修改" : undefined}
+            title={item ? tr`供应商类型创建后不能修改` : undefined}
             onChange={(e) =>
               change({ kind: (e.target.value || null) as ProviderKind | null })
             }
           >
-            <option value="">普通供应商</option>
+            <option value="">{tr`普通供应商`}</option>
             {[...new Set([...kinds, ...(kind ? [kind] : [])])].map((id) => (
               <option key={id} value={id}>
                 {ACCOUNT_KIND_NAMES[id]}
@@ -306,7 +307,7 @@ export default function ProviderConnection({
       )}
       {has.protocol && (
         <label>
-          API 协议
+          {tr`API 协议`}
           <select
             value={protocol}
             disabled={busy}
@@ -323,7 +324,7 @@ export default function ProviderConnection({
         </label>
       )}
       {has.auth && (
-        <div className="segmented" role="group" aria-label="认证方式">
+        <div className="segmented" role="group" aria-label={tr`认证方式`}>
           <button
             type="button"
             aria-pressed={values.messagesAuth !== "bearer"}
@@ -343,14 +344,14 @@ export default function ProviderConnection({
         </div>
       )}
       {publisher && !followed && (
-        <div className="segmented" role="group" aria-label="接入方式">
+        <div className="segmented" role="group" aria-label={tr`接入方式`}>
           <button
             type="button"
             aria-pressed={!vertex}
             disabled={busy}
             onClick={() => change({ vertex: null })}
           >
-            普通端点
+            {tr`普通端点`}
           </button>
           <button
             type="button"
@@ -365,7 +366,7 @@ export default function ProviderConnection({
       {vertex && (
         <>
           <label>
-            区域
+            {tr`区域`}
             <select
               value={vertex.custom ? "" : vertex.region}
               disabled={busy}
@@ -378,12 +379,12 @@ export default function ProviderConnection({
                   {region}
                 </option>
               ))}
-              <option value="">自定义…</option>
+              <option value="">{tr`自定义…`}</option>
             </select>
           </label>
           {vertex.custom && (
             <label>
-              自定义区域
+              {tr`自定义区域`}
               <input
                 type="text"
                 required
@@ -396,13 +397,13 @@ export default function ProviderConnection({
             </label>
           )}
           <label>
-            项目 ID
+            {tr`项目 ID`}
             <input
               type="text"
               spellCheck={false}
               value={vertex.project}
               disabled={busy}
-              placeholder="可选；留空使用不分区域的 express 端点"
+              placeholder={tr`可选；留空使用不分区域的 express 端点`}
               onChange={(e) => pickVertex({ project: e.target.value })}
             />
           </label>
@@ -423,7 +424,7 @@ export default function ProviderConnection({
                   }))
                 }
               >
-                填入 DeepSeek 官方地址
+                {tr`填入 DeepSeek 官方地址`}
               </button>
             )}
           </span>
@@ -449,8 +450,7 @@ export default function ProviderConnection({
             {followed.text}
           </span>
           <small className="muted">
-            每次请求都取 DSH 当时的 Key，在 DSH 里更换后自动跟随；Vela
-            不保存它
+            {tr`每次请求都取 DSH 当时的 Key，在 DSH 里更换后自动跟随；Vela 不保存它`}
           </small>
         </div>
       )}
@@ -464,7 +464,7 @@ export default function ProviderConnection({
           value={token}
           required={!item}
           disabled={busy}
-          placeholder={item ? "留空保留当前 Token" : "输入 Token"}
+          placeholder={item ? tr`留空保留当前 Token` : tr`输入 Token`}
           // A saved token is revealed from this machine's store only.
           kept={remote && !token && !!item}
           onChange={(token) => change({ token })}
@@ -482,24 +482,24 @@ export default function ProviderConnection({
               change({ quotaAsked: e.target.checked });
             }}
           />
-          <span>查询额度</span>
+          <span>{tr`查询额度`}</span>
         </label>
       )}
       {/* While the quota is not asked for, the token for asking is neither
           shown nor sent, and the saved one stays. */}
       {!kind && !followed && quotaAsked && (
         <SecretField
-          label="账号访问令牌（可选）"
-          name="访问令牌"
+          label={tr`账号访问令牌（可选）`}
+          name={tr`访问令牌`}
           secret={access}
           value={quotaAccessToken ?? ""}
           disabled={busy}
           placeholder={
             quotaAccessToken === ""
-              ? "保存后清除"
+              ? tr`保存后清除`
               : item?.hasQuotaAccessToken
-                ? "已配置，留空保留"
-                : "用于 New API 账户余额查询"
+                ? tr`已配置，留空保留`
+                : tr`用于 New API 账户余额查询`
           }
           kept={
             remote &&
@@ -519,7 +519,7 @@ export default function ProviderConnection({
                 change({ quotaAccessToken: "" });
               }}
             >
-              清除
+              {tr`清除`}
             </button>
           )}
         </SecretField>

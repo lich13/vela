@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { lazy, Suspense } from "react";
 import { command } from "./bridge";
 import type { SaveProvider } from "./gateway-edit";
@@ -51,9 +52,9 @@ function CopyTarget({
     go();
   };
   return (
-    <Modal title="创建副本" close={close} compact>
+    <Modal title={tr`创建副本`} close={close} compact>
       <p className="confirmation-message">
-        把「{item.name}」连同令牌和设置复制到：
+        {tr`把「${item.name}」连同令牌和设置复制到：`}
       </p>
       <div className="copy-targets">
         <button
@@ -61,7 +62,7 @@ function CopyTarget({
           className="secondary"
           onClick={to(() => duplicate(item))}
         >
-          此实例
+          {tr`此实例`}
         </button>
         {elsewhere.map((target) => (
           <button
@@ -118,7 +119,7 @@ export default function GatewayDialogs({
         instance: instance.active,
         target: target.id,
       });
-      notify(`已在「${target.name}」创建副本`);
+      notify(tr`已在「${target.name}」创建副本`);
     });
   const shown = () => {
     switch (dialog.kind) {

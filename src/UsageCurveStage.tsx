@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import {
   memo,
   useEffect,
@@ -79,17 +80,17 @@ const Stage = memo(function Stage({
         <table>
           <thead>
             <tr>
-              <th scope="col">时间</th>
-              <th scope="col">成功</th>
+              <th scope="col">{tr`时间`}</th>
+              <th scope="col">{tr`成功`}</th>
               {kinds.map(({ key, label }) => (
                 <th scope="col" key={key}>
                   {label}
                 </th>
               ))}
-              <th scope="col">错误率</th>
-              <th scope="col">首字 P50</th>
-              <th scope="col">首字 P90</th>
-              <th scope="col">首字样本</th>
+              <th scope="col">{tr`错误率`}</th>
+              <th scope="col">{tr`首字 P50`}</th>
+              <th scope="col">{tr`首字 P90`}</th>
+              <th scope="col">{tr`首字样本`}</th>
             </tr>
           </thead>
           <tbody>
@@ -99,10 +100,10 @@ const Stage = memo(function Stage({
                 <td>{numeric(p.ok)}</td>
                 {kinds.map(({ key }) => (
                   <td key={key}>
-                    {p.failures ? numeric(p.failures[key]) : "不可知"}
+                    {p.failures ? numeric(p.failures[key]) : tr`不可知`}
                   </td>
                 ))}
-                <td>{p.failures ? percent(p.rate) : "不可知"}</td>
+                <td>{p.failures ? percent(p.rate) : tr`不可知`}</td>
                 <td>{firstTokenLabel(p.p50)}</td>
                 <td>{firstTokenLabel(p.p90)}</td>
                 <td>{numeric(p.samples)}</td>
@@ -178,7 +179,7 @@ const Stage = memo(function Stage({
       className="curve-stage"
       role="group"
       tabIndex={0}
-      aria-label="逐格读数，按左右方向键移动"
+      aria-label={tr`逐格读数，按左右方向键移动`}
       onKeyDown={keys}
       onBlur={() => setActive(null)}
       onPointerLeave={() => {
@@ -187,10 +188,10 @@ const Stage = memo(function Stage({
       }}
     >
       <div className="curve-caption">
-        <h3>错误率</h3>
+        <h3>{tr`错误率`}</h3>
         <span>
           <i className="curve-key" data-line="total" />
-          合计
+          {tr`合计`}
         </span>
       </div>
       <div
@@ -226,10 +227,10 @@ const Stage = memo(function Stage({
         {cross}
       </div>
       <div className="curve-caption">
-        <h3>首字</h3>
+        <h3>{tr`首字`}</h3>
         <span>
           <i className="curve-key" data-line="p50" />
-          中位 P50
+          {tr`中位 P50`}
           <i className="curve-key" data-line="p90" />
           P90
         </span>
@@ -298,13 +299,13 @@ function ChartTooltip({
         <div data-line="total">
           <dt>
             <i />
-            错误率
+            {tr`错误率`}
           </dt>
           <dd>
             {!shown.failures
-              ? "不可知"
+              ? tr`不可知`
               : shown.attempts
-                ? `${percent(shown.rate)}（${numeric(failed)} / ${numeric(shown.attempts)}）`
+                ? tr`${percent(shown.rate)}（${numeric(failed)} / ${numeric(shown.attempts)}）`
                 : "—"}
           </dd>
         </div>
@@ -324,33 +325,33 @@ function ChartTooltip({
         <div>
           <dt>
             <i />
-            成功
+            {tr`成功`}
           </dt>
           <dd>{numeric(shown.ok)}</dd>
         </div>
         <div data-line="p50">
           <dt>
             <i />
-            首字 P50
+            {tr`首字 P50`}
           </dt>
           <dd>{firstTokenLabel(shown.p50)}</dd>
         </div>
         <div data-line="p90">
           <dt>
             <i />
-            首字 P90
+            {tr`首字 P90`}
           </dt>
           <dd>{firstTokenLabel(shown.p90)}</dd>
         </div>
         <div>
           <dt>
             <i />
-            首字样本
+            {tr`首字样本`}
           </dt>
           <dd>{numeric(shown.samples)}</dd>
         </div>
       </dl>
-      {!shown.failures && <p>早于运行日志</p>}
+      {!shown.failures && <p>{tr`早于运行日志`}</p>}
     </div>
   );
 }

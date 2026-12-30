@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { ArrowUpDown, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { command } from "./bridge";
@@ -52,7 +53,7 @@ export default function ProviderEndpoints({
     problem: (urls) =>
       urls.every((url) => askable(url.trim()))
         ? ""
-        : "请输入有效的 HTTP 或 HTTPS base_url，不含凭据、查询或片段",
+        : tr`请输入有效的 HTTP 或 HTTPS base_url，不含凭据、查询或片段`,
     save: ({ value, revision }) =>
       save(
         {
@@ -61,7 +62,7 @@ export default function ProviderEndpoints({
           baseUrls: value.map((url) => url.trim()),
         },
         revision,
-        "端点已保存",
+        tr`端点已保存`,
       ),
   });
   const { value: urls, dirty } = edit;
@@ -81,7 +82,7 @@ export default function ProviderEndpoints({
       await save(
         { op: "swapEndpoint", id: provider.id, baseUrl },
         revision,
-        "主副端点已互换",
+        tr`主副端点已互换`,
       );
     } catch (e) {
       setFailed({ url: baseUrl, message: errorOf(e).message });
@@ -110,11 +111,11 @@ export default function ProviderEndpoints({
     );
     if (!row) return <span className="endpoint-result">—</span>;
     const errors: Record<string, string> = {
-      PROBE_TIMEOUT: "测速超时",
-      CONNECT_TIMEOUT: "连接超时",
-      TLS_HANDSHAKE_FAILED: "TLS 失败",
-      GATEWAY_LOOP: "网关回环",
-      CONNECTION_FAILED: "连接失败",
+      PROBE_TIMEOUT: tr`测速超时`,
+      CONNECT_TIMEOUT: tr`连接超时`,
+      TLS_HANDSHAKE_FAILED: tr`TLS 失败`,
+      GATEWAY_LOOP: tr`网关回环`,
+      CONNECTION_FAILED: tr`连接失败`,
     };
     return (
       <span
@@ -122,7 +123,7 @@ export default function ProviderEndpoints({
         title={`${row.status ? `HTTP ${row.status}` : (row.error ?? "")} · ${new Date(row.checkedAt).toLocaleTimeString()}`}
       >
         {row.latencyMs === null
-          ? (errors[row.error ?? ""] ?? "测速失败")
+          ? (errors[row.error ?? ""] ?? tr`测速失败`)
           : `${row.latencyMs} ms`}
         {row.status !== null && <span>HTTP {row.status}</span>}
       </span>
@@ -137,7 +138,7 @@ export default function ProviderEndpoints({
       }}
     >
       <div className="endpoint-toolbar">
-        <strong>主 base_url</strong>
+        <strong>{tr`主 base_url`}</strong>
         <button
           type="button"
           className="text-button"
@@ -145,7 +146,7 @@ export default function ProviderEndpoints({
           onClick={() => void measure()}
         >
           <RefreshCw size={14} className={probing ? "spin" : ""} />
-          {probing ? "测速中" : "测速"}
+          {probing ? tr`测速中` : tr`测速`}
         </button>
       </div>
       <div className="endpoint-primary">
@@ -153,7 +154,7 @@ export default function ProviderEndpoints({
         {result(provider.baseUrl)}
       </div>
       <div className="endpoint-toolbar">
-        <strong>辅助 base_url</strong>
+        <strong>{tr`辅助 base_url`}</strong>
         <button
           type="button"
           className="text-button"
@@ -161,7 +162,7 @@ export default function ProviderEndpoints({
           onClick={() => edit.change((urls) => [...urls, ""])}
         >
           <Plus size={14} />
-          添加
+          {tr`添加`}
         </button>
       </div>
       <div className="endpoint-list">
@@ -170,7 +171,7 @@ export default function ProviderEndpoints({
             <input
               type="url"
               required
-              aria-label={`辅助 base_url ${index + 1}`}
+              aria-label={tr`辅助 base_url ${index + 1}`}
               placeholder="https://api.example.invalid/v1"
               value={url}
               disabled={busy}
@@ -185,8 +186,8 @@ export default function ProviderEndpoints({
               <button
                 type="button"
                 className="icon-button compact"
-                aria-label={`辅助端点 ${index + 1} 设为主端点`}
-                title="与主端点互换"
+                aria-label={tr`辅助端点 ${index + 1} 设为主端点`}
+                title={tr`与主端点互换`}
                 disabled={busy || dirty}
                 onClick={() => void swap(url, revision)}
               >
@@ -195,8 +196,8 @@ export default function ProviderEndpoints({
               <button
                 type="button"
                 className="icon-button compact"
-                aria-label={`删除辅助端点 ${index + 1}`}
-                title="删除"
+                aria-label={tr`删除辅助端点 ${index + 1}`}
+                title={tr`删除`}
                 disabled={busy}
                 onClick={() =>
                   edit.change((urls) => urls.filter((_, i) => i !== index))
@@ -210,7 +211,7 @@ export default function ProviderEndpoints({
       </div>
       {provider.endpointMeasurements.length ? (
         <div className="endpoint-preferred">
-          <span>新连接优选</span>
+          <span>{tr`新连接优选`}</span>
           <span title={provider.preferredBaseUrl}>
             {provider.preferredBaseUrl}
           </span>
@@ -230,7 +231,7 @@ export default function ProviderEndpoints({
             disabled={busy || dirty}
             onClick={() => void swap(failed.url, null)}
           >
-            重试
+            {tr`重试`}
           </button>
         </div>
       )}

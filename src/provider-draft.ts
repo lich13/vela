@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { GatewayEdit } from "./bridge-contracts";
 import { isDeepSeekOfficial } from "./deepseek-host";
 import { receivingOf, type Receiving } from "./gateway-routing";
@@ -246,13 +247,13 @@ export function formProblem(
   if (values.endlessMode && !parseRiskCodes(allRiskCodes(values)))
     return {
       tab: "reliability",
-      message: "风控代码应为 400–599 的状态码，最多 16 个",
+      message: tr`风控代码应为 400–599 的状态码，最多 16 个`,
     };
   const name = values.name.trim();
   if (item && (!name || /[\u0000-\u001f\u007f]/.test(name)))
-    return { tab: "connection", message: "名称应为 1–120 个可见字符" };
+    return { tab: "connection", message: tr`名称应为 1–120 个可见字符` };
   if (values.kind === "chatgpt_account" && !values.account)
-    return { tab: "connection", message: "请选择要绑定的 ChatGPT 账号" };
+    return { tab: "connection", message: tr`请选择要绑定的 ChatGPT 账号` };
   // A provider kept to what it takes over, and taking nothing over, would
   // be sent no request at all.
   const has = offered(clientId, values.protocol);
@@ -266,7 +267,7 @@ export function formProblem(
   )
     return {
       tab: "uses",
-      message: "不处理普通请求时，请至少勾选一项接管请求",
+      message: tr`不处理普通请求时，请至少勾选一项接管请求`,
     };
   return null;
 }

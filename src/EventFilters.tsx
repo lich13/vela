@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { ChevronDown } from "lucide-react";
 import { useSyncExternalStore } from "react";
 import { useDetailsMenu } from "./DetailsMenu";
@@ -80,9 +81,9 @@ export default function EventFilters({
     </select>
   );
   const rare = [
-    select("category", "类别", "全部类别", Object.entries(categories)),
-    select("level", "级别", "全部级别", Object.entries(levels)),
-    select("reason", "原因", "全部原因", Object.entries(reasons)),
+    select("category", tr`类别`, tr`全部类别`, Object.entries(categories)),
+    select("level", tr`级别`, tr`全部级别`, Object.entries(levels)),
+    select("reason", tr`原因`, tr`全部原因`, Object.entries(reasons)),
   ];
   // Those put away are still seen to leave something out.
   const away = [
@@ -91,38 +92,38 @@ export default function EventFilters({
     reasons[filters.reason as keyof typeof reasons],
   ]
     .filter(Boolean)
-    .join("、");
+    .join(tr`、`);
   const { from, to } = filters;
   const span =
     from && to
       ? `${brief(from)} – ${brief(to)}`
       : from
-        ? `${brief(from)} 起`
+        ? tr`${brief(from)} 起`
         : to
-          ? `至 ${brief(to)}`
+          ? tr`至 ${brief(to)}`
           : "";
   return (
-    <div className="event-filters" role="group" aria-label="日志筛选">
+    <div className="event-filters" role="group" aria-label={tr`日志筛选`}>
       <details className="event-menu" {...time.props}>
         <summary className={span ? "is-narrowed" : undefined} title={span}>
-          <span>{span || "全部时间"}</span>
+          <span>{span || tr`全部时间`}</span>
           <ChevronDown size={13} aria-hidden="true" />
         </summary>
         <div className="menu-popover">
           <label>
-            开始
+            {tr`开始`}
             <input
               type="datetime-local"
-              aria-label="开始时间"
+              aria-label={tr`开始时间`}
               value={from}
               onChange={(e) => change("from", e.target.value)}
             />
           </label>
           <label>
-            结束
+            {tr`结束`}
             <input
               type="datetime-local"
-              aria-label="结束时间"
+              aria-label={tr`结束时间`}
               value={to}
               onChange={(e) => change("to", e.target.value)}
             />
@@ -131,8 +132,8 @@ export default function EventFilters({
       </details>
       {select(
         "clientId",
-        "客户端",
-        "全部客户端",
+        tr`客户端`,
+        tr`全部客户端`,
         GATEWAY_CLIENTS.map((id) => [
           id,
           id === "dsh" ? "DeepSeek Harness" : clientName(id),
@@ -141,18 +142,18 @@ export default function EventFilters({
       )}
       {select(
         "providerId",
-        "供应商",
-        "全部供应商",
+        tr`供应商`,
+        tr`全部供应商`,
         providers.map(({ id, name }) => [id, name]),
         !ofGateways,
       )}
-      {select("statusGroup", "状态码", "全部状态", Object.entries(statusGroups))}
+      {select("statusGroup", tr`状态码`, tr`全部状态`, Object.entries(statusGroups))}
       {all ? (
         rare
       ) : (
         <details className="event-menu" {...more.props}>
           <summary className={away ? "is-narrowed" : undefined} title={away}>
-            <span>{away || "更多筛选"}</span>
+            <span>{away || tr`更多筛选`}</span>
             <ChevronDown size={13} aria-hidden="true" />
           </summary>
           <div className={`menu-popover${more.up ? " up" : ""}`}>{rare}</div>
@@ -160,7 +161,7 @@ export default function EventFilters({
       )}
       {Object.values(filters).some(Boolean) && (
         <button type="button" className="text-button" onClick={clear}>
-          清除筛选
+          {tr`清除筛选`}
         </button>
       )}
     </div>

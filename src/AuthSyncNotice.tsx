@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { ViewState } from "./types";
 export default function AuthSyncNotice({
   state,
@@ -23,7 +24,7 @@ export default function AuthSyncNotice({
           disabled={busy}
           onClick={() => apply(sync.accountId!)}
         >
-          使用已保存版本
+          {tr`使用已保存版本`}
         </button>
       )}
     </div>

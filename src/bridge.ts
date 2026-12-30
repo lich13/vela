@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -37,7 +38,7 @@ export async function command<K extends CommandName>(
     return (await import("./preview")).run(name, args) as Promise<
       CommandResult<K>
     >;
-  throw new Error("请在 Vela 桌面客户端中打开");
+  throw new Error(tr`请在 Vela 桌面客户端中打开`);
 }
 /**
  * A shared command on this machine whichever instance is shown, for what

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { ChevronRight } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
 import { command } from "./bridge";
@@ -114,7 +115,7 @@ function CapRow({
     same: Object.is,
     problem: capProblem,
     save: ({ value, revision }) =>
-      save(capEdit(provider.id, cap, value), revision, `${name}已保存`),
+      save(capEdit(provider.id, cap, value), revision, tr`${name}已保存`),
   });
   return (
     <form
@@ -153,10 +154,10 @@ function CapRow({
             disabled={edit.busy}
             onClick={edit.discard}
           >
-            取消
+            {tr`取消`}
           </button>
           <button className="primary compact" disabled={edit.busy || disabled}>
-            {edit.busy ? "保存中…" : edit.failed ? "重试" : "保存"}
+            {edit.busy ? tr`保存中…` : edit.failed ? tr`重试` : tr`保存`}
           </button>
         </>
       )}
@@ -173,7 +174,7 @@ function CapRow({
           edit.change(() => value);
         }}
       />
-      <span className="muted">0 不限</span>
+      <span className="muted">{tr`0 不限`}</span>
     </form>
   );
 }
@@ -244,14 +245,14 @@ export default function ProviderOverview({
   });
   const counts = today.value;
   const figures = counts && [
-    ["费用", counts.requests ? counts.cost : "—"],
-    ["请求", compact(counts.requests)],
+    [tr`费用`, counts.requests ? counts.cost : "—"],
+    [tr`请求`, compact(counts.requests)],
     ["Token", compact(counts.tokens)],
     [
-      "成功率",
+      tr`成功率`,
       counts.success == null ? "—" : `${(counts.success * 100).toFixed(1)}%`,
     ],
-    ["首字", firstTokenLabel(counts.firstToken)],
+    [tr`首字`, firstTokenLabel(counts.firstToken)],
   ];
   const caps = { provider: p, revision, disabled, save: useSideBySide(save) };
   return (
@@ -264,7 +265,7 @@ export default function ProviderOverview({
             className="text-button"
             onClick={() => openLog()}
           >
-            查看日志
+            {tr`查看日志`}
           </button>
           {circuitTripped(p) && (
             <button
@@ -273,7 +274,7 @@ export default function ProviderOverview({
               disabled={disabled}
               onClick={reset}
             >
-              重置
+              {tr`重置`}
             </button>
           )}
         </div>
@@ -281,16 +282,16 @@ export default function ProviderOverview({
       {!p.quotaOff && (
         <section>
           <div className="group-heading">
-            <h3>额度</h3>
+            <h3>{tr`额度`}</h3>
           </div>
           <div className="group">
             <QuotaInfo provider={p} quota={quota} refresh={refreshQuota} />
           </div>
         </section>
       )}
-      <section aria-label="今日用量">
+      <section aria-label={tr`今日用量`}>
         <div className="group-heading">
-          <h3>今日用量</h3>
+          <h3>{tr`今日用量`}</h3>
         </div>
         {figures ? (
           <dl className="group provider-today">
@@ -303,22 +304,22 @@ export default function ProviderOverview({
           </dl>
         ) : (
           <p className="group group-row muted" role="status">
-            {today.error ? `用量读取失败：${today.error}` : "正在读取用量…"}
+            {today.error ? tr`用量读取失败：${today.error}` : tr`正在读取用量…`}
           </p>
         )}
       </section>
-      <section aria-label="并发与 RPM">
+      <section aria-label={tr`并发与 RPM`}>
         <div className="group-heading">
-          <h3>并发与 RPM</h3>
+          <h3>{tr`并发与 RPM`}</h3>
         </div>
         <div className="group">
-          <CapRow cap="concurrency" used={`处理中 ${p.activeRequests}`} {...caps} />
-          <CapRow cap="rpm" used={`近一分钟 ${p.rpmUsed}`} {...caps} />
+          <CapRow cap="concurrency" used={tr`处理中 ${p.activeRequests}`} {...caps} />
+          <CapRow cap="rpm" used={tr`近一分钟 ${p.rpmUsed}`} {...caps} />
         </div>
       </section>
-      <section aria-label="最近错误">
+      <section aria-label={tr`最近错误`}>
         <div className="group-heading">
-          <h3>最近错误</h3>
+          <h3>{tr`最近错误`}</h3>
         </div>
         <div className="group">
           {recent.value?.map((e) => (
@@ -337,10 +338,10 @@ export default function ProviderOverview({
           {!recent.value?.length && (
             <p className="group-row muted" role="status">
               {recent.value
-                ? "暂无错误"
+                ? tr`暂无错误`
                 : recent.error
-                  ? `日志读取失败：${recent.error}`
-                  : "正在读取日志…"}
+                  ? tr`日志读取失败：${recent.error}`
+                  : tr`正在读取日志…`}
             </p>
           )}
         </div>

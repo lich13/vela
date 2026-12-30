@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { Copy, Pencil, Plus, Trash2 } from "lucide-react";
 import { command } from "./bridge";
@@ -44,21 +45,21 @@ export default function GatewayKeys({
         instance: currentInstance(),
         keyId: key.id,
       });
-      notify("Key 已复制");
+      notify(tr`Key 已复制`);
     });
   const remove = async (key: EntryKey) => {
     if (
       await confirmAction(
-        `删除 Key「${key.name}」？使用它的请求会立即被拒绝，已有用量记录保留。`,
-        "删除",
+        tr`删除 Key「${key.name}」？使用它的请求会立即被拒绝，已有用量记录保留。`,
+        tr`删除`,
       )
     )
       run(() => save({ op: "deleteEntryKey", id: key.id }));
   };
   return (
-    <section className="gateway-section" aria-label="访问 Key">
+    <section className="gateway-section" aria-label={tr`访问 Key`}>
       <div className="group-heading">
-        <h3>访问 Key</h3>
+        <h3>{tr`访问 Key`}</h3>
         <button
           type="button"
           className="text-button"
@@ -66,13 +67,13 @@ export default function GatewayKeys({
           onClick={() => setEditing({})}
         >
           <Plus size={14} />
-          添加 Key
+          {tr`添加 Key`}
         </button>
       </div>
       <div className="group">
         <div className="group-row">
-          <span className="row-copy">本机 Key</span>
-          <span className="muted">默认</span>
+          <span className="row-copy">{tr`本机 Key`}</span>
+          <span className="muted">{tr`默认`}</span>
         </div>
         {keys.map((key) => (
           <div className="group-row" key={key.id}>
@@ -83,9 +84,9 @@ export default function GatewayKeys({
               // pi's link holds it: it changes with the link alone.
               <span
                 className="muted"
-                title="由 pi 接入管理，请在 pi 网关页断开"
+                title={tr`由 pi 接入管理，请在 pi 网关页断开`}
               >
-                pi 接入
+                {tr`pi 接入`}
               </span>
             ) : (
               <div className="row-actions">
@@ -93,8 +94,8 @@ export default function GatewayKeys({
                   type="button"
                   className="icon-button"
                   disabled={busy}
-                  aria-label={`复制 ${key.name}`}
-                  title="复制"
+                  aria-label={tr`复制 ${key.name}`}
+                  title={tr`复制`}
                   onClick={() => copy(key)}
                 >
                   <Copy size={14} />
@@ -103,8 +104,8 @@ export default function GatewayKeys({
                   type="button"
                   className="icon-button"
                   disabled={busy}
-                  aria-label={`重命名 ${key.name}`}
-                  title="重命名"
+                  aria-label={tr`重命名 ${key.name}`}
+                  title={tr`重命名`}
                   onClick={() => setEditing(key)}
                 >
                   <Pencil size={14} />
@@ -113,8 +114,8 @@ export default function GatewayKeys({
                   type="button"
                   className="icon-button"
                   disabled={busy}
-                  aria-label={`删除 ${key.name}`}
-                  title="删除"
+                  aria-label={tr`删除 ${key.name}`}
+                  title={tr`删除`}
                   onClick={() => void remove(key)}
                 >
                   <Trash2 size={14} />
@@ -157,7 +158,7 @@ function KeyDialog({
   return (
     <Modal
       compact
-      title={initial.id ? "重命名 Key" : "添加 Key"}
+      title={initial.id ? tr`重命名 Key` : tr`添加 Key`}
       close={close}
       busy={busy}
     >
@@ -168,7 +169,7 @@ function KeyDialog({
           if (busy) return;
           const value = name.trim();
           if (!value) {
-            setError("请填写名称");
+            setError(tr`请填写名称`);
             return;
           }
           // A name saved as it is changes nothing.
@@ -195,7 +196,7 @@ function KeyDialog({
         }}
       >
         <label>
-          名称
+          {tr`名称`}
           <input
             value={name}
             maxLength={120}
@@ -210,10 +211,10 @@ function KeyDialog({
         )}
         <div className="modal-actions">
           <button type="button" disabled={busy} onClick={close}>
-            取消
+            {tr`取消`}
           </button>
           <button className="primary" disabled={busy}>
-            {busy ? "保存中…" : expected === null ? "重试" : "保存"}
+            {busy ? tr`保存中…` : expected === null ? tr`重试` : tr`保存`}
           </button>
         </div>
       </form>

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { ChevronLeft } from "lucide-react";
 import { lazy, Suspense, useState, type RefObject } from "react";
 import { command } from "./bridge";
@@ -62,11 +63,11 @@ function PiSettings({
       const searched =
         next.running && target !== "claude" && !!next.pi?.web?.enabled;
       const done = !enabled
-        ? `已断开 ${name}`
+        ? tr`已断开 ${name}`
         : next.running
-          ? `已接入 ${name}，在 pi 的 /model 选择 vela-${target} 模型`
-          : `已接入 ${name}，pi 网关启用后写入节点`;
-      notify(searched ? `${done}；网络搜索设置${piReloadHint}` : done);
+          ? tr`已接入 ${name}，在 pi 的 /model 选择 vela-${target} 模型`
+          : tr`已接入 ${name}，pi 网关启用后写入节点`;
+      notify(searched ? tr`${done}；网络搜索设置${piReloadHint}` : done);
     });
   // pi's web search sent through the linked gateways, or back.
   const search = (enabled: boolean, models: PiWebModels, model = false) =>
@@ -120,7 +121,7 @@ function ModelCatalog({
     <>
       <div className="group-row">
         <span className="row-copy">
-          接管模型列表
+          {tr`接管模型列表`}
           {state.modelCatalog && state.modelCatalogError && (
             <small className="error" role="alert">
               {state.modelCatalogError}
@@ -128,7 +129,7 @@ function ModelCatalog({
           )}
         </span>
         <Switch
-          label="接管模型列表"
+          label={tr`接管模型列表`}
           checked={state.modelCatalog}
           disabled={busy}
           onChange={(enabled) =>
@@ -136,10 +137,10 @@ function ModelCatalog({
               await edit({ op: "modelCatalog", enabled });
               notify(
                 !enabled
-                  ? "已停止接管模型列表"
+                  ? tr`已停止接管模型列表`
                   : codex
-                    ? "已接管模型列表，重启 Codex 后生效"
-                    : "已接管模型列表",
+                    ? tr`已接管模型列表，重启 Codex 后生效`
+                    : tr`已接管模型列表`,
               );
             })
           }
@@ -148,12 +149,12 @@ function ModelCatalog({
       {codex && state.modelCatalog && (
         <div className="group-row">
           <span className="row-copy">
-            列表来源
+            {tr`列表来源`}
             {state.modelCatalogOfficial && (
               <small>
                 {official
-                  ? `${official.models} 个模型 · 版本 ${official.version} · 最近更新 ${new Date(official.updatedAt).toLocaleString()}`
-                  : "尚未下载"}
+                  ? tr`${official.models} 个模型 · 版本 ${official.version} · 最近更新 ${new Date(official.updatedAt).toLocaleString()}`
+                  : tr`尚未下载`}
                 {state.modelCatalogOfficialError &&
                   ` · ${state.modelCatalogOfficialError}`}
               </small>
@@ -171,17 +172,17 @@ function ModelCatalog({
                   notify(
                     next.modelCatalogOfficialStatus?.version ===
                       official?.version
-                      ? "官方列表已是最新"
-                      : "官方列表已更新，重启 Codex 后生效",
+                      ? tr`官方列表已是最新`
+                      : tr`官方列表已更新，重启 Codex 后生效`,
                   );
                 })
               }
             >
-              立即更新
+              {tr`立即更新`}
             </button>
           )}
           <select
-            aria-label="列表来源"
+            aria-label={tr`列表来源`}
             value={state.modelCatalogOfficial ? "official" : "queue"}
             disabled={busy}
             onChange={(e) => {
@@ -190,14 +191,14 @@ function ModelCatalog({
                 await edit({ op: "modelCatalogSource", official });
                 notify(
                   official
-                    ? "已改用官方最新列表，重启 Codex 后生效"
-                    : "已改用队列模型，重启 Codex 后生效",
+                    ? tr`已改用官方最新列表，重启 Codex 后生效`
+                    : tr`已改用队列模型，重启 Codex 后生效`,
                 );
               });
             }}
           >
-            <option value="queue">队列模型</option>
-            <option value="official">官方最新列表</option>
+            <option value="queue">{tr`队列模型`}</option>
+            <option value="official">{tr`官方最新列表`}</option>
           </select>
         </div>
       )}
@@ -238,18 +239,18 @@ export default function GatewaySettingsPane({
   const [modelsOpen, setModelsOpen] = useState(false);
   const common = { state, busy, run, edit, update, notify };
   return (
-    <section className="provider-pane" aria-label="网关设置">
+    <section className="provider-pane" aria-label={tr`网关设置`}>
       <header className="provider-head">
         <button
           type="button"
           className="icon-button pane-back"
-          aria-label="返回供应商列表"
+          aria-label={tr`返回供应商列表`}
           onClick={back}
         >
           <ChevronLeft size={18} />
         </button>
         <h2 ref={heading} tabIndex={-1}>
-          网关设置
+          {tr`网关设置`}
         </h2>
       </header>
       <div className="pane-body">
@@ -277,13 +278,13 @@ export default function GatewaySettingsPane({
               <code>{state.address}</code>
               <small>
                 {state.running
-                  ? "运行中"
+                  ? tr`运行中`
                   : state.piOnly
-                    ? "仅为 pi 运行"
-                    : "已停用"}
+                    ? tr`仅为 pi 运行`
+                    : tr`已停用`}
               </small>
             </span>
-            <span className="muted">活动连接 {state.activeConnections}</span>
+            <span className="muted">{tr`活动连接 ${state.activeConnections}`}</span>
           </div>
           {(clientId === "codex" || clientId === "grok") && (
             <ModelCatalog clientId={clientId} {...common} />
@@ -296,7 +297,7 @@ export default function GatewaySettingsPane({
             open={modelsOpen}
             onToggle={(e) => setModelsOpen(e.currentTarget.open)}
           >
-            <summary>模型列表</summary>
+            <summary>{tr`模型列表`}</summary>
             {modelsOpen && (
               <Suspense fallback={null}>
                 <GatewayModels clientId={clientId} />

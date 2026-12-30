@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { operationName, TOOL_OPERATIONS } from "./usage-operations";
 import { useInstance } from "./instance";
 import Detail from "./UsageDetail";
@@ -397,7 +398,7 @@ export default function Usage({
     if (
       next !== activeTab &&
       pricingDirty.current &&
-      !(await confirmAction("离开定价会丢弃未保存的修改。"))
+      !(await confirmAction(tr`离开定价会丢弃未保存的修改。`))
     )
       return;
     if (next === "antigravity" || next === "claude" || next === "pi") {
@@ -456,10 +457,10 @@ export default function Usage({
   // shown a key says whose it is.
   const keyLabel = useCallback(
     (id: string) => {
-      if (id === ownEntryKey) return "本机 Key";
+      if (id === ownEntryKey) return tr`本机 Key`;
       const key = keys.find((key) => key.id === id);
       return key && !client
-        ? `${key.name}（${clientName(key.client)}）`
+        ? tr`${key.name}（${clientName(key.client)}）`
         : keyName(id);
     },
     [keys, client, keyName],
@@ -525,7 +526,7 @@ export default function Usage({
   return (
     <section className="page usage-page">
       <PageBar
-        title="用量"
+        title={tr`用量`}
         end={
           <>
             <span
@@ -537,7 +538,7 @@ export default function Usage({
             </span>
             <select
               className="compact"
-              aria-label="用量刷新频率"
+              aria-label={tr`用量刷新频率`}
               value={refreshSeconds ?? 30}
               disabled={!settings}
               onChange={(e) => {
@@ -547,26 +548,26 @@ export default function Usage({
             >
               {[0, 5, 10, 30, 60].map((n) => (
                 <option key={n} value={n}>
-                  {n ? `${n} 秒刷新` : "手动刷新"}
+                  {n ? tr`${n} 秒刷新` : tr`手动刷新`}
                 </option>
               ))}
             </select>
             <button
               className="secondary compact"
               disabled={overview.busy || state.value?.syncing || remote}
-              title={remote ? "账单导出到本机文件，仅本机实例可用" : undefined}
+              title={remote ? tr`账单导出到本机文件，仅本机实例可用` : undefined}
               onClick={() => {
                 setBillResult("");
                 setBillOpen(true);
               }}
             >
               <Download size={14} aria-hidden="true" />
-              导出账单
+              {tr`导出账单`}
             </button>
             <button
               className="icon-button"
-              title="数据来源"
-              aria-label="数据来源"
+              title={tr`数据来源`}
+              aria-label={tr`数据来源`}
               onClick={(e) => {
                 e.currentTarget.focus();
                 setSheet(true);
@@ -577,8 +578,8 @@ export default function Usage({
             </button>
             <button
               className="icon-button"
-              title="刷新用量"
-              aria-label="刷新用量"
+              title={tr`刷新用量`}
+              aria-label={tr`刷新用量`}
               disabled={reading.busy}
               onClick={() => {
                 refresh();
@@ -620,17 +621,17 @@ export default function Usage({
       )}
       <div className="usage-navigation">
         <Tabs
-          label="用量明细"
+          label={tr`用量明细`}
           tabs={[
-            ["requests", "请求日志"],
-            ["providers", "供应商"],
-            ["curves", "曲线"],
-            ["models", "模型"],
+            ["requests", tr`请求日志`],
+            ["providers", tr`供应商`],
+            ["curves", tr`曲线`],
+            ["models", tr`模型`],
             ...(keyed ? [["keys", "Key"] as const] : []),
             ["claude", "Claude Code"],
             ["antigravity", "Antigravity"],
             ["pi", "pi"],
-            ["pricing", "定价"],
+            ["pricing", tr`定价`],
           ]}
           shown={activeTab}
           onPick={(id) => void selectTab(id)}
@@ -673,10 +674,10 @@ export default function Usage({
             name={rankingName}
             kind={
               activeTab === "providers"
-                ? "供应商"
+                ? tr`供应商`
                 : activeTab === "keys"
                   ? "Key"
-                  : "模型"
+                  : tr`模型`
             }
             view={ranking}
             onChange={onRankingChange}
@@ -791,8 +792,8 @@ export default function Usage({
               setBillOpen(false);
               setBillResult(
                 result.cleaned || result.retained || result.cleanupError
-                  ? `已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试，清理 ${numeric(result.cleaned)} 条已导出记录与对应统计${result.retained ? `，保留 ${numeric(result.retained)} 条更新记录` : ""}。${result.cleanupError ?? ""}`
-                  : `已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试。`,
+                  ? tr`已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试，清理 ${numeric(result.cleaned)} 条已导出记录与对应统计${result.retained ? tr`，保留 ${numeric(result.retained)} 条更新记录` : ""}。${result.cleanupError ?? ""}`
+                  : tr`已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试。`,
               );
               refresh();
             }}

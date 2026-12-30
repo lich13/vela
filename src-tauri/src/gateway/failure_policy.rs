@@ -298,6 +298,7 @@ pub(super) fn bare_capacity(text: &str) -> bool {
 /// A 429 whose whole message only says the service is unavailable carries no
 /// limit dimension; it is the upstream shedding load.
 fn bare_unavailable(text: &str) -> bool {
+    // words: off
     let normalized = text
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -313,6 +314,7 @@ fn bare_unavailable(text: &str) -> bool {
             | "服務不可用"
             | "服務暫時不可用"
     )
+    // words: on
 }
 
 pub(crate) fn unavailable_429(status: Option<u16>, d: &mut Details) {
@@ -605,10 +607,12 @@ fn classification(error: &Value) -> (Option<ErrorBasis>, Option<HealthScope>) {
                         "project",
                         "workspace",
                         "account",
+                        // words: off
                         "组织",
                         "项目",
                         "账户",
                         "账号",
+                        // words: on
                     ]
                     .iter()
                     .any(|s| lower.contains(s))
@@ -1034,7 +1038,9 @@ pub fn model_message(message: &str) -> bool {
     }
     super::failure_rules::MODEL_CODES.contains(&s.as_str())
         || (s.contains("model") && super::failure_rules::MODEL_EN.iter().any(|p| s.contains(p)))
+        // words: off
         || (s.contains("模型") && super::failure_rules::MODEL_ZH.iter().any(|p| s.contains(p)))
+        // words: on
         || super::failure_rules::MODEL_PHRASES
             .iter()
             .any(|p| s.contains(p))
@@ -1400,6 +1406,7 @@ fn minute_limit_message(text: &str) -> bool {
             " requests in ",
             " minutes, including failed attempts. please check that your requests are correct",
         ),
+        // words: off
         ("您已达到请求数限制：", "分钟内最多请求", "次"),
         (
             "您已达到总请求数限制：",
@@ -1412,6 +1419,7 @@ fn minute_limit_message(text: &str) -> bool {
             "分鐘內最多請求",
             "次，包括失敗次數，請檢查您的請求是否正確",
         ),
+        // words: on
     ]
     .iter()
     .any(|(prefix, separator, suffix)| {

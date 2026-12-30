@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { EventOrigin, EventRecord, ExternalClient } from "./EventLog";
 import { reasons } from "./event-text";
 import type { Tab } from "./Tabs";
@@ -6,33 +7,33 @@ import { date } from "./usage-format";
 import { clientName } from "./usage-types";
 
 export const actions = {
-  trying_next: "尝试下一供应商",
-  returned: "已反馈客户端",
-  waiting: "等待后重试",
-  stopped: "需要处理",
-  routed: "已切换供应商",
-  reconnecting: "等待后重新连接",
-  retrying_same: "原供应商等待重试",
-  not_retried: "响应已开始，未重试",
+  trying_next: tr`尝试下一供应商`,
+  returned: tr`已反馈客户端`,
+  waiting: tr`等待后重试`,
+  stopped: tr`需要处理`,
+  routed: tr`已切换供应商`,
+  reconnecting: tr`等待后重新连接`,
+  retrying_same: tr`原供应商等待重试`,
+  not_retried: tr`响应已开始，未重试`,
 } as const;
 
 export const categories = {
-  ordinary_error: "普通错误",
-  circuit_error: "熔断错误",
-  status: "状态记录",
+  ordinary_error: tr`普通错误`,
+  circuit_error: tr`熔断错误`,
+  status: tr`状态记录`,
 } as const;
 
 export const levels = {
-  warning: "警告",
-  error: "错误",
-  info: "状态",
+  warning: tr`警告`,
+  error: tr`错误`,
+  info: tr`状态`,
 } as const;
 
 export const statusGroups = {
   success: "2xx",
   client_error: "4xx",
   server_error: "5xx",
-  no_status: "无状态码",
+  no_status: tr`无状态码`,
 } as const;
 
 /** Whether the tab lists another application's errors, not gateway events. */
@@ -41,15 +42,15 @@ export const external = (origin: EventOrigin) =>
   origin === "claude_code" ||
   origin === "pi_session";
 export const origins: readonly Tab<EventOrigin>[] = [
-  ["upstream", "上游报错"],
-  ["gateway", "网关内部"],
+  ["upstream", tr`上游报错`],
+  ["gateway", tr`网关内部`],
   ["claude_code", "Claude Code"],
   ["antigravity", "Antigravity"],
   ["pi_session", "pi"],
 ];
 
 export const client = (id: ClientId | ExternalClient | null) =>
-  id ? clientName(id) : "应用";
+  id ? clientName(id) : tr`应用`;
 
 const applications: Record<ExternalClient, ClientId> = {
   antigravity: "agy",
@@ -72,32 +73,32 @@ export function displayName(name: string, id: string) {
       name,
     )
     ? name
-    : "供应商 " + id.slice(0, 8);
+    : tr`供应商 ` + id.slice(0, 8);
 }
 
 export const phases: Record<string, string> = {
-  admission: "准入",
-  connect: "建立连接",
-  headers: "等待响应头",
-  response: "读取响应",
-  stream: "流式响应",
-  ws_handshake: "WebSocket 握手",
-  ws_send: "WebSocket 发送",
-  ws_receive: "WebSocket 接收",
+  admission: tr`准入`,
+  connect: tr`建立连接`,
+  headers: tr`等待响应头`,
+  response: tr`读取响应`,
+  stream: tr`流式响应`,
+  ws_handshake: tr`WebSocket 握手`,
+  ws_send: tr`WebSocket 发送`,
+  ws_receive: tr`WebSocket 接收`,
 };
 export const timeoutPhases: Record<string, string> = {
-  response_headers: "等待响应头",
-  first_byte: "等待首字节",
-  first_event_idle: "首事件接收静默",
-  error_body_idle: "错误响应接收静默",
-  stream_idle: "上游流静默",
-  buffer_idle: "上游流静默",
-  stream_stall: "传输中静默",
-  hold_idle: "断网时静默",
-  downstream_write: "下游发送无进展",
-  ws_idle: "WebSocket 接收静默",
-  ws_first_byte: "WebSocket 等待首字节",
-  ws_handshake: "WebSocket 握手",
+  response_headers: tr`等待响应头`,
+  first_byte: tr`等待首字节`,
+  first_event_idle: tr`首事件接收静默`,
+  error_body_idle: tr`错误响应接收静默`,
+  stream_idle: tr`上游流静默`,
+  buffer_idle: tr`上游流静默`,
+  stream_stall: tr`传输中静默`,
+  hold_idle: tr`断网时静默`,
+  downstream_write: tr`下游发送无进展`,
+  ws_idle: tr`WebSocket 接收静默`,
+  ws_first_byte: tr`WebSocket 等待首字节`,
+  ws_handshake: tr`WebSocket 握手`,
 };
 export function circuitCause(r: EventRecord) {
   return (
@@ -114,25 +115,25 @@ export function circuitCause(r: EventRecord) {
         (value, index, values) =>
           Boolean(value) && values.indexOf(value) === index,
       )
-      .join(" · ") || "原因未记录"
+      .join(" · ") || tr`原因未记录`
   );
 }
 export function actionText(r: EventRecord) {
   if (r.origin === "pi_session")
-    return r.action === "retrying_same" ? "pi 已自动重试" : actions[r.action];
+    return r.action === "retrying_same" ? tr`pi 已自动重试` : actions[r.action];
   if (r.reason === "circuit_open")
     return r.details?.circuit?.retryAt != null && r.details.waitSeconds != null
-      ? `等待 ${r.details.waitSeconds} 秒后可探测`
-      : "等待时间未记录";
-  const prefix = r.details?.countedFailure === false ? "未计入熔断，" : "";
+      ? tr`等待 ${r.details.waitSeconds} 秒后可探测`
+      : tr`等待时间未记录`;
+  const prefix = r.details?.countedFailure === false ? tr`未计入熔断，` : "";
   const wait = r.details?.waitSeconds;
   if (wait && ["trying_next", "returned", "stopped"].includes(r.action))
-    return `${prefix}${actions[r.action]} · 当前${r.details?.healthScope === "model" ? "模型" : "供应商"}冷却 ${wait} 秒`;
-  return `${prefix}${wait ? `${r.action === "retrying_same" ? "原供应商" : ""}等待 ${wait} 秒${r.action === "reconnecting" ? "重连" : "重试"}` : actions[r.action]}`;
+    return tr`${prefix}${actions[r.action]} · 当前${r.details?.healthScope === "model" ? tr`模型` : tr`供应商`}冷却 ${wait} 秒`;
+  return `${prefix}${wait ? tr`${r.action === "retrying_same" ? tr`原供应商` : ""}等待 ${wait} 秒${r.action === "reconnecting" ? tr`重连` : tr`重试`}` : actions[r.action]}`;
 }
 export function piRoute(pi: NonNullable<NonNullable<EventRecord["details"]>["pi"]>) {
-  if (!pi.throughVela) return "直连";
-  return pi.linked ? `经 Vela · 接入 ${clientName(pi.linked)}` : "经 Vela";
+  if (!pi.throughVela) return tr`直连`;
+  return pi.linked ? tr`经 Vela · 接入 ${clientName(pi.linked)}` : tr`经 Vela`;
 }
 export function wireStatus(r: EventRecord) {
   return (

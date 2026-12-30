@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import {
@@ -42,7 +43,7 @@ function AddField({
         onClick={() => setAdding(true)}
       >
         <Plus size={14} />
-        {array ? "添加项" : "添加字段"}
+        {array ? tr`添加项` : tr`添加字段`}
       </button>
     );
   return (
@@ -66,25 +67,25 @@ function AddField({
     >
       {!array && (
         <input
-          aria-label="字段名称"
-          placeholder="字段名称"
+          aria-label={tr`字段名称`}
+          placeholder={tr`字段名称`}
           required
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
       )}
       <select
-        aria-label="字段类型"
+        aria-label={tr`字段类型`}
         value={type}
         onChange={(e) => setType(e.target.value)}
       >
         {[
-          ["string", "文本"],
-          ["number", "数字"],
-          ["boolean", "开关"],
-          ["array", "列表"],
-          ["object", "对象"],
-          ["null", "空值（null）"],
+          ["string", tr`文本`],
+          ["number", tr`数字`],
+          ["boolean", tr`开关`],
+          ["array", tr`列表`],
+          ["object", tr`对象`],
+          ["null", tr`空值（null）`],
         ].map(([v, l]) => (
           <option key={v} value={v}>
             {l}
@@ -95,14 +96,14 @@ function AddField({
         className="secondary"
         disabled={!array && (!name.trim() || Object.hasOwn(value, name))}
       >
-        添加
+        {tr`添加`}
       </button>
       <button
         type="button"
         className="text-button"
         onClick={() => setAdding(false)}
       >
-        取消
+        {tr`取消`}
       </button>
     </form>
   );
@@ -124,7 +125,7 @@ export function JsonNode({
   const desc = reading.describe?.(path);
   const remove = (
     <Remove
-      label={`删除 ${name}`}
+      label={tr`删除 ${name}`}
       disabled={
         editing.guarded &&
         (managed(path) || (path.length === 1 && path[0] === "env"))
@@ -207,8 +208,8 @@ function JsonRoot({
     <>
       {nested.length > 0 && (
         <SubTabs
-          label="高级分栏"
-          tabs={["顶层字段", ...nested]}
+          label={tr`高级分栏`}
+          tabs={[tr`顶层字段`, ...nested]}
           titles={[
             undefined,
             ...nested.map((key) => reading.describe?.([key])),
@@ -306,7 +307,7 @@ export function jsonEditing(
     change: (path, next) => {
       try {
         if (guarded && managed(path))
-          throw new Error("网关运行中，连接字段由网关管理");
+          throw new Error(tr`网关运行中，连接字段由网关管理`);
         onChange(patch(text, path, next, jsonc));
         setError("");
       } catch (e) {
@@ -316,7 +317,7 @@ export function jsonEditing(
   };
 }
 /** The last group of every JSON file has the document as it is. */
-const advanced = "高级";
+const advanced = tr`高级`;
 /** What the search finds of curated fields, group by group. */
 export const fieldEntries = (fields: Record<string, readonly Field[]>) =>
   Object.entries(fields).flatMap(([group, list]): Entry[] =>
@@ -370,7 +371,7 @@ export function JsonSettings({
   } catch {
     return (
       <div className="banner error" role="alert">
-        请在 JSON 编辑器中修正配置
+        {tr`请在 JSON 编辑器中修正配置`}
       </div>
     );
   }

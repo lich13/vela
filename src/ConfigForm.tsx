@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Search } from "lucide-react";
 import type { Path } from "./claude-settings";
@@ -85,8 +86,8 @@ export default function ConfigForm({
             <Search size={14} />
             <input
               type="text"
-              aria-label="搜索设置"
-              placeholder="搜索设置"
+              aria-label={tr`搜索设置`}
+              placeholder={tr`搜索设置`}
               autoComplete="off"
               spellCheck={false}
               value={query}
@@ -112,7 +113,7 @@ export default function ConfigForm({
               ))}
             </nav>
           ) : found.length ? (
-            <nav className="config-groups config-found" aria-label="搜索结果">
+            <nav className="config-groups config-found" aria-label={tr`搜索结果`}>
               {found.map((entry) => {
                 const path = entry.path.join(".");
                 return (
@@ -144,7 +145,7 @@ export default function ConfigForm({
               })}
             </nav>
           ) : (
-            <p className="muted">没有匹配的设置</p>
+            <p className="muted">{tr`没有匹配的设置`}</p>
           )}
         </div>
       )}

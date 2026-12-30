@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import Modal from "./Modal";
 import { errorOf, type ClientId, type GatewayState } from "./types";
@@ -52,7 +53,7 @@ export default function FailureRuleDialog({
   return (
     <Modal
       compact
-      title={initial?.id ? "编辑故障规则" : "加入故障规则"}
+      title={initial?.id ? tr`编辑故障规则` : tr`加入故障规则`}
       close={close}
       busy={busy}
       className="failure-rule-dialog"
@@ -85,7 +86,7 @@ export default function FailureRuleDialog({
         }}
       >
         <label>
-          匹配方式
+          {tr`匹配方式`}
           <select
             value={rule.matchKind}
             disabled={busy}
@@ -96,12 +97,12 @@ export default function FailureRuleDialog({
               })
             }
           >
-            <option value="code">错误码精确匹配</option>
-            <option value="keyword">消息包含关键词</option>
+            <option value="code">{tr`错误码精确匹配`}</option>
+            <option value="keyword">{tr`消息包含关键词`}</option>
           </select>
         </label>
         <label>
-          {rule.matchKind === "code" ? "错误码" : "关键词"}
+          {rule.matchKind === "code" ? tr`错误码` : tr`关键词`}
           <input
             required
             maxLength={256}
@@ -111,14 +112,14 @@ export default function FailureRuleDialog({
           />
         </label>
         <label>
-          错误类别
+          {tr`错误类别`}
           <select
             required
             value={rule.category}
             disabled={busy}
             onChange={(e) => setRule({ ...rule, category: e.target.value })}
           >
-            <option value="">选择类别</option>
+            <option value="">{tr`选择类别`}</option>
             {failureCategories.map((c) => (
               <option key={c.category} value={c.category}>
                 {c.label}
@@ -138,14 +139,14 @@ export default function FailureRuleDialog({
             disabled={busy}
             onClick={close}
           >
-            取消
+            {tr`取消`}
           </button>
           <button className="primary" disabled={busy || !ready}>
             {busy
-              ? "保存中…"
+              ? tr`保存中…`
               : revision === null && ready
-                ? "重试"
-                : "保存规则"}
+                ? tr`重试`
+                : tr`保存规则`}
           </button>
         </div>
       </form>

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   DndContext,
@@ -46,7 +47,7 @@ type Content = (
 type Drag = { id: string; ids: string[]; revision: string };
 const verticalModifiers = [restrictToVerticalAxis];
 const screenReaderInstructions = {
-  draggable: "按空格拾取，上下键移动，空格确认，Escape 取消。",
+  draggable: tr`按空格拾取，上下键移动，空格确认，Escape 取消。`,
 };
 
 // CC Switch a1216b7e: handle-only pointer/keyboard sorting, adapted to revisioned edits.
@@ -104,7 +105,7 @@ export default function SortableProviders({
     if (!visible) cancel();
     else if (drag.current && drag.current.revision !== revision) {
       cancel(true);
-      latest.current.report("供应商设置已变化，请重新排序");
+      latest.current.report(tr`供应商设置已变化，请重新排序`);
     }
   }, [revision, visible]);
   useEffect(() => {
@@ -152,7 +153,7 @@ export default function SortableProviders({
     if (!start || !over || start.id === over.id || !latest.current.visible)
       return;
     if (start.revision !== latest.current.revision) {
-      latest.current.report("供应商设置已变化，请重新排序");
+      latest.current.report(tr`供应商设置已变化，请重新排序`);
       return;
     }
     const from = start.ids.indexOf(start.id),
@@ -199,13 +200,13 @@ export default function SortableProviders({
       accessibility={{
         screenReaderInstructions,
         announcements: {
-          onDragStart: () => "已拾取供应商",
+          onDragStart: () => tr`已拾取供应商`,
           onDragOver: ({ over }) =>
             over
-              ? `移动到第 ${rows.findIndex((p) => p.id === over.id) + 1} 位`
-              : "已离开列表",
-          onDragEnd: () => "拖动已结束",
-          onDragCancel: () => "已取消排序",
+              ? tr`移动到第 ${rows.findIndex((p) => p.id === over.id) + 1} 位`
+              : tr`已离开列表`,
+          onDragEnd: () => tr`拖动已结束`,
+          onDragCancel: () => tr`已取消排序`,
         },
       }}
     >
@@ -216,7 +217,7 @@ export default function SortableProviders({
         <div
           ref={root}
           className="sortable-providers"
-          aria-label="供应商列表"
+          aria-label={tr`供应商列表`}
           aria-busy={Boolean(pending)}
         >
           {rows.map((provider) => (
@@ -282,7 +283,7 @@ function SortableRow({
           disabled={disabled}
           {...attributes}
           {...listeners}
-          aria-label={`拖动 ${provider.name}`}
+          aria-label={tr`拖动 ${provider.name}`}
         >
           <GripVertical size={15} />
         </button>,

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { Check, Plus } from "lucide-react";
 import { memo } from "react";
 import { accountSummary, followedKey } from "./AccountProviderFields";
@@ -55,10 +56,10 @@ function ProviderRow({
   const chosen = mode === "manual" && selected === p.id;
   const followed = followedKey(p);
   const notes = [
-    ...load("并发", p.activeRequests, p.maxConcurrency),
+    ...load(tr`并发`, p.activeRequests, p.maxConcurrency),
     ...load("RPM", p.rpmUsed, p.maxRpm),
-    ...(lastUsed ? ["最近使用"] : []),
-    ...(configured && !chosen ? ["配置使用"] : []),
+    ...(lastUsed ? [tr`最近使用`] : []),
+    ...(configured && !chosen ? [tr`配置使用`] : []),
   ].join(" · ");
   const troubles = [
     ...(p.kind && p.account && !p.account.available
@@ -83,34 +84,34 @@ function ProviderRow({
           {p.name}
         </button>
         {p.specialOnly && (
-          <span className="tag" title="仅承接特殊请求，不处理普通对话">
-            仅特殊请求
+          <span className="tag" title={tr`仅承接特殊请求，不处理普通对话`}>
+            {tr`仅特殊请求`}
           </span>
         )}
         {queues ? (
           <button
             type="button"
             className="provider-act"
-            aria-label={`${p.name} ${p.queued ? "已入队" : "未入队"}`}
+            aria-label={`${p.name} ${p.queued ? tr`已入队` : tr`未入队`}`}
             aria-pressed={p.queued}
-            title={p.queued ? "移出自动队列" : "加入自动队列"}
+            title={p.queued ? tr`移出自动队列` : tr`加入自动队列`}
             disabled={disabled}
             onClick={pick("queue")}
           >
             {p.queued ? <Check size={14} /> : <Plus size={14} />}
-            {p.queued ? "已入队" : "未入队"}
+            {p.queued ? tr`已入队` : tr`未入队`}
           </button>
         ) : (
           <button
             type="button"
             className="provider-act"
-            aria-label={`${p.name} ${chosen ? "已选择" : "选择"}`}
+            aria-label={`${p.name} ${chosen ? tr`已选择` : tr`选择`}`}
             aria-pressed={chosen}
             disabled={disabled}
             onClick={pick("choose")}
           >
             {chosen && <Check size={14} />}
-            {chosen ? "已选择" : "选择"}
+            {chosen ? tr`已选择` : tr`选择`}
           </button>
         )}
       </div>
@@ -136,7 +137,7 @@ function ProviderRow({
             <button
               type="button"
               className="provider-alert"
-              title={`${status}，查看日志`}
+              title={tr`${status}，查看日志`}
               onClick={() => openLog(p.id)}
             >
               {status}
@@ -151,12 +152,12 @@ function ProviderRow({
             <button
               type="button"
               className="provider-reset"
-              aria-label={`${p.name} 重置`}
-              title="重置熔断"
+              aria-label={tr`${p.name} 重置`}
+              title={tr`重置熔断`}
               disabled={disabled}
               onClick={pick("reset")}
             >
-              重置
+              {tr`重置`}
             </button>
           )}
         </div>

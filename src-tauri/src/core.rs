@@ -42,6 +42,50 @@ pub struct Preferences {
     /// after it starts and then daily.
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
+    /// What the desktop app is shown in: one of `LANGUAGES`.
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default)]
+    pub notices: NoticePreferences,
+}
+/// Which of what happens the desktop app tells of, on every instance it has.
+/// `system_notifications` turns all of it off.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NoticePreferences {
+    /// A provider, a gateway, a key or a client's settings needs a look.
+    pub faults: bool,
+    /// Quotas and balances running low, and logins no longer valid.
+    pub quota: bool,
+    /// What was told of is well again.
+    pub recovery: bool,
+    /// A server can no longer be reached.
+    pub instances: bool,
+    pub updates: bool,
+    /// Threads taken over and providers switched.
+    pub routing: bool,
+    /// A quota is low with less than this much of it left, in percent.
+    pub quota_percent: u8,
+    /// A balance is low with less than this much left, in dollars.
+    pub balance_usd: u32,
+}
+impl Default for NoticePreferences {
+    fn default() -> Self {
+        Self {
+            faults: true,
+            quota: true,
+            recovery: true,
+            instances: true,
+            updates: true,
+            routing: false,
+            quota_percent: 20,
+            balance_usd: 5,
+        }
+    }
+}
+pub const LANGUAGES: [&str; 4] = ["system", "zh-Hans", "zh-Hant", "en"];
+pub fn default_language() -> String {
+    LANGUAGES[0].into()
 }
 pub fn default_quota_refresh() -> u64 {
     60
@@ -702,6 +746,8 @@ impl Core {
                     system_notifications: true,
                     remote_control: false,
                     auto_check_updates: true,
+                    language: default_language(),
+                    notices: NoticePreferences::default(),
                 },
                 observed_auth_revisions: BTreeMap::new(),
                 extensions: BTreeMap::new(),
@@ -1403,6 +1449,12 @@ impl Core {
         }
         if !["system", "dark", "light"].contains(&prefs.theme.as_str()) {
             return Err(AppError::new(code::THEME, "主题无效"));
+        }
+        if !LANGUAGES.contains(&prefs.language.as_str()) {
+            return Err(AppError::new(code::PREFERENCES, "语言无效"));
+        }
+        if !(1..=99).contains(&prefs.notices.quota_percent) {
+            return Err(AppError::new(code::PREFERENCES, "额度提醒需为 1–99%"));
         }
         // Only the folders this save changes are checked: one that is missing
         // or was removed since must not keep the switches from being saved.

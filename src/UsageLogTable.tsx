@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { memo, useMemo, type ReactNode } from "react";
 import { AlertTriangle, SlidersHorizontal } from "lucide-react";
 import { useDetailsMenu } from "./DetailsMenu";
@@ -51,35 +52,35 @@ export function UsageLogControls({
 }) {
   const { props } = useDetailsMenu();
   return (
-    <div className="usage-log-controls" role="group" aria-label="请求日志工具">
+    <div className="usage-log-controls" role="group" aria-label={tr`请求日志工具`}>
       <details className="usage-log-settings" {...props}>
         <summary
           className={`secondary compact${status ? " is-narrowed" : ""}`}
-          title={status ? "请求状态已筛选" : undefined}
+          title={status ? tr`请求状态已筛选` : undefined}
         >
           <SlidersHorizontal size={13} aria-hidden="true" />
-          <span>列表设置</span>
-          {status && <b>{status === "none" ? "无状态码" : status}</b>}
+          <span>{tr`列表设置`}</span>
+          {status && <b>{status === "none" ? tr`无状态码` : status}</b>}
         </summary>
         <div className="menu-popover">
           <label className="usage-list-setting">
-            状态
+            {tr`状态`}
             <select
-              aria-label="请求状态"
+              aria-label={tr`请求状态`}
               value={status}
               onChange={(e) => onStatusChange(e.target.value)}
             >
-              <option value="">全部状态</option>
+              <option value="">{tr`全部状态`}</option>
               {["2xx", "4xx", "5xx"].map((value) => (
                 <option key={value}>{value}</option>
               ))}
-              <option value="none">会话 / 无状态码</option>
+              <option value="none">{tr`会话 / 无状态码`}</option>
             </select>
           </label>
           <label className="usage-list-setting">
-            数字
+            {tr`数字`}
             <select
-              aria-label="日志数字格式"
+              aria-label={tr`日志数字格式`}
               value={settings?.logNumberMode === "exact" ? "exact" : "compact"}
               disabled={!settings}
               onChange={(e) => {
@@ -87,8 +88,8 @@ export function UsageLogControls({
                 change(() => ({ logNumberMode }));
               }}
             >
-              <option value="compact">紧凑数字</option>
-              <option value="exact">精确数字</option>
+              <option value="compact">{tr`紧凑数字`}</option>
+              <option value="exact">{tr`精确数字`}</option>
             </select>
           </label>
           <div className="usage-column-options">
@@ -115,7 +116,7 @@ export function UsageLogControls({
             disabled={!settings}
             onClick={() => change(() => ({ logColumns: {} }))}
           >
-            恢复默认列
+            {tr`恢复默认列`}
           </button>
         </div>
       </details>
@@ -139,26 +140,26 @@ const COLUMNS: { id: string; fields: LogColumn[]; end?: boolean }[] = [
   { id: "speed", fields: ["speed", "status"], end: true },
 ];
 const HEADS: Record<LogColumn, string> = {
-  time: "时间",
-  provider: "供应商",
-  model: "模型",
-  input: "输入",
-  output: "输出",
-  cacheRead: "缓存读",
-  cacheWrite: "缓存写",
-  reasoning: "推理",
-  hitRate: "命中率",
-  cost: "费用",
-  firstToken: "首字",
-  duration: "耗时",
+  time: tr`时间`,
+  provider: tr`供应商`,
+  model: tr`模型`,
+  input: tr`输入`,
+  output: tr`输出`,
+  cacheRead: tr`缓存读`,
+  cacheWrite: tr`缓存写`,
+  reasoning: tr`推理`,
+  hitRate: tr`命中率`,
+  cost: tr`费用`,
+  firstToken: tr`首字`,
+  duration: tr`耗时`,
   speed: "TPS",
   status: "HTTP",
 };
 /** What a figure is called on its own, where the head is out of sight. */
 const LABELS: Partial<Record<LogColumn, string>> = {
   ...HEADS,
-  duration: "总耗时",
-  speed: "输出 TPS",
+  duration: tr`总耗时`,
+  speed: tr`输出 TPS`,
 };
 
 const UsageLogRow = memo(function UsageLogRow({
@@ -218,10 +219,10 @@ const UsageLogRow = memo(function UsageLogRow({
         "input",
         native
           ? undefined
-          : `原始输入 ${logNumber(a.rawInputTokens ?? a.inclusiveInputTokens, true)} · ${a.inputBasis === "exclusive" ? "不含缓存" : a.inputBasis === "inclusive" ? "含缓存" : "口径未知"}`,
+          : tr`原始输入 ${logNumber(a.rawInputTokens ?? a.inclusiveInputTokens, true)} · ${a.inputBasis === "exclusive" ? tr`不含缓存` : a.inputBasis === "inclusive" ? tr`含缓存` : tr`口径未知`}`,
       );
     if (field === "output")
-      return token(t.output, "output", "包含已报告的推理 token");
+      return token(t.output, "output", tr`包含已报告的推理 token`);
     if (field === "cacheRead") return token(t.cacheRead, "cache_read");
     if (field === "cacheWrite")
       return token(
@@ -233,7 +234,7 @@ const UsageLogRow = memo(function UsageLogRow({
     if (field === "hitRate") {
       const rate = cacheHitRate(t);
       return (
-        <span title={rate == null ? "完整输入口径不足或分母为零" : `${rate}%`}>
+        <span title={rate == null ? tr`完整输入口径不足或分母为零` : `${rate}%`}>
           {rate == null ? "—" : `${rate.toFixed(1)}%`}
         </span>
       );
@@ -257,7 +258,7 @@ const UsageLogRow = memo(function UsageLogRow({
       return metric(
         first == null ? "is-empty" : `latency-${firstTokenSeverity(first)}`,
         native
-          ? "无可靠轮次首字时间"
+          ? tr`无可靠轮次首字时间`
           : measured != null
             ? `${measured} ms`
             : inferred != null
@@ -274,7 +275,7 @@ const UsageLogRow = memo(function UsageLogRow({
         elapsed == null ? "is-empty" : `latency-${durationSeverity(elapsed)}`,
         state ||
           (native
-            ? "无可靠轮次耗时"
+            ? tr`无可靠轮次耗时`
             : elapsed == null
               ? missingReason(a, "duration", r.source)
               : `${approx}${elapsed} ms${estimated}`),
@@ -285,7 +286,7 @@ const UsageLogRow = memo(function UsageLogRow({
     return metric(
       speed == null ? "is-empty" : "tps",
       speed == null
-        ? (timing?.speedNote ?? "需要有效的输出 Token 和请求总耗时")
+        ? (timing?.speedNote ?? tr`需要有效的输出 Token 和请求总耗时`)
         : `${approx}${speed} tok/s${estimated}`,
       speed == null ? "—" : `${approx}${speed.toFixed(1)}`,
     );
@@ -307,7 +308,7 @@ const UsageLogRow = memo(function UsageLogRow({
     const several = native && r.attempts.length > 1;
     const tool = TOOL_OPERATIONS.has(a.operation ?? "model");
     const model = several
-      ? `多个模型（${r.attempts.length}）`
+      ? tr`多个模型（${r.attempts.length}）`
       : tool
         ? (operationName(a.operation) ?? "—")
         : (a.modelDisplayName ??
@@ -342,25 +343,24 @@ const UsageLogRow = memo(function UsageLogRow({
             </span>
           )}
           {state && a.transfer && (
-            <span aria-label="已收" title="中断前从上游读取的数据量">
-              已收 {formatBytes(a.transfer.upstreamBytes)}
+            <span aria-label={tr`已收`} title={tr`中断前从上游读取的数据量`}>
+              {tr`已收 ${formatBytes(a.transfer.upstreamBytes)}`}
             </span>
           )}
           {relation?.mapped && (
-            <span title={relation.title}>↳ 映射 {a.upstreamModel}</span>
+            <span title={relation.title}>{tr`↳ 映射 ${a.upstreamModel}`}</span>
           )}
           {relation?.mismatch && (
-            <span title={relation.title}>↳ 返回 {a.responseModel}</span>
+            <span title={relation.title}>{tr`↳ 返回 ${a.responseModel}`}</span>
           )}
           {a.reasoningEffort && (
             <span>
-              思考{" "}
-              {a.reasoningEffort[0].toUpperCase() + a.reasoningEffort.slice(1)}
+              {tr`思考 ${a.reasoningEffort[0].toUpperCase() + a.reasoningEffort.slice(1)}`}
             </span>
           )}
-          {a.stream && !native && <span>流式</span>}
+          {a.stream && !native && <span>{tr`流式`}</span>}
           {(a.operation === "compaction" || a.compactionKind) && (
-            <span>压缩</span>
+            <span>{tr`压缩`}</span>
           )}
           {a.operation &&
             a.operation !== "model" &&
@@ -372,7 +372,7 @@ const UsageLogRow = memo(function UsageLogRow({
     );
   };
   const costTitle = native
-    ? "轮次汇总不估算费用"
+    ? tr`轮次汇总不估算费用`
     : (a.price?.cost ?? unpricedReason(a));
 
   return (
@@ -385,7 +385,7 @@ const UsageLogRow = memo(function UsageLogRow({
       onKeyDown={(e) => {
         if (e.key === "Enter") open(r);
       }}
-      aria-label={`${formattedDate} ${providerLabel} ${native ? "轮次详情" : "请求详情"}`}
+      aria-label={`${formattedDate} ${providerLabel} ${native ? tr`轮次详情` : tr`请求详情`}`}
     >
       {columns.map((column) => (
         <td
@@ -424,7 +424,7 @@ const UsageLogRow = memo(function UsageLogRow({
                 ? "—"
                 : a.price
                   ? logMoney(a.price.cost, exact)
-                  : "未定价"}
+                  : tr`未定价`}
               {!native && a.price && Number(a.price.multiplier) !== 1 && (
                 <small>×{a.price.multiplier}</small>
               )}
@@ -475,7 +475,7 @@ export default function UsageLogTable({
     <>
       <table
         className="usage-table usage-request-table"
-        aria-label="请求记录"
+        aria-label={tr`请求记录`}
         aria-busy={busy}
       >
         <thead>
@@ -518,7 +518,7 @@ export default function UsageLogTable({
         </tbody>
       </table>
       {rows.length === 0 && !unread && (
-        <div className="usage-empty">暂无请求</div>
+        <div className="usage-empty">{tr`暂无请求`}</div>
       )}
     </>
   );

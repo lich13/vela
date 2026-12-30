@@ -165,6 +165,13 @@ impl Store {
     }
     /// The curves of `f`, given what the journal says failed in its range
     /// and which host each provider is on.
+    pub fn trend(
+        &self,
+        f: &Filter,
+        split: super::super::trend::Split,
+    ) -> Result<super::super::trend::Trend> {
+        super::super::trend::trend(&self.connection, f, split, self.detail_since()?)
+    }
     pub fn curves(
         &self,
         f: &Filter,

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import { useInstance } from "./instance";
@@ -25,7 +26,7 @@ export const speedColors: Record<string, string> = {
  * reading stays about as wide whatever it reads.
  */
 export function speedLabel(rate: UsageRate): string {
-  if (rate.unpriced) return "未定价";
+  if (rate.unpriced) return tr`未定价`;
   const raw = Number(rate.costPerHour);
   const perHour = Number.isFinite(raw) && raw > 0 ? raw : 0;
   const digits = perHour >= 99.95 ? 0 : perHour >= 9.995 ? 1 : 2;

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import {
   averageFirstToken,
@@ -51,23 +52,23 @@ export default function UsageMetrics({ totals: t }: { totals?: Totals }) {
     : null;
   return (
     <div className="usage-metrics">
-      <Metric label="估算费用" value={t ? money(t.cost) : "—"} title={t?.cost} />
+      <Metric label={tr`估算费用`} value={t ? money(t.cost) : "—"} title={t?.cost} />
       <Metric
-        label="已报告 Token"
+        label={tr`已报告 Token`}
         value={t ? compact(tokenTotal(t.tokens)) : "—"}
         title={t ? numeric(tokenTotal(t.tokens)) : undefined}
       />
       <Metric
-        label="缓存命中率"
+        label={tr`缓存命中率`}
         value={cacheRate == null ? "—" : `${cacheRate.toFixed(1)}%`}
         title={
           cacheRate == null
-            ? "无有效缓存样本"
+            ? tr`无有效缓存样本`
             : `${numeric(t?.cacheReadEligible)} / ${numeric(t?.cacheInputEligible)}`
         }
       />
       <Metric
-        label="平均首字"
+        label={tr`平均首字`}
         value={firstTokenLabel(averageFirstToken(t))}
         title={firstTokenTitle(t)}
       />

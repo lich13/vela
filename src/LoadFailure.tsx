@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { AlertTriangle, CloudOff, RefreshCw } from "lucide-react";
 import { useInstance } from "./instance";
 
@@ -18,7 +19,7 @@ export default function LoadFailure({
     return (
       <div className="empty">
         <CloudOff size={24} />
-        <p>重新连上后会自动读取</p>
+        <p>{tr`重新连上后会自动读取`}</p>
       </div>
     );
   return (
@@ -27,7 +28,7 @@ export default function LoadFailure({
       <p>{message}</p>
       <button type="button" className="secondary" onClick={retry}>
         <RefreshCw size={15} />
-        重试
+        {tr`重试`}
       </button>
     </div>
   );

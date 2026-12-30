@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { ReactNode } from "react";
 import { date } from "./usage-format";
 import { compact, numeric } from "./usage-types";
@@ -58,7 +59,7 @@ export function WindowStats({
   return (
     <dl className="usage-ag-window-stats" title={title}>
       <div>
-        <dt>请求</dt>
+        <dt>{tr`请求`}</dt>
         <dd title={numeric(usage.requests)}>{compact(usage.requests)}</dd>
       </div>
       <div>
@@ -110,15 +111,15 @@ export default function QuotaWindow({
           {label}
           {restartedAt != null && (
             <small
-              title={`本周期曾提前重置，用量自 ${date(starts ?? restartedAt)} 起计`}
+              title={tr`本周期曾提前重置，用量自 ${date(starts ?? restartedAt)} 起计`}
             >
-              已重置
+              {tr`已重置`}
             </small>
           )}
         </span>
         {locked && (
           <span className="error" title={locked}>
-            已锁定
+            {tr`已锁定`}
           </span>
         )}
         <span
@@ -126,19 +127,19 @@ export default function QuotaWindow({
           data-tone={tone}
           title={remainingTitle}
         >
-          剩余 {remaining == null ? "—" : formatRemainingPercent(remaining)}
+          {tr`剩余 ${remaining == null ? "—" : formatRemainingPercent(remaining)}`}
         </span>
         {cost}
       </div>
       <RemainingBar label={label} remaining={remaining} tone={tone} />
       <div className="usage-claude-window-foot">
-        <span>{used == null ? "未返回用量" : `已用 ${used.toFixed(1)}%`}</span>
+        <span>{used == null ? tr`未返回用量` : tr`已用 ${used.toFixed(1)}%`}</span>
         <span>
           {ends == null
-            ? "未返回重置时间"
+            ? tr`未返回重置时间`
             : starts == null
               ? // An instance that says no more than when the period ends.
-                `重置 ${date(ends)}`
+                tr`重置 ${date(ends)}`
               : `${date(starts)} — ${date(ends)}`}
         </span>
       </div>

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import type { DshDeepSeekKey, DshPreview } from "./bridge-contracts";
@@ -31,7 +32,7 @@ export async function connectDsh(
   } = {},
   command = pinned(),
 ) {
-  if (!preview.profile) throw new Error("没有可用的 DSH profile");
+  if (!preview.profile) throw new Error(tr`没有可用的 DSH profile`);
   const result = await command("attach_dsh_profiles", {
     all: true,
     options: {
@@ -49,8 +50,8 @@ export async function connectDsh(
   if (failed.length)
     throw new Error(
       failed
-        .map((item) => `${item.profile}：${item.error || "未执行"}`)
-        .join("；"),
+        .map((item) => tr`${item.profile}：${item.error || tr`未执行`}`)
+        .join(tr`；`),
     );
   if (!state.running && result.state.mode !== "auto") {
     result.state = await command("update_gateway", {
@@ -131,7 +132,7 @@ export default function DshProfile({
   }, [profile]);
   return (
     <Modal
-      title={state.running ? "同步 DSH" : "导入并接入 DSH"}
+      title={state.running ? tr`同步 DSH` : tr`导入并接入 DSH`}
       close={close}
       busy={busy}
       compact
@@ -150,7 +151,7 @@ export default function DshProfile({
             .then((next) => {
               update(next);
               notify(
-                state.running ? "DSH 已同步" : "DSH 已接入，自动切换已启用",
+                state.running ? tr`DSH 已同步` : tr`DSH 已接入，自动切换已启用`,
               );
               close();
             })
@@ -159,9 +160,9 @@ export default function DshProfile({
         }}
       >
         <label>
-          配置来源
+          {tr`配置来源`}
           <select
-            aria-label="DSH 配置来源"
+            aria-label={tr`DSH 配置来源`}
             value={preview?.profile || profile}
             disabled={busy}
             onChange={(e) => {
@@ -175,10 +176,10 @@ export default function DshProfile({
           </select>
         </label>
         <label>
-          新会话默认模型
+          {tr`新会话默认模型`}
           <select
             value={preview?.model ?? ""}
-            aria-label="新会话默认模型"
+            aria-label={tr`新会话默认模型`}
             disabled={!preview || busy}
             onChange={(e) => {
               setChangeModel(true);
@@ -204,7 +205,7 @@ export default function DshProfile({
           disabled={busy || catalog.loading}
           onClick={() => void catalog.refresh()}
         >
-          刷新官方模型
+          {tr`刷新官方模型`}
         </button>
         {catalog.error && (
           <p className="form-error" role="alert">
@@ -238,17 +239,17 @@ export default function DshProfile({
                 disabled={busy || !preview}
                 onChange={(e) => setAddKey(e.target.checked)}
               />
-              {`加入 DSH 的官方 Key（…${key.masked}）`}
+              {tr`加入 DSH 的官方 Key（…${key.masked}）`}
             </label>
             <small className="muted">
-              添加为自动队列里的普通供应商，DSH 换 Key 后自动跟随
+              {tr`添加为自动队列里的普通供应商，DSH 换 Key 后自动跟随`}
             </small>
           </div>
         ) : (
           key &&
           alone && (
             <p className="muted confirmation-message">
-              {`${key.message ?? "DSH 当前没有可用的 Key"}。没有可导入的供应商，接入后需先添加一个才能对话。`}
+              {tr`${key.message ?? tr`DSH 当前没有可用的 Key`}。没有可导入的供应商，接入后需先添加一个才能对话。`}
             </p>
           )
         )}
@@ -259,10 +260,10 @@ export default function DshProfile({
         )}
         <footer className="modal-actions">
           <button type="button" className="secondary" disabled={busy} onClick={close}>
-            取消
+            {tr`取消`}
           </button>
           <button className="primary" disabled={busy || !preview?.profile}>
-            {state.running ? "同步" : "导入并接入"}
+            {state.running ? tr`同步` : tr`导入并接入`}
           </button>
         </footer>
       </form>

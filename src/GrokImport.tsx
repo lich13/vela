@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import type { GrokImportPreview } from "./bridge-contracts";
@@ -63,15 +64,15 @@ export default function GrokImport({
   }, []);
   const model = preview?.models.find((m) => m.key === preview.selected);
   return (
-    <Modal title="接入 Grok 当前配置" close={close} busy={busy} compact>
+    <Modal title={tr`接入 Grok 当前配置`} close={close} busy={busy} compact>
       <label>
-        模型
+        {tr`模型`}
         <select
           disabled={busy}
           value={preview?.selected ?? ""}
           onChange={(e) => void load(e.target.value)}
         >
-          {!preview?.selected && <option value="">请选择模型</option>}
+          {!preview?.selected && <option value="">{tr`请选择模型`}</option>}
           {preview?.models.map((m) => (
             <option key={m.key} value={m.key}>
               {m.key}
@@ -81,21 +82,21 @@ export default function GrokImport({
       </label>
       {model && (
         <dl className="import-summary">
-          <dt>地址</dt>
-          <dd>{model.address || "未读取到"}</dd>
+          <dt>{tr`地址`}</dt>
+          <dd>{model.address || tr`未读取到`}</dd>
           <dt>API Key</dt>
-          <dd>{model.credentialAvailable ? "••••••••" : "未读取到"}</dd>
+          <dd>{model.credentialAvailable ? "••••••••" : tr`未读取到`}</dd>
         </dl>
       )}
       <details>
-        <summary>配置来源</summary>
+        <summary>{tr`配置来源`}</summary>
         <dl className="import-summary">
-          <dt>读取层</dt>
-          <dd>{preview?.layers?.join(" → ") || "用户配置"}</dd>
-          <dt>模型来源</dt>
-          <dd>{preview?.modelSource || "未知"}</dd>
-          <dt>协议</dt>
-          <dd>{model?.protocol || "未识别"}</dd>
+          <dt>{tr`读取层`}</dt>
+          <dd>{preview?.layers?.join(" → ") || tr`用户配置`}</dd>
+          <dt>{tr`模型来源`}</dt>
+          <dd>{preview?.modelSource || tr`未知`}</dd>
+          <dt>{tr`协议`}</dt>
+          <dd>{model?.protocol || tr`未识别`}</dd>
         </dl>
         {preview?.unknown?.map((message) => (
           <p key={message}>{message}</p>
@@ -108,7 +109,7 @@ export default function GrokImport({
       )}
       <footer className="modal-actions">
         <button className="secondary" disabled={busy} onClick={close}>
-          取消
+          {tr`取消`}
         </button>
         <button
           className="primary"
@@ -124,14 +125,14 @@ export default function GrokImport({
               .then((state) => {
                 token.current = null;
                 update(state);
-                notify("Grok 已导入并接入");
+                notify(tr`Grok 已导入并接入`);
                 close();
               })
               .catch((e) => setError(errorOf(e).message))
               .finally(() => setBusy(false));
           }}
         >
-          导入并接入
+          {tr`导入并接入`}
         </button>
       </footer>
     </Modal>

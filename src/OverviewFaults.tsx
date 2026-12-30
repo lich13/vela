@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { CircleCheck } from "lucide-react";
 import { command } from "./bridge";
 import type { Go } from "./destination";
@@ -72,17 +73,17 @@ export default function OverviewFaults({
         .entry(fault.clientId)
         .get()
         ?.providers.find((p) => p.id === fault.providerId)?.name) ||
-    (fault.providerId ? `供应商 ${fault.providerId.slice(0, 8)}` : "");
+    (fault.providerId ? tr`供应商 ${fault.providerId.slice(0, 8)}` : "");
   return (
-    <section className="overview-faults" aria-label="最近异常">
+    <section className="overview-faults" aria-label={tr`最近异常`}>
       <div className="group-heading">
-        <h2>最近异常</h2>
+        <h2>{tr`最近异常`}</h2>
         <button
           type="button"
           className="text-button"
           onClick={() => go({ page: "logs" })}
         >
-          查看全部
+          {tr`查看全部`}
         </button>
       </div>
       <div className="group">
@@ -94,19 +95,19 @@ export default function OverviewFaults({
               className="text-button"
               onClick={() => void refresh()}
             >
-              重试
+              {tr`重试`}
             </button>
           </p>
         )}
         {!value && !error && (
-          <div className="group-row" role="status" aria-label="正在读取最近异常">
+          <div className="group-row" role="status" aria-label={tr`正在读取最近异常`}>
             <span className="skeleton" style={{ width: "60%" }} />
           </div>
         )}
         {value?.length === 0 && (
           <div className="empty">
             <CircleCheck size={20} />
-            <p>没有上游异常</p>
+            <p>{tr`没有上游异常`}</p>
           </div>
         )}
         {value?.map((fault) => (
@@ -135,7 +136,7 @@ export default function OverviewFaults({
               <span className="dot" />
               <strong>
                 {provider(fault) ||
-                  (fault.clientId ? clientName(fault.clientId) : "应用")}
+                  (fault.clientId ? clientName(fault.clientId) : tr`应用`)}
               </strong>
               <span className={`tag ${fault.serious ? "error" : "warning"}`}>
                 {fault.code}

@@ -1,7 +1,8 @@
+import { tr } from "./i18n";
 import { dshRouteLabel } from "./dsh-profile";
 import type { DshProfileCurrent } from "./types";
 
-const NAME = "各 profile 新会话线路";
+const NAME = tr`各 profile 新会话线路`;
 
 /**
  * Where each DSH profile's new sessions start, a row to a profile: in the

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import type { GatewayEdit } from "./bridge-contracts";
@@ -103,7 +104,7 @@ export default function ProviderForm({
     if (!item || fieldsDiffer(base, value)) {
       const provider = await send(
         formEdit(clientId, value, item),
-        !item || receives ? undefined : "供应商已保存",
+        !item || receives ? undefined : tr`供应商已保存`,
       );
       // One added without a name goes by its host's from here on.
       if (!value.name.trim() && provider)
@@ -124,11 +125,11 @@ export default function ProviderForm({
             handoffAfterCompaction: takesCompacted(value.receiving),
             takeNewThreads: takesNew(value.receiving),
           },
-          item ? "供应商已保存" : undefined,
+          item ? tr`供应商已保存` : undefined,
         );
       } catch (e) {
         const { code, message } = errorOf(e);
-        throw { code, message: `接收范围未保存，其余设置已保存：${message}` };
+        throw { code, message: tr`接收范围未保存，其余设置已保存：${message}` };
       }
     dialog?.added(id);
   };
@@ -249,11 +250,11 @@ export default function ProviderForm({
               disabled={busy}
               onClick={dialog.cancel}
             >
-              取消
+              {tr`取消`}
             </button>
             <button className="primary" disabled={busy}>
               {busy && <LoaderCircle size={15} className="spin" />}
-              {failed ? "重试" : "保存"}
+              {failed ? tr`重试` : tr`保存`}
             </button>
           </div>
         </>

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { Plus } from "lucide-react";
 import type { Field, Path } from "./claude-settings";
@@ -24,9 +25,9 @@ import { leaf, nodeAt, type ConfigTreeNode, type Leaf } from "./config-tree";
 import { useTreePatches } from "./config-tree-patches";
 import Skeleton from "./Skeleton";
 
-const everything = "全部设置";
+const everything = tr`全部设置`;
 /** A table where a form expects a value is edited in the structure tree. */
-const inTree = `在“${everything}”中编辑`;
+const inTree = tr`在“${everything}”中编辑`;
 
 /** The label column of a tree row, then whatever stands for its value. */
 function Row({
@@ -46,7 +47,7 @@ function Row({
           description ? `${path.join(".")}\n${description}` : path.join(".")
         }
       >
-        {typeof last === "number" ? `第 ${last + 1} 项` : last}
+        {typeof last === "number" ? tr`第 ${last + 1} 项` : last}
       </span>
       <div className="setting-value">{children}</div>
     </div>
@@ -81,10 +82,10 @@ function AddItem({
       }}
     >
       <input
-        aria-label={`添加 ${name}`}
+        aria-label={tr`添加 ${name}`}
         type={numeric ? "number" : "text"}
         step="any"
-        placeholder="添加一项"
+        placeholder={tr`添加一项`}
         autoComplete="off"
         spellCheck={false}
         value={draft}
@@ -92,7 +93,7 @@ function AddItem({
       />
       <button
         className="icon-button"
-        aria-label={`确认添加 ${name}`}
+        aria-label={tr`确认添加 ${name}`}
         disabled={!valid}
       >
         <Plus size={15} />
@@ -115,17 +116,17 @@ function AddField({
     [key, setKey] = useState(""),
     [type, setType] = useState("string"),
     [draft, setDraft] = useState("");
-  const name = path.join(".") || "配置";
+  const name = path.join(".") || tr`配置`;
   if (!adding)
     return (
       <button
         type="button"
         className="text-button add-setting"
-        aria-label={`${name} 添加字段`}
+        aria-label={tr`${name} 添加字段`}
         onClick={() => setAdding(true)}
       >
         <Plus size={14} />
-        添加字段
+        {tr`添加字段`}
       </button>
     );
   const credential = credentialPath([...path, key]);
@@ -150,44 +151,44 @@ function AddField({
       }}
     >
       <input
-        aria-label={`${name} 字段名称`}
-        placeholder="字段名称"
+        aria-label={tr`${name} 字段名称`}
+        placeholder={tr`字段名称`}
         autoComplete="off"
         spellCheck={false}
         value={key}
         onChange={(e) => setKey(e.target.value)}
       />
       <select
-        aria-label={`${name} 字段类型`}
+        aria-label={tr`${name} 字段类型`}
         value={type}
         onChange={(e) => setType(e.target.value)}
       >
-        <option value="string">文本</option>
-        <option value="number">数字</option>
-        <option value="boolean">开关</option>
+        <option value="string">{tr`文本`}</option>
+        <option value="number">{tr`数字`}</option>
+        <option value="boolean">{tr`开关`}</option>
       </select>
       {type !== "boolean" && (
         <input
-          aria-label={`${name} 字段值`}
+          aria-label={tr`${name} 字段值`}
           type={type === "number" ? "number" : "text"}
           step="any"
-          placeholder="值"
+          placeholder={tr`值`}
           autoComplete="off"
           spellCheck={false}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
         />
       )}
-      {credential && <span className="config-readonly">凭据在原文中编辑</span>}
+      {credential && <span className="config-readonly">{tr`凭据在原文中编辑`}</span>}
       <button className="secondary" disabled={!valid}>
-        添加
+        {tr`添加`}
       </button>
       <button
         type="button"
         className="text-button"
         onClick={() => setAdding(false)}
       >
-        取消
+        {tr`取消`}
       </button>
     </form>
   );
@@ -292,8 +293,8 @@ function TreeNode({
           label={path.join(".")}
         />
         <Remove
-          label={`删除 ${path.join(".")}`}
-          title="删除（恢复默认）"
+          label={tr`删除 ${path.join(".")}`}
+          title={tr`删除（恢复默认）`}
           onClick={() => editing.change(path, undefined)}
         />
       </Row>
@@ -364,8 +365,8 @@ function AddTable({
       }}
     >
       <input
-        aria-label={`新${spec.label}名称`}
-        placeholder="名称"
+        aria-label={tr`新${spec.label}名称`}
+        placeholder={tr`名称`}
         autoComplete="off"
         spellCheck={false}
         value={name}
@@ -373,7 +374,7 @@ function AddTable({
       />
       {spec.first.length > 1 && (
         <select
-          aria-label={`新${spec.label}首个字段`}
+          aria-label={tr`新${spec.label}首个字段`}
           value={key}
           onChange={(e) => setKey(e.target.value)}
         >
@@ -385,7 +386,7 @@ function AddTable({
         </select>
       )}
       <input
-        aria-label={`新${spec.label}${label(key)}`}
+        aria-label={tr`新${spec.label}${label(key)}`}
         placeholder={label(key)}
         autoComplete="off"
         spellCheck={false}
@@ -393,7 +394,7 @@ function AddTable({
         onChange={(e) => setDraft(e.target.value)}
       />
       <button className="secondary" disabled={!valid}>
-        添加
+        {tr`添加`}
       </button>
     </form>
   );
@@ -439,13 +440,13 @@ function Table({
             key={key}
             {...setting([...path, key])}
           >
-            <label title={hint ? `${hint}（${key}）` : key}>{label}</label>
+            <label title={hint ? tr`${hint}（${key}）` : key}>{label}</label>
             <div className="setting-value">
               {node.entries.some(([k]) => k === key) ? (
                 secretRow
               ) : (
                 <>
-                  <span className="config-readonly">未设置</span>
+                  <span className="config-readonly">{tr`未设置`}</span>
                   {sourceOnly}
                 </>
               )}
@@ -501,7 +502,7 @@ function Tables({
   const called = /^\w/.test(spec.label) ? ` ${spec.label}` : spec.label;
   return (
     <>
-      {entries.length === 0 && <p className="muted">还没有{called}</p>}
+      {entries.length === 0 && <p className="muted">{tr`还没有${called}`}</p>}
       {current && (
         <SubTabs
           label={spec.label}
@@ -534,7 +535,7 @@ function Tables({
         />
       )}
       <section>
-        <h3>添加{called}</h3>
+        <h3>{tr`添加${called}`}</h3>
         <AddTable
           spec={spec}
           taken={entries.map(([name]) => name)}
@@ -553,7 +554,7 @@ const nested = (tree: ConfigTreeNode) =>
         .filter(([, node]) => node.kind === "table" || node.kind === "array")
         .map(([key]) => key)
     : [];
-const plainKeys = "顶层字段";
+const plainKeys = tr`顶层字段`;
 
 /** One of the file's tables or lists, or with none named its plain keys. */
 function Top({
@@ -596,7 +597,7 @@ function Everything({
     <>
       {keys.length > 0 && (
         <SubTabs
-          label={`${everything}分栏`}
+          label={tr`${everything}分栏`}
           tabs={[plainKeys, ...keys]}
           titles={[undefined, ...keys.map((key) => rest.describe?.([key]))]}
           shown={shown === undefined ? 0 : keys.indexOf(shown) + 1}
@@ -654,7 +655,7 @@ export default function ConfigTreeSettings({
   };
   return (
     <ConfigForm
-      label="配置分组"
+      label={tr`配置分组`}
       groups={groups}
       entries={() =>
         !live
@@ -702,7 +703,7 @@ export default function ConfigTreeSettings({
           <>
             {unreadable && (
               <p className="inline-error" role="alert">
-                {unreadable}；请切换到原文模式修正
+                {tr`${unreadable}；请切换到原文模式修正`}
               </p>
             )}
             {error && (
@@ -711,7 +712,7 @@ export default function ConfigTreeSettings({
               </p>
             )}
             {!live ? (
-              !unreadable && <Skeleton rows={6} label="正在读取配置结构…" />
+              !unreadable && <Skeleton rows={6} label={tr`正在读取配置结构…`} />
             ) : group !== undefined && fields[group] ? (
               <Settings
                 fields={fields[group]}
@@ -736,11 +737,11 @@ export default function ConfigTreeSettings({
                   <Children node={live} path={[]} {...rest} />
                 </div>
               ) : (
-                <div className="empty">文件中还没有设置</div>
+                <div className="empty">{tr`文件中还没有设置`}</div>
               )
             ) : (
               <div className="group">
-                <Row path={["配置"]}>{sourceOnly}</Row>
+                <Row path={[tr`配置`]}>{sourceOnly}</Row>
               </div>
             )}
           </>

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useMemo, useState } from "react";
 import UsageSearch from "./UsageSearch";
 import { Spark } from "./UsageCurvePlots";
@@ -96,20 +97,20 @@ export default function UsageCurvesPanel({
   if (!curves || !series)
     return unread ? (
       <div className="usage-empty" role="alert">
-        曲线没有读到
+        {tr`曲线没有读到`}
       </div>
     ) : (
       <div className="usage-empty" aria-busy="true">
-        正在读取曲线…
+        {tr`正在读取曲线…`}
       </div>
     );
   if (!series.length)
-    return <div className="usage-empty">这段时间没有可统计的请求</div>;
+    return <div className="usage-empty">{tr`这段时间没有可统计的请求`}</div>;
   const label = (row: Series) => labelOf(row, name);
   // A host's row is told apart by the providers it stands for.
   const hint = (row: Series) =>
     row.kind === "group" && row.members?.length
-      ? row.members.map(name).join("、")
+      ? row.members.map(name).join(tr`、`)
       : label(row);
   // A host is found by the name of any provider it stands for.
   const wanted = find.trim().toLowerCase();
@@ -138,7 +139,7 @@ export default function UsageCurvesPanel({
   const known = failuresSince < curves.end;
   const since =
     known && failuresSince >= curves.start + curves.step
-      ? `自 ${date(failuresSince)} ${clock(failuresSince)} 起`
+      ? tr`自 ${date(failuresSince)} ${clock(failuresSince)} 起`
       : null;
   // A provider shown apart from the others of its host can go back to them.
   const whole =
@@ -147,8 +148,8 @@ export default function UsageCurvesPanel({
       : undefined;
   return (
     <section className="group usage-curves" aria-busy={stale}>
-      <aside className="curve-rail" aria-label="供应商">
-        <UsageSearch label="筛选供应商" onSearch={setFind} />
+      <aside className="curve-rail" aria-label={tr`供应商`}>
+        <UsageSearch label={tr`筛选供应商`} onSearch={setFind} />
         {listed.length ? (
           <ul className="curve-picks">
             {listed.map((row) => {
@@ -170,18 +171,18 @@ export default function UsageCurvesPanel({
                       <Spark trend={row.trend} top={sparkTop} />
                       <small>
                         {row.failures.limited
-                          ? `429 ${compact(row.failures.limited)} 次`
+                          ? tr`429 ${compact(row.failures.limited)} 次`
                           : lost
-                            ? `失败 ${compact(lost)} 次`
+                            ? tr`失败 ${compact(lost)} 次`
                             : ended
-                              ? "无失败"
+                              ? tr`无失败`
                               : row.recorded
-                                ? "结果未知"
-                                : "失败不可知"}
+                                ? tr`结果未知`
+                                : tr`失败不可知`}
                         {" · "}
                         {ended
-                          ? `共 ${compact(ended)}`
-                          : `${compact(row.requests)} 次请求`}
+                          ? tr`共 ${compact(ended)}`
+                          : tr`${compact(row.requests)} 次请求`}
                       </small>
                     </span>
                   </button>
@@ -190,7 +191,7 @@ export default function UsageCurvesPanel({
             })}
           </ul>
         ) : (
-          <p className="curve-none">没有名称包含“{find.trim()}”的供应商</p>
+          <p className="curve-none">{tr`没有名称包含“${find.trim()}”的供应商`}</p>
         )}
       </aside>
       <div className="curve-main">
@@ -218,7 +219,7 @@ export default function UsageCurvesPanel({
                         );
                       }}
                     >
-                      拆分
+                      {tr`拆分`}
                     </button>
                   )}
                   {whole && (
@@ -229,90 +230,89 @@ export default function UsageCurvesPanel({
                         onPart(whole.host as string, false, whole.id, "")
                       }
                     >
-                      合并同域
+                      {tr`合并同域`}
                     </button>
                   )}
                 </div>
                 <p>
-                  {edge(curves.start)} 至 {edge(curves.end)}，每格{" "}
-                  {stepLabel(curves.step)}
+                  {tr`${edge(curves.start)} 至 ${edge(curves.end)}，每格 ${stepLabel(curves.step)}`}
                 </p>
               </div>
-              <div className="segmented" role="group" aria-label="显示方式">
+              <div className="segmented" role="group" aria-label={tr`显示方式`}>
                 <button
                   type="button"
                   aria-pressed={!table}
                   onClick={() => setTable(false)}
                 >
-                  曲线
+                  {tr`曲线`}
                 </button>
                 <button
                   type="button"
                   aria-pressed={table}
                   onClick={() => setTable(true)}
                 >
-                  表格
+                  {tr`表格`}
                 </button>
               </div>
             </header>
             {!recorded && curves.journalError && (
               <p className="curve-note" role="note">
-                运行日志有异常（{curves.journalError}）
+                {tr`运行日志有异常（${curves.journalError}）`}
               </p>
             )}
             {!recorded && unrecorded && (
               <p className="curve-note" role="note">
-                网关记录已关闭
+                {tr`网关记录已关闭`}
               </p>
             )}
             <dl className="curve-figures">
               <div>
-                <dt>错误率</dt>
+                <dt>{tr`错误率`}</dt>
                 <dd>
                   <strong>
                     {known
                       ? percent(attempts ? failed / attempts : null)
-                      : "不可知"}
+                      : tr`不可知`}
                   </strong>
                   <span>
                     {!known
-                      ? "早于运行日志"
+                      ? tr`早于运行日志`
                       : attempts
-                        ? `${numeric(failed)} / ${numeric(attempts)} 次尝试失败`
-                        : "没有已知结果的尝试"}
+                        ? tr`${numeric(failed)} / ${numeric(attempts)} 次尝试失败`
+                        : tr`没有已知结果的尝试`}
                   </span>
                   {since && <span>{since}</span>}
                 </dd>
               </div>
               <div>
-                <dt>429 限流</dt>
+                <dt>{tr`429 限流`}</dt>
                 <dd>
                   <strong>
-                    {known ? numeric(chosen.failures.limited) : "不可知"}
+                    {known ? numeric(chosen.failures.limited) : tr`不可知`}
                   </strong>
                   <span>
                     {!known
-                      ? "早于运行日志"
+                      ? tr`早于运行日志`
                       : failed
-                        ? `占失败的 ${percent(chosen.failures.limited / failed)}`
-                        : "没有失败"}
+                        ? tr`占失败的 ${percent(chosen.failures.limited / failed)}`
+                        : tr`没有失败`}
                   </span>
                   {since && <span>{since}</span>}
                 </dd>
               </div>
               <div>
-                <dt>首字中位</dt>
+                <dt>{tr`首字中位`}</dt>
                 <dd>
                   <strong>{firstTokenLabel(chosen.firstToken.p50)}</strong>
                   <span>
                     {chosen.firstToken.samples
-                      ? `${numeric(chosen.firstToken.samples)} 个样本`
-                      : "没有首字样本"}
+                      ? tr`${numeric(chosen.firstToken.samples)} 个样本`
+                      : tr`没有首字样本`}
                   </span>
                 </dd>
               </div>
               <div>
-                <dt>首字 P90</dt>
+                <dt>{tr`首字 P90`}</dt>
                 <dd>
                   <strong>{firstTokenLabel(chosen.firstToken.p90)}</strong>
                 </dd>
@@ -333,7 +333,7 @@ export default function UsageCurvesPanel({
                         ),
                     )}
                   </div>
-                  <ul className="curve-legend" aria-label="失败构成">
+                  <ul className="curve-legend" aria-label={tr`失败构成`}>
                     {kinds.map(({ key, label }) => (
                       <li key={key} data-kind={key}>
                         <i aria-hidden="true" />
@@ -347,7 +347,7 @@ export default function UsageCurvesPanel({
                   </ul>
                 </>
               ) : (
-                <p>这段时间早于运行日志，失败构成不可知</p>
+                <p>{tr`这段时间早于运行日志，失败构成不可知`}</p>
               )}
             </div>
             <Stage
@@ -361,7 +361,7 @@ export default function UsageCurvesPanel({
           </>
         ) : (
           <div className="usage-empty">
-            “{name(selected)}”在这段时间没有可统计的请求
+            {tr`“${name(selected)}”在这段时间没有可统计的请求`}
           </div>
         )}
       </div>

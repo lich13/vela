@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import "./styles/usage-clients.css";
 import { useState, type ReactNode } from "react";
 import Speedometer from "./Speedometer";
@@ -41,13 +42,13 @@ function TrackWindowBlock({
           <span>{title}</span>
           <span className="muted">
             {w.without === "disabled"
-              ? "此账号未开放"
+              ? tr`此账号未开放`
               : w.without === "noReset"
-                ? "未返回重置时间" +
+                ? tr`未返回重置时间` +
                   (w.remainingPercent != null
-                    ? ` · 剩余 ${w.remainingPercent.toFixed(1)}%`
+                    ? tr` · 剩余 ${w.remainingPercent.toFixed(1)}%`
                     : "")
-                : "未获取当前周期"}
+                : tr`未获取当前周期`}
           </span>
         </div>
       </div>
@@ -60,7 +61,7 @@ function TrackWindowBlock({
         <span>{title}</span>
         {remaining != null && tone && (
           <span className="usage-quota-left" data-tone={tone}>
-            配额剩余 {formatRemainingPercent(remaining)}
+            {tr`配额剩余 ${formatRemainingPercent(remaining)}`}
           </span>
         )}
         <strong title={w.costUsd}>
@@ -69,7 +70,7 @@ function TrackWindowBlock({
       </div>
       {remaining != null && tone && (
         <RemainingBar
-          label={`${title} 配额剩余`}
+          label={tr`${title} 配额剩余`}
           remaining={remaining}
           tone={tone}
         />
@@ -79,7 +80,7 @@ function TrackWindowBlock({
       </p>
       <WindowStats usage={w}>
         <div>
-          <dt>思考</dt>
+          <dt>{tr`思考`}</dt>
           <dd title={numeric(w.reasoningTokens)}>
             {compact(w.reasoningTokens)}
           </dd>
@@ -115,17 +116,16 @@ function ShareRow({
         />
       </div>
       <span>{row.sharePercent.toFixed(1)}%</span>
-      <span title={`${numeric(row.requests)} 次请求`}>
-        {compact(row.requests)} 请求
+      <span title={tr`${numeric(row.requests)} 次请求`}>
+        {tr`${compact(row.requests)} 请求`}
       </span>
       <span title={`${numeric(row.tokens)} Token`}>
         {compact(row.tokens)} Token
       </span>
       <span
-        title={`思考 ${row.reasoningReported === false ? "—" : numeric(row.reasoningTokens)}`}
+        title={tr`思考 ${row.reasoningReported === false ? "—" : numeric(row.reasoningTokens)}`}
       >
-        思考{" "}
-        {row.reasoningReported === false ? "—" : compact(row.reasoningTokens)}
+        {tr`思考 ${row.reasoningReported === false ? "—" : compact(row.reasoningTokens)}`}
       </span>
       <b title={row.costUsd}>{cost}</b>
       {action}
@@ -182,7 +182,7 @@ export default function UsageAntigravity({
   if (!stats) {
     return (
       <p className="usage-empty">
-        {busy ? `正在加载 ${label} 统计…` : `暂无 ${label} 用量数据`}
+        {busy ? tr`正在加载 ${label} 统计…` : tr`暂无 ${label} 用量数据`}
       </p>
     );
   }
@@ -190,14 +190,14 @@ export default function UsageAntigravity({
   const mix = stats.tokenMix;
   const account = stats.accounts.find((a) => a.id === accountId);
   const segments = [
-    { key: "input", label: "新输入", value: mix.input },
-    { key: "cacheRead", label: "缓存读取", value: mix.cacheRead },
-    { key: "cacheWrite", label: "缓存写入", value: mix.cacheWrite },
+    { key: "input", label: tr`新输入`, value: mix.input },
+    { key: "cacheRead", label: tr`缓存读取`, value: mix.cacheRead },
+    { key: "cacheWrite", label: tr`缓存写入`, value: mix.cacheWrite },
     ...(mix.reasoningReported === false
-      ? [{ key: "visibleOutput", label: "输出", value: mix.output }]
+      ? [{ key: "visibleOutput", label: tr`输出`, value: mix.output }]
       : [
-          { key: "visibleOutput", label: "可见输出", value: mix.visibleOutput },
-          { key: "reasoning", label: "思考输出", value: mix.reasoning },
+          { key: "visibleOutput", label: tr`可见输出`, value: mix.visibleOutput },
+          { key: "reasoning", label: tr`思考输出`, value: mix.reasoning },
         ]),
   ];
   const segmentTotal = segments.reduce((sum, item) => sum + item.value, 0);
@@ -210,20 +210,20 @@ export default function UsageAntigravity({
 
   return (
     <div className="usage-ag-panel" aria-busy={busy}>
-      <section className="group usage-mix" aria-label="Token 构成与缓存节省">
+      <section className="group usage-mix" aria-label={tr`Token 构成与缓存节省`}>
         <div className="usage-ag-kpis">
           <div>
-            <span>请求轮次</span>
+            <span>{tr`请求轮次`}</span>
             <strong title={numeric(stats.requests)}>
               {compact(stats.requests)}
             </strong>
           </div>
           <div>
-            <span>估算费用</span>
+            <span>{tr`估算费用`}</span>
             <strong title={stats.costUsd}>{totalCostLabel}</strong>
           </div>
           <div>
-            <span>思考占输出比</span>
+            <span>{tr`思考占输出比`}</span>
             <strong>
               {mix.thinkingSharePercent == null
                 ? "—"
@@ -231,7 +231,7 @@ export default function UsageAntigravity({
             </strong>
           </div>
           <div>
-            <span>缓存命中率</span>
+            <span>{tr`缓存命中率`}</span>
             <strong
               title={
                 mix.cacheInputEligible
@@ -245,7 +245,7 @@ export default function UsageAntigravity({
             </strong>
           </div>
           <div>
-            <span>缓存估算节省</span>
+            <span>{tr`缓存估算节省`}</span>
             <strong title={mix.cacheSavingsUsd}>
               {money(mix.cacheSavingsUsd)}
             </strong>
@@ -255,7 +255,7 @@ export default function UsageAntigravity({
         <div
           className="usage-ag-mix-bar"
           role="img"
-          aria-label={`Token 构成：总计 ${numeric(mix.total)}`}
+          aria-label={tr`Token 构成：总计 ${numeric(mix.total)}`}
         >
           {segments
             .filter((s) => s.value > 0)
@@ -264,7 +264,7 @@ export default function UsageAntigravity({
                 key={s.key}
                 data-segment={s.key}
                 style={{ flexGrow: s.value / segmentTotal }}
-                title={`${s.label}：${numeric(s.value)}`}
+                title={tr`${s.label}：${numeric(s.value)}`}
               />
             ))}
         </div>
@@ -281,12 +281,12 @@ export default function UsageAntigravity({
       </section>
 
       {client === "antigravity" && (
-        <section className="usage-ag-accounts" aria-label="账号周期用量">
+        <section className="usage-ag-accounts" aria-label={tr`账号周期用量`}>
           <label className="group-heading">
-            <span>账号用量</span>
+            <span>{tr`账号用量`}</span>
             <select
               className="compact"
-              aria-label="Antigravity 用量账号"
+              aria-label={tr`Antigravity 用量账号`}
               value={accountId}
               disabled={!stats.accounts.length}
               onChange={(e) =>
@@ -297,12 +297,12 @@ export default function UsageAntigravity({
               }
             >
               <option value="" disabled>
-                {stats.accounts.length ? "选择账号" : "暂无账号"}
+                {stats.accounts.length ? tr`选择账号` : tr`暂无账号`}
               </option>
               {stats.accounts.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name}
-                  {a.id === currentAccountId ? "（当前）" : ""}
+                  {a.id === currentAccountId ? tr`（当前）` : ""}
                 </option>
               ))}
             </select>
@@ -350,7 +350,7 @@ export default function UsageAntigravity({
                                 ?.tracks.find((t) => t.id === track.id) ??
                               idleRate
                             }
-                            label={`${track.label} 速率`}
+                            label={tr`${track.label} 速率`}
                             color={speedColors.antigravity}
                           />
                         )}
@@ -359,17 +359,17 @@ export default function UsageAntigravity({
                             className="usage-quota-left"
                             data-tone={trackTone}
                           >
-                            最低剩余 {formatRemainingPercent(trackRemaining)}
+                            {tr`最低剩余 ${formatRemainingPercent(trackRemaining)}`}
                           </span>
                         )}
                       </header>
                       <div className="usage-ag-windows">
                         <TrackWindowBlock
-                          title="当前 5h"
+                          title={tr`当前 5h`}
                           window={track.burst5h}
                         />
                         <TrackWindowBlock
-                          title="当前 7d"
+                          title={tr`当前 7d`}
                           window={track.weekly7d}
                         />
                       </div>
@@ -384,10 +384,10 @@ export default function UsageAntigravity({
 
       {(stats.providers ?? []).length > 0 && (
         <section
-          aria-label={client === "antigravity" ? "账号分布" : "供应商分布"}
+          aria-label={client === "antigravity" ? tr`账号分布` : tr`供应商分布`}
         >
           <div className="group-heading">
-            <h2>{client === "antigravity" ? "账号分布" : "供应商分布"}</h2>
+            <h2>{client === "antigravity" ? tr`账号分布` : tr`供应商分布`}</h2>
           </div>
           <div className="group usage-ag-families">
             {(stats.providers ?? []).map((prov) => {
@@ -396,7 +396,7 @@ export default function UsageAntigravity({
                 (providerName
                   ? providerName(prov.id === "session" ? null : prov.id)
                   : prov.id === "session"
-                    ? "本机会话"
+                    ? tr`本机会话`
                     : prov.id);
               const active = selectedProvider === prov.id;
               return (
@@ -417,11 +417,11 @@ export default function UsageAntigravity({
                         className="text-button"
                         aria-pressed={active}
                         aria-label={
-                          active ? `取消按 ${label} 筛选` : `按 ${label} 筛选`
+                          active ? tr`取消按 ${label} 筛选` : tr`按 ${label} 筛选`
                         }
                         onClick={() => onSelectProvider(active ? "" : prov.id)}
                       >
-                        {active ? "已筛选" : "筛选"}
+                        {active ? tr`已筛选` : tr`筛选`}
                       </button>
                     )
                   }
@@ -434,10 +434,10 @@ export default function UsageAntigravity({
 
       {stats.families.length > 0 && (
         <section
-          aria-label={client === "antigravity" ? "模型家族分布" : "模型分布"}
+          aria-label={client === "antigravity" ? tr`模型家族分布` : tr`模型分布`}
         >
           <div className="group-heading">
-            <h2>{client === "antigravity" ? "模型家族分布" : "模型分布"}</h2>
+            <h2>{client === "antigravity" ? tr`模型家族分布` : tr`模型分布`}</h2>
           </div>
           <div className="group usage-ag-families">
             {stats.families.map((fam) => (

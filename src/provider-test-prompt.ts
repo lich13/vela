@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { confirmAction } from "./confirmation";
 import { useCommand } from "./pinned";
@@ -31,7 +32,7 @@ export function useTestPrompt(initial: string | undefined) {
       try {
         while (draft.current !== null && draft.current !== saved.current) {
           const value = draft.current;
-          if (!value.trim()) throw new Error("文案不能为空，原文案已保留。");
+          if (!value.trim()) throw new Error(tr`文案不能为空，原文案已保留。`);
           setSaving(true);
           await command("provider_test_save_prompt", { prompt: value });
           saved.current = value;
@@ -68,7 +69,7 @@ export function useTestPrompt(initial: string | undefined) {
     const leave = async (onBeforeConfirm?: () => Promise<void>) => {
       if (await flush()) return true;
       await onBeforeConfirm?.();
-      if (!(await confirmAction("全局测试文案尚未保存。放弃本次输入并离开？")))
+      if (!(await confirmAction(tr`全局测试文案尚未保存。放弃本次输入并离开？`)))
         return false;
       draft.current = saved.current;
       setPrompt(saved.current);

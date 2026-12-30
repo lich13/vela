@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import { errorOf, type StartupState } from "./types";
@@ -47,7 +48,7 @@ export default function StartupSettings() {
           disabled={busy || !state}
           onChange={(enabled) => void update(enabled)}
         >
-          开机静默启动
+          {tr`开机静默启动`}
         </Switch>
       </div>
       {(error || (!state && readError)) && (

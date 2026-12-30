@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { memo, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import {
@@ -21,7 +22,7 @@ export const initialRanking: RankingView = { page: 1, sort: "requests", asc: fal
 
 function NumberValue({
   value,
-  missing = "历史缺失",
+  missing = tr`历史缺失`,
 }: {
   value: number | null | undefined;
   missing?: string;
@@ -98,9 +99,9 @@ const UsageRanking = memo(function UsageRanking({
           <tr>
             <th>{kind}</th>
             {[
-              ["requests", "请求"],
+              ["requests", tr`请求`],
               ["tokens", "Token"],
-              ["cost", "费用"],
+              ["cost", tr`费用`],
             ].map(([key, label]) => (
               <th key={key} className="is-end">
                 <button
@@ -123,7 +124,7 @@ const UsageRanking = memo(function UsageRanking({
                 </button>
               </th>
             ))}
-            <th className="is-end">成功率</th>
+            <th className="is-end">{tr`成功率`}</th>
             <th className="is-end">
               <button
                 onClick={() =>
@@ -135,7 +136,7 @@ const UsageRanking = memo(function UsageRanking({
                   })
                 }
               >
-                平均首字
+                {tr`平均首字`}
                 {view.sort === "firstToken" &&
                   (view.asc ? (
                     <ArrowUp size={12} />
@@ -182,7 +183,7 @@ const UsageRanking = memo(function UsageRanking({
         </tbody>
       </table>
       {!sorted.length && !unread && (
-        <div className="usage-empty">暂无数据</div>
+        <div className="usage-empty">{tr`暂无数据`}</div>
       )}
     </>
   );
@@ -196,7 +197,7 @@ function SuccessRate({ totals }: { totals: Totals }) {
   const [focused, setFocused] = useState(false);
   if (!totals.statusKnown) return <>—</>;
   const rate = `${((totals.success / totals.statusKnown) * 100).toFixed(1)}%`;
-  const counts = `成功 ${numeric(totals.success)} · 错误 ${numeric(
+  const counts = tr`成功 ${numeric(totals.success)} · 错误 ${numeric(
     totals.statusKnown - totals.success,
   )}`;
   return (
@@ -204,7 +205,7 @@ function SuccessRate({ totals }: { totals: Totals }) {
       tabIndex={0}
       className="usage-number"
       title={counts}
-      aria-label={`${rate}，${counts}`}
+      aria-label={tr`${rate}，${counts}`}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
     >

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 // The kinds of request the usage pages tell apart, as the usage database names
 // them, and what each is called there.
 export type UsageOperation =
@@ -17,16 +18,16 @@ export const OPERATION_LABELS: Record<
   UsageOperation,
   { name: string; short: string }
 > = {
-  model: { name: "生成", short: "生成" },
-  compaction: { name: "压缩", short: "压缩" },
-  web_search: { name: "网络搜索", short: "搜索" },
-  web_fetch: { name: "网页抓取", short: "抓取" },
-  image_generation: { name: "图片生成", short: "图片" },
-  embedding: { name: "向量嵌入", short: "嵌入" },
-  ocr: { name: "文字识别", short: "识别" },
-  asr: { name: "语音转写", short: "转写" },
-  tts: { name: "语音合成", short: "合成" },
-  document_parse: { name: "文档解析", short: "解析" },
+  model: { name: tr`生成`, short: tr`生成` },
+  compaction: { name: tr`压缩`, short: tr`压缩` },
+  web_search: { name: tr`网络搜索`, short: tr`搜索` },
+  web_fetch: { name: tr`网页抓取`, short: tr`抓取` },
+  image_generation: { name: tr`图片生成`, short: tr`图片` },
+  embedding: { name: tr`向量嵌入`, short: tr`嵌入` },
+  ocr: { name: tr`文字识别`, short: tr`识别` },
+  asr: { name: tr`语音转写`, short: tr`转写` },
+  tts: { name: tr`语音合成`, short: tr`合成` },
+  document_parse: { name: tr`文档解析`, short: tr`解析` },
 };
 
 // The requests of a tool a provider runs beside its models: they name no

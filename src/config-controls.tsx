@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import {
   useLayoutEffect,
   useRef,
@@ -34,12 +35,12 @@ export type Editing = {
   secret: (path: Path) => boolean;
 };
 /** Shown in place of a control for values a form cannot hold. */
-export const sourceOnly = <span className="config-readonly">在原文中编辑</span>;
+export const sourceOnly = <span className="config-readonly">{tr`在原文中编辑`}</span>;
 /** Shared read-only masked secret indicator used across visual config editors. */
 export const secretRow = (
   <>
     <span className="config-readonly">
-      <code>••••••••</code>已设置
+      <code>••••••••</code>{tr`已设置`}
     </span>
     {sourceOnly}
   </>
@@ -101,7 +102,7 @@ function Switch({
         disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
       />
-      <span>{unset ? "默认" : on ? "开启" : "关闭"}</span>
+      <span>{unset ? tr`默认` : on ? tr`开启` : tr`关闭`}</span>
     </span>
   );
 }
@@ -188,8 +189,8 @@ export function Scalar({
           value !== undefined
             ? undefined
             : field?.initial === undefined || field.initial === ""
-              ? "默认"
-              : `默认（${field.initial}）`
+              ? tr`默认`
+              : tr`默认（${field.initial}）`
         }
         value={
           draft ?? (value === undefined || value === null ? "" : String(value))
@@ -237,8 +238,8 @@ export function Scalar({
         <button
           type="button"
           className="icon-button"
-          aria-label={`${label} 改为${asSwitch ? "输入框" : "开关"}`}
-          title={asSwitch ? "改为输入框" : "改为开关"}
+          aria-label={tr`${label} 改为${asSwitch ? tr`输入框` : tr`开关`}`}
+          title={asSwitch ? tr`改为输入框` : tr`改为开关`}
           onClick={() => setTurned(!asSwitch)}
         >
           {asSwitch ? <TextCursorInput size={14} /> : <ToggleLeft size={14} />}
@@ -263,8 +264,8 @@ export const Reset = ({
   <button
     type="button"
     className="icon-button reset"
-    aria-label={`${name}恢复默认`}
-    title="恢复默认"
+    aria-label={tr`${name}恢复默认`}
+    title={tr`恢复默认`}
     disabled={fixed || editing.get(path) === undefined}
     onClick={() => editing.change(path, undefined)}
   >
@@ -307,11 +308,11 @@ export function Setting({
   const unknownText = !unknown
     ? ""
     : flagUnknown && typeof value === "string" && value.endsWith("_UNSPECIFIED")
-      ? "未指定（默认）"
+      ? tr`未指定（默认）`
       : field.warnUnknown
-        ? `未列出的值（${String(value)}），保存时原样保留`
+        ? tr`未列出的值（${String(value)}），保存时原样保留`
         : flagUnknown
-          ? `未知当前值（${String(value)}）`
+          ? tr`未知当前值（${String(value)}）`
           : String(value);
   const initial = field.options?.find(([v]) => v === field.initial)?.[1];
   return (
@@ -340,7 +341,7 @@ export function Setting({
             }
           >
             <option value="__default__">
-              {initial ? `默认（${initial}）` : "默认"}
+              {initial ? tr`默认（${initial}）` : tr`默认`}
             </option>
             {unknown && <option value={String(value)}>{unknownText}</option>}
             {field.options?.map(([v, label]) => (
@@ -448,7 +449,7 @@ export function Box({
 /** Adds one item by its name to the box it closes. */
 export function AddRow({
   label,
-  placeholder = "添加一项",
+  placeholder = tr`添加一项`,
   valid = () => true,
   add,
 }: {
@@ -471,7 +472,7 @@ export function AddRow({
       }}
     >
       <input
-        aria-label={`添加${label}`}
+        aria-label={tr`添加${label}`}
         placeholder={placeholder}
         autoComplete="off"
         spellCheck={false}
@@ -480,8 +481,8 @@ export function AddRow({
       />
       <button
         className="icon-button"
-        aria-label={`确认添加${label}`}
-        title="添加"
+        aria-label={tr`确认添加${label}`}
+        title={tr`添加`}
         disabled={!ready}
       >
         <Plus size={15} />
@@ -491,7 +492,7 @@ export function AddRow({
 }
 export function Remove({
   label,
-  title = "删除",
+  title = tr`删除`,
   ...rest
 }: {
   label: string;
@@ -548,7 +549,7 @@ export function StringList({
             field={{ label, path, kind: "text" }}
           />
           <Remove
-            label={`删除${label} ${i + 1}`}
+            label={tr`删除${label} ${i + 1}`}
             onClick={() => editing.change([...path, i], undefined)}
           />
         </div>
@@ -595,8 +596,8 @@ function StringMap({
           }}
         >
           <input
-            aria-label={`${label} 新键`}
-            placeholder="键"
+            aria-label={tr`${label} 新键`}
+            placeholder={tr`键`}
             autoComplete="off"
             spellCheck={false}
             value={key}
@@ -604,8 +605,8 @@ function StringMap({
           />
           <Value
             type="text"
-            aria-label={`${label} 新值`}
-            placeholder="值"
+            aria-label={tr`${label} 新值`}
+            placeholder={tr`值`}
             autoComplete="off"
             spellCheck={false}
             value={draft}
@@ -613,8 +614,8 @@ function StringMap({
           />
           <button
             className="icon-button"
-            aria-label={`确认添加${label}`}
-            title="添加"
+            aria-label={tr`确认添加${label}`}
+            title={tr`添加`}
             disabled={!valid}
           >
             <Plus size={15} />
@@ -638,7 +639,7 @@ function StringMap({
               />
             )}
             <Remove
-              label={`删除${label} ${k}`}
+              label={tr`删除${label} ${k}`}
               onClick={() => editing.change([...path, k], undefined)}
             />
           </div>

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { CurrentConnection } from "./types";
 
 const key = "dsh-preferred-profile";
@@ -7,12 +8,12 @@ const key = "dsh-preferred-profile";
  * in, or anything else by the name it goes by.
  */
 export function dshRouteLabel(current: CurrentConnection): string {
-  if (current.kind === "gateway") return "网关";
-  if (current.kind === "official") return "官方 Key";
-  if (current.kind === "officialAccount") return "官方账号";
+  if (current.kind === "gateway") return tr`网关`;
+  if (current.kind === "official") return tr`官方 Key`;
+  if (current.kind === "officialAccount") return tr`官方账号`;
   const name = current.providerName || current.host;
-  if (name) return `其他（${name}）`;
-  return current.kind === "unknown" ? "无法判断" : "其他";
+  if (name) return tr`其他（${name}）`;
+  return current.kind === "unknown" ? tr`无法判断` : tr`其他`;
 }
 export function preferredDshProfile() {
   try {

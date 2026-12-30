@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { UsageState } from "./usage-types";
 
 export function syncStatus(state: UsageState | null, client: string) {
@@ -12,16 +13,16 @@ export function syncStatus(state: UsageState | null, client: string) {
     ) ||
     (!client && state.syncing)
   )
-    return "同步中…";
+    return tr`同步中…`;
   if (!reports.length) return "";
-  if (reports.every((r) => r.phase === "failed")) return "同步失败";
+  if (reports.every((r) => r.phase === "failed")) return tr`同步失败`;
   if (
     reports.some(
       (r) => r.phase === "failed" || r.phase === "partial" || r.errors > 0,
     )
   )
-    return "部分未同步";
-  return reports.every((r) => r.completedAt != null) ? "已同步" : "";
+    return tr`部分未同步`;
+  return reports.every((r) => r.completedAt != null) ? tr`已同步` : "";
 }
 /** Why the shown sources are not fully synced, for the status tooltip. */
 export function syncReason(state: UsageState | null, client: string) {

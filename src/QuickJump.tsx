@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Network, Search, type LucideIcon } from "lucide-react";
 import { clientName } from "./ClientSelection";
@@ -86,7 +87,7 @@ export default function QuickJump({
       ...clients.map((clientId) => ({
         key: clientId,
         name: clientName(clientId),
-        of: "网关",
+        of: tr`网关`,
         icon: Network,
         client: clientId,
         to: { page: "gateway" as const, clientId },
@@ -119,20 +120,20 @@ export default function QuickJump({
       {...frame.dialog}
       {...frame.backdrop}
       className="modal quick-jump"
-      aria-label="快速跳转"
+      aria-label={tr`快速跳转`}
     >
       <div className="quick-jump-field">
         <Search size={16} aria-hidden="true" />
         <input
           data-dialog-heading
           role="combobox"
-          aria-label="跳转到"
+          aria-label={tr`跳转到`}
           aria-expanded="true"
           aria-controls={list}
           aria-activedescendant={
             shown[marked] ? `${list}-${marked}` : undefined
           }
-          placeholder="跳转到页面、平台或供应商"
+          placeholder={tr`跳转到页面、平台或供应商`}
           autoComplete="off"
           spellCheck={false}
           value={query}
@@ -152,7 +153,7 @@ export default function QuickJump({
           }}
         />
       </div>
-      <ul id={list} role="listbox" aria-label="跳转目标">
+      <ul id={list} role="listbox" aria-label={tr`跳转目标`}>
         {shown.map((place, index) => {
           const Icon = place.icon;
           return (
@@ -176,11 +177,11 @@ export default function QuickJump({
             </li>
           );
         })}
-        {!shown.length && <li className="muted">没有匹配的结果</li>}
+        {!shown.length && <li className="muted">{tr`没有匹配的结果`}</li>}
       </ul>
       {error && (
         <p className="form-error" role="alert">
-          供应商读取失败：{error}
+          {tr`供应商读取失败：${error}`}
         </p>
       )}
     </dialog>

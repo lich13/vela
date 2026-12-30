@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { Attempt, Tokens, UsageSettings } from "./usage-types";
 import {
   OPERATION_UNITS,
@@ -6,20 +7,20 @@ import {
 } from "./usage-operations";
 
 export const logColumns = [
-  { id: "time", label: "结束时间", visible: true },
-  { id: "provider", label: "供应商·客户端", visible: true },
-  { id: "model", label: "模型", visible: true },
-  { id: "input", label: "输入", visible: true },
-  { id: "output", label: "输出", visible: true },
-  { id: "cacheRead", label: "缓存读", visible: true },
-  { id: "cacheWrite", label: "缓存写", visible: true },
-  { id: "reasoning", label: "推理", visible: false },
-  { id: "hitRate", label: "命中率", visible: false },
-  { id: "cost", label: "费用", visible: true },
-  { id: "firstToken", label: "首字", visible: true },
-  { id: "duration", label: "耗时", visible: true },
+  { id: "time", label: tr`结束时间`, visible: true },
+  { id: "provider", label: tr`供应商·客户端`, visible: true },
+  { id: "model", label: tr`模型`, visible: true },
+  { id: "input", label: tr`输入`, visible: true },
+  { id: "output", label: tr`输出`, visible: true },
+  { id: "cacheRead", label: tr`缓存读`, visible: true },
+  { id: "cacheWrite", label: tr`缓存写`, visible: true },
+  { id: "reasoning", label: tr`推理`, visible: false },
+  { id: "hitRate", label: tr`命中率`, visible: false },
+  { id: "cost", label: tr`费用`, visible: true },
+  { id: "firstToken", label: tr`首字`, visible: true },
+  { id: "duration", label: tr`耗时`, visible: true },
   { id: "speed", label: "tok/s", visible: true },
-  { id: "status", label: "状态码", visible: false },
+  { id: "status", label: tr`状态码`, visible: false },
 ] as const;
 export type LogColumn = (typeof logColumns)[number]["id"];
 export function columnVisible(
@@ -83,9 +84,9 @@ export function interruption(a: Attempt): "reported" | "partial" | null {
 }
 export const interruptionLabel = (a: Attempt) =>
   interruption(a) === "reported"
-    ? "中断·已获用量"
+    ? tr`中断·已获用量`
     : interruption(a) === "partial"
-      ? "中断·用量不全"
+      ? tr`中断·用量不全`
       : "";
 export function cacheHitRate(t: Tokens) {
   const full =
@@ -113,7 +114,7 @@ export function measuredFirstToken(a: Attempt, source: string): number | null {
     : null;
 }
 export const estimatedFirstTokenNote =
-  "按会话文件中请求发出与首个内容块的时间估算";
+  tr`按会话文件中请求发出与首个内容块的时间估算`;
 // A first token nothing measured: inferred from a session file and shown
 // only where there is no measurement.
 export function estimatedFirstToken(a: Attempt, source: string): number | null {
@@ -137,7 +138,7 @@ function speedOutput(a: Attempt): number | null {
     ? null
     : output;
 }
-export const generationSpeedBasis = "（输出 − 思考）÷ 生成耗时";
+export const generationSpeedBasis = tr`（输出 − 思考）÷ 生成耗时`;
 // Antigravity counts thinking in its output; set against the time after the
 // first content that gives speeds no model reaches, so only the rest is. A
 // window too short to measure, or one the wait before it dwarfs, gives none.
@@ -150,8 +151,8 @@ export function generationSpeed(a: Attempt): number | null {
   const speed = ((output - (a.tokens.reasoning ?? 0)) * 1000) / ms;
   return speed > 0 && speed <= 10_000 ? speed : null;
 }
-export const estimatedTimeNote = "按下一步开始时间估算";
-const speedFloorNote = "输出不足 200 Token 或耗时不足 1 秒，不计算速度";
+export const estimatedTimeNote = tr`按下一步开始时间估算`;
+const speedFloorNote = tr`输出不足 200 Token 或耗时不足 1 秒，不计算速度`;
 type LogTiming = {
   duration: number | null;
   // No duration was reported; this one is inferred.
@@ -187,9 +188,9 @@ export function logTiming(a: Attempt, source: string): LogTiming {
 
 // What a metered tool's answer lacked, when it succeeded unpriced.
 const uncounted: Record<ToolUnit, string> = {
-  page: "上游响应未给出页数，未定价",
-  second: "上游响应未给出音频时长，未定价",
-  character: "未能读出计费字数，未定价",
+  page: tr`上游响应未给出页数，未定价`,
+  second: tr`上游响应未给出音频时长，未定价`,
+  character: tr`未能读出计费字数，未定价`,
 };
 export const unpricedReason = (a: Attempt) => {
   const unit =
@@ -198,6 +199,6 @@ export const unpricedReason = (a: Attempt) => {
       : undefined;
   if (unit) return uncounted[unit];
   return (a.responseSpeed ?? a.requestedSpeed) === "fast"
-    ? "当前价源缺少 fast 对应价格"
-    : "当前价源缺少模型或收费字段，未定价";
+    ? tr`当前价源缺少 fast 对应价格`
+    : tr`当前价源缺少模型或收费字段，未定价`;
 };

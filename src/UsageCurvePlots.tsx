@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { memo } from "react";
 import {
   clock,
@@ -178,7 +179,7 @@ export const RatePlotStatic = memo(function RatePlotStatic({
       </svg>
       {drawn.rateBlind > 0 && (
         <div className="curve-blind" style={{ width: pctLeft(drawn.rateBlind) }}>
-          <span>早于运行日志</span>
+          <span>{tr`早于运行日志`}</span>
         </div>
       )}
       {drawn.peak?.failures && (
@@ -187,14 +188,14 @@ export const RatePlotStatic = memo(function RatePlotStatic({
           data-side={drawn.peak.x > 0.6 ? "before" : "after"}
           style={{ left: pctLeft(drawn.peak.x), height: `${drawn.peakY}%` }}
         >
-          <span>429 峰值 {numeric(drawn.peak.failures.limited)} 次</span>
+          <span>{tr`429 峰值 ${numeric(drawn.peak.failures.limited)} 次`}</span>
         </div>
       )}
       {drawn.ratedNone && (
         <p className="curve-hollow">
           {drawn.rateBlind >= 1
-            ? "这段时间早于运行日志，失败次数不可知"
-            : "没有已知结果的请求"}
+            ? tr`这段时间早于运行日志，失败次数不可知`
+            : tr`没有已知结果的请求`}
         </p>
       )}
     </>
@@ -209,7 +210,7 @@ export const VolumePlotStatic = memo(function VolumePlotStatic({
   return (
     <>
       <span className="curve-tick-y" style={{ top: "50%" }}>
-        请求量
+        {tr`请求量`}
       </span>
       <svg className="curve-ink" {...chartInk}>
         {bars.map((bar) => (
@@ -274,10 +275,10 @@ export const TimePlotStatic = memo(function TimePlotStatic({
       </svg>
       {drawn.timeBlind > 0 && (
         <div className="curve-blind" style={{ width: pctLeft(drawn.timeBlind) }}>
-          <span>只留有日汇总</span>
+          <span>{tr`只留有日汇总`}</span>
         </div>
       )}
-      {drawn.timedNone && <p className="curve-hollow">没有首字样本</p>}
+      {drawn.timedNone && <p className="curve-hollow">{tr`没有首字样本`}</p>}
     </>
   );
 });

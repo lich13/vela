@@ -46,7 +46,11 @@ import type {
   PricingConfig,
   PricingView,
   PricingSearchPage,
+  RepricePreview,
+  RepriceScope,
   TrayQuotaAccount,
+  TrendSplit,
+  UnpricedUsage,
   UsageCurves,
   UsageFilter,
   Totals,
@@ -55,7 +59,9 @@ import type {
   UsageSettings,
   UsageSpeed,
   UsageState,
+  UsageTrend,
 } from "./usage-types";
+import type { Locale } from "./i18n";
 import type { EventRecord, EventPage } from "./EventLog";
 import type { PowerState } from "./PowerSettings";
 import type { PreparedTemplate } from "./TemplateChoice";
@@ -834,6 +840,8 @@ type DesktopCommands = {
   ack_main_close: Call<None, void>;
   frontend_ready: Call<None, void>;
   get_startup_error: Call<None, AppError | null>;
+  /** The language the app is shown in, `system` resolved. */
+  get_language: Call<None, Locale>;
   get_quick: Call<None, QuickPreferences>;
   set_quick: Call<
     {
@@ -1298,6 +1306,10 @@ export type SharedCommands = {
   provider_test_restore_bank: Call<None, FingerprintBankState>;
   get_usage_state: Call<None, UsageState>;
   get_usage_dashboard: Call<{ filter: UsageFilter }, Dashboard>;
+  /** What was used over time, slot by slot; absent before v0.68.0. */
+  get_usage_trend: Call<{ filter: UsageFilter; split: TrendSplit }, UsageTrend>;
+  /** The models used with nothing to price them by. */
+  get_unpriced_usage: Call<{ filter: UsageFilter }, UnpricedUsage>;
   /**
    * How often each provider's attempts failed and how soon it answered, bucket
    * by bucket over the filter's time and client. Every provider comes with
@@ -1367,7 +1379,8 @@ export type SharedCommands = {
   >;
   get_usage_calculator_totals: Call<{ filter: UsageFilter }, Totals>;
   search_pricing: Call<
-    { query: string; offset: number; limit: number },
+    /** `used` lists only the models that were used. */
+    { query: string; offset: number; limit: number; used?: boolean },
     PricingSearchPage
   >;
   get_models_dev: Call<None, ModelsDevState>;
@@ -1377,6 +1390,15 @@ export type SharedCommands = {
     PriceComparison
   >;
   configure_pricing: Call<Revision & { config: PricingConfig }, PricingView>;
+  /** What pricing history anew would come to. Writes nothing. */
+  preview_reprice: Call<{ scope: RepriceScope }, RepricePreview>;
+  /**
+   * Prices anew what `preview_reprice` answered `token` for, unless the prices
+   * or the records changed since. It goes on by itself: `get_pricing` tells
+   * how far it is, and `pricing-state` when to ask.
+   */
+  reprice_usage: Call<{ token: string }, PricingView>;
+  /** Reads both sources anew, and prices what had no price. */
   update_pricing: Call<None, PricingView>;
   reload_pricing: Call<None, PricingView>;
   /** The CLIs of `clients`, the platforms the instance has on, checked at once. */
@@ -1392,6 +1414,7 @@ export const desktopCommands = names<DesktopCommands>()([
   "ack_main_close",
   "frontend_ready",
   "get_startup_error",
+  "get_language",
   "get_quick",
   "set_quick",
   "quick_ready",
@@ -1544,6 +1567,8 @@ export const sharedCommands = names<SharedCommands>()([
   "provider_test_restore_bank",
   "get_usage_state",
   "get_usage_dashboard",
+  "get_usage_trend",
+  "get_unpriced_usage",
   "get_usage_curves",
   "get_usage_speed",
   "get_antigravity_usage_stats",
@@ -1568,6 +1593,8 @@ export const sharedCommands = names<SharedCommands>()([
   "update_models_dev",
   "compare_model_prices",
   "configure_pricing",
+  "preview_reprice",
+  "reprice_usage",
   "update_pricing",
   "reload_pricing",
   "check_agent_versions",

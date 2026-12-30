@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useMemo } from "react";
 import type {
   AbilityMode,
@@ -9,34 +10,34 @@ import type {
 
 type Listed = [ProviderAbility, string][];
 
-const SEARCH: Listed = [["hosted_search", "内置搜索"]];
+const SEARCH: Listed = [["hosted_search", tr`内置搜索`]];
 
 /** The special endpoints and hosted tools each client's requests may need of
  *  a provider, in the client's words. pi's depend on the node's protocol. */
 const LISTED: Record<Exclude<ClientId, "pi">, Listed> = {
   codex: [
     ["alpha_search", "alpha search"],
-    ["hosted_search", "内置搜索"],
-    ["images", "图片"],
+    ["hosted_search", tr`内置搜索`],
+    ["images", tr`图片`],
   ],
   claude: SEARCH,
   grok: [
-    ["hosted_search", "内置搜索"],
-    ["x_search", "X 搜索"],
+    ["hosted_search", tr`内置搜索`],
+    ["x_search", tr`X 搜索`],
   ],
   agy: [
-    ["hosted_search", "内置搜索"],
-    ["embeddings", "向量"],
-    ["files", "文件"],
-    ["cached_contents", "上下文缓存"],
+    ["hosted_search", tr`内置搜索`],
+    ["embeddings", tr`向量`],
+    ["files", tr`文件`],
+    ["cached_contents", tr`上下文缓存`],
   ],
   dsh: [
-    ["tool_search", "搜索"],
-    ["tool_fetch", "抓取"],
+    ["tool_search", tr`搜索`],
+    ["tool_fetch", tr`抓取`],
     ["tool_ocr", "OCR"],
-    ["tool_asr", "语音识别"],
-    ["tool_tts", "语音合成"],
-    ["files", "文件"],
+    ["tool_asr", tr`语音识别`],
+    ["tool_tts", tr`语音合成`],
+    ["files", tr`文件`],
   ],
 };
 
@@ -51,9 +52,9 @@ const listedAbilities = (
     : LISTED[clientId];
 
 const MODES: [AbilityMode, string][] = [
-  ["auto", "自动"],
-  ["on", "支持"],
-  ["off", "不支持"],
+  ["auto", tr`自动`],
+  ["on", tr`支持`],
+  ["off", tr`不支持`],
 ];
 
 const two = (n: number) => String(n).padStart(2, "0");
@@ -97,7 +98,7 @@ export default function ProviderAbilities({
   };
   return (
     <details className="provider-abilities">
-      <summary>特殊接口</summary>
+      <summary>{tr`特殊接口`}</summary>
       <div className="provider-ability-list">
         {listed.map(([ability, label]) => {
           const until = learned(ability);
@@ -119,7 +120,7 @@ export default function ProviderAbilities({
               </div>
               {until && (
                 <small className="muted">
-                  自动检测：不支持，{clock(until)} 后重试
+                  {tr`自动检测：不支持，${clock(until)} 后重试`}
                 </small>
               )}
             </div>

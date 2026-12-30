@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { flushTestPrompt, useTestPrompt } from "./provider-test-prompt";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronRight, Copy, RefreshCw } from "lucide-react";
@@ -26,18 +27,18 @@ import {
 import "./styles/provider-testing.css";
 
 const tabs = [
-  ["connection", "连接测试"],
-  ["fingerprint", "模型指纹"],
-  ["history", "测试结果"],
-  ["detection", "定时检测"],
-  ["bank", "指纹库"],
+  ["connection", tr`连接测试`],
+  ["fingerprint", tr`模型指纹`],
+  ["history", tr`测试结果`],
+  ["detection", tr`定时检测`],
+  ["bank", tr`指纹库`],
 ] as const;
 const DEFAULT_DEGRADED_MODEL = "gpt-5.6-luna";
 type BankRun = { busy: boolean; error?: string };
 const bankResults: Record<string, string> = {
-  updated: "已更新",
-  "up-to-date": "已是最新",
-  failed: "检查失败",
+  updated: tr`已更新`,
+  "up-to-date": tr`已是最新`,
+  failed: tr`检查失败`,
 };
 const percent = (value: number | null | undefined) =>
   value == null ? "—" : `${(value * 100).toFixed(2)}%`;
@@ -46,37 +47,37 @@ const basisLabel = (
   groups: number[] = [],
 ) =>
   basis === "sample_family"
-    ? `第 ${groups.join("、")} 组出现较低家族`
+    ? tr`第 ${groups.join(tr`、`)} 组出现较低家族`
     : basis === "aggregate"
-      ? "汇总依据"
+      ? tr`汇总依据`
       : "";
 const modes: Record<ProviderTestMode, string> = {
-  text: "普通对话",
+  text: tr`普通对话`,
   compact: "Compact",
-  image: "图像",
-  video: "视频",
-  search: "搜索",
+  image: tr`图像`,
+  video: tr`视频`,
+  search: tr`搜索`,
   tts: "TTS",
   stt: "STT",
   realtime: "Realtime",
 };
 const statuses: Record<string, string> = {
-  pending: "待执行",
-  queued: "排队中",
-  running: "运行中",
-  frozen: "已冻结",
-  completed: "已完成",
-  failed: "失败",
-  cancelled: "已停止",
-  skipped: "提前结束",
-  interrupted: "结果未知",
-  disabled: "已关闭",
-  degraded: "已标记降智",
-  outOfQueue: "已退出队列",
-  idle: "最近一小时无业务调用，已暂停",
-  waiting: "等待下次检测",
-  statsUnavailable: "等待调用统计",
-  modelsUnavailable: "等待模型目录",
+  pending: tr`待执行`,
+  queued: tr`排队中`,
+  running: tr`运行中`,
+  frozen: tr`已冻结`,
+  completed: tr`已完成`,
+  failed: tr`失败`,
+  cancelled: tr`已停止`,
+  skipped: tr`提前结束`,
+  interrupted: tr`结果未知`,
+  disabled: tr`已关闭`,
+  degraded: tr`已标记降智`,
+  outOfQueue: tr`已退出队列`,
+  idle: tr`最近一小时无业务调用，已暂停`,
+  waiting: tr`等待下次检测`,
+  statsUnavailable: tr`等待调用统计`,
+  modelsUnavailable: tr`等待模型目录`,
 };
 type Tab = (typeof tabs)[number][0];
 const active = (job: ProviderTestJob) =>
@@ -367,7 +368,7 @@ export default function ProviderTesting({
   const leave = async () => {
     if (busy || !(await flushTestPrompt()) || !(await flushDegradedModel()))
       return;
-    if (!detectionDirty || (await confirmAction("放弃未保存的修改？"))) close();
+    if (!detectionDirty || (await confirmAction(tr`放弃未保存的修改？`))) close();
   };
   const scopedJobs =
     state?.jobs.filter(
@@ -449,7 +450,7 @@ export default function ProviderTesting({
     perform(async () => {
       await command("provider_test_restore_bank");
       setBankRun(null);
-      setNotice("已恢复内置指纹库");
+      setNotice(tr`已恢复内置指纹库`);
     });
   const status = state?.detectionStatus.find(
     (s) => s.providerId === provider.id,
@@ -471,21 +472,21 @@ export default function ProviderTesting({
     intervalValue! <= (detection?.mode === "smart" ? 30 : 525600);
   const endpointSelect = (value: string, change: (value: string) => void) => (
     <label className="provider-test-field provider-test-full">
-      <span>端点</span>
+      <span>{tr`端点`}</span>
       <select
-        aria-label="测试端点"
+        aria-label={tr`测试端点`}
         value={value}
         disabled={busy || (testing && !!running.length)}
         onChange={(e) => change(e.target.value)}
       >
         {!endpoints.includes(value) && (
           <option value={value} disabled>
-            {value}（已移除）
+            {tr`${value}（已移除）`}
           </option>
         )}
         {endpoints.map((url, index) => (
           <option key={url} value={url}>
-            {index === 0 ? "主端点" : `辅助端点 ${index}`} · {url}
+            {index === 0 ? tr`主端点` : tr`辅助端点 ${index}`} · {url}
           </option>
         ))}
       </select>
@@ -498,7 +499,7 @@ export default function ProviderTesting({
     allowDefault: boolean,
   ) => (
     <label className="provider-test-field provider-test-full">
-      <span>模型</span>
+      <span>{tr`模型`}</span>
       <div className="provider-test-model-control">
         <select
           aria-label={label}
@@ -507,14 +508,14 @@ export default function ProviderTesting({
           onChange={(e) => change(e.target.value)}
         >
           {allowDefault ? (
-            <option value="">默认模型</option>
+            <option value="">{tr`默认模型`}</option>
           ) : (
-            !value && <option value="">选择模型</option>
+            !value && <option value="">{tr`选择模型`}</option>
           )}
           {value && !models?.models.some((m) => m.id === value) && (
             <option value={value} disabled>
               {value}
-              {models?.fetchedAt ? "（当前不可用）" : "（尚未拉取）"}
+              {models?.fetchedAt ? tr`（当前不可用）` : tr`（尚未拉取）`}
             </option>
           )}
           {models?.models.map((m) => (
@@ -526,8 +527,8 @@ export default function ProviderTesting({
         <button
           type="button"
           className="icon-button"
-          aria-label="重新拉取模型"
-          title="重新拉取模型"
+          aria-label={tr`重新拉取模型`}
+          title={tr`重新拉取模型`}
           disabled={busy || catalogLoading || (testing && !!running.length)}
           onClick={() => void loadCatalog(true)}
         >
@@ -581,9 +582,9 @@ export default function ProviderTesting({
     platform && (
       <div className="provider-test-platform provider-test-full">
         <label className="provider-test-field">
-          <span>采样组数</span>
+          <span>{tr`采样组数`}</span>
           <select
-            aria-label="采样组数"
+            aria-label={tr`采样组数`}
             value={sampleCount}
             disabled={busy}
             onChange={(e) =>
@@ -593,14 +594,14 @@ export default function ProviderTesting({
               })
             }
           >
-            <option value={1}>1 组 · 快速判断</option>
-            <option value={3}>3 组 · 汇总判断</option>
+            <option value={1}>{tr`1 组 · 快速判断`}</option>
+            <option value={3}>{tr`3 组 · 汇总判断`}</option>
           </select>
         </label>
         <label className="provider-test-field">
-          <span>判定模式</span>
+          <span>{tr`判定模式`}</span>
           <select
-            aria-label="判定模式"
+            aria-label={tr`判定模式`}
             value={verdictMode}
             disabled={busy || (manual && !!running.length)}
             onChange={(e) => {
@@ -617,15 +618,15 @@ export default function ProviderTesting({
               });
             }}
           >
-            <option value="strict">严格模式 · 家族与版本层级</option>
-            <option value="relaxed">宽松模式 · 仅匹配指定降智模型</option>
+            <option value="strict">{tr`严格模式 · 家族与版本层级`}</option>
+            <option value="relaxed">{tr`宽松模式 · 仅匹配指定降智模型`}</option>
           </select>
         </label>
         {verdictMode === "relaxed" && (
           <label className="provider-test-field">
-            <span>降智模型</span>
+            <span>{tr`降智模型`}</span>
             <input
-              aria-label="降智模型"
+              aria-label={tr`降智模型`}
               list={degradedListId}
               value={degradedModelDraft}
               placeholder={DEFAULT_DEGRADED_MODEL}
@@ -652,9 +653,9 @@ export default function ProviderTesting({
         )}
         {manual && (
           <label className="provider-test-field">
-            <span>并发</span>
+            <span>{tr`并发`}</span>
             <select
-              aria-label="指纹并发"
+              aria-label={tr`指纹并发`}
               value={Math.min(concurrency, sampleCount)}
               disabled={busy || !!running.length}
               onChange={(e) => setConcurrency(Number(e.target.value))}
@@ -680,11 +681,11 @@ export default function ProviderTesting({
     <>
       {catalogLoading && (
         <p className="provider-test-hint" role="status">
-          正在读取模型目录…
+          {tr`正在读取模型目录…`}
         </p>
       )}
       {models?.fetchedAt && (
-        <p className="provider-test-hint">上次拉取 {date(models.fetchedAt)}</p>
+        <p className="provider-test-hint">{tr`上次拉取 ${date(models.fetchedAt)}`}</p>
       )}
       {models?.errorDetail ? (
         <ErrorDetail detail={models.errorDetail} />
@@ -699,13 +700,13 @@ export default function ProviderTesting({
   );
   return (
     <Modal
-      title={`${provider.name} · 测试`}
+      title={tr`${provider.name} · 测试`}
       close={() => void leave()}
       busy={busy}
       className="provider-testing"
     >
       <Tabs
-        label="测试管理"
+        label={tr`测试管理`}
         className="provider-test-tabs"
         tabs={tabs}
         shown={tab}
@@ -729,7 +730,7 @@ export default function ProviderTesting({
                 model,
                 (value) =>
                   setChosen((previous) => ({ ...previous, [kind]: value })),
-                "测试模型",
+                tr`测试模型`,
                 kind === "connection",
               )}
               {kind === "fingerprint" && platformControls(true)}
@@ -741,27 +742,27 @@ export default function ProviderTesting({
                     disabled={busy || !!running.length}
                     onChange={(e) => setTokenizer(e.target.checked)}
                   />
-                  <span>附加分词器探测</span>
+                  <span>{tr`附加分词器探测`}</span>
                 </label>
               )}
             </div>
             {catalogStatus}
             {model && models?.fetchedAt && !modelAvailable && (
               <p className="provider-test-error" role="alert">
-                所选模型不在该端点缓存目录中，请重新选择。
+                {tr`所选模型不在该端点缓存目录中，请重新选择。`}
               </p>
             )}
             {kind === "connection" && (
               <label className="provider-test-field provider-test-prompt">
-                <span>测试文案 · 全局</span>
+                <span>{tr`测试文案 · 全局`}</span>
                 <textarea
-                  aria-label="测试文案"
+                  aria-label={tr`测试文案`}
                   value={prompt ?? ""}
                   disabled={prompt === null}
                   rows={3}
                   onChange={(e) => promptState.change(e.target.value)}
                 />
-                {promptState.saving && <span role="status">正在保存…</span>}
+                {promptState.saving && <span role="status">{tr`正在保存…`}</span>}
                 {promptState.error && (
                   <span className="provider-test-error" role="alert">
                     {promptState.error}{" "}
@@ -770,7 +771,7 @@ export default function ProviderTesting({
                       className="text-button"
                       onClick={() => void promptState.flush()}
                     >
-                      重试保存
+                      {tr`重试保存`}
                     </button>
                   </span>
                 )}
@@ -790,12 +791,12 @@ export default function ProviderTesting({
         {(testing || tab === "history") && (
           <>
             {!!visibleJobs.length && (
-              <div className="provider-test-results" aria-label="测试记录">
+              <div className="provider-test-results" aria-label={tr`测试记录`}>
                 <div className="provider-test-result-head">
-                  <span>时间</span>
-                  <span>测试</span>
-                  <span>状态</span>
-                  <span>耗时</span>
+                  <span>{tr`时间`}</span>
+                  <span>{tr`测试`}</span>
+                  <span>{tr`状态`}</span>
+                  <span>{tr`耗时`}</span>
                   <span />
                 </div>
                 {visibleJobs.map((job) => (
@@ -805,15 +806,15 @@ export default function ProviderTesting({
                   >
                     <button
                       className="provider-test-job"
-                      aria-label={`${job.kind === "fingerprint" ? "模型指纹" : modes[job.mode]} ${statuses[job.status] ?? job.status}`}
+                      aria-label={`${job.kind === "fingerprint" ? tr`模型指纹` : modes[job.mode]} ${statuses[job.status] ?? job.status}`}
                       onClick={() => setDetailId(job.id)}
                     >
                       <span>{date(job.createdAt)}</span>
                       <span>
                         {job.automatic
-                          ? "定时检测"
+                          ? tr`定时检测`
                           : job.kind === "fingerprint"
-                            ? "模型指纹"
+                            ? tr`模型指纹`
                             : modes[job.mode]}
                       </span>
                       <span
@@ -837,7 +838,7 @@ export default function ProviderTesting({
                           )
                         }
                       >
-                        停止
+                        {tr`停止`}
                       </button>
                     ) : (
                       <span />
@@ -847,7 +848,7 @@ export default function ProviderTesting({
               </div>
             )}
             {tab === "history" && !visibleJobs.length && (
-              <p className="provider-test-empty">暂无测试结果</p>
+              <p className="provider-test-empty">{tr`暂无测试结果`}</p>
             )}
             {currentDetail &&
               (tab === "history" || currentDetail.job.kind === kind) && (
@@ -862,7 +863,7 @@ export default function ProviderTesting({
         {tab === "detection" && detection && (
           <>
             <label className="provider-test-toggle">
-              <span>启用定时检测</span>
+              <span>{tr`启用定时检测`}</span>
               <input
                 type="checkbox"
                 checked={detection.enabled}
@@ -885,14 +886,14 @@ export default function ProviderTesting({
                 {modelSelect(
                   detection.model,
                   (value) => setDetection({ ...detection, model: value }),
-                  "检测模型",
+                  tr`检测模型`,
                   false,
                 )}
               </div>
               <label className="provider-test-field">
-                <span>检测模式</span>
+                <span>{tr`检测模式`}</span>
                 <select
-                  aria-label="检测模式"
+                  aria-label={tr`检测模式`}
                   value={detection.mode}
                   disabled={busy}
                   onChange={(e) => {
@@ -903,19 +904,19 @@ export default function ProviderTesting({
                     });
                   }}
                 >
-                  <option value="smart">智能</option>
-                  <option value="fixed">固定周期</option>
+                  <option value="smart">{tr`智能`}</option>
+                  <option value="fixed">{tr`固定周期`}</option>
                 </select>
               </label>
               <label className="provider-test-field">
                 <span>
                   {detection.mode === "smart"
-                    ? "最小间隔（分钟）"
-                    : "检测周期（分钟）"}
+                    ? tr`最小间隔（分钟）`
+                    : tr`检测周期（分钟）`}
                 </span>
                 <input
                   aria-label={
-                    detection.mode === "smart" ? "最小间隔" : "检测周期"
+                    detection.mode === "smart" ? tr`最小间隔` : tr`检测周期`
                   }
                   type="number"
                   step="1"
@@ -945,7 +946,7 @@ export default function ProviderTesting({
             {catalogStatus}
             <dl className="provider-test-summary provider-test-detection-summary">
               <div>
-                <dt>状态</dt>
+                <dt>{tr`状态`}</dt>
                 <dd>
                   {status ? (
                     <span
@@ -960,32 +961,32 @@ export default function ProviderTesting({
                 </dd>
               </div>
               <div>
-                <dt>上次检测开始</dt>
+                <dt>{tr`上次检测开始`}</dt>
                 <dd>{date(status?.lastStartedAt)}</dd>
               </div>
               <div>
-                <dt>最近一小时</dt>
+                <dt>{tr`最近一小时`}</dt>
                 <dd>
                   {status?.recentRequests == null
-                    ? "暂不可用"
-                    : `${status.recentRequests} 次`}
+                    ? tr`暂不可用`
+                    : tr`${status.recentRequests} 次`}
                 </dd>
               </div>
               <div>
-                <dt>当前周期</dt>
+                <dt>{tr`当前周期`}</dt>
                 <dd>
                   {status?.intervalMinutes == null
                     ? "—"
-                    : `${status.intervalMinutes} 分钟`}
+                    : tr`${status.intervalMinutes} 分钟`}
                 </dd>
               </div>
               <div>
-                <dt>下次检测</dt>
+                <dt>{tr`下次检测`}</dt>
                 <dd>{date(status?.nextAt)}</dd>
               </div>
               {status?.cooldownUntil && (
                 <div>
-                  <dt>冷却至</dt>
+                  <dt>{tr`冷却至`}</dt>
                   <dd>{date(status.cooldownUntil)}</dd>
                 </div>
               )}
@@ -1000,13 +1001,11 @@ export default function ProviderTesting({
                 <span>
                   {mark.basis === "sample_family" ? (
                     <>
-                      降智：{basisLabel(mark.basis, mark.groupIndexes)} · 请求{" "}
-                      {mark.requestedModel}
+                      {tr`降智：${basisLabel(mark.basis, mark.groupIndexes)} · 请求 ${mark.requestedModel}`}
                     </>
                   ) : (
                     <>
-                      降智：{mark.requestedModel} → {mark.predictedModel}（
-                      {percent(mark.probability)}）
+                      {tr`降智：${mark.requestedModel} → ${mark.predictedModel}（${percent(mark.probability)}）`}
                       {mark.basis && ` · ${basisLabel(mark.basis)}`}
                     </>
                   )}
@@ -1026,13 +1025,13 @@ export default function ProviderTesting({
                     })
                   }
                 >
-                  清除标记
+                  {tr`清除标记`}
                 </button>
                 <span>
-                  {mark.queueRemoved ? "已退出自动队列" : "退队未完成"}
+                  {mark.queueRemoved ? tr`已退出自动队列` : tr`退队未完成`}
                 </span>
                 {mark.error && <span role="alert">{mark.error}</span>}
-                <span>重新入队请使用供应商队列开关。</span>
+                <span>{tr`重新入队请使用供应商队列开关。`}</span>
               </div>
             )}
             {running.length > 0 && (
@@ -1043,7 +1042,7 @@ export default function ProviderTesting({
                   setTab("history");
                 }}
               >
-                查看当前任务
+                {tr`查看当前任务`}
               </button>
             )}
           </>
@@ -1063,17 +1062,17 @@ export default function ProviderTesting({
                   <h3>LM Detector</h3>
                   <dl className="provider-test-summary">
                     <div>
-                      <dt>来源</dt>
+                      <dt>{tr`来源`}</dt>
                       <dd>
                         {bank.source === "builtin"
-                          ? "内置"
+                          ? tr`内置`
                           : bank.source === "cache"
-                            ? "已更新"
+                            ? tr`已更新`
                             : "—"}
                       </dd>
                     </div>
                     <div>
-                      <dt>版本</dt>
+                      <dt>{tr`版本`}</dt>
                       <dd>
                         {typeof bank.version?.revision === "string" &&
                         bank.version.revision
@@ -1082,38 +1081,37 @@ export default function ProviderTesting({
                       </dd>
                     </div>
                     <div>
-                      <dt>检查时间</dt>
+                      <dt>{tr`检查时间`}</dt>
                       <dd>{date(bank.checkedAt)}</dd>
                     </div>
                     <div>
-                      <dt>更新结果</dt>
+                      <dt>{tr`更新结果`}</dt>
                       <dd role="status">
                         {updating
-                          ? "检查中"
+                          ? tr`检查中`
                           : failure
-                            ? "检查失败"
+                            ? tr`检查失败`
                             : (bankResults[bank.result ?? ""] ?? "—")}
                       </dd>
                     </div>
                     <div>
-                      <dt>更新时间</dt>
+                      <dt>{tr`更新时间`}</dt>
                       <dd>{date(bank.updatedAt)}</dd>
                     </div>
                     {bank.compat && (
                       <div>
-                        <dt>评分算法</dt>
+                        <dt>{tr`评分算法`}</dt>
                         <dd>
                           {bank.compat.exact
-                            ? "与上游一致"
-                            : `兼容模式 · 上游 SDK ${bank.compat.upstreamSdk ?? "未知"}，本版 SDK ${bank.compat.sdk}`}
+                            ? tr`与上游一致`
+                            : tr`兼容模式 · 上游 SDK ${bank.compat.upstreamSdk ?? tr`未知`}，本版 SDK ${bank.compat.sdk}`}
                         </dd>
                       </div>
                     )}
                   </dl>
                   {bank.compat?.exact === false && (
                     <p className="provider-test-hint">
-                      上游为这份指纹数据评分所用的算法文件或 SDK
-                      版本与本版不同，或版本无从确认；本版仍可读取并评分：检测与报告照常，结果标注“兼容模式”，自动退队暂停；升级应用后恢复。
+                      {tr`上游为这份指纹数据评分所用的算法文件或 SDK 版本与本版不同，或版本无从确认；本版仍可读取并评分：检测与报告照常，结果标注“兼容模式”，自动退队暂停；升级应用后恢复。`}
                     </p>
                   )}
                   {!updating && failure && (
@@ -1123,7 +1121,7 @@ export default function ProviderTesting({
                   )}
                 </div>
                 <div className="provider-test-bank">
-                  <div className="provider-test-bank-head">模型</div>
+                  <div className="provider-test-bank-head">{tr`模型`}</div>
                   <div className="provider-test-bank-models">
                     {bank.models.map((model) => (
                       <span key={model.id} title={model.id}>
@@ -1150,7 +1148,7 @@ export default function ProviderTesting({
             disabled={busy}
             onClick={() => void leave()}
           >
-            关闭
+            {tr`关闭`}
           </button>
           {testing && (
             <>
@@ -1160,7 +1158,7 @@ export default function ProviderTesting({
                   disabled={busy || !!running.length}
                   onClick={() => void retry()}
                 >
-                  重试失败组
+                  {tr`重试失败组`}
                 </button>
               )}
               {running.length ? (
@@ -1169,7 +1167,7 @@ export default function ProviderTesting({
                   disabled={busy}
                   onClick={() => void stop()}
                 >
-                  停止测试
+                  {tr`停止测试`}
                 </button>
               ) : (
                 <button
@@ -1177,7 +1175,7 @@ export default function ProviderTesting({
                   disabled={!canStart}
                   onClick={() => void start()}
                 >
-                  开始测试
+                  {tr`开始测试`}
                 </button>
               )}
             </>
@@ -1189,7 +1187,7 @@ export default function ProviderTesting({
                 disabled={busy}
                 onClick={() => void perform(readDetection)}
               >
-                重新读取
+                {tr`重新读取`}
               </button>
               <button
                 className="primary"
@@ -1212,11 +1210,11 @@ export default function ProviderTesting({
                       expectedRevision: detectionRevisionRef.current,
                     });
                     await readDetection();
-                    setNotice("检测设置已保存");
+                    setNotice(tr`检测设置已保存`);
                   })
                 }
               >
-                保存
+                {tr`保存`}
               </button>
             </>
           )}
@@ -1231,14 +1229,14 @@ export default function ProviderTesting({
                 }
                 onClick={() => void restoreBank()}
               >
-                恢复内置
+                {tr`恢复内置`}
               </button>
               <button
                 className="primary"
                 disabled={busy || state?.banks.lmDetector.updating}
                 onClick={() => void updateBank()}
               >
-                一键更新
+                {tr`一键更新`}
               </button>
             </>
           )}
@@ -1257,19 +1255,19 @@ function ErrorDetail({ detail }: { detail: ProviderTestError }) {
     detail.httpStatus != null ? `HTTP ${detail.httpStatus}` : "",
     detail.message,
     detail.body,
-    detail.truncated ? "错误正文超出响应上限或读取中断，以上内容不完整。" : "",
+    detail.truncated ? tr`错误正文超出响应上限或读取中断，以上内容不完整。` : "",
   ]
     .filter(Boolean)
     .join("\n");
   return (
     <section
       className="provider-test-error-detail"
-      aria-label="完整错误信息"
+      aria-label={tr`完整错误信息`}
       role="alert"
     >
       <div>
         <strong>
-          {detail.httpStatus != null ? `HTTP ${detail.httpStatus}` : "连接错误"}
+          {detail.httpStatus != null ? `HTTP ${detail.httpStatus}` : tr`连接错误`}
         </strong>
         <button
           type="button"
@@ -1283,15 +1281,15 @@ function ErrorDetail({ detail }: { detail: ProviderTestError }) {
           }}
         >
           <Copy size={14} />
-          {copied === text ? "已复制" : "复制错误"}
+          {copied === text ? tr`已复制` : tr`复制错误`}
         </button>
       </div>
       <p>{detail.message}</p>
       {detail.body && <pre>{detail.body}</pre>}
       {detail.truncated && (
-        <p>错误正文超出响应上限或读取中断，以上内容不完整。</p>
+        <p>{tr`错误正文超出响应上限或读取中断，以上内容不完整。`}</p>
       )}
-      {failed?.text === text && <p>复制失败，请选择错误正文后复制。</p>}
+      {failed?.text === text && <p>{tr`复制失败，请选择错误正文后复制。`}</p>}
     </section>
   );
 }
@@ -1311,9 +1309,9 @@ function ConnectionReply({
   const text = output?.text ?? "";
   const shown = `${job?.id}\n${text}`;
   return (
-    <section className="provider-test-reply" aria-label="模型回复">
+    <section className="provider-test-reply" aria-label={tr`模型回复`}>
       <div className="provider-test-reply-heading">
-        <h3>模型回复</h3>
+        <h3>{tr`模型回复`}</h3>
         {job && (
           <span className="provider-test-status-pill" data-status={job.status}>
             {statuses[job.status] ?? job.status}
@@ -1332,7 +1330,7 @@ function ConnectionReply({
           }}
         >
           <Copy size={14} />
-          {copied === shown ? "已复制" : "复制回复"}
+          {copied === shown ? tr`已复制` : tr`复制回复`}
         </button>
       </div>
       {text ? (
@@ -1340,14 +1338,14 @@ function ConnectionReply({
       ) : (
         <p className="provider-test-empty" role="status">
           {loading
-            ? "正在读取回复…"
+            ? tr`正在读取回复…`
             : !job
-              ? "开始测试后显示回复"
+              ? tr`开始测试后显示回复`
               : !output
-                ? "回复正文未保留，请重新测试。"
+                ? tr`回复正文未保留，请重新测试。`
                 : active(job)
-                  ? "正在等待回复…"
-                  : "未收到文本回复"}
+                  ? tr`正在等待回复…`
+                  : tr`未收到文本回复`}
         </p>
       )}
       {output?.error ? (
@@ -1361,7 +1359,7 @@ function ConnectionReply({
       )}
       {failed?.text === shown && (
         <p className="provider-test-error" role="alert">
-          复制失败，请选择回复正文后复制。
+          {tr`复制失败，请选择回复正文后复制。`}
         </p>
       )}
     </section>
@@ -1378,7 +1376,7 @@ function TestResult({
   showReply: boolean;
 }) {
   return (
-    <section className="provider-test-detail" aria-label="测试详情">
+    <section className="provider-test-detail" aria-label={tr`测试详情`}>
       {showReply && job.kind === "connection" && (
         <ConnectionReply detail={{ job, output }} />
       )}
@@ -1386,7 +1384,7 @@ function TestResult({
         {job.kind === "fingerprint" && (
           <>
             <div>
-              <dt>结论</dt>
+              <dt>{tr`结论`}</dt>
               <dd>
                 <span
                   className="provider-test-verdict"
@@ -1401,71 +1399,70 @@ function TestResult({
                   }
                 >
                   {active(job)
-                    ? "检测中"
+                    ? tr`检测中`
                     : job.report?.disposition === "downgrade"
-                      ? "判定降智"
+                      ? tr`判定降智`
                       : job.report?.disposition === "notDowngrade"
-                        ? "未命中降智规则"
+                        ? tr`未命中降智规则`
                         : job.report?.ambiguous
-                          ? "无法确定"
-                          : "无法判定"}
+                          ? tr`无法确定`
+                          : tr`无法判定`}
                 </span>
                 {job.report?.initial && (
-                  <span className="provider-test-inline-meta">初步判断</span>
+                  <span className="provider-test-inline-meta">{tr`初步判断`}</span>
                 )}
                 {job.report?.bank_version.compat?.exact === false && (
-                  <span className="provider-test-inline-meta">兼容模式</span>
+                  <span className="provider-test-inline-meta">{tr`兼容模式`}</span>
                 )}
               </dd>
             </div>
             <div>
-              <dt>采样</dt>
+              <dt>{tr`采样`}</dt>
               <dd>
-                {job.report?.used_outputs ?? 0} / {job.sampleCount} 组有效
+                {tr`${job.report?.used_outputs ?? 0} / ${job.sampleCount} 组有效`}
                 {!active(job) &&
                   job.report &&
                   job.report.used_outputs < job.sampleCount && (
                     <span className="provider-test-inline-meta">
-                      样本不足，置信度低
+                      {tr`样本不足，置信度低`}
                     </span>
                   )}
               </dd>
             </div>
             <div>
-              <dt>判定模式</dt>
+              <dt>{tr`判定模式`}</dt>
               <dd>
                 {(job.report?.verdict_mode ?? job.verdictMode) === "relaxed"
-                  ? `宽松模式 · 目标 ${job.report?.degraded_model_id || job.degradedModelId || DEFAULT_DEGRADED_MODEL}`
-                  : "严格模式"}
+                  ? tr`宽松模式 · 目标 ${job.report?.degraded_model_id || job.degradedModelId || DEFAULT_DEGRADED_MODEL}`
+                  : tr`严格模式`}
               </dd>
             </div>
           </>
         )}
         <div>
-          <dt>测试端点</dt>
-          <dd>{job.endpoint ?? "历史记录未保存端点"}</dd>
+          <dt>{tr`测试端点`}</dt>
+          <dd>{job.endpoint ?? tr`历史记录未保存端点`}</dd>
         </div>
         <div>
-          <dt>请求模型</dt>
+          <dt>{tr`请求模型`}</dt>
           <dd>{job.requestedModel}</dd>
         </div>
         <div>
-          <dt>转发模型</dt>
+          <dt>{tr`转发模型`}</dt>
           <dd>{job.forwardedModel}</dd>
         </div>
         <div>
-          <dt>返回模型</dt>
+          <dt>{tr`返回模型`}</dt>
           <dd>{job.returnedModel ?? "—"}</dd>
         </div>
         <div>
-          <dt>耗时</dt>
+          <dt>{tr`耗时`}</dt>
           <dd>
             <JobDuration job={job} visible={visible} />
             <span className="provider-test-inline-meta">
-              首字节{" "}
-              {job.firstByteMs == null
+              {tr`首字节 ${job.firstByteMs == null
                 ? "—"
-                : `${(job.firstByteMs / 1000).toFixed(2)} s`}
+                : `${(job.firstByteMs / 1000).toFixed(2)} s`}`}
             </span>
           </dd>
         </div>
@@ -1473,7 +1470,7 @@ function TestResult({
           <>
             {job.report.disposition_basis && (
               <div>
-                <dt>判定依据</dt>
+                <dt>{tr`判定依据`}</dt>
                 <dd>
                   {basisLabel(
                     job.report.disposition_basis,
@@ -1483,15 +1480,15 @@ function TestResult({
               </div>
             )}
             <div>
-              <dt>预测模型</dt>
+              <dt>{tr`预测模型`}</dt>
               <dd>{job.report.prediction_name || job.report.prediction}</dd>
             </div>
             <div>
-              <dt>置信度</dt>
+              <dt>{tr`置信度`}</dt>
               <dd>
                 {percent(job.report.probability)}
                 <span className="provider-test-inline-meta">
-                  有效组 {job.report.used_outputs}
+                  {tr`有效组 ${job.report.used_outputs}`}
                 </span>
               </dd>
             </div>
@@ -1499,11 +1496,11 @@ function TestResult({
         )}
       </dl>
       {!!job.report?.results.length && (
-        <div className="provider-test-ranking" aria-label="候选排名">
+        <div className="provider-test-ranking" aria-label={tr`候选排名`}>
           <div>
-            <span>候选模型</span>
-            <span>评分</span>
-            <span>置信度</span>
+            <span>{tr`候选模型`}</span>
+            <span>{tr`评分`}</span>
+            <span>{tr`置信度`}</span>
           </div>
           {job.report.results.slice(0, 5).map((r, i) => (
             <div key={r.model}>
@@ -1528,17 +1525,15 @@ function TestResult({
       {job.tokenizerResult && (
         <details className="provider-test-diagnostics">
           <summary>
-            分词器探测 ·{" "}
-            {statuses[job.tokenizerResult.status] ?? job.tokenizerResult.status}
-            {job.tokenizerResult.verdict
+            {tr`分词器探测 · ${statuses[job.tokenizerResult.status] ?? job.tokenizerResult.status}${job.tokenizerResult.verdict
               ? job.tokenizerResult.verdict.kind === "unknown"
-                ? " · 无法确定"
-                : ` · ${job.tokenizerResult.verdict.kind === "exact" ? "匹配" : "相近"} ${job.tokenizerResult.verdict.top.id}`
-              : ""}
+                ? tr` · 无法确定`
+                : ` · ${job.tokenizerResult.verdict.kind === "exact" ? tr`匹配` : tr`相近`} ${job.tokenizerResult.verdict.top.id}`
+              : ""}`}
           </summary>
           {job.tokenizerResult.baselineDrift && (
             <p className="provider-test-hint">
-              两次对照用量不一致，上游可能添加了变化的隐藏输入。
+              {tr`两次对照用量不一致，上游可能添加了变化的隐藏输入。`}
             </p>
           )}
           {job.tokenizerResult.error && (
@@ -1546,17 +1541,17 @@ function TestResult({
           )}
           {job.tokenizerResult.verdict && (
             <p>
-              置信度 {percent(job.tokenizerResult.verdict.confidence)}
+              {tr`置信度 ${percent(job.tokenizerResult.verdict.confidence)}`}
               {job.tokenizerResult.verdict.claim &&
-                ` · 与请求型号${{ consistent: "一致", inconsistent: "不一致", uncertain: "关系无法确定" }[job.tokenizerResult.verdict.claim.status] ?? "关系无法确定"}`}
+                tr` · 与请求型号${{ consistent: tr`一致`, inconsistent: tr`不一致`, uncertain: tr`关系无法确定` }[job.tokenizerResult.verdict.claim.status] ?? tr`关系无法确定`}`}
             </p>
           )}
           {job.tokenizerResult.steps?.map((step, i) => (
             <div key={i} className="provider-test-tokenizer-step">
-              <span>{step.probe ?? "对照"}</span>
+              <span>{step.probe ?? tr`对照`}</span>
               <span>
                 {step.tokens == null
-                  ? (step.error ?? "等待用量")
+                  ? (step.error ?? tr`等待用量`)
                   : `${step.tokens} tokens`}
               </span>
             </div>
@@ -1566,8 +1561,8 @@ function TestResult({
       {job.completionReason && (
         <p className="provider-test-hint">
           {job.completionReason === "confidence99"
-            ? "匹配度达到 99%，提前完成"
-            : "首组命中降智规则，提前完成"}
+            ? tr`匹配度达到 99%，提前完成`
+            : tr`首组命中降智规则，提前完成`}
         </p>
       )}
       {job.kind !== "connection" && output?.error && (
@@ -1584,11 +1579,11 @@ function TestResult({
       {!!job.groups.length && (
         <div className="provider-test-groups">
           <div className="provider-test-group-head">
-            <span>分组</span>
-            <span>状态</span>
-            <span>预测模型</span>
-            <span>置信度</span>
-            <span>耗时</span>
+            <span>{tr`分组`}</span>
+            <span>{tr`状态`}</span>
+            <span>{tr`预测模型`}</span>
+            <span>{tr`置信度`}</span>
+            <span>{tr`耗时`}</span>
           </div>
           {job.groups.map((group) => (
             <details key={group.index}>
@@ -1599,7 +1594,7 @@ function TestResult({
                     className="provider-test-group-chevron"
                     aria-hidden="true"
                   />
-                  第 {group.index + 1} 组
+                  {tr`第 ${group.index + 1} 组`}
                 </span>
                 <span>{statuses[group.status] ?? group.status}</span>
                 <span>
@@ -1616,14 +1611,14 @@ function TestResult({
                 <dl className="provider-test-summary">
                   {group.report?.decision && (
                     <div>
-                      <dt>评分状态</dt>
+                      <dt>{tr`评分状态`}</dt>
                       <dd>
                         {
                           {
-                            scored: "已评分",
-                            partial: "初步排名",
-                            unscorable: "样本不足",
-                            not_model: "异常序列",
+                            scored: tr`已评分`,
+                            partial: tr`初步排名`,
+                            unscorable: tr`样本不足`,
+                            not_model: tr`异常序列`,
                           }[group.report.decision]
                         }
                       </dd>
@@ -1631,23 +1626,22 @@ function TestResult({
                   )}
                   {group.report?.diagnostics?.[0] && (
                     <div>
-                      <dt>有效整数</dt>
+                      <dt>{tr`有效整数`}</dt>
                       <dd>
-                        {group.report.diagnostics[0].parsed_numbers} / 至少{" "}
-                        {group.report.diagnostics[0].minimum_numbers}
+                        {tr`${group.report.diagnostics[0].parsed_numbers} / 至少 ${group.report.diagnostics[0].minimum_numbers}`}
                       </dd>
                     </div>
                   )}
                   <div>
-                    <dt>目标整数</dt>
+                    <dt>{tr`目标整数`}</dt>
                     <dd>{group.expected}</dd>
                   </div>
                   <div>
-                    <dt>已派发</dt>
-                    <dd>{group.attempts} 次</dd>
+                    <dt>{tr`已派发`}</dt>
+                    <dd>{tr`${group.attempts} 次`}</dd>
                   </div>
                   <div>
-                    <dt>返回模型</dt>
+                    <dt>{tr`返回模型`}</dt>
                     <dd>{group.returnedModel ?? "—"}</dd>
                   </div>
                 </dl>
@@ -1663,7 +1657,7 @@ function TestResult({
                 )}
                 {group.uncertain && (
                   <p className="provider-test-hint">
-                    上游结果未知，未自动重放。
+                    {tr`上游结果未知，未自动重放。`}
                   </p>
                 )}
                 {!!Object.keys(group.diagnostics ?? {}).length && (
@@ -1678,7 +1672,7 @@ function TestResult({
         </div>
       )}
       {!output && (
-        <p className="provider-test-hint">原始输出已释放，仅保留摘要。</p>
+        <p className="provider-test-hint">{tr`原始输出已释放，仅保留摘要。`}</p>
       )}
     </section>
   );

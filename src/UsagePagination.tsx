@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { compact, numeric } from "./usage-types";
 
@@ -16,10 +17,10 @@ export default function UsagePagination({
     .sort((a, b) => a - b);
   return (
     <div className="usage-pagination">
-      <span title={numeric(total)}>{compact(total)} 条</span>
+      <span title={numeric(total)}>{tr`${compact(total)} 条`}</span>
       <button
         className="icon-button"
-        aria-label="上一页"
+        aria-label={tr`上一页`}
         disabled={page <= 1}
         onClick={() => onChange(page - 1)}
       >
@@ -38,14 +39,14 @@ export default function UsagePagination({
       ))}
       <button
         className="icon-button"
-        aria-label="下一页"
+        aria-label={tr`下一页`}
         disabled={page >= count}
         onClick={() => onChange(page + 1)}
       >
         <ChevronRight size={16} />
       </button>
       <input
-        aria-label="跳转页码"
+        aria-label={tr`跳转页码`}
         type="number"
         min="1"
         max={count}

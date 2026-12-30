@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useCallback, useState } from "react";
 import { command } from "./bridge";
 import type { GatewayEdit } from "./bridge-contracts";
@@ -152,7 +153,7 @@ export function gatewayActions({
       // A profile the user sent elsewhere in DSH stays there: only the
       // panel's own confirmation takes it back.
       update(await connectDsh(state, preview, { keepChosen: true }, command));
-      notify(state.running ? "DSH 已同步" : "DSH 已接入，自动切换已启用");
+      notify(state.running ? tr`DSH 已同步` : tr`DSH 已接入，自动切换已启用`);
     });
   const importGrok = () =>
     run(async () => {
@@ -179,7 +180,7 @@ export function gatewayActions({
           }),
         );
       }
-      notify("Grok 已接入");
+      notify(tr`Grok 已接入`);
     });
 
   const told = (next: GatewayState) =>
@@ -187,12 +188,12 @@ export function gatewayActions({
       clientId === "pi"
         ? piToggleNotice(next.running)
         : clientId !== "agy"
-          ? `配置已切换，请重新打开 ${name}`
+          ? tr`配置已切换，请重新打开 ${name}`
           : !next.running
-            ? "已停用，新运行的 agy 恢复直连"
+            ? tr`已停用，新运行的 agy 恢复直连`
             : agyUnwired(next.agyShell)
               ? agyUnwiredText
-              : "已接入，请打开新的终端运行 agy",
+              : tr`已接入，请打开新的终端运行 agy`,
     );
   /** Gives the client back; also what settles a change left half done. */
   const stop = () =>
@@ -231,12 +232,12 @@ export function gatewayActions({
       update(next);
       notify(
         !enabled
-          ? "已停用，pi 接入保留"
+          ? tr`已停用，pi 接入保留`
           : state.running
-            ? `${name} 配置已还原，网关仅为 pi 运行`
+            ? tr`${name} 配置已还原，网关仅为 pi 运行`
             : state.listener.runningClients.includes("pi")
-              ? `已仅为 pi 开启，在 pi 的 /model 选择 vela-${clientId} 模型`
-              : "已仅为 pi 开启，pi 网关启用后写入接入节点",
+              ? tr`已仅为 pi 开启，在 pi 的 /model 选择 vela-${clientId} 模型`
+              : tr`已仅为 pi 开启，pi 网关启用后写入接入节点`,
       );
     });
   const turn = (to: Run) => {
@@ -254,23 +255,23 @@ export function gatewayActions({
       await edit({ op: "select", id: provider.id });
       notify(
         state.running || state.piOnly
-          ? "已切换供应商，新请求立即生效"
+          ? tr`已切换供应商，新请求立即生效`
           : clientId === "dsh"
-            ? "已选择供应商，可在接入面板启用路由"
+            ? tr`已选择供应商，可在接入面板启用路由`
             : // None writes a file of its client's until its gateway is on:
               // Claude Code's is left alone while it keeps its own login.
               clientId === "agy" || clientId === "pi" || state.officialLogin
-              ? "已选择供应商，启用网关后生效"
-              : `文件已切换，请重新打开 ${name}`,
+              ? tr`已选择供应商，启用网关后生效`
+              : tr`文件已切换，请重新打开 ${name}`,
       );
     });
   const runs: [Run, string, string?][] = [
-    ["off", "停用"],
-    ["on", "启用"],
+    ["off", tr`停用`],
+    ["on", tr`启用`],
     // Running for pi alone, it can be told so and stopped wherever that is.
     ...(piOnlyOffered || current === "pi"
       ? [
-          ["pi", "仅 pi", "只为 pi 的接入运行网关，不改动客户端配置"] as [
+          ["pi", tr`仅 pi`, tr`只为 pi 的接入运行网关，不改动客户端配置`] as [
             Run,
             string,
             string,

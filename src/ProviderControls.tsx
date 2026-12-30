@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Gauge } from "lucide-react";
@@ -177,28 +178,28 @@ function ProviderControls({
         <button
           type="button"
           className="provider-takeover"
-          aria-label={`${provider.name} 压缩后接管`}
-          title="压缩后接管"
+          aria-label={tr`${provider.name} 压缩后接管`}
+          title={tr`压缩后接管`}
           aria-pressed={provider.handoffAfterCompaction}
           disabled={disabled || saving}
           onClick={() => void togglePolicy("handoffAfterCompaction")}
         >
           <span className="policy-dot" />
-          压缩后
+          {tr`压缩后`}
         </button>
       )}
       {newThreads && (
         <button
           type="button"
           className="provider-takeover"
-          aria-label={`${provider.name} 新线程接管`}
-          title="新线程接管"
+          aria-label={tr`${provider.name} 新线程接管`}
+          title={tr`新线程接管`}
           aria-pressed={provider.takeNewThreads}
           disabled={disabled || saving}
           onClick={() => void togglePolicy("takeNewThreads")}
         >
           <span className="policy-dot" />
-          新线程
+          {tr`新线程`}
         </button>
       )}
       <button
@@ -206,7 +207,7 @@ function ProviderControls({
         type="button"
         className="provider-concurrency"
         disabled={disabled || saving}
-        aria-label={`${provider.name} 并发上限`}
+        aria-label={tr`${provider.name} 并发上限`}
         aria-expanded={draft?.kind === "concurrency"}
         aria-haspopup="dialog"
         onClick={() => {
@@ -222,7 +223,7 @@ function ProviderControls({
           );
         }}
       >
-        并发 {provider.activeRequests}/
+        {tr`并发 ${provider.activeRequests}/`}
         {provider.maxConcurrency || "∞"}
       </button>
       <button
@@ -230,7 +231,7 @@ function ProviderControls({
         type="button"
         className="provider-concurrency provider-rpm"
         disabled={disabled || saving}
-        aria-label={`${provider.name} RPM 上限`}
+        aria-label={tr`${provider.name} RPM 上限`}
         aria-expanded={draft?.kind === "rpm"}
         aria-haspopup="dialog"
         onClick={() => {
@@ -302,7 +303,7 @@ function ProviderControls({
               }}
             >
               <label>
-                上限（0 不限）
+                {tr`上限（0 不限）`}
                 <input
                   ref={input}
                   type="number"
@@ -328,10 +329,10 @@ function ProviderControls({
                   disabled={saving}
                   onClick={() => close()}
                 >
-                  取消
+                  {tr`取消`}
                 </button>
                 <button type="submit" className="primary" disabled={saving}>
-                  {saving ? "保存中…" : "保存"}
+                  {saving ? tr`保存中…` : tr`保存`}
                 </button>
               </div>
             </form>

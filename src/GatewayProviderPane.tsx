@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import {
   ChevronLeft,
   CircleDot,
@@ -65,17 +66,17 @@ const tabsOf = (
   clientId: ClientId,
   { kind }: Provider,
 ): Tab<ProviderTab>[] => [
-  ["overview", "概况"],
-  ["connection", "连接"],
-  ["uses", "用途"],
+  ["overview", tr`概况`],
+  ["connection", tr`连接`],
+  ["uses", tr`用途`],
   ...(clientId === "dsh"
     ? []
-    : ([["whitelist", "白名单"]] satisfies Tab<ProviderTab>[])),
+    : ([["whitelist", tr`白名单`]] satisfies Tab<ProviderTab>[])),
   ...(!kind && (clientId === "dsh" || clientId === "claude")
-    ? ([["modelMap", "模型映射"]] satisfies Tab<ProviderTab>[])
+    ? ([["modelMap", tr`模型映射`]] satisfies Tab<ProviderTab>[])
     : []),
-  ["reliability", "可靠性"],
-  ...(kind ? [] : ([["endpoints", "端点"]] satisfies Tab<ProviderTab>[])),
+  ["reliability", tr`可靠性`],
+  ...(kind ? [] : ([["endpoints", tr`端点`]] satisfies Tab<ProviderTab>[])),
 ];
 
 const host = (raw: string) => {
@@ -144,7 +145,7 @@ function ProviderPane({
       next !== tab &&
       // One form's tabs share its draft: there is nothing to ask.
       ((isFormTab(tab) && isFormTab(next)) ||
-        (await settleDrafts("有未保存的修改，切换前要保存吗？")))
+        (await settleDrafts(tr`有未保存的修改，切换前要保存吗？`)))
     )
       onTab(next);
   };
@@ -152,10 +153,10 @@ function ProviderPane({
   const off = disabled || gone;
   const auto = mode === "auto";
   const queues = auto || p.specialOnly;
-  const queueText = p.queued ? "移出自动队列" : "加入自动队列";
+  const queueText = p.queued ? tr`移出自动队列` : tr`加入自动队列`;
   const uses =
     providerUses(clientId, p, { mode, selected: null }).join(" · ") ||
-    "未设置用途";
+    tr`未设置用途`;
   const followed = followedKey(p);
   const editing = { provider: p, revision, disabled: off, save };
   return (
@@ -164,7 +165,7 @@ function ProviderPane({
         <button
           type="button"
           className="icon-button pane-back"
-          aria-label="返回供应商列表"
+          aria-label={tr`返回供应商列表`}
           onClick={back}
         >
           <ChevronLeft size={18} />
@@ -174,8 +175,8 @@ function ProviderPane({
         </h2>
         {p.kind && <span className="tag">{ACCOUNT_KIND_NAMES[p.kind]}</span>}
         {p.specialOnly && (
-          <span className="tag" title="仅承接特殊请求，不处理普通对话">
-            仅特殊请求
+          <span className="tag" title={tr`仅承接特殊请求，不处理普通对话`}>
+            {tr`仅特殊请求`}
           </span>
         )}
         <div className="provider-head-actions">
@@ -188,24 +189,24 @@ function ProviderPane({
           >
             {queues
               ? p.queued
-                ? "已入队"
-                : "未入队"
+                ? tr`已入队`
+                : tr`未入队`
               : chosen
-                ? "已选择"
-                : "选择"}
+                ? tr`已选择`
+                : tr`选择`}
           </button>
           <button
             type="button"
             className="secondary"
-            aria-label={`${p.name} 连接测试`}
+            aria-label={tr`${p.name} 连接测试`}
             disabled={off}
             onClick={ask("testing")}
           >
             <ConnectionTestIcon />
-            测试
+            {tr`测试`}
           </button>
           <DetailsMenu
-            label={`${p.name} 更多操作`}
+            label={tr`${p.name} 更多操作`}
             summary={<Ellipsis size={16} />}
           >
             {!p.specialOnly &&
@@ -215,7 +216,7 @@ function ProviderPane({
                   disabled={off}
                   onPick={ask("choose")}
                 >
-                  只用这家（切到手动）
+                  {tr`只用这家（切到手动）`}
                 </MenuItem>
               ) : (
                 <MenuItem
@@ -227,10 +228,10 @@ function ProviderPane({
                 </MenuItem>
               ))}
             <MenuItem icon={RotateCcw} disabled={off} onPick={ask("reset")}>
-              重置熔断
+              {tr`重置熔断`}
             </MenuItem>
             <MenuItem icon={Copy} disabled={off} onPick={ask("duplicate")}>
-              创建副本
+              {tr`创建副本`}
             </MenuItem>
             <MenuItem
               icon={Trash2}
@@ -238,7 +239,7 @@ function ProviderPane({
               disabled={off}
               onPick={ask("delete")}
             >
-              删除
+              {tr`删除`}
             </MenuItem>
           </DetailsMenu>
         </div>
@@ -253,8 +254,8 @@ function ProviderPane({
           )}
           <button
             type="button"
-            aria-label={`${p.name} 用途：${uses}`}
-            title="修改用途"
+            aria-label={tr`${p.name} 用途：${uses}`}
+            title={tr`修改用途`}
             onClick={() => void pick("uses")}
           >
             {uses}
@@ -263,14 +264,14 @@ function ProviderPane({
       </header>
       {gone && (
         <div className="banner warning" role="alert">
-          <span>该供应商已在别处删除；未保存的修改仍留在这里，可复制后再离开</span>
+          <span>{tr`该供应商已在别处删除；未保存的修改仍留在这里，可复制后再离开`}</span>
           <button type="button" className="text-button" onClick={dismiss}>
-            关闭
+            {tr`关闭`}
           </button>
         </div>
       )}
       <Tabs
-        label="供应商设置"
+        label={tr`供应商设置`}
         className="provider-tabs"
         tabs={tabs}
         shown={tab}

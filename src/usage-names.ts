@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useCallback, useMemo } from "react";
 import { gatewayDirectory } from "./gateway-directory";
 import { antigravityAuth } from "./usage-readings";
@@ -45,7 +46,7 @@ export function useUsageNames(visible: boolean) {
   );
   const name = useCallback(
     (id: string | null) =>
-      id ? providers[id] || `供应商 ${id.slice(0, 8)}` : "本机会话",
+      id ? providers[id] || tr`供应商 ${id.slice(0, 8)}` : tr`本机会话`,
     [providers],
   );
   return {

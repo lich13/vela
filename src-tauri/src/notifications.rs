@@ -97,7 +97,7 @@ async fn submit(app: tauri::AppHandle, body: String) -> Result<()> {
 #[tauri::command]
 pub async fn test_notification(app: tauri::AppHandle) -> Result<State> {
     publish_delivery(&app, delivery::Status::Pending, None);
-    let result = submit(app.clone(), "测试通知".into()).await;
+    let result = submit(app.clone(), crate::i18n::tr!("测试通知")).await;
     match &result {
         Ok(()) => publish_delivery(&app, delivery::Status::Accepted, None),
         Err(e) => publish_delivery(&app, delivery::Status::Failed, Some(e.message.clone())),
@@ -156,7 +156,11 @@ pub fn connect(app: &tauri::AppHandle, service: &events::Service) {
                             {
                                 break;
                             }
-                            result = submit(app.clone(), record.notification()).await;
+                            result = submit(
+                                app.clone(),
+                                crate::i18n::said(&record.notification()).into_owned(),
+                            )
+                            .await;
                             if result.is_ok()
                                 || result
                                     .as_ref()

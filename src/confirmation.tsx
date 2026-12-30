@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { createRoot } from "react-dom/client";
 import { currentShowing, watchInstance } from "./instance";
 import Modal from "./Modal";
@@ -38,11 +39,11 @@ function choose<T>(
       });
     };
     root.render(
-      <Modal title="确认操作" compact close={() => finish(dismissed)}>
+      <Modal title={tr`确认操作`} compact close={() => finish(dismissed)}>
         <p className="confirmation-message">{message}</p>
         <div className="modal-actions">
           <button type="button" onClick={() => finish(dismissed)}>
-            取消
+            {tr`取消`}
           </button>
           {choices.map(([label, value], i) => (
             <button
@@ -62,7 +63,7 @@ function choose<T>(
 
 export function confirmAction(
   message: string,
-  label = "放弃修改",
+  label = tr`放弃修改`,
 ): Promise<boolean> {
   return choose(message, false, [[label, true]]);
 }
@@ -72,7 +73,7 @@ export function confirmSave(
   message: string,
 ): Promise<"save" | "discard" | "cancel"> {
   return choose<"save" | "discard" | "cancel">(message, "cancel", [
-    ["放弃修改", "discard"],
-    ["保存", "save"],
+    [tr`放弃修改`, "discard"],
+    [tr`保存`, "save"],
   ]);
 }

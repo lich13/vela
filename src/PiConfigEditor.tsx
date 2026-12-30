@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { UserRound } from "lucide-react";
 import type { PiFileKey, PiFileView } from "./bridge-contracts";
@@ -18,8 +19,8 @@ const names: Record<PiFileKey, string> = {
   auth: "auth.json",
 };
 const saved: Record<PiFileKey, string> = {
-  settings: "settings.json 已保存，新会话生效",
-  models: "models.json 已保存，pi 下次打开 /model 时生效",
+  settings: tr`settings.json 已保存，新会话生效`,
+  models: tr`models.json 已保存，pi 下次打开 /model 时生效`,
   auth: "",
 };
 /** Codes of errors that describe the draft itself rather than an action. */
@@ -27,7 +28,7 @@ const draftCodes = ["JSON", "CONFIG_TYPE", "MANAGED"];
 
 type Login = { type?: string; expired?: boolean | null };
 const kinds: Record<string, string> = {
-  oauth: "登录",
+  oauth: tr`登录`,
   api_key: "API Key",
 };
 
@@ -52,18 +53,18 @@ function AuthSummary({
     <div className="config-scroll">
       <div className="config-content">
         {logins.length === 0 ? (
-          <div className="empty">auth.json 暂无登录</div>
+          <div className="empty">{tr`auth.json 暂无登录`}</div>
         ) : (
           <div className="group">
             {logins.map(([provider, login]) => (
               <div className="group-row" key={provider}>
                 <span className="row-copy">{provider}</span>
                 <span className="muted">
-                  {kinds[login.type ?? ""] ?? "未知"}
+                  {kinds[login.type ?? ""] ?? tr`未知`}
                 </span>
                 {login.type === "oauth" && login.expired != null && (
                   <span className={login.expired ? "tag warning" : "tag"}>
-                    {login.expired ? "已过期" : "有效"}
+                    {login.expired ? tr`已过期` : tr`有效`}
                   </span>
                 )}
               </div>
@@ -74,7 +75,7 @@ function AuthSummary({
           <div className="form-actions">
             <button className="secondary" onClick={openAccounts}>
               <UserRound size={14} />
-              到账号页管理
+              {tr`到账号页管理`}
             </button>
           </div>
         )}
@@ -136,12 +137,12 @@ export default function PiConfigEditor({
       restore={!!doc?.canRestore}
       files={
         <select
-          aria-label="pi 配置文件"
+          aria-label={tr`pi 配置文件`}
           value={key}
           disabled={file.busy}
           onChange={async (e) => {
             const next = e.target.value as PiFileKey;
-            if (await settleDrafts("切换文件会丢弃未保存的修改。"))
+            if (await settleDrafts(tr`切换文件会丢弃未保存的修改。`))
               setKey(next);
           }}
         >
@@ -163,7 +164,7 @@ export default function PiConfigEditor({
       ) : !file.visual ? (
         <ConfigSource
           mode="json"
-          ariaLabel="pi 配置内容"
+          ariaLabel={tr`pi 配置内容`}
           value={text}
           theme={theme}
           editable={!file.busy}

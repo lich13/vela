@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import {
   piLinkNotes,
   piWebBackendNotes,
@@ -65,11 +66,11 @@ function DefaultModel({
   return (
     <div className="group-row">
       <div className="row-copy">
-        pi 默认模型
-        <small>pi 新会话使用的供应商与模型</small>
+        {tr`pi 默认模型`}
+        <small>{tr`pi 新会话使用的供应商与模型`}</small>
       </div>
       <select
-        aria-label="pi 默认模型"
+        aria-label={tr`pi 默认模型`}
         value={current ? optionOf(current) : ""}
         disabled={busy}
         onChange={(e) => {
@@ -77,10 +78,10 @@ function DefaultModel({
           set(choices[at] ?? null, names[at] ?? null);
         }}
       >
-        <option value="">不设置</option>
+        <option value="">{tr`不设置`}</option>
         {choices.map((choice, i) => (
           <option key={optionOf(choice)} value={optionOf(choice)}>
-            {stale && i === 0 ? `${names[i]}（已失效）` : names[i]}
+            {stale && i === 0 ? tr`${names[i]}（已失效）` : names[i]}
           </option>
         ))}
       </select>
@@ -131,9 +132,9 @@ export default function PiLinks({
     .map((l) => clientName(l.clientId));
   return (
     <>
-      <section className="gateway-section" aria-label="接入其他平台">
+      <section className="gateway-section" aria-label={tr`接入其他平台`}>
         <div className="group-heading">
-          <h3>接入其他平台</h3>
+          <h3>{tr`接入其他平台`}</h3>
         </div>
         <div className="group">
           {links.map((item) => {
@@ -147,10 +148,10 @@ export default function PiLinks({
                   ))}
                 </div>
                 {item.enabled && item.node === "managed" && (
-                  <span className="muted">{`${item.models.length} 个模型`}</span>
+                  <span className="muted">{tr`${item.models.length} 个模型`}</span>
                 )}
                 <Switch
-                  label={`接入 ${name}`}
+                  label={tr`接入 ${name}`}
                   checked={item.enabled}
                   disabled={busy}
                   onChange={(enabled) => link(item.clientId, enabled)}
@@ -160,32 +161,32 @@ export default function PiLinks({
           })}
         </div>
         <p className="muted section-note">
-          在 pi 的 /model 选择 vela-codex 等节点的模型，请求经该平台的网关、以该平台客户端记下的身份转发。
+          {tr`在 pi 的 /model 选择 vela-codex 等节点的模型，请求经该平台的网关、以该平台客户端记下的身份转发。`}
         </p>
       </section>
       {(starts || web) && (
-        <section className="gateway-section" aria-label="默认模型与网络搜索">
+        <section className="gateway-section" aria-label={tr`默认模型与网络搜索`}>
           <div className="group-heading">
-            <h3>默认模型与网络搜索</h3>
+            <h3>{tr`默认模型与网络搜索`}</h3>
           </div>
           <div className="group">
             {starts && <DefaultModel pi={pi} busy={busy} set={setDefault} />}
             {web && (
               <div className="group-row">
                 <div className="row-copy">
-                  pi 网络搜索走 Vela
+                  {tr`pi 网络搜索走 Vela`}
                   <small>
-                    {`pi-web-access 经已接入平台的官方原生搜索，排在原有搜索源之前；写入 ${web.path}，关闭、断开平台或停用 pi 网关时还原`}
+                    {tr`pi-web-access 经已接入平台的官方原生搜索，排在原有搜索源之前；写入 ${web.path}，关闭、断开平台或停用 pi 网关时还原`}
                   </small>
                   <small>
-                    DeepSeek 网页抓取、Gemini 视频与网页读取等共用这组设置的功能也会改走 Vela
+                    {tr`DeepSeek 网页抓取、Gemini 视频与网页读取等共用这组设置的功能也会改走 Vela`}
                   </small>
                   {piWebNotes(web, running, platforms).map((note) => (
                     <small key={note}>{note}</small>
                   ))}
                 </div>
                 <Switch
-                  label="pi 网络搜索走 Vela"
+                  label={tr`pi 网络搜索走 Vela`}
                   checked={web.enabled}
                   disabled={busy}
                   onChange={(enabled) => search(enabled, models)}
@@ -194,7 +195,7 @@ export default function PiLinks({
             )}
             {web?.enabled &&
               web.backends.map((backend) => {
-                const name = `${piWebProviderNames[backend.backend]} 搜索`;
+                const name = tr`${piWebProviderNames[backend.backend]} 搜索`;
                 return (
                   <div className="group-row" key={backend.backend}>
                     <div className="row-copy">
@@ -205,7 +206,7 @@ export default function PiLinks({
                     </div>
                     {backend.models.length > 0 && (
                       <select
-                        aria-label={`${name}模型`}
+                        aria-label={tr`${name}模型`}
                         value={backend.model ?? backend.models[0]}
                         disabled={busy}
                         onChange={(e) =>

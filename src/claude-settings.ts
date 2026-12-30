@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import {
   applyEdits,
   findNodeAtLocation,
@@ -87,21 +88,21 @@ const envFlag =
     kind: "boolean",
     on: "1",
     ...(presence ? { presence } : {}),
-    hint: `${hint}（${key}）`,
+    hint: tr`${hint}（${key}）`,
     section,
   });
 const promptCacheOptions: [string, string][] = [
-  ["5m", "5 分钟（5m）"],
-  ["1h", "1 小时（1h）"],
+  ["5m", tr`5 分钟（5m）`],
+  ["1h", tr`1 小时（1h）`],
 ];
 export const fields: Record<string, Field[]> = {
-  模型: [
+  [tr`模型`]: [
     {
-      label: "默认模型",
+      label: tr`默认模型`,
       path: ["model"],
       override: ["env", "ANTHROPIC_MODEL"],
       kind: "model",
-      hint: "支持别名（opus/sonnet/haiku/opusplan）或完整模型 ID；已设 env.ANTHROPIC_MODEL 时优先编辑环境变量覆盖",
+      hint: tr`支持别名（opus/sonnet/haiku/opusplan）或完整模型 ID；已设 env.ANTHROPIC_MODEL 时优先编辑环境变量覆盖`,
     },
     ...(
       [
@@ -112,101 +113,101 @@ export const fields: Record<string, Field[]> = {
       ] as const
     ).map(
       ([id, title]): Field => ({
-        label: `${title} 映射`,
+        label: tr`${title} 映射`,
         path: ["env", `ANTHROPIC_DEFAULT_${id}_MODEL`],
         kind: "model",
-        hint: `指定 ${title.toLowerCase()} 别名对应的上游模型 ID（ANTHROPIC_DEFAULT_${id}_MODEL）`,
+        hint: tr`指定 ${title.toLowerCase()} 别名对应的上游模型 ID（ANTHROPIC_DEFAULT_${id}_MODEL）`,
       }),
     ),
     {
-      label: "推理强度",
+      label: tr`推理强度`,
       path: ["env", "CLAUDE_CODE_EFFORT_LEVEL"],
       kind: "select",
-      hint: "控制模型思考深度与推理预算（CLAUDE_CODE_EFFORT_LEVEL）",
+      hint: tr`控制模型思考深度与推理预算（CLAUDE_CODE_EFFORT_LEVEL）`,
       options: [
-        ["auto", "模型默认"],
-        ["low", "低（low）"],
-        ["medium", "中（medium）"],
-        ["high", "高（high）"],
-        ["xhigh", "极高（xhigh）"],
-        ["max", "最大（max）"],
+        ["auto", tr`模型默认`],
+        ["low", tr`低（low）`],
+        ["medium", tr`中（medium）`],
+        ["high", tr`高（high）`],
+        ["xhigh", tr`极高（xhigh）`],
+        ["max", tr`最大（max）`],
       ],
     },
     {
-      label: "最大输出 Token",
+      label: tr`最大输出 Token`,
       path: ["env", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"],
       kind: "integer",
-      hint: "单次回复允许输出的最大 Token 数（CLAUDE_CODE_MAX_OUTPUT_TOKENS）",
+      hint: tr`单次回复允许输出的最大 Token 数（CLAUDE_CODE_MAX_OUTPUT_TOKENS）`,
     },
     {
-      label: "主对话缓存有效期",
+      label: tr`主对话缓存有效期`,
       path: ["promptCacheTtl"],
       kind: "select",
       warnUnknown: true,
-      section: "提示缓存",
+      section: tr`提示缓存`,
       options: promptCacheOptions,
-      hint: "默认自动（订阅额度内通常 1h，超额/API/云平台通常 5m）；不写 env 以便命令行变量临时覆盖",
+      hint: tr`默认自动（订阅额度内通常 1h，超额/API/云平台通常 5m）；不写 env 以便命令行变量临时覆盖`,
     },
     {
-      label: "子代理缓存有效期",
+      label: tr`子代理缓存有效期`,
       path: ["subagentPromptCacheTtl"],
       kind: "select",
       warnUnknown: true,
-      section: "提示缓存",
+      section: tr`提示缓存`,
       options: promptCacheOptions,
-      hint: "子代理、工作流与后台请求的缓存有效期；默认自动（通常 5m，受 ENABLE_PROMPT_CACHING_1H 与服务端策略影响）",
+      hint: tr`子代理、工作流与后台请求的缓存有效期；默认自动（通常 5m，受 ENABLE_PROMPT_CACHING_1H 与服务端策略影响）`,
     },
     ...(
       [
         [
-          "使用 Amazon Bedrock",
+          tr`使用 Amazon Bedrock`,
           "CLAUDE_CODE_USE_BEDROCK",
-          "通过 AWS Bedrock 接入 Claude 模型",
+          tr`通过 AWS Bedrock 接入 Claude 模型`,
         ],
         [
-          "使用 Google Vertex AI",
+          tr`使用 Google Vertex AI`,
           "CLAUDE_CODE_USE_VERTEX",
-          "通过 Google Cloud Vertex AI 接入 Claude 模型",
+          tr`通过 Google Cloud Vertex AI 接入 Claude 模型`,
         ],
       ] as [string, string, string][]
-    ).map(envFlag("云平台")),
+    ).map(envFlag(tr`云平台`)),
   ],
-  权限: [
+  [tr`权限`]: [
     {
-      label: "默认权限模式",
+      label: tr`默认权限模式`,
       path: ["permissions", "defaultMode"],
       kind: "select",
-      hint: "启动会话时默认采用的工具调用审批策略",
+      hint: tr`启动会话时默认采用的工具调用审批策略`,
       options: [
-        ["default", "逐次确认"],
-        ["acceptEdits", "允许编辑"],
-        ["plan", "仅规划"],
-        ["auto", "自动审核"],
-        ["dontAsk", "不询问，未允许则拒绝"],
-        ["bypassPermissions", "跳过权限确认"],
+        ["default", tr`逐次确认`],
+        ["acceptEdits", tr`允许编辑`],
+        ["plan", tr`仅规划`],
+        ["auto", tr`自动审核`],
+        ["dontAsk", tr`不询问，未允许则拒绝`],
+        ["bypassPermissions", tr`跳过权限确认`],
       ],
     },
     {
-      label: "沙箱",
+      label: tr`沙箱`,
       path: ["sandbox", "enabled"],
       kind: "boolean",
-      hint: "启用命令执行沙箱，隔离文件系统与网络访问",
+      hint: tr`启用命令执行沙箱，隔离文件系统与网络访问`,
     },
   ],
-  偏好: [
+  [tr`偏好`]: [
     {
-      label: "回复语言",
+      label: tr`回复语言`,
       path: ["language"],
       kind: "text",
-      hint: "指定 Claude 回复时使用的默认语言，如中文或 English",
+      hint: tr`指定 Claude 回复时使用的默认语言，如中文或 English`,
     },
     ...(
       [
-        ["思考", "alwaysThinkingEnabled", "默认始终开启扩展思考（Extended Thinking）"],
-        ["自动记忆", "autoMemoryEnabled", "允许跨会话自动提取并保存工作偏好与项目记忆"],
-        ["操作提示", "spinnerTipsEnabled", "等待模型响应时在终端加载动画旁显示使用技巧"],
-        ["耗时显示", "showTurnDuration", "每轮对话结束后显示本次响应耗时"],
-        ["减少动效", "prefersReducedMotion", "简化终端加载动画与界面过渡效果"],
+        [tr`思考`, "alwaysThinkingEnabled", tr`默认始终开启扩展思考（Extended Thinking）`],
+        [tr`自动记忆`, "autoMemoryEnabled", tr`允许跨会话自动提取并保存工作偏好与项目记忆`],
+        [tr`操作提示`, "spinnerTipsEnabled", tr`等待模型响应时在终端加载动画旁显示使用技巧`],
+        [tr`耗时显示`, "showTurnDuration", tr`每轮对话结束后显示本次响应耗时`],
+        [tr`减少动效`, "prefersReducedMotion", tr`简化终端加载动画与界面过渡效果`],
       ] as const
     ).map(
       ([label, key, hint]): Field => ({
@@ -217,59 +218,59 @@ export const fields: Record<string, Field[]> = {
       }),
     ),
     {
-      label: "提交署名",
+      label: tr`提交署名`,
       path: ["attribution", "commit"],
       kind: "text",
-      hint: "Git 提交说明末尾附加的署名文本；设为空字符串 \"\" 可关闭署名",
+      hint: tr`Git 提交说明末尾附加的署名文本；设为空字符串 "" 可关闭署名`,
     },
     {
-      label: "PR 署名",
+      label: tr`PR 署名`,
       path: ["attribution", "pr"],
       kind: "text",
-      hint: "拉取请求描述末尾附加的署名文本；设为空字符串 \"\" 可关闭署名",
+      hint: tr`拉取请求描述末尾附加的署名文本；设为空字符串 "" 可关闭署名`,
     },
     ...(
       [
         [
-          "停用遥测",
+          tr`停用遥测`,
           "DISABLE_TELEMETRY",
-          "关闭匿名使用统计上报；任意非空值生效，关闭时移除该键",
+          tr`关闭匿名使用统计上报；任意非空值生效，关闭时移除该键`,
           true,
         ],
         [
-          "停用错误上报",
+          tr`停用错误上报`,
           "DISABLE_ERROR_REPORTING",
-          "关闭异常与崩溃日志上报；任意非空值生效，关闭时移除该键",
+          tr`关闭异常与崩溃日志上报；任意非空值生效，关闭时移除该键`,
           true,
         ],
         [
-          "停用自动更新",
+          tr`停用自动更新`,
           "DISABLE_AUTOUPDATER",
-          "禁止启动时自动检查与下载客户端更新",
+          tr`禁止启动时自动检查与下载客户端更新`,
         ],
         [
-          "停用非必要网络请求",
+          tr`停用非必要网络请求`,
           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
-          "一键禁用遥测、错误上报与更新检查等非核心流量；任意非空值生效，关闭时移除该键",
+          tr`一键禁用遥测、错误上报与更新检查等非核心流量；任意非空值生效，关闭时移除该键`,
           true,
         ],
         [
-          "停用非必要模型调用",
+          tr`停用非必要模型调用`,
           "DISABLE_NON_ESSENTIAL_MODEL_CALLS",
-          "跳过摘要与标题等辅助模型调用；旧版/可选变量，视客户端版本生效",
+          tr`跳过摘要与标题等辅助模型调用；旧版/可选变量，视客户端版本生效`,
         ],
         [
-          "停用费用提醒",
+          tr`停用费用提醒`,
           "DISABLE_COST_WARNINGS",
-          "隐藏会话期间的费用消耗提示横幅",
+          tr`隐藏会话期间的费用消耗提示横幅`,
         ],
         [
-          "停用终端标题更新",
+          tr`停用终端标题更新`,
           "CLAUDE_CODE_DISABLE_TERMINAL_TITLE",
-          "保持终端窗口原标题不变，不随会话状态改写",
+          tr`保持终端窗口原标题不变，不随会话状态改写`,
         ],
       ] as [string, string, string, true?][]
-    ).map(envFlag("环境开关")),
+    ).map(envFlag(tr`环境开关`)),
   ],
 };
 let lastTreeText: string | null = null;
@@ -291,13 +292,13 @@ function tree(text: string, jsonc = false): Node {
     allowEmptyContent: false,
   });
   if (!node || errors.length || node.type !== "object")
-    throw new Error("请先修正 JSON 格式");
+    throw new Error(tr`请先修正 JSON 格式`);
   const visit = (n: Node) => {
     if (n.type === "object") {
       const keys = new Set<string>();
       for (const p of n.children ?? []) {
         const key = p.children![0].value as string;
-        if (keys.has(key)) throw new Error("配置包含重复字段");
+        if (keys.has(key)) throw new Error(tr`配置包含重复字段`);
         keys.add(key);
       }
     }
@@ -324,7 +325,7 @@ export function patch(
   jsonc = false,
 ): string {
   const root = tree(text, jsonc);
-  if (!path.length) throw new Error("不能替换配置根节点");
+  if (!path.length) throw new Error(tr`不能替换配置根节点`);
   const replace = (start: number, end: number, content: string) =>
     text.slice(0, start) + content + text.slice(end);
   const unit = text.match(/\n([\t ]+)"/u)?.[1] ?? "  ";
@@ -375,17 +376,17 @@ export function patch(
     depth++;
   }
   if (parent.type !== "object" && parent.type !== "array")
-    throw new Error("请先修正父字段类型");
+    throw new Error(tr`请先修正父字段类型`);
   let nested: Json = value;
   for (let i = path.length - 1; i > depth; i--) {
     if (typeof path[i] === "number") {
-      if (path[i] !== 0) throw new Error("列表索引无效");
+      if (path[i] !== 0) throw new Error(tr`列表索引无效`);
       nested = [nested];
     } else nested = { [path[i]]: nested };
   }
   const entries = parent.children ?? [];
   if (parent.type === "array" && path[depth] !== entries.length)
-    throw new Error("列表索引无效");
+    throw new Error(tr`列表索引无效`);
   const multiline = text
     .slice(parent.offset, parent.offset + parent.length)
     .includes("\n");
@@ -463,7 +464,7 @@ export function changes(
         walk(a[k], b[k], [...path, k]);
     } else {
       const display = (v: Json | undefined) =>
-        v === undefined ? "未设置" : JSON.stringify(redact(v, path, secret));
+        v === undefined ? tr`未设置` : JSON.stringify(redact(v, path, secret));
       result.push({
         path: path.join("."),
         before: display(a),

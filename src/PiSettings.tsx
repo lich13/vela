@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { Json } from "./claude-settings";
 import {
   AddRow,
@@ -44,11 +45,11 @@ function Choice({ field, editing }: { field: PiField; editing: Editing }) {
           }}
         >
           <option value="default">
-            {initial ? `默认（${initial}）` : "默认"}
+            {initial ? tr`默认（${initial}）` : tr`默认`}
           </option>
           {value !== undefined && index < 0 && (
             <option value="other">
-              {`未列出的值（${JSON.stringify(value)}），保存时原样保留`}
+              {tr`未列出的值（${JSON.stringify(value)}），保存时原样保留`}
             </option>
           )}
           {choices.map(([, label], i) => (
@@ -85,7 +86,7 @@ function Amount({ field, editing }: { field: PiField; editing: Editing }) {
       </label>
       <div className="setting-value">
         <select
-          aria-label={`${name}方式`}
+          aria-label={tr`${name}方式`}
           value={mode}
           onChange={(e) => {
             const picked = e.target.value;
@@ -101,13 +102,13 @@ function Amount({ field, editing }: { field: PiField; editing: Editing }) {
           }}
         >
           <option value="default">
-            {initial === undefined ? "默认" : `默认（${initial}）`}
+            {initial === undefined ? tr`默认` : tr`默认（${initial}）`}
           </option>
           <option value="word">{label}</option>
-          <option value="number">数值</option>
+          <option value="number">{tr`数值`}</option>
           {mode === "other" && (
             <option value="other">
-              {`未列出的值（${JSON.stringify(value)}），保存时原样保留`}
+              {tr`未列出的值（${JSON.stringify(value)}），保存时原样保留`}
             </option>
           )}
         </select>
@@ -157,8 +158,8 @@ function CompactionOverrides({ editing }: { editing: Editing }) {
             {entry && typeof entry === "object" && !Array.isArray(entry)
               ? (
                   [
-                    ["reserveTokens", "预留 token"],
-                    ["keepRecentTokens", "保留最近 token"],
+                    ["reserveTokens", tr`预留 token`],
+                    ["keepRecentTokens", tr`保留最近 token`],
                   ] as const
                 ).map(([token, label]) => (
                   <Scalar
@@ -177,7 +178,7 @@ function CompactionOverrides({ editing }: { editing: Editing }) {
                 ))
               : sourceOnly}
             <Remove
-              label={`删除 ${key} 的压缩设置`}
+              label={tr`删除 ${key} 的压缩设置`}
               onClick={() => editing.change([...path, key], undefined)}
             />
           </div>
@@ -201,7 +202,7 @@ function Packages({ editing }: { editing: Editing }) {
       add={
         <AddRow
           label={packages.label}
-          placeholder="npm:名称、git:地址或本地路径"
+          placeholder={tr`npm:名称、git:地址或本地路径`}
           add={(source) => append(editing, path, source)}
         />
       }
@@ -213,8 +214,8 @@ function Packages({ editing }: { editing: Editing }) {
               value={entry}
               path={[...path, i]}
               editing={editing}
-              label={`包 ${i + 1}`}
-              field={{ path, label: "包", kind: "text" }}
+              label={tr`包 ${i + 1}`}
+              field={{ path, label: tr`包`, kind: "text" }}
             />
           ) : (
             <span className="config-readonly">
@@ -226,11 +227,11 @@ function Packages({ editing }: { editing: Editing }) {
                   ? entry.source
                   : JSON.stringify(entry)}
               </code>
-              含资源筛选，在原文中编辑
+              {tr`含资源筛选，在原文中编辑`}
             </span>
           )}
           <Remove
-            label={`删除包 ${i + 1}`}
+            label={tr`删除包 ${i + 1}`}
             onClick={() => editing.change([...path, i], undefined)}
           />
         </div>
@@ -241,12 +242,12 @@ function Packages({ editing }: { editing: Editing }) {
 /** The boxes that are no curated field: what they set, and what they are called. */
 const overrides = {
   path: ["compaction", "modelOverrides"],
-  label: "按模型压缩",
+  label: tr`按模型压缩`,
   hint: describePiPath(["compaction", "modelOverrides"]),
 };
 const packages = {
   path: ["packages"],
-  label: "包",
+  label: tr`包`,
   hint: describePiPath(["packages"]),
 };
 
@@ -260,11 +261,11 @@ export default function PiSettings({
 }) {
   return (
     <JsonSettings
-      label="pi 设置分组"
+      label={tr`pi 设置分组`}
       fields={piFields}
       others={() => [
-        { group: "会话与压缩", ...overrides },
-        { group: "资源", ...packages },
+        { group: tr`会话与压缩`, ...overrides },
+        { group: tr`资源`, ...packages },
       ]}
       hidden={(key, value) => covered([key], value)}
       text={text}
@@ -286,8 +287,8 @@ export default function PiSettings({
               );
             }}
           </Sections>
-          {group === "会话与压缩" && <CompactionOverrides editing={editing} />}
-          {group === "资源" && <Packages editing={editing} />}
+          {group === tr`会话与压缩` && <CompactionOverrides editing={editing} />}
+          {group === tr`资源` && <Packages editing={editing} />}
         </>
       )}
     </JsonSettings>

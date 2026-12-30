@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useRef, useState } from "react";
 import { History } from "lucide-react";
 import type { DshFileKey, DshFileView } from "./bridge-contracts";
@@ -15,7 +16,7 @@ import { errorOf } from "./types";
 const names: Record<DshFileKey, string> = {
   profilePatch: "profile · cordis.patch.yml",
   homePatch: "home · cordis.patch.yml",
-  settings: "旧版 settings.yaml",
+  settings: tr`旧版 settings.yaml`,
   environment: ".env",
   credentials: ".credentials.yaml",
 };
@@ -62,7 +63,7 @@ export default function DshConfigEditor({
     save: (doc, text) => command("save_dsh_file", { ...at(doc), text }),
     parse: (text, doc) => (formed(doc) ? readTree("yaml", text) : null),
     draftCodes,
-    saved: () => "DSH 配置已保存",
+    saved: () => tr`DSH 配置已保存`,
     onDirty,
     onMessage,
   });
@@ -93,45 +94,45 @@ export default function DshConfigEditor({
       if (!doc) file.load();
       return;
     }
-    if (!(await settleDrafts("切换文件或 profile 会丢弃未保存的修改。"))) return;
+    if (!(await settleDrafts(tr`切换文件或 profile 会丢弃未保存的修改。`))) return;
     rememberDshProfile(nextProfile);
     ask({ profile: nextProfile, key: selectedKey });
   }
   async function restore() {
     if (
       await confirmAction(
-        "恢复上一版会替换当前文件和未保存草稿，是否继续？",
-        "恢复",
+        tr`恢复上一版会替换当前文件和未保存草稿，是否继续？`,
+        tr`恢复`,
       )
     )
       void file.save({
         write: (doc) => command("restore_dsh_file", at(doc)),
-        said: "DSH 配置已恢复",
+        said: tr`DSH 配置已恢复`,
       });
   }
   return (
     <ConfigFrame
       platforms={platforms}
       file={file}
-      source={yaml ? "原文" : undefined}
+      source={yaml ? tr`原文` : undefined}
       kept
       locked
       files={
         <>
           <select
-            aria-label="DSH 配置 profile"
+            aria-label={tr`DSH 配置 profile`}
             value={profile}
             disabled={busy || loading}
             onChange={(e) => void switchFile(e.target.value, "profilePatch")}
           >
-            <option value="">请选择 profile</option>
+            <option value="">{tr`请选择 profile`}</option>
             {profiles.map((p) => (
               <option key={p}>{p}</option>
             ))}
           </select>
           {files.some((file) => file !== "profilePatch") ? (
             <select
-              aria-label="DSH 配置文件"
+              aria-label={tr`DSH 配置文件`}
               value={key}
               disabled={busy || loading}
               onChange={(e) =>
@@ -156,7 +157,7 @@ export default function DshConfigEditor({
       tools={
         !doc?.readOnly && (
           <Tool
-            label="上一版"
+            label={tr`上一版`}
             icon={History}
             disabled={busy || !doc?.canRestore}
             onClick={() =>
@@ -181,7 +182,7 @@ export default function DshConfigEditor({
       ) : (
         <ConfigSource
           mode="yaml"
-          ariaLabel="DSH 配置内容"
+          ariaLabel={tr`DSH 配置内容`}
           value={text}
           theme={theme}
           editable={!busy && !doc?.readOnly}
@@ -190,18 +191,18 @@ export default function DshConfigEditor({
         />
       )}
       {doc && previous?.doc === doc && (
-        <Modal title="DSH 上一版配置" close={() => setPrevious(null)}>
+        <Modal title={tr`DSH 上一版配置`} close={() => setPrevious(null)}>
           <pre className="dsh-previous">{previous.text}</pre>
           <div className="modal-actions">
             <button className="secondary" onClick={() => setPrevious(null)}>
-              关闭
+              {tr`关闭`}
             </button>
             <button
               className="primary"
               disabled={busy}
               onClick={() => void restore()}
             >
-              恢复上一版
+              {tr`恢复上一版`}
             </button>
           </div>
         </Modal>

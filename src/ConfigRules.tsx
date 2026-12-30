@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import type { Path } from "./claude-settings";
 import { StringList, append, type Editing } from "./config-controls";
@@ -9,20 +10,20 @@ type List = [string, string, string];
 const listsOf = (bare: boolean, more: List[]): List[] => [
   [
     "allow",
-    "允许",
-    bare ? "无需询问直接放行的权限规则" : "无需确认直接放行的工具规则",
+    tr`允许`,
+    bare ? tr`无需询问直接放行的权限规则` : tr`无需确认直接放行的工具规则`,
   ],
   [
     "ask",
-    "询问",
-    bare ? "每次执行前须经确认的权限规则" : "执行前须经人工确认的工具规则",
+    tr`询问`,
+    bare ? tr`每次执行前须经确认的权限规则` : tr`执行前须经人工确认的工具规则`,
   ],
   [
     "deny",
-    "拒绝",
+    tr`拒绝`,
     bare
-      ? "最高优先级，始终拦截禁止的权限规则"
-      : "最高优先级，始终禁止执行的工具规则",
+      ? tr`最高优先级，始终拦截禁止的权限规则`
+      : tr`最高优先级，始终禁止执行的工具规则`,
   ],
   ...more,
 ];
@@ -42,7 +43,7 @@ export const ruleEntries = (
     group,
     path: [...path, key],
     label,
-    section: "权限规则",
+    section: tr`权限规则`,
     hint,
   }));
 
@@ -64,11 +65,11 @@ export default function Rules({
         <h3
           title={
             bare
-              ? "优先级：拒绝 > 询问 > 允许；匹配内容留空表示匹配整个工具"
-              : "优先级：拒绝 > 询问 > 允许；须填写匹配内容（如 example.com，* 匹配全部目标）"
+              ? tr`优先级：拒绝 > 询问 > 允许；匹配内容留空表示匹配整个工具`
+              : tr`优先级：拒绝 > 询问 > 允许；须填写匹配内容（如 example.com，* 匹配全部目标）`
           }
         >
-          权限规则
+          {tr`权限规则`}
         </h3>
         <form
           className="group group-row"
@@ -84,7 +85,7 @@ export default function Rules({
           }}
         >
           <select
-            aria-label="规则工具"
+            aria-label={tr`规则工具`}
             value={tool}
             onChange={(e) => setTool(e.target.value)}
           >
@@ -95,22 +96,22 @@ export default function Rules({
             ))}
           </select>
           <input
-            aria-label="匹配内容"
-            placeholder="匹配内容"
+            aria-label={tr`匹配内容`}
+            placeholder={tr`匹配内容`}
             value={target}
             onChange={(e) => setTarget(e.target.value)}
           />
           <select
-            aria-label="规则处理方式"
+            aria-label={tr`规则处理方式`}
             value={action}
             onChange={(e) => setAction(e.target.value)}
           >
-            <option value="allow">允许</option>
-            <option value="ask">询问</option>
-            <option value="deny">拒绝</option>
+            <option value="allow">{tr`允许`}</option>
+            <option value="ask">{tr`询问`}</option>
+            <option value="deny">{tr`拒绝`}</option>
           </select>
           <button className="secondary" disabled={!ready}>
-            添加
+            {tr`添加`}
           </button>
         </form>
       </section>

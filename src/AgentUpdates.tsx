@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, PackageCheck } from "lucide-react";
 import { command } from "./bridge";
@@ -14,11 +15,11 @@ import {
 } from "./types";
 
 const statusLabel: Record<AgentVersion["status"], string> = {
-  upToDate: "已是最新",
-  available: "可更新",
-  missing: "未安装",
-  unknown: "无法获取",
-  unchecked: "未检测",
+  upToDate: tr`已是最新`,
+  available: tr`可更新`,
+  missing: tr`未安装`,
+  unknown: tr`无法获取`,
+  unchecked: tr`未检测`,
 };
 const sourceLabels: Record<AgentSource, string> = {
   npm: "npm",
@@ -40,9 +41,9 @@ const sourceLabels: Record<AgentSource, string> = {
   snap: "Snap",
   nix: "Nix",
   deno: "Deno",
-  official: "官方安装",
-  app: "随 App 安装",
-  unknown: "来源未知",
+  official: tr`官方安装`,
+  app: tr`随 App 安装`,
+  unknown: tr`来源未知`,
 };
 
 /** The source named, or unknown where an instance of another version names one this does not know. */
@@ -54,21 +55,21 @@ const sourceLabel = (source: string) =>
 function resultLabel(result: AgentUpdateResult): string {
   switch (result.status) {
     case "updated":
-      return `已更新到 v${result.after}`;
+      return tr`已更新到 v${result.after}`;
     case "unchanged":
-      return "更新命令已完成但版本未变";
+      return tr`更新命令已完成但版本未变`;
     case "downgraded":
-      return `更新后版本降低（v${result.before} → v${result.after}）`;
+      return tr`更新后版本降低（v${result.before} → v${result.after}）`;
     case "unverified":
       return result.error
-        ? `更新命令已完成，但无法核对版本：${result.error}`
-        : "更新命令已完成，但无法核对版本";
+        ? tr`更新命令已完成，但无法核对版本：${result.error}`
+        : tr`更新命令已完成，但无法核对版本`;
     case "timedOut":
-      return "更新超时，已停止";
+      return tr`更新超时，已停止`;
     case "failed":
       return result.code === null
-        ? "更新失败"
-        : `更新失败（退出码 ${result.code}）`;
+        ? tr`更新失败`
+        : tr`更新失败（退出码 ${result.code}）`;
   }
 }
 
@@ -76,7 +77,7 @@ function resultLabel(result: AgentUpdateResult): string {
 function versions(row: AgentVersion): string {
   if (row.status === "available") return `v${row.installed} → v${row.latest}`;
   if (row.installed) return `v${row.installed}`;
-  if (row.latest && row.status !== "missing") return `最新 v${row.latest}`;
+  if (row.latest && row.status !== "missing") return tr`最新 v${row.latest}`;
   return "—";
 }
 
@@ -199,7 +200,7 @@ export default function AgentUpdates() {
         }, 2000);
       })
       .catch(() => {
-        if (mounted.current) setError("无法写入剪贴板");
+        if (mounted.current) setError(tr`无法写入剪贴板`);
       });
   };
   const busy = checking || updating !== null;
@@ -210,7 +211,7 @@ export default function AgentUpdates() {
   return (
     <>
       <div className="group-row">
-        <span className="row-copy">平台 CLI</span>
+        <span className="row-copy">{tr`平台 CLI`}</span>
         <button
           type="button"
           className="secondary"
@@ -221,15 +222,15 @@ export default function AgentUpdates() {
             size={15}
             className={checking ? "spin" : undefined}
           />
-          Agent 更新
+          {tr`Agent 更新`}
         </button>
       </div>
       {(rows || error) && (
-        <section className="agent-updates" aria-label="Agent 更新">
+        <section className="agent-updates" aria-label={tr`Agent 更新`}>
           {(machine || updatable.length > 1) && (
             <div className="agent-updates-head">
               {machine && (
-                <span className="agent-updates-instance">实例：{machine}</span>
+                <span className="agent-updates-instance">{tr`实例：${machine}`}</span>
               )}
               {updatable.length > 1 && (
                 <button
@@ -238,13 +239,13 @@ export default function AgentUpdates() {
                   disabled={busy}
                   onClick={() => void updateAll()}
                 >
-                  全部更新
+                  {tr`全部更新`}
                 </button>
               )}
             </div>
           )}
           {rows && rows.length === 0 && (
-            <p className="agent-updates-empty">没有启用的平台</p>
+            <p className="agent-updates-empty">{tr`没有启用的平台`}</p>
           )}
           {rows?.map((row) => {
             const result = results[row.client];
@@ -275,18 +276,18 @@ export default function AgentUpdates() {
                       type="button"
                       className="secondary"
                       disabled={busy}
-                      aria-label={`更新 ${name}`}
+                      aria-label={tr`更新 ${name}`}
                       onClick={() => void update(row.client, at)}
                     >
-                      {updating === row.client ? "更新中…" : "更新"}
+                      {updating === row.client ? tr`更新中…` : tr`更新`}
                     </button>
                   )}
                   {row.command && row.status === "available" && (
                     <button
                       type="button"
                       className="agent-update-command"
-                      title="复制命令"
-                      aria-label={`复制命令 ${row.command}`}
+                      title={tr`复制命令`}
+                      aria-label={tr`复制命令 ${row.command}`}
                       onClick={() => copy(row.command!)}
                     >
                       <code>{row.command}</code>
@@ -300,7 +301,7 @@ export default function AgentUpdates() {
                 </span>
                 {(row.note || row.error) && (
                   <span className="agent-update-note">
-                    {[row.note, row.error].filter(Boolean).join("；")}
+                    {[row.note, row.error].filter(Boolean).join(tr`；`)}
                   </span>
                 )}
                 {result && (

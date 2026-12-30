@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useState } from "react";
 import { ListChecks } from "lucide-react";
 import { changes, type Path } from "./claude-settings";
@@ -27,8 +28,8 @@ export function useChangesPreview(
     button: (
       <button
         className="icon-button"
-        aria-label="查看改动"
-        title="查看改动"
+        aria-label={tr`查看改动`}
+        title={tr`查看改动`}
         onClick={() => {
           try {
             changes(before!, after, secret, jsonc);
@@ -43,7 +44,7 @@ export function useChangesPreview(
       </button>
     ),
     modal: open && (
-      <Modal title="配置改动" close={() => setOpen(false)}>
+      <Modal title={tr`配置改动`} close={() => setOpen(false)}>
         <div className="config-diff">
           {delta.map((d) => (
             <div key={d.path}>

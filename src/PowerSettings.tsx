@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { subscriptions } from "./subscriptions";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
@@ -12,11 +13,11 @@ export type PowerState = {
   helper: string;
 };
 const labels: Record<string, string> = {
-  ready: "已就绪",
-  notInstalled: "未安装",
-  needsRepair: "需要修复",
-  isolated: "隔离运行",
-  unsupported: "不支持",
+  ready: tr`已就绪`,
+  notInstalled: tr`未安装`,
+  needsRepair: tr`需要修复`,
+  isolated: tr`隔离运行`,
+  unsupported: tr`不支持`,
 };
 export default function PowerSettings() {
   const [state, setState] = useState<PowerState | null>(null),
@@ -66,23 +67,23 @@ export default function PowerSettings() {
   if (state && !state.supported) return null;
   return (
     <SettingsGroup
-      title="电源"
+      title={tr`电源`}
       disabled={busy || !state || state.helper === "isolated"}
     >
       <div className="group-row">
         <span className="row-copy">
-          <span>电源助手</span>
-          <small>“合盖不休眠”由它执行</small>
+          <span>{tr`电源助手`}</span>
+          <small>{tr`“合盖不休眠”由它执行`}</small>
         </span>
         <span className="settings-value" role="status">
-          {busy ? "正在处理…" : (labels[state?.helper ?? ""] ?? "正在读取…")}
+          {busy ? tr`正在处理…` : (labels[state?.helper ?? ""] ?? tr`正在读取…`)}
         </span>
         <button
           type="button"
           className="secondary"
           onClick={() => void action("install_power_helper")}
         >
-          {state?.helper === "notInstalled" ? "安装" : "修复"}
+          {state?.helper === "notInstalled" ? tr`安装` : tr`修复`}
         </button>
         <button
           type="button"
@@ -90,7 +91,7 @@ export default function PowerSettings() {
           disabled={state?.helper === "notInstalled"}
           onClick={() => void action("remove_power_helper")}
         >
-          移除
+          {tr`移除`}
         </button>
       </div>
       {shownError && (

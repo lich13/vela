@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import Modal from "./Modal";
 import TemplateChoice, { type PreparedTemplate } from "./TemplateChoice";
@@ -69,7 +70,7 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
     };
   }, []);
   const rows = mode === "import" ? (preview?.rows ?? []).map(r => ({ ...r, id: String(r.id), description:
-    r.error ?? `${formatName(r.format)} · ${r.identityHint}${r.duplicate ? " · 勾选将更新已存在账号" : ""}` }))
+    r.error ?? `${formatName(r.format)} · ${r.identityHint}${r.duplicate ? tr` · 勾选将更新已存在账号` : ""}` }))
     : (exportPreview?.rows ?? []).map(r => ({ ...r, duplicate: false, description: r.error ?? "ChatGPT / Codex" }));
   const available = rows.filter(r => !r.error && !r.duplicate).map(r => r.id);
   const prepare = async (replaceTemplate = false) => {
@@ -92,11 +93,11 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
     if (mode === "import" && preview) {
       const next = await command("commit_account_import", { token: preview.token, expectedRevision: preview.revision,
         selected: selected.map(id => ({ id: Number(id), update: preview.rows.find(r => r.id === Number(id))?.duplicate === true })) });
-      token.current = null; update(next); notify(`已保存 ${selected.length} 个账号`); close();
+      token.current = null; update(next); notify(tr`已保存 ${selected.length} 个账号`); close();
     } else if (exportPreview) {
       if (format === "sub2api" && !(await prepare())) return;
       if (await command("export_accounts", { instance: currentInstance(), ids: selected, expectedRevision: exportPreview.revision, format })) {
-        notify(`已导出 ${selected.length} 个账号`); close();
+        notify(tr`已导出 ${selected.length} 个账号`); close();
       }
     }
   });
@@ -106,12 +107,12 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
     setTemplate(null);
     setFormat(next);
   });
-  return <Modal title={mode === "import" ? "导入账号" : "导出账号"} close={close} busy={busy}>
+  return <Modal title={mode === "import" ? tr`导入账号` : tr`导出账号`} close={close} busy={busy}>
     {error && <div className="inline-error" role="alert">{error}</div>}
-    {mode === "export" && <label className="field exchange-format">导出格式
+    {mode === "export" && <label className="field exchange-format">{tr`导出格式`}
       <select value={format} disabled={busy} onChange={e => void changeFormat(e.target.value)}>
-        <option value="sub2api">Sub2API OAuth · 单文件</option>
-        <option value="cliproxyapi">CLIProxyAPI Codex · 每账号一文件</option>
+        <option value="sub2api">{tr`Sub2API OAuth · 单文件`}</option>
+        <option value="cliproxyapi">{tr`CLIProxyAPI Codex · 每账号一文件`}</option>
       </select>
     </label>}
     {template?.token ? <TemplateChoice key={template.token} template={template} busy={busy} select={id => void perform(async () => {
@@ -122,7 +123,7 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
       <label className="exchange-select-all"><input type="checkbox" disabled={busy || !available.length}
         checked={available.length > 0 && available.every(id => selected.includes(id))}
         onChange={e => setSelected(e.target.checked ? available : [])} />
-        {mode === "import" ? "全选新账号" : "全选"}<span>已选 {selected.length}</span>
+        {mode === "import" ? tr`全选新账号` : tr`全选`}<span>{tr`已选 ${selected.length}`}</span>
       </label>
       <div className="exchange-list">{rows.map(row => <label key={row.id} className="exchange-row">
         <input type="checkbox" disabled={busy || !!row.error} checked={selected.includes(row.id)}
@@ -131,11 +132,11 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
       </label>)}</div>
     </>}
     <div className="form-actions exchange-actions">
-      <button className="secondary" disabled={busy} onClick={() => void choose()}>{mode === "import" ? "选择文件" : "刷新账号列表"}</button>
-      {mode === "export" && format === "sub2api" && <button className="secondary" disabled={busy} onClick={() => void perform(async () => { await prepare(true); })}>更换 OAuth 模板</button>}
-      <button className="secondary" disabled={busy} onClick={close}>取消</button>
+      <button className="secondary" disabled={busy} onClick={() => void choose()}>{mode === "import" ? tr`选择文件` : tr`刷新账号列表`}</button>
+      {mode === "export" && format === "sub2api" && <button className="secondary" disabled={busy} onClick={() => void perform(async () => { await prepare(true); })}>{tr`更换 OAuth 模板`}</button>}
+      <button className="secondary" disabled={busy} onClick={close}>{tr`取消`}</button>
       <button className="primary" disabled={busy || stale || !selected.length || !!template?.token} onClick={() => void save()}>
-        {mode === "import" ? "保存所选账号" : "导出所选"}
+        {mode === "import" ? tr`保存所选账号` : tr`导出所选`}
       </button>
     </div>
   </Modal>;

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { useDraft } from "./drafts";
 import EditBar from "./EditBar";
@@ -44,7 +45,7 @@ export default function QuotaRefreshSettings({ seconds }: { seconds: number }) {
   const save = async () => {
     const value = enabled ? Number(input) : 0;
     if (enabled && (!Number.isInteger(value) || value < 10 || value > 86400)) {
-      setError("额度刷新间隔需为 10–86400 秒");
+      setError(tr`额度刷新间隔需为 10–86400 秒`);
       return false;
     }
     const submitFrom = seconds;
@@ -84,7 +85,7 @@ export default function QuotaRefreshSettings({ seconds }: { seconds: number }) {
       }}
     >
       <label className="policy-parameter">
-        <span>额度自动刷新</span>
+        <span>{tr`额度自动刷新`}</span>
         <input
           type="checkbox"
           checked={enabled}
@@ -94,9 +95,9 @@ export default function QuotaRefreshSettings({ seconds }: { seconds: number }) {
       </label>
       {enabled && (
         <label className="policy-parameter">
-          <span>刷新间隔</span>
+          <span>{tr`刷新间隔`}</span>
           <input
-            aria-label="额度刷新间隔"
+            aria-label={tr`额度刷新间隔`}
             type="number"
             min={10}
             max={86400}
@@ -105,7 +106,7 @@ export default function QuotaRefreshSettings({ seconds }: { seconds: number }) {
             disabled={busy}
             onChange={(e) => updateDraft({ enabled, input: e.target.value })}
           />
-          <span className="policy-unit">秒</span>
+          <span className="policy-unit">{tr`秒`}</span>
         </label>
       )}
       <EditBar edit={{ dirty: editing, busy, failed: retry, error, discard }} />

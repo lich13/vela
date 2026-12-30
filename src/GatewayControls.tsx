@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import {
   BadgeCheck,
   Ellipsis,
@@ -78,13 +79,13 @@ export default function GatewayControls({
         // leaves Claude Code changes.
         enabled
           ? state.running
-            ? "官方登录已开启，停用网关后生效"
-            : `已改用官方登录，请重新打开 ${name}`
+            ? tr`官方登录已开启，停用网关后生效`
+            : tr`已改用官方登录，请重新打开 ${name}`
           : !direct
-            ? "官方登录已关闭"
+            ? tr`官方登录已关闭`
             : state.running
-              ? "官方登录已关闭，停用网关后直连所选供应商"
-              : `已改为直连所选供应商，请重新打开 ${name}`,
+              ? tr`官方登录已关闭，停用网关后直连所选供应商`
+              : tr`已改为直连所选供应商，请重新打开 ${name}`,
       );
     });
 
@@ -94,14 +95,14 @@ export default function GatewayControls({
   /** Writes pi's nodes and web-search.json again, changed outside since. */
   const rewrite = async () => {
     if (!pi) return;
-    const nodes = changed.join("、");
+    const nodes = changed.join(tr`、`);
     const question = !changed.length
-      ? "用网关当前的设置覆盖 web-search.json 中被修改的搜索配置？"
-      : `用网关当前的模型覆盖 models.json 中被修改的 ${nodes} 节点${web ? "，并重新写入 web-search.json" : ""}？`;
+      ? tr`用网关当前的设置覆盖 web-search.json 中被修改的搜索配置？`
+      : tr`用网关当前的模型覆盖 models.json 中被修改的 ${nodes} 节点${web ? tr`，并重新写入 web-search.json` : ""}？`;
     const done = !changed.length
-      ? `已重新写入 web-search.json，${piReloadHint}`
-      : `已重新写入 ${nodes} 节点${web ? `和 web-search.json，${piReloadHint}` : ""}`;
-    if (await confirmAction(question, "重新写入"))
+      ? tr`已重新写入 web-search.json，${piReloadHint}`
+      : tr`已重新写入 ${nodes} 节点${web ? tr`和 web-search.json，${piReloadHint}` : ""}`;
+    if (await confirmAction(question, tr`重新写入`))
       run(async () => {
         // What was confirmed, with the files as read: another change since
         // is refused rather than written over.
@@ -123,10 +124,10 @@ export default function GatewayControls({
             key="deepseek"
             icon={KeyRound}
             disabled={busy}
-            title="添加到所选平台，承接特殊请求或普通对话"
+            title={tr`添加到所选平台，承接特殊请求或普通对话`}
             onPick={() => open({ kind: "deepseek" })}
           >
-            DeepSeek 官方 Key
+            {tr`DeepSeek 官方 Key`}
           </MenuItem>,
         ]
       : []),
@@ -139,7 +140,7 @@ export default function GatewayControls({
             disabled={busy}
             onPick={clientId === "grok" ? importGrok : importDsh}
           >
-            导入并接入
+            {tr`导入并接入`}
           </MenuItem>,
         ]
       : []),
@@ -151,39 +152,39 @@ export default function GatewayControls({
             disabled={busy}
             onPick={() => open({ kind: "piImport" })}
           >
-            导入
+            {tr`导入`}
           </MenuItem>,
         ]
       : []),
   ];
   const others =
     clientId === "claude" ? (
-      <div role="group" aria-label="停用后使用">
-        <span className="menu-heading">停用后使用</span>
+      <div role="group" aria-label={tr`停用后使用`}>
+        <span className="menu-heading">{tr`停用后使用`}</span>
         <MenuItem
           icon={Route}
           disabled={busy}
           pressed={!state.officialLogin}
-          title="网关未接管时，把所选供应商的地址和 Token 写入 settings.json"
+          title={tr`网关未接管时，把所选供应商的地址和 Token 写入 settings.json`}
           onPick={() => setOfficial(false)}
         >
-          直连供应商
+          {tr`直连供应商`}
         </MenuItem>
         <MenuItem
           icon={BadgeCheck}
           disabled={busy}
           pressed={!!state.officialLogin}
-          title="网关未接管时不写入供应商地址和 Token，Claude Code 使用自己的官方登录"
+          title={tr`网关未接管时不写入供应商地址和 Token，Claude Code 使用自己的官方登录`}
           onPick={() => setOfficial(true)}
         >
-          官方登录
+          {tr`官方登录`}
         </MenuItem>
       </div>
     ) : clientId === "dsh" ? (
       <>
         {state.running && (
           <MenuItem icon={RefreshCw} disabled={busy} onPick={importDsh}>
-            同步 DSH
+            {tr`同步 DSH`}
           </MenuItem>
         )}
         <MenuItem
@@ -191,16 +192,16 @@ export default function GatewayControls({
           disabled={busy}
           onPick={() => open({ kind: "dsh" })}
         >
-          接入面板
+          {tr`接入面板`}
         </MenuItem>
       </>
     ) : clientId === "grok" && !state.running && state.grokManaged ? (
       <MenuItem icon={Link2} disabled={busy} onPick={importGrok}>
-        接入当前配置
+        {tr`接入当前配置`}
       </MenuItem>
     ) : clientId === "pi" && state.running && (changed.length > 0 || web) ? (
       <MenuItem icon={SquarePen} disabled={busy} onPick={() => void rewrite()}>
-        重新写入
+        {tr`重新写入`}
       </MenuItem>
     ) : null;
 
@@ -219,12 +220,12 @@ export default function GatewayControls({
             summary={
               <>
                 <Plus size={15} />
-                添加
+                {tr`添加`}
               </>
             }
           >
             <MenuItem icon={SquarePen} disabled={busy} onPick={by}>
-              手动填写
+              {tr`手动填写`}
             </MenuItem>
             {sources}
           </DetailsMenu>
@@ -236,13 +237,13 @@ export default function GatewayControls({
             onClick={by}
           >
             <Plus size={15} />
-            添加
+            {tr`添加`}
           </button>
         )}
         {others && (
           <DetailsMenu
             className="gateway-menu"
-            label={`${name} 更多操作`}
+            label={tr`${name} 更多操作`}
             summary={<Ellipsis size={16} />}
           >
             {others}

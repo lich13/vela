@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { createContext, use, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { CircleCheck, TriangleAlert, X } from "lucide-react";
@@ -9,7 +10,7 @@ export const Toasts = createContext<HTMLElement | null | undefined>(undefined);
 export default function QuickToast({
   error = false,
   close,
-  closeLabel = "关闭提示",
+  closeLabel = tr`关闭提示`,
   children,
 }: {
   error?: boolean;

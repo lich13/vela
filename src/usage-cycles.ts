@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { ClaudeUsageQuota } from "./usage-types";
 
 /** A stretch of time Claude counts an account's use over, to narrow the page to. */
@@ -78,7 +79,7 @@ const bounded = (
  */
 export function claudeCycles(quota: ClaudeUsageQuota | null): ClaudeCycles {
   if (!quota) {
-    const reading = "正在读取官方额度…";
+    const reading = tr`正在读取官方额度…`;
     return {
       supported: true,
       week: null,
@@ -101,7 +102,7 @@ export function claudeCycles(quota: ClaudeUsageQuota | null): ClaudeCycles {
     .sort((a, b) => b.start - a.start)
     .map(({ start, until }) => ({
       id: `${currentCycle}:${start}`,
-      label: `订阅周期 ${between(day, { start, until })}`,
+      label: tr`订阅周期 ${between(day, { start, until })}`,
       start,
       until,
       live: false,
@@ -112,14 +113,14 @@ export function claudeCycles(quota: ClaudeUsageQuota | null): ClaudeCycles {
     week: weekBounds && {
       id: weekCycle,
       label:
-        sevenDay?.restartedAt != null ? "当前 7d 周期（重置后）" : "当前 7d 周期",
+        sevenDay?.restartedAt != null ? tr`当前 7d 周期（重置后）` : tr`当前 7d 周期`,
       ...weekBounds,
       live: true,
     },
     current: month
       ? {
           id: currentCycle,
-          label: "当前订阅周期",
+          label: tr`当前订阅周期`,
           start: month.start,
           until: month.until,
           live: true,
@@ -131,9 +132,9 @@ export function claudeCycles(quota: ClaudeUsageQuota | null): ClaudeCycles {
         ? null
         : quota.error && !quota.windows.length
           ? quota.error
-          : "没有进行中的 7d 周期",
-      current: month ? null : "Claude Code 没有记录订阅建立时间",
-      past: past.length ? null : "还没有过往的订阅周期",
+          : tr`没有进行中的 7d 周期`,
+      current: month ? null : tr`Claude Code 没有记录订阅建立时间`,
+      past: past.length ? null : tr`还没有过往的订阅周期`,
     },
   };
 }
@@ -161,9 +162,9 @@ export const cycleSpan = (cycle: ClaudeCycle) =>
  */
 export const cycleBrief = (cycle: ClaudeCycle) =>
   cycle.id === weekCycle
-    ? "当前 7d 周期"
+    ? tr`当前 7d 周期`
     : cycle.live
       ? cycle.label
-      : `订阅周期 ${between(monthDay, cycle)}`;
+      : tr`订阅周期 ${between(monthDay, cycle)}`;
 /** The bounds to the second. */
 export const cycleExact = (cycle: ClaudeCycle) => between(second, cycle);

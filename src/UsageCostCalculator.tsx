@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import "./styles/usage-forms.css";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
@@ -37,11 +38,11 @@ const clients: [Client, string][] = [
 const gatewayOf = (client: Client): ClientId =>
   client === "antigravity" ? "agy" : client;
 const quantities = [
-  "输入",
-  "输出",
-  "缓存读取",
-  "创建 5 分钟缓存",
-  "创建 1 小时缓存",
+  tr`输入`,
+  tr`输出`,
+  tr`缓存读取`,
+  tr`创建 5 分钟缓存`,
+  tr`创建 1 小时缓存`,
 ] as const;
 
 const today = () => new Date().setHours(0, 0, 0, 0);
@@ -123,11 +124,11 @@ export default function UsageCostCalculator({
     const start = billTime(from, "start"),
       end = billTime(to, "end");
     if (start === null || end === null) {
-      setError("请填写有效的开始和结束时间");
+      setError(tr`请填写有效的开始和结束时间`);
       return;
     }
     if (start > end) {
-      setError("开始时间不能晚于结束时间");
+      setError(tr`开始时间不能晚于结束时间`);
       return;
     }
     setBusy(true);
@@ -142,7 +143,7 @@ export default function UsageCostCalculator({
           clientId: gatewayOf(client),
         }).then(offer, () => null);
       if (entryKey && !handedOut) {
-        setError("无法读取访问 Key，请重试");
+        setError(tr`无法读取访问 Key，请重试`);
         return;
       }
       const totals = await command("get_usage_calculator_totals", {
@@ -157,7 +158,7 @@ export default function UsageCostCalculator({
           entryKey: (handedOut && among(handedOut)) || undefined,
         },
       });
-      if (!totals.attempts) throw new Error("所选周期没有符合条件的网关用量");
+      if (!totals.attempts) throw new Error(tr`所选周期没有符合条件的网关用量`);
       const t = totals.tokens;
       // Writes reported without a duration go to the 5 minute price.
       const aggregate = t.cacheWrite ?? 0;
@@ -192,11 +193,11 @@ export default function UsageCostCalculator({
 
   const modelField = (
     <label className="usage-field">
-      模型
+      {tr`模型`}
       <input
         value={model}
         list="usage-calculator-models"
-        placeholder="全部模型，可选择已使用模型"
+        placeholder={tr`全部模型，可选择已使用模型`}
         onChange={(e) => {
           const chosen = e.target.value;
           setModel(chosen);
@@ -214,7 +215,7 @@ export default function UsageCostCalculator({
   );
 
   return (
-    <Drawer title="倍率换算" onClose={close}>
+    <Drawer title={tr`倍率换算`} onClose={close}>
       <form
         className="usage-calculator"
         noValidate
@@ -228,7 +229,7 @@ export default function UsageCostCalculator({
         <fieldset disabled={busy}>
           <div className="usage-price-fields">
             <label className="usage-field">
-              客户端
+              {tr`客户端`}
               <select
                 value={client}
                 onChange={(e) => {
@@ -246,12 +247,12 @@ export default function UsageCostCalculator({
               </select>
             </label>
             <label className="usage-field">
-              供应商
+              {tr`供应商`}
               <select
                 value={provider}
                 onChange={(e) => setProvider(e.target.value)}
               >
-                <option value="">全部供应商</option>
+                <option value="">{tr`全部供应商`}</option>
                 {providers.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
@@ -270,8 +271,8 @@ export default function UsageCostCalculator({
                   value={chosenKey}
                   onChange={(e) => setEntryKey(e.target.value)}
                 >
-                  <option value="">全部 Key</option>
-                  <option value={ownEntryKey}>本机 Key</option>
+                  <option value="">{tr`全部 Key`}</option>
+                  <option value={ownEntryKey}>{tr`本机 Key`}</option>
                   {keys.map((key) => (
                     <option key={key.id} value={key.id}>
                       {key.name}
@@ -285,7 +286,7 @@ export default function UsageCostCalculator({
           )}
           <div className="usage-price-fields">
             <label className="usage-field">
-              开始
+              {tr`开始`}
               <input
                 type="datetime-local"
                 step="1"
@@ -300,7 +301,7 @@ export default function UsageCostCalculator({
               />
             </label>
             <label className="usage-field">
-              结束
+              {tr`结束`}
               <input
                 type="datetime-local"
                 step="1"
@@ -318,7 +319,7 @@ export default function UsageCostCalculator({
           <div className="usage-price-fields usage-calculator-triple usage-calculator-section">
             {quantities.map((label, index) => (
               <label key={label} className="usage-field">
-                {label}单价 / 美元每百万
+                {tr`${label}单价 / 美元每百万`}
                 <input
                   required
                   min="0"
@@ -343,23 +344,23 @@ export default function UsageCostCalculator({
           )}
           <div className="form-actions">
             <button className="primary" type="submit">
-              计算
+              {tr`计算`}
             </button>
           </div>
         </fieldset>
         {result && (
           <div className="usage-calculator-result" aria-live="polite">
             <div className="usage-calculator-total">
-              <span>消耗金额</span>
+              <span>{tr`消耗金额`}</span>
               <output>${result.total}</output>
             </div>
             <table>
               <thead>
                 <tr>
-                  <th>项目</th>
+                  <th>{tr`项目`}</th>
                   <th>Tokens</th>
-                  <th>美元 / 百万</th>
-                  <th>费用 / 美元</th>
+                  <th>{tr`美元 / 百万`}</th>
+                  <th>{tr`费用 / 美元`}</th>
                 </tr>
               </thead>
               <tbody>

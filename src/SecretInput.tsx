@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { ComponentProps, ReactNode } from "react";
 import { Eye, EyeOff, LoaderCircle } from "lucide-react";
 
@@ -37,7 +38,7 @@ export default function SecretInput({
       <button
         type="button"
         className="icon-button"
-        aria-label={`${shown ? "隐藏" : "显示"}${name}`}
+        aria-label={`${shown ? tr`隐藏` : tr`显示`}${name}`}
         aria-pressed={shown}
         aria-busy={busy}
         disabled={!!locked}

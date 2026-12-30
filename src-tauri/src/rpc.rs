@@ -33,10 +33,11 @@ use crate::{
     usage::commands::{
         calculate_usage_cost, compare_model_prices, configure_pricing, forget_unmodeled_usage,
         get_antigravity_usage_stats, get_claude_requested_models, get_claude_usage_quota,
-        get_claude_usage_stats, get_models_dev, get_pricing, get_usage_calculator_models,
-        get_usage_calculator_totals, get_usage_curves, get_usage_dashboard, get_usage_detail,
-        get_usage_logs, get_usage_speed, get_usage_state, refresh_antigravity_usage_quota,
-        reload_pricing, search_pricing, set_usage_settings, sync_usage, update_models_dev,
+        get_claude_usage_stats, get_models_dev, get_pricing, get_unpriced_usage,
+        get_usage_calculator_models, get_usage_calculator_totals, get_usage_curves,
+        get_usage_dashboard, get_usage_detail, get_usage_logs, get_usage_speed, get_usage_state,
+        get_usage_trend, preview_reprice, refresh_antigravity_usage_quota, reload_pricing,
+        reprice_usage, search_pricing, set_usage_settings, sync_usage, update_models_dev,
         update_pricing,
     },
     usage::{pi_quota::get_pi_usage_quota, pi_sessions::get_pi_usage_stats},
@@ -119,6 +120,8 @@ const REPLAYABLE: &[&str] = &[
     "get_app_event_raw",
     "get_usage_state",
     "get_usage_dashboard",
+    "get_usage_trend",
+    "get_unpriced_usage",
     "get_usage_curves",
     "get_usage_speed",
     "get_antigravity_usage_stats",
@@ -286,6 +289,8 @@ commands! {
     blocking provider_test_restore_bank();
     blocking get_usage_state();
     async get_usage_dashboard(filter);
+    async get_usage_trend(filter, split);
+    async get_unpriced_usage(filter);
     async get_usage_curves(filter);
     async get_usage_speed();
     async get_antigravity_usage_stats(filter);
@@ -305,11 +310,13 @@ commands! {
     async get_usage_calculator_models(client);
     async get_claude_requested_models();
     async get_usage_calculator_totals(filter);
-    async search_pricing(query, offset, limit);
+    async search_pricing(query, offset, limit, used);
     blocking get_models_dev();
     async update_models_dev();
     blocking compare_model_prices(model, context);
     async configure_pricing(config, expected_revision);
+    async preview_reprice(scope);
+    async reprice_usage(token);
     async update_pricing();
     async reload_pricing();
     async check_agent_versions(clients);

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useDialogFocus } from "./Modal";
@@ -12,13 +13,13 @@ import {
 } from "./usage-cycles";
 
 export const ranges = [
-  ["today", "今日"],
-  ["1", "最近 24 小时"],
-  ["7", "7 天"],
-  ["14", "14 天"],
-  ["30", "30 天"],
-  ["all", "全部"],
-  ["custom", "自定义"],
+  ["today", tr`今日`],
+  ["1", tr`最近 24 小时`],
+  ["7", tr`7 天`],
+  ["14", tr`14 天`],
+  ["30", tr`30 天`],
+  ["all", tr`全部`],
+  ["custom", tr`自定义`],
 ];
 
 export default function UsageTimeRange({
@@ -81,7 +82,7 @@ export default function UsageTimeRange({
       new Date(draft.from).getTime() >
         (draft.live ? Date.now() : new Date(draft.to).getTime())
     ) {
-      setError("请选择有效时间范围");
+      setError(tr`请选择有效时间范围`);
       return;
     }
     apply({ ...draft, range: "custom" });
@@ -138,24 +139,24 @@ export default function UsageTimeRange({
       {...dialog}
       {...backdrop}
       className={`usage-range-dialog${wide ? " custom-open" : ""}`}
-      aria-label="选择时间范围"
+      aria-label={tr`选择时间范围`}
     >
-      <div className="usage-range-menu" role="group" aria-label="时间范围选项">
+      <div className="usage-range-menu" role="group" aria-label={tr`时间范围选项`}>
         {ranges.filter(([v]) => v !== "custom").map(preset)}
         {cycles ? (
           <div
             className="usage-range-cycles"
             role="group"
-            aria-label="Claude 周期"
+            aria-label={tr`Claude 周期`}
           >
             {cycleOption(
-              cycles.week?.label ?? "当前 7d 周期",
+              cycles.week?.label ?? tr`当前 7d 周期`,
               cycles.week,
               cycles.week && cycleSpan(cycles.week),
               cycles.missing.week,
             )}
             {cycleOption(
-              "当前订阅周期",
+              tr`当前订阅周期`,
               cycles.current,
               cycles.current && cycleSpan(cycles.current),
               cycles.missing.current,
@@ -163,20 +164,20 @@ export default function UsageTimeRange({
             <button
               type="button"
               className="usage-range-option"
-              aria-label="过往订阅周期"
+              aria-label={tr`过往订阅周期`}
               aria-expanded={listed > 0}
               disabled={!cycles.past.length}
               title={cycles.missing.past ?? undefined}
               onClick={() => setPastOpen((open) => !open)}
             >
-              <span>过往订阅周期</span>
+              <span>{tr`过往订阅周期`}</span>
               <ChevronDown size={13} />
             </button>
             {listed > 0 && (
               <div
                 className="usage-range-past"
                 role="group"
-                aria-label="过往订阅周期"
+                aria-label={tr`过往订阅周期`}
               >
                 {cycles.past.map((cycle) =>
                   cycleOption(cycleDays(cycle), cycle, null),
@@ -200,7 +201,7 @@ export default function UsageTimeRange({
         <form className="usage-range-custom" onSubmit={submit}>
           <div className="usage-range-fields">
             <label className="usage-field">
-              开始时间
+              {tr`开始时间`}
               <input
                 type="datetime-local"
                 value={draft.from}
@@ -208,7 +209,7 @@ export default function UsageTimeRange({
               />
             </label>
             <label className="usage-field">
-              结束时间
+              {tr`结束时间`}
               <input
                 type="datetime-local"
                 value={draft.to}
@@ -222,7 +223,7 @@ export default function UsageTimeRange({
                 checked={draft.live}
                 onChange={(e) => setDraft({ ...draft, live: e.target.checked })}
               />
-              跟随当前
+              {tr`跟随当前`}
             </label>
           </div>
           {error && (
@@ -232,9 +233,9 @@ export default function UsageTimeRange({
           )}
           <div className="form-actions">
             <button type="button" className="secondary compact" onClick={close}>
-              取消
+              {tr`取消`}
             </button>
-            <button className="primary compact">确定</button>
+            <button className="primary compact">{tr`确定`}</button>
           </div>
         </form>
       )}

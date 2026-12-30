@@ -79,6 +79,33 @@ pub async fn get_usage_dashboard(r: &Runtime, filter: Filter) -> Result<store::D
         .await
         .map_err(|_| failure("用量查询中断"))?
 }
+pub async fn get_usage_trend(
+    r: &Runtime,
+    filter: Filter,
+    split: super::trend::Split,
+) -> Result<super::trend::Trend> {
+    let s = r.usage.clone();
+    tokio::task::spawn_blocking(move || s.read(|db| db.trend(&filter, split)))
+        .await
+        .map_err(|_| failure("用量查询中断"))?
+}
+/// The models used with nothing to price them by.
+pub async fn get_unpriced_usage(_: &Runtime, _filter: Filter) -> Result<super::reprice::Unpriced> {
+    Err(failure("未定价查询尚未提供"))
+}
+/// What pricing history anew would come to. Writes nothing.
+pub async fn preview_reprice(
+    _: &Runtime,
+    _scope: super::reprice::Scope,
+) -> Result<super::reprice::Preview> {
+    Err(failure("重算尚未提供"))
+}
+/// Prices anew what `preview_reprice` answered `token` for, unless the prices
+/// or the records changed since. It goes on by itself; `get_pricing` tells
+/// how far it is.
+pub async fn reprice_usage(_: &Runtime, _token: String) -> Result<pricing::View> {
+    Err(failure("重算尚未提供"))
+}
 /// How often each provider's attempts failed and how soon it answered, bucket
 /// by bucket over the filter's time and client. The journal says what failed,
 /// the usage records what succeeded and how soon, and the gateways which host
@@ -256,7 +283,10 @@ pub async fn search_pricing(
     query: String,
     offset: usize,
     limit: usize,
+    used: Option<bool>,
 ) -> Result<pricing::SearchPage> {
+    // TODO(pricing): only the models that were used.
+    let _ = used;
     if query.len() > 256 || limit == 0 || limit > 100 || offset > 100_000 {
         return Err(failure("定价查询参数无效"));
     }

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { LoaderCircle } from "lucide-react";
 import { confirmAction } from "./confirmation";
 import type { Edit } from "./use-edit";
@@ -23,7 +24,7 @@ export default function EditBar({
   return (
     <footer className="edit-bar">
       <span className="edit-bar-note" role={error ? "alert" : undefined}>
-        {error || "有未保存的修改"}
+        {error || tr`有未保存的修改`}
       </span>
       {(dirty || busy) && (
         <>
@@ -32,10 +33,10 @@ export default function EditBar({
             className="secondary"
             disabled={busy}
             onClick={async () => {
-              if (await confirmAction("放弃未保存的修改？")) discard();
+              if (await confirmAction(tr`放弃未保存的修改？`)) discard();
             }}
           >
-            取消
+            {tr`取消`}
           </button>
           <button
             className="primary"
@@ -43,7 +44,7 @@ export default function EditBar({
             disabled={busy || disabled}
           >
             {busy && <LoaderCircle size={14} className="spin" />}
-            {failed ? "重试" : "保存"}
+            {failed ? tr`重试` : tr`保存`}
           </button>
         </>
       )}

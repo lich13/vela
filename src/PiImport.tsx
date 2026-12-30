@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import type {
@@ -14,18 +15,18 @@ import { useWindowDialog } from "./window-dialogs";
 import "./styles/pi-import.css";
 
 const sources: [PiImportSource, string][] = [
-  ["pi", "pi 配置"],
+  ["pi", tr`pi 配置`],
   ["ccswitch", "CC Switch"],
 ];
 const badges: Partial<Record<PiImportItem["status"], string>> = {
-  imported: "已导入",
-  needsKey: "需填写 Key",
-  unsupported: "无法导入",
+  imported: tr`已导入`,
+  needsKey: tr`需填写 Key`,
+  unsupported: tr`无法导入`,
 };
 const outcomes: Record<PiImportResult["results"][number]["status"], string> = {
-  success: "已导入",
-  failed: "失败",
-  skipped: "已跳过",
+  success: tr`已导入`,
+  failed: tr`失败`,
+  skipped: tr`已跳过`,
 };
 const selectable = (item: PiImportItem) =>
   item.status === "ready" || item.status === "needsKey";
@@ -136,9 +137,9 @@ export default function PiImport({
     items.find((item) => item.id === id)?.name ?? id;
   const failure = error || previewError || preview?.error;
   return (
-    <Modal title="导入供应商" close={close} busy={busy}>
+    <Modal title={tr`导入供应商`} close={close} busy={busy}>
       {results ? (
-        <ul className="dsh-results" aria-label="导入结果">
+        <ul className="dsh-results" aria-label={tr`导入结果`}>
           {results.map((r) => (
             <li key={r.id}>
               <span>{name(r.id)}</span>
@@ -152,9 +153,9 @@ export default function PiImport({
           ))}
         </ul>
       ) : !preview ? (
-        !previewError && <div className="empty">正在读取可导入的供应商…</div>
+        !previewError && <div className="empty">{tr`正在读取可导入的供应商…`}</div>
       ) : !groups.length ? (
-        <div className="empty">没有可导入的供应商</div>
+        <div className="empty">{tr`没有可导入的供应商`}</div>
       ) : (
         <>
           {items.length > 0 && (
@@ -173,7 +174,7 @@ export default function PiImport({
                   )
                 }
               />
-              全选可导入<span>已选 {selected.length}</span>
+              {tr`全选可导入`}<span>{tr`已选 ${selected.length}`}</span>
             </label>
           )}
           <div className="exchange-list">
@@ -213,7 +214,7 @@ export default function PiImport({
       <footer className="modal-actions">
         {results ? (
           <button className="primary" onClick={close}>
-            完成
+            {tr`完成`}
           </button>
         ) : (
           <>
@@ -222,10 +223,10 @@ export default function PiImport({
               disabled={busy}
               onClick={() => void load()}
             >
-              重新读取
+              {tr`重新读取`}
             </button>
             <button className="secondary" disabled={busy} onClick={close}>
-              取消
+              {tr`取消`}
             </button>
             <button
               className="primary"
@@ -234,7 +235,7 @@ export default function PiImport({
               }
               onClick={commit}
             >
-              导入所选
+              {tr`导入所选`}
             </button>
           </>
         )}
@@ -263,7 +264,7 @@ function Row({
     item.app,
     item.baseUrl,
     protocolNames[item.protocol],
-    item.models.length ? `${item.models.length} 个模型` : "全部模型",
+    item.models.length ? tr`${item.models.length} 个模型` : tr`全部模型`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -297,7 +298,7 @@ function Row({
           autoComplete="off"
           spellCheck={false}
           placeholder="API Key"
-          aria-label={`${item.name} 的 API Key`}
+          aria-label={tr`${item.name} 的 API Key`}
           disabled={busy}
           value={typed}
           onChange={(e) => type(e.target.value)}

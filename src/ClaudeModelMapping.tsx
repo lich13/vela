@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useId, useMemo, useState } from "react";
 import {
   ArrowRight,
@@ -29,19 +30,19 @@ type Row = Target & { key: number; from: string };
 /** The first mapping that cannot be saved, as a message naming its row. */
 function problem(families: [string, string][], pairs: [string, string][]) {
   for (const [label, to] of families)
-    if (isInvalidModelId(to)) return `${label} 请输入完整模型 ID，不支持通配符`;
+    if (isInvalidModelId(to)) return tr`${label} 请输入完整模型 ID，不支持通配符`;
   for (const [index, [from, to]] of pairs.entries()) {
-    const row = `映射 ${index + 1}`;
-    if (!from || !to) return `${row} 未填写完整，请补全或删除`;
+    const row = tr`映射 ${index + 1}`;
+    if (!from || !to) return tr`${row} 未填写完整，请补全或删除`;
     if (
       isInvalidModelId(from) ||
       isInvalidModelId(to) ||
       from.startsWith(FAMILY_PREFIX)
     )
-      return `${row} 请输入完整模型 ID，不支持通配符`;
-    if (from === to) return `${row} 的请求模型与上游模型相同，无需映射`;
+      return tr`${row} 请输入完整模型 ID，不支持通配符`;
+    if (from === to) return tr`${row} 的请求模型与上游模型相同，无需映射`;
     const first = pairs.findIndex(([other]) => other === from);
-    if (first !== index) return `${row} 与映射 ${first + 1} 的请求模型重复`;
+    if (first !== index) return tr`${row} 与映射 ${first + 1} 的请求模型重复`;
   }
   return "";
 }
@@ -114,7 +115,7 @@ export default function ClaudeModelMapping({
           ]),
         },
         revision,
-        "模型映射已保存",
+        tr`模型映射已保存`,
       );
     },
   });
@@ -188,7 +189,7 @@ export default function ClaudeModelMapping({
               <span className="model-mapping-family-name">{label}</span>
               <ArrowRight size={14} aria-hidden="true" />
               <select
-                aria-label={`${label} 上游模型`}
+                aria-label={tr`${label} 上游模型`}
                 disabled={busy}
                 value={target.manual ? MANUAL : target.to}
                 onChange={(e) =>
@@ -200,19 +201,19 @@ export default function ClaudeModelMapping({
                   )
                 }
               >
-                <option value="">不映射</option>
+                <option value="">{tr`不映射`}</option>
                 {options(target.to)}
-                <option value={MANUAL}>手动填写…</option>
+                <option value={MANUAL}>{tr`手动填写…`}</option>
               </select>
               {target.manual && (
                 <input
                   className="model-mapping-custom"
-                  aria-label={`${label} 自定义模型 ID`}
+                  aria-label={tr`${label} 自定义模型 ID`}
                   value={target.to}
                   maxLength={256}
                   spellCheck={false}
                   disabled={busy}
-                  placeholder="完整模型 ID，留空则不映射"
+                  placeholder={tr`完整模型 ID，留空则不映射`}
                   onChange={(e) => changeFamily(family, { to: e.target.value })}
                 />
               )}
@@ -222,10 +223,10 @@ export default function ClaudeModelMapping({
                   data-testid={`asked-${family}`}
                 >
                   {asked.length
-                    ? `Claude Code 近期实际请求：${asked
+                    ? tr`Claude Code 近期实际请求：${asked
                         .map((entry) => `${entry.model} ×${entry.count}`)
-                        .join("、")}`
-                    : "近 7 天未请求"}
+                        .join(tr`、`)}`
+                    : tr`近 7 天未请求`}
                 </p>
               )}
             </div>
@@ -240,33 +241,33 @@ export default function ClaudeModelMapping({
         onClick={() => setExactOpen((open) => !open)}
       >
         {exactOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        按模型 ID 单独指定
-        {rows.length > 0 && `（${rows.length}）`}
+        {tr`按模型 ID 单独指定`}
+        {rows.length > 0 && tr`（${rows.length}）`}
       </button>
       {exactOpen && (
         <div className="model-mapping-exact" id={exactPanel}>
           {rows.length > 0 && (
             <div className="model-mapping-list">
               <div className="model-mapping-row model-mapping-head">
-                <span>请求模型</span>
+                <span>{tr`请求模型`}</span>
                 <span />
-                <span>上游模型</span>
+                <span>{tr`上游模型`}</span>
               </div>
               {rows.map((row, index) => (
                 <div className="model-mapping-row" key={row.key}>
                   <input
-                    aria-label={`映射 ${index + 1} 请求模型`}
+                    aria-label={tr`映射 ${index + 1} 请求模型`}
                     list={suggestions}
                     value={row.from}
                     maxLength={256}
                     spellCheck={false}
                     disabled={busy}
-                    placeholder="完整模型 ID"
+                    placeholder={tr`完整模型 ID`}
                     onChange={(e) => change(row.key, { from: e.target.value })}
                   />
                   <ArrowRight size={14} aria-hidden="true" />
                   <select
-                    aria-label={`映射 ${index + 1} 上游模型`}
+                    aria-label={tr`映射 ${index + 1} 上游模型`}
                     disabled={busy}
                     value={row.manual ? MANUAL : row.to}
                     onChange={(e) =>
@@ -278,15 +279,15 @@ export default function ClaudeModelMapping({
                       )
                     }
                   >
-                    <option value="">选择上游模型</option>
+                    <option value="">{tr`选择上游模型`}</option>
                     {options(row.to)}
-                    <option value={MANUAL}>手动填写…</option>
+                    <option value={MANUAL}>{tr`手动填写…`}</option>
                   </select>
                   <button
                     type="button"
                     className="icon-button"
-                    aria-label={`删除映射 ${index + 1}`}
-                    title="删除"
+                    aria-label={tr`删除映射 ${index + 1}`}
+                    title={tr`删除`}
                     disabled={busy}
                     onClick={() =>
                       setRows((old) => old.filter((r) => r.key !== row.key))
@@ -297,12 +298,12 @@ export default function ClaudeModelMapping({
                   {row.manual && (
                     <input
                       className="model-mapping-custom"
-                      aria-label={`映射 ${index + 1} 自定义模型 ID`}
+                      aria-label={tr`映射 ${index + 1} 自定义模型 ID`}
                       value={row.to}
                       maxLength={256}
                       spellCheck={false}
                       disabled={busy}
-                      placeholder="完整模型 ID"
+                      placeholder={tr`完整模型 ID`}
                       onChange={(e) => change(row.key, { to: e.target.value })}
                     />
                   )}
@@ -323,7 +324,7 @@ export default function ClaudeModelMapping({
           </datalist>
         </div>
       )}
-      <p className="muted model-mapping-note">未映射的模型按原名转发</p>
+      <p className="muted model-mapping-note">{tr`未映射的模型按原名转发`}</p>
       <div className="model-mapping-actions">
         <button
           type="button"
@@ -343,7 +344,7 @@ export default function ClaudeModelMapping({
           }}
         >
           <Plus size={14} />
-          添加映射
+          {tr`添加映射`}
         </button>
         <button
           type="button"
@@ -352,7 +353,7 @@ export default function ClaudeModelMapping({
           onClick={() => void load(true)}
         >
           <RefreshCw size={14} className={loading ? "spin" : ""} />
-          刷新模型列表
+          {tr`刷新模型列表`}
         </button>
       </div>
       {catalogError && (

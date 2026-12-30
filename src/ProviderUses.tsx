@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { command } from "./bridge";
 import { isDeepSeekOfficial } from "./deepseek-host";
@@ -13,10 +14,10 @@ import { EFFORT_ORDER, type ClientId, type Provider } from "./types";
 
 /** The conversations a queued provider may be kept to, as the form offers them. */
 const RECEIVING: [Receiving, string][] = [
-  ["all", "全部对话"],
-  ["new", "只接新对话"],
-  ["compacted", "只接压缩后的对话"],
-  ["both", "新对话与压缩后的对话"],
+  ["all", tr`全部对话`],
+  ["new", tr`只接新对话`],
+  ["compacted", tr`只接压缩后的对话`],
+  ["both", tr`新对话与压缩后的对话`],
 ];
 
 /** The provider's listed models, as suggestions: none where they cannot be read. */
@@ -142,33 +143,33 @@ export default function ProviderUses({
       <>
         <label
           className="provider-use-field"
-          title={`填写后，不论客户端请求什么模型，${requests}都改用该模型；留空则沿用客户端请求的模型`}
+          title={tr`填写后，不论客户端请求什么模型，${requests}都改用该模型；留空则沿用客户端请求的模型`}
         >
-          <span>模型</span>
+          <span>{tr`模型`}</span>
           <input
             type="text"
-            aria-label={`${name}模型`}
+            aria-label={tr`${name}模型`}
             list={models.length ? suggestions : undefined}
             maxLength={256}
             spellCheck={false}
             value={values[model]}
             disabled={busy}
-            placeholder="沿用客户端"
+            placeholder={tr`沿用客户端`}
             onChange={(e) => change({ [model]: e.target.value })}
           />
         </label>
         <label
           className="provider-use-field"
-          title={`选定后，${requests}改用该思考强度${kind === "webSearch" ? "" : "，不沿用原线程的"}；跟随客户端则不改动`}
+          title={tr`选定后，${requests}改用该思考强度${kind === "webSearch" ? "" : tr`，不沿用原线程的`}；跟随客户端则不改动`}
         >
-          <span>强度</span>
+          <span>{tr`强度`}</span>
           <select
-            aria-label={`${name}思考强度`}
+            aria-label={tr`${name}思考强度`}
             value={values[effort]}
             disabled={busy}
             onChange={(e) => change({ [effort]: e.target.value })}
           >
-            <option value="">跟随客户端</option>
+            <option value="">{tr`跟随客户端`}</option>
             {efforts(item?.[effort], values[effort]).map((level) => (
               <option key={level} value={level}>
                 {level}
@@ -183,9 +184,9 @@ export default function ProviderUses({
   const receive = has.receiving && (
     <>
       <label className="provider-use-field provider-use-receiving">
-        <span>接收</span>
+        <span>{tr`接收`}</span>
         <select
-          aria-label="接收"
+          aria-label={tr`接收`}
           value={values.receiving}
           disabled={busy}
           onChange={(e) => change({ receiving: e.target.value as Receiving })}
@@ -200,7 +201,7 @@ export default function ProviderUses({
         </select>
       </label>
       <small className="muted provider-use-note">
-        接收范围只在自动模式生效
+        {tr`接收范围只在自动模式生效`}
       </small>
     </>
   );
@@ -215,8 +216,8 @@ export default function ProviderUses({
       )}
       {has.special ? (
         <Use
-          label="普通对话"
-          title="取消后，本供应商只处理下面勾选的请求，不接普通对话"
+          label={tr`普通对话`}
+          title={tr`取消后，本供应商只处理下面勾选的请求，不接普通对话`}
           checked={values.ordinary}
           busy={busy}
           onChange={(ordinary) => change({ ordinary })}
@@ -225,35 +226,35 @@ export default function ProviderUses({
         </Use>
       ) : (
         <div className="provider-use">
-          <span className="provider-use-name">普通对话</span>
+          <span className="provider-use-name">{tr`普通对话`}</span>
           {receive || (
-            <span className="muted provider-use-note">全部对话</span>
+            <span className="muted provider-use-note">{tr`全部对话`}</span>
           )}
         </div>
       )}
       {has.takeover && (
         <>
           <Use
-            label="压缩请求"
-            title="勾选后，本供应商加入压缩队列：压缩请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列"
+            label={tr`压缩请求`}
+            title={tr`勾选后，本供应商加入压缩队列：压缩请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列`}
             checked={values.takeCompaction}
             busy={busy}
             onChange={(takeCompaction) => change({ takeCompaction })}
           >
-            {takeoverModel("压缩", "压缩请求", "compaction")}
+            {takeoverModel(tr`压缩`, tr`压缩请求`, "compaction")}
           </Use>
           <Use
-            label="辅助请求"
-            title="勾选后，本供应商加入辅助队列：自动审批、标题、摘要、记忆等非主对话请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列"
+            label={tr`辅助请求`}
+            title={tr`勾选后，本供应商加入辅助队列：自动审批、标题、摘要、记忆等非主对话请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列`}
             checked={values.takeAuxiliary}
             busy={busy}
             onChange={(takeAuxiliary) => change({ takeAuxiliary })}
           >
-            {takeoverModel("辅助", "辅助请求", "auxiliary")}
+            {takeoverModel(tr`辅助`, tr`辅助请求`, "auxiliary")}
             {has.review && (
               <label
                 className="provider-use-note provider-use-name"
-                title="勾选后，命令自动审批不按接管交给本供应商：由其他承接方处理，没有时按普通请求选路"
+                title={tr`勾选后，命令自动审批不按接管交给本供应商：由其他承接方处理，没有时按普通请求选路`}
               >
                 <input
                   type="checkbox"
@@ -261,7 +262,7 @@ export default function ProviderUses({
                   disabled={busy}
                   onChange={(e) => change({ skipsReview: e.target.checked })}
                 />
-                <span>不含命令审批</span>
+                <span>{tr`不含命令审批`}</span>
               </label>
             )}
           </Use>
@@ -269,23 +270,23 @@ export default function ProviderUses({
       )}
       {has.search && (
         <Use
-          label="网络搜索"
-          title={`勾选后，本供应商加入搜索队列：客户端搜索工具发出的网络搜索请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列。请只在供应商支持网络搜索时勾选${
+          label={tr`网络搜索`}
+          title={tr`勾选后，本供应商加入搜索队列：客户端搜索工具发出的网络搜索请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列。请只在供应商支持网络搜索时勾选${
             clientId === "grok"
-              ? "。Grok 的搜索模型需指向 vela 或 vela/<模型 ID>（config.toml 的 [models] web_search），搜索请求才会经过网关"
+              ? tr`。Grok 的搜索模型需指向 vela 或 vela/<模型 ID>（config.toml 的 [models] web_search），搜索请求才会经过网关`
               : ""
           }`}
           checked={search}
           busy={busy}
           onChange={(takeWebSearch) => change({ takeWebSearch })}
         >
-          {has.searchModel && takeoverModel("搜索", "网络搜索请求", "webSearch")}
+          {has.searchModel && takeoverModel(tr`搜索`, tr`网络搜索请求`, "webSearch")}
         </Use>
       )}
       {has.tools && (
         <Use
-          label="网页抓取"
-          title="勾选后，本供应商加入抓取队列：客户端抓取工具发出的网页抓取请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列。请只在供应商支持网页抓取时勾选"
+          label={tr`网页抓取`}
+          title={tr`勾选后，本供应商加入抓取队列：客户端抓取工具发出的网页抓取请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列。请只在供应商支持网页抓取时勾选`}
           checked={fetch}
           busy={busy}
           onChange={(takeWebFetch) => change({ takeWebFetch })}

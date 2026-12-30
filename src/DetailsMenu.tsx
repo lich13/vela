@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import {
   useCallback,
   useLayoutEffect,
@@ -134,7 +135,7 @@ export const AccountMenu = ({
   children: ReactNode;
 }) => (
   <DetailsMenu
-    label={"管理 " + name}
+    label={tr`管理 ` + name}
     summary={<MoreHorizontal size={18} />}
   >
     {children}

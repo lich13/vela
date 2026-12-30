@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { CodeMirrorSurfaceProps } from "./CodeMirrorSurface";
 import { useCodeMirrorSurface } from "./codeMirrorLoader";
 
@@ -12,7 +13,7 @@ export default function ConfigSource({
       {Surface ? (
         <Surface {...props} />
       ) : (
-        <div className="empty">正在加载编辑器…</div>
+        <div className="empty">{tr`正在加载编辑器…`}</div>
       )}
     </div>
   );

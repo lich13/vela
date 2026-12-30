@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { command } from "./bridge";
@@ -22,7 +23,7 @@ type Draft = {
 // The alias becomes an ssh argument: no option-like or shell-like values.
 const validAlias = (value: string) =>
   /^[A-Za-z0-9._-]+$/.test(value) && !value.startsWith("-");
-const aliasRule = "只能包含字母、数字、点、下划线和连字符，且不能以连字符开头";
+const aliasRule = tr`只能包含字母、数字、点、下划线和连字符，且不能以连字符开头`;
 // The option that turns the list into a text box; no alias can be this.
 const typeIt = ":type";
 
@@ -67,19 +68,19 @@ function AliasField({
           }
         >
           {optional ? (
-            <option value="">不使用</option>
+            <option value="">{tr`不使用`}</option>
           ) : (
             // Nothing is chosen for the user.
             value === "" && (
               <option value="" disabled hidden>
-                请选择
+                {tr`请选择`}
               </option>
             )
           )}
           {hosts.map((host) => (
             <option key={host}>{host}</option>
           ))}
-          <option value={typeIt}>手动输入…</option>
+          <option value={typeIt}>{tr`手动输入…`}</option>
         </select>
         {hint && <small>{hint}</small>}
       </label>
@@ -90,7 +91,7 @@ function AliasField({
       <span className="instance-alias">
         <input
           value={value}
-          placeholder={optional ? "可留空" : undefined}
+          placeholder={optional ? tr`可留空` : undefined}
           disabled={disabled}
           spellCheck={false}
           autoCapitalize="off"
@@ -111,7 +112,7 @@ function AliasField({
               if (!fits) onChange("");
             }}
           >
-            从列表选择
+            {tr`从列表选择`}
           </button>
         )}
       </span>
@@ -167,7 +168,7 @@ export default function InstanceManager({
   useWindowDialog(close, !!busy);
   const closeForm = async (leaveModal: boolean) => {
     if (busy) return;
-    if (draftDirty && !(await confirmAction("放弃未保存的修改？"))) return;
+    if (draftDirty && !(await confirmAction(tr`放弃未保存的修改？`))) return;
     if (leaveModal) close();
     else edit(null);
   };
@@ -175,21 +176,21 @@ export default function InstanceManager({
   const target = (d: Draft) => {
     const sshHost = d.sshHost.trim();
     const fallbackHost = d.fallbackHost.trim() || null;
-    if (!validAlias(sshHost)) throw new Error(`SSH 主机别名${aliasRule}`);
+    if (!validAlias(sshHost)) throw new Error(tr`SSH 主机别名${aliasRule}`);
     if (fallbackHost && !validAlias(fallbackHost))
-      throw new Error(`备用别名${aliasRule}`);
+      throw new Error(tr`备用别名${aliasRule}`);
     // A Mac's app belongs to the user who logs in.
     const useSudo = d.kind === "linux" && d.useSudo;
     return { kind: d.kind, sshHost, fallbackHost, useSudo };
   };
   const remove = (machine: Machine) =>
-    run("正在删除…", async () => {
+    run(tr`正在删除…`, async () => {
       if (
         !(await confirmAction(
           machine.id === state.active
-            ? `「${machine.name}」正在使用中，删除后会切回本机。`
-            : `从列表删除「${machine.name}」？服务器上的 Vela 不受影响。`,
-          "删除",
+            ? tr`「${machine.name}」正在使用中，删除后会切回本机。`
+            : tr`从列表删除「${machine.name}」？服务器上的 Vela 不受影响。`,
+          tr`删除`,
         ))
       )
         return;
@@ -202,9 +203,9 @@ export default function InstanceManager({
     });
   if (!draft)
     return (
-      <Modal title="管理实例" close={close} busy={!!busy} compact>
+      <Modal title={tr`管理实例`} close={close} busy={!!busy} compact>
         {state.machines.length ? (
-          <ul className="instance-machines" aria-label="服务器">
+          <ul className="instance-machines" aria-label={tr`服务器`}>
             {state.machines.map((machine) => (
               <li key={machine.id}>
                 <div>
@@ -212,13 +213,13 @@ export default function InstanceManager({
                   <span>
                     {machine.kind === "mac" && "Mac · "}
                     {machine.sshHost}
-                    {machine.fallbackHost && ` · 备用 ${machine.fallbackHost}`}
+                    {machine.fallbackHost && tr` · 备用 ${machine.fallbackHost}`}
                   </span>
                 </div>
                 <button
                   type="button"
                   className="icon-button"
-                  aria-label={`编辑 ${machine.name}`}
+                  aria-label={tr`编辑 ${machine.name}`}
                   disabled={!!busy}
                   onClick={() =>
                     edit({
@@ -232,7 +233,7 @@ export default function InstanceManager({
                 <button
                   type="button"
                   className="icon-button"
-                  aria-label={`删除 ${machine.name}`}
+                  aria-label={tr`删除 ${machine.name}`}
                   disabled={!!busy}
                   onClick={() => void remove(machine)}
                 >
@@ -243,7 +244,7 @@ export default function InstanceManager({
           </ul>
         ) : (
           <p className="confirmation-message">
-            还没有服务器。添加后可以经 SSH 查看和操作服务器上的 Vela。
+            {tr`还没有服务器。添加后可以经 SSH 查看和操作服务器上的 Vela。`}
           </p>
         )}
         {error && (
@@ -268,7 +269,7 @@ export default function InstanceManager({
             }
           >
             <Plus size={15} />
-            添加服务器
+            {tr`添加服务器`}
           </button>
         </div>
       </Modal>
@@ -279,7 +280,7 @@ export default function InstanceManager({
   };
   return (
     <Modal
-      title={draft.id ? "编辑服务器" : "添加服务器"}
+      title={draft.id ? tr`编辑服务器` : tr`添加服务器`}
       close={() => void closeForm(true)}
       busy={!!busy}
       compact
@@ -289,9 +290,9 @@ export default function InstanceManager({
         noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          void run("正在保存…", async () => {
+          void run(tr`正在保存…`, async () => {
             const name = draft.name.trim();
-            if (!name) throw new Error("请填写名称");
+            if (!name) throw new Error(tr`请填写名称`);
             setInstanceState(
               await command("save_instance", {
                 expectedRevision: state.revision,
@@ -303,7 +304,7 @@ export default function InstanceManager({
         }}
       >
         <label>
-          名称
+          {tr`名称`}
           <input
             value={draft.name}
             maxLength={64}
@@ -312,7 +313,7 @@ export default function InstanceManager({
           />
         </label>
         <label>
-          类型
+          {tr`类型`}
           <select
             value={draft.kind}
             disabled={!!busy}
@@ -320,26 +321,25 @@ export default function InstanceManager({
               change({ kind: e.target.value as Machine["kind"] })
             }
           >
-            <option value="linux">Linux 服务器</option>
-            <option value="mac">Mac（已打开的 Vela）</option>
+            <option value="linux">{tr`Linux 服务器`}</option>
+            <option value="mac">{tr`Mac（已打开的 Vela）`}</option>
           </select>
           {draft.kind === "mac" && (
             <small>
-              那台 Mac 需打开 Vela，并在设置里开启“允许其他设备经 SSH 控制这台
-              Mac”
+              {tr`那台 Mac 需打开 Vela，并在设置里开启“允许其他设备经 SSH 控制这台 Mac”`}
             </small>
           )}
         </label>
         <AliasField
-          label="SSH 主机别名"
+          label={tr`SSH 主机别名`}
           value={draft.sshHost}
           hosts={hosts}
           disabled={!!busy}
-          hint="填 ~/.ssh/config 里的 Host 名称"
+          hint={tr`填 ~/.ssh/config 里的 Host 名称`}
           onChange={(sshHost) => change({ sshHost })}
         />
         <AliasField
-          label="备用别名"
+          label={tr`备用别名`}
           value={draft.fallbackHost}
           hosts={hosts}
           optional
@@ -354,8 +354,8 @@ export default function InstanceManager({
               disabled={!!busy}
               onChange={(e) => change({ useSudo: e.target.checked })}
             />
-            使用 sudo
-            <small>登录用户不是 root 时勾选</small>
+            {tr`使用 sudo`}
+            <small>{tr`登录用户不是 root 时勾选`}</small>
           </label>
         )}
         {(busy || tested) && <p role="status">{busy || tested}</p>}
@@ -370,16 +370,16 @@ export default function InstanceManager({
             className="secondary"
             disabled={!!busy}
             onClick={() =>
-              void run("正在测试连接…", async () => {
+              void run(tr`正在测试连接…`, async () => {
                 const { version } = await command(
                   "test_instance",
                   target(draft),
                 );
-                setTested(`连接成功，服务器版本 v${version}`);
+                setTested(tr`连接成功，服务器版本 v${version}`);
               })
             }
           >
-            测试连接
+            {tr`测试连接`}
           </button>
           <button
             type="button"
@@ -387,10 +387,10 @@ export default function InstanceManager({
             disabled={!!busy}
             onClick={() => void closeForm(false)}
           >
-            取消
+            {tr`取消`}
           </button>
           <button className="primary" disabled={!!busy}>
-            保存
+            {tr`保存`}
           </button>
         </div>
       </form>

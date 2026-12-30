@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect } from "react";
 import { CircleAlert } from "lucide-react";
 import { quickClientName } from "./ClientSelection";
@@ -6,10 +7,10 @@ import { subscriptions } from "./subscriptions";
 import type { ClientId, GatewayState } from "./types";
 
 const stands = {
-  attention: "需处理",
-  running: "运行中",
-  piOnly: "仅为 pi 运行",
-  stopped: "已停用",
+  attention: tr`需处理`,
+  running: tr`运行中`,
+  piOnly: tr`仅为 pi 运行`,
+  stopped: tr`已停用`,
 };
 
 /** How a gateway stands, what needs the user's hand before what runs. */
@@ -82,7 +83,7 @@ export default function QuickPlatforms({
     return events.dispose;
   }, [others]);
   return (
-    <nav className="segmented quick-platforms" aria-label="客户端">
+    <nav className="segmented quick-platforms" aria-label={tr`客户端`}>
       {clients.map((id) => (
         <Platform
           key={id}

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { clientName } from "./usage-types";
 import type {
   PiGatewayInfo,
@@ -25,7 +26,7 @@ export const piNodes: readonly string[] = [
  * nodes, as Rust's `pi_config::HIDDEN_KEY` spells it: the keys never leave
  * Rust, and a save keeps the one on disk.
  */
-export const piHiddenKey = "（由 Vela 网关管理，不在此显示）";
+export const piHiddenKey = tr`（由 Vela 网关管理，不在此显示）`;
 
 /**
  * What the gateway page says of pi: the version installed on the machine
@@ -39,19 +40,19 @@ export function piNodeNotes(pi: PiGatewayInfo | null | undefined): string[] {
   if (!pi) return [];
   const node =
     pi.node === "managed"
-      ? "已写入 models.json"
+      ? tr`已写入 models.json`
       : pi.node === "modified"
-        ? "vela 节点被外部修改"
+        ? tr`vela 节点被外部修改`
         : pi.node === "foreign"
-          ? "models.json 已有同名 vela 节点"
+          ? tr`models.json 已有同名 vela 节点`
           : null;
   const written = pi.node === "managed";
   const plain = [pi.version && `pi ${pi.version}`, written && node];
   return [
     ...(node && !written ? [node] : []),
-    ...(pi.authConflict ? ["auth.json 有同名 vela 登录"] : []),
-    ...(pi.blockComments ? ["models.json 含区块注释，pi 可能读不出"] : []),
-    ...(pi.defaultModified ? ["pi 默认模型已被外部修改"] : []),
+    ...(pi.authConflict ? [tr`auth.json 有同名 vela 登录`] : []),
+    ...(pi.blockComments ? [tr`models.json 含区块注释，pi 可能读不出`] : []),
+    ...(pi.defaultModified ? [tr`pi 默认模型已被外部修改`] : []),
     ...(plain.some(Boolean) ? [plain.filter(Boolean).join(" · ")] : []),
   ];
 }
@@ -66,24 +67,24 @@ export function piLinkNotes(link: PiLinkInfo): string[] {
   const client = clientName(link.clientId);
   const node =
     link.node === "modified"
-      ? `${name} 节点被外部修改`
+      ? tr`${name} 节点被外部修改`
       : link.node === "foreign"
-        ? `models.json 已有同名 ${name} 节点`
+        ? tr`models.json 已有同名 ${name} 节点`
         : null;
   return [
     ...(link.enabled && !link.targetRunning
-      ? [`${client} 网关未启用，请求会被拒绝，pi 不会重试`]
+      ? [tr`${client} 网关未启用，请求会被拒绝，pi 不会重试`]
       : []),
     ...(link.enabled && link.keyMissing
-      ? ["接入 Key 已被删除，将在 pi 网关下次启停时重新发放"]
+      ? [tr`接入 Key 已被删除，将在 pi 网关下次启停时重新发放`]
       : []),
     ...(link.enabled && link.identityMissing
       ? [
-          `尚未记录 ${client} 的客户端身份，按 pi 自己的身份转发；正常启用 ${client} 网关并使用一次后生效${link.clientId === "codex" ? "，Codex 目录还需有有效的 installation_id" : ""}`,
+          tr`尚未记录 ${client} 的客户端身份，按 pi 自己的身份转发；正常启用 ${client} 网关并使用一次后生效${link.clientId === "codex" ? tr`，Codex 目录还需有有效的 installation_id` : ""}`,
         ]
       : []),
     ...(node ? [node] : []),
-    ...(link.authConflict ? [`auth.json 有同名 ${name} 登录`] : []),
+    ...(link.authConflict ? [tr`auth.json 有同名 ${name} 登录`] : []),
   ];
 }
 
@@ -108,7 +109,7 @@ export const piWebProviderNames: Record<PiWebProvider, string> = {
 };
 
 /** pi-web-access reads its settings once, as pi loads it. */
-export const piReloadHint = "重新加载 pi 后生效";
+export const piReloadHint = tr`重新加载 pi 后生效`;
 
 /**
  * What the row of pi's web search switch says: the file that cannot be read
@@ -124,14 +125,14 @@ export function piWebNotes(
   return [
     ...(web.error ? [web.error] : []),
     ...(web.enabled && !web.error && web.file === "modified"
-      ? ["web-search.json 被外部修改，已停止写入"]
+      ? [tr`web-search.json 被外部修改，已停止写入`]
       : []),
-    ...(web.enabled && !running ? ["pi 网关启用后写入"] : []),
+    ...(web.enabled && !running ? [tr`pi 网关启用后写入`] : []),
     ...(web.enabled && web.backends.length === 0 && platforms.length > 0
-      ? [`接入 ${platforms.join("、")} 后写入`]
+      ? [tr`接入 ${platforms.join(tr`、`)} 后写入`]
       : []),
     ...web.pathOverrides.map(
-      (name) => `环境变量 ${name} 可能让 pi-web-access 改读其他位置的配置`,
+      (name) => tr`环境变量 ${name} 可能让 pi-web-access 改读其他位置的配置`,
     ),
   ];
 }
@@ -143,11 +144,11 @@ export function piWebNotes(
  */
 export function piWebBackendNotes(backend: PiWebBackend): string[] {
   const overridden = backend.overrides.map(
-    (name) => `环境变量 ${name} 会覆盖 Vela 写入的配置`,
+    (name) => tr`环境变量 ${name} 会覆盖 Vela 写入的配置`,
   );
   const written = backend.written && overridden.length === 0;
   return [
-    `经 ${clientName(backend.clientId)}${written ? " · 已写入" : ""}`,
+    tr`经 ${clientName(backend.clientId)}${written ? tr` · 已写入` : ""}`,
     ...(backend.skipped ? [backend.skipped] : []),
     ...overridden,
   ];
@@ -161,23 +162,23 @@ export function piWebNotice(
 ): string {
   if (!running)
     return enabled
-      ? "已开启 pi 网络搜索走 Vela，pi 网关启用后写入 web-search.json"
-      : "已关闭 pi 网络搜索走 Vela";
+      ? tr`已开启 pi 网络搜索走 Vela，pi 网关启用后写入 web-search.json`
+      : tr`已关闭 pi 网络搜索走 Vela`;
   const done = model
-    ? "已更新搜索模型"
+    ? tr`已更新搜索模型`
     : enabled
-      ? "已写入 web-search.json"
-      : "已还原 web-search.json";
-  return `${done}，${piReloadHint}`;
+      ? tr`已写入 web-search.json`
+      : tr`已还原 web-search.json`;
+  return tr`${done}，${piReloadHint}`;
 }
 
 /** What setting or clearing pi's default model says. */
 export const piDefaultNotice = (model: string | null) =>
-  model ? `已设为 pi 默认模型：${model}` : "已取消 pi 默认模型";
+  model ? tr`已设为 pi 默认模型：${model}` : tr`已取消 pi 默认模型`;
 
 /**
  * What turning pi's gateway on or off says. pi reads models.json again each
  * time `/model` opens, so there is nothing to open anew.
  */
 export const piToggleNotice = (running: boolean) =>
-  running ? "已接入，在 pi 的 /model 选择 vela 模型" : "已停用";
+  running ? tr`已接入，在 pi 的 /model 选择 vela 模型` : tr`已停用`;

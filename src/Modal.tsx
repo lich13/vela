@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import {
   useEffect,
   useId,
@@ -124,7 +125,7 @@ export function useDialogFocus({
 export function ModalFrame({
   title,
   close,
-  closeLabel = "关闭",
+  closeLabel = tr`关闭`,
   busy = false,
   backdrop = false,
   className,
@@ -186,7 +187,7 @@ export const AppModal = ({
   <ModalFrame
     {...frame}
     close={onClose}
-    closeLabel="关闭对话框"
+    closeLabel={tr`关闭对话框`}
     className="modal shared-modal"
     backdrop
   />

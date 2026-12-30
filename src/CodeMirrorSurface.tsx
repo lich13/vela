@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useRef } from "react";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
@@ -59,7 +60,7 @@ class Secret extends WidgetType {
     const span = document.createElement("span");
     span.className = "masked-secret";
     span.textContent = MASK_TEXT;
-    span.setAttribute("aria-label", "已遮蔽凭据");
+    span.setAttribute("aria-label", tr`已遮蔽凭据`);
     return span;
   }
 }
