@@ -4,15 +4,22 @@ import {
   cacheHitRate,
   columnVisible,
   interruption,
-  logMoney,
-  logNumber,
   logTiming,
   generationSpeed,
   estimatedFirstToken,
 } from "./usage-log-columns";
 import { modelRelation } from "./usage-format";
-import type { Attempt, UsageRecord, UsageSettings } from "./usage-types";
-import UsageLogTable, { UsageLogControls } from "./UsageLogTable";
+import {
+  compact,
+  money,
+  numeric,
+  type Attempt,
+  type UsageRecord,
+  type UsageSettings,
+} from "./usage-types";
+import { detailValue } from "./test-fixtures";
+import UsageListSettings from "./UsageListSettings";
+import UsageLogTable from "./UsageLogTable";
 import Detail from "./UsageDetail";
 const defaultSettings: UsageSettings = {
   recording: true,
@@ -154,7 +161,10 @@ describe("request log columns", () => {
       estimatedDurationMs: 24_000,
       tokens: { ...tokens, output: 1097 },
     });
-    const small = record("fixture-small", "antigravity", { durationMs: 1500 });
+    const small = record("fixture-small", "antigravity", {
+      durationMs: 1500,
+      generationMs: 1000,
+    });
     const gateway = record("fixture-gateway", "proxy", { durationMs: 1500 });
     const list = render(
       <UsageLogTable
@@ -187,8 +197,7 @@ describe("request log columns", () => {
     expect(cell(2, "输出 TPS")).toHaveAttribute("title", "40 tok/s");
     list.unmount();
 
-    const field = (label: string) =>
-      screen.getByText(label, { selector: "dt" }).nextElementSibling!;
+    const field = (label: string) => detailValue(document.body, label);
     const detail = render(
       <Detail record={estimated} name={() => "Fixture"} onClose={() => {}} />,
     );
@@ -197,19 +206,22 @@ describe("request log columns", () => {
       "title",
       "按下一步开始时间估算",
     );
-    expect(field("输出 TPS")).toHaveTextContent(/^≈45\.7 tok\/s$/);
-    expect(field("输出 TPS").firstElementChild).toHaveAttribute(
+    expect(field("输出速度")).toHaveTextContent(/^≈45\.7 tok\/s$/);
+    expect(field("输出速度").firstElementChild).toHaveAttribute(
       "title",
       "按下一步开始时间估算",
     );
-    expect(screen.getByText("生成 TPS", { selector: "dt" })).toHaveAttribute(
+    // How fast it was generated is told only where that was timed.
+    expect(screen.queryByText("生成速度")).not.toBeInTheDocument();
+    detail.unmount();
+    render(<Detail record={small} name={() => "Fixture"} onClose={() => {}} />);
+    expect(field("生成速度")).toHaveTextContent(/^40\.0 tok\/s$/);
+    expect(screen.getByText("生成速度", { selector: "dt" })).toHaveAttribute(
       "title",
       "（输出 − 思考）÷ 生成耗时",
     );
-    detail.unmount();
-    render(<Detail record={small} name={() => "Fixture"} onClose={() => {}} />);
     expect(field("总耗时")).toHaveTextContent(/^1\.500s$/);
-    expect(field("输出 TPS").firstElementChild).toHaveAttribute(
+    expect(field("输出速度").firstElementChild).toHaveAttribute(
       "title",
       "输出不足 200 Token 或耗时不足 1 秒，不计算速度",
     );
@@ -283,30 +295,32 @@ describe("request log columns", () => {
       expect(cell(row, "输出 TPS")).toHaveTextContent(/^51\.2$/);
     list.unmount();
 
-    const field = (label: string) =>
-      screen.getByText(label, { selector: "dt" }).nextElementSibling!;
+    const field = (label: string) => detailValue(document.body, label);
     const detail = render(
       <Detail record={inferred} name={() => "Fixture"} onClose={() => {}} />,
     );
     expect(field("总耗时")).toHaveTextContent(/^5\.857s$/);
     expect(field("首字")).toHaveTextContent(/^≈0\.718s$/);
     expect(field("首字").firstElementChild).toHaveAttribute("title", note);
-    expect(field("输出 TPS")).toHaveTextContent(/^51\.2 tok\/s$/);
+    expect(field("输出速度")).toHaveTextContent(/^51\.2 tok\/s$/);
     detail.unmount();
     render(<Detail record={plain} name={() => "Fixture"} onClose={() => {}} />);
     expect(field("首字")).toHaveTextContent(/^—$/);
     expect(field("首字").firstElementChild).toHaveAttribute("title", "不适用");
-    expect(field("输出 TPS")).toHaveTextContent(/^51\.2 tok\/s$/);
+    expect(field("输出速度")).toHaveTextContent(/^51\.2 tok\/s$/);
   });
   it("distinguishes unknown, zero, compact boundaries and exact costs", () => {
-    expect(
-      [null, 0, 9999, 10000, 1050000].map((v) => logNumber(v)),
-    ).toEqual(["—", "0", "9,999", "10.0K", "1.1M"]);
-    expect(logNumber(1050000, true)).toBe("1,050,000");
-    expect(logMoney("0.000000123456")).toBe("$0.0000001235");
-    expect(logMoney("12345.6789")).toBe("$12345.68");
-    expect(logMoney("0.000000123456", true)).toBe("$0.000000123456");
-    expect(logMoney("0")).toBe("$0");
+    expect([null, 0, 9999, 10000, 1050000].map((v) => compact(v))).toEqual([
+      "—",
+      "0",
+      "10K",
+      "10K",
+      "1.05M",
+    ]);
+    expect(numeric(1050000)).toBe("1,050,000");
+    expect(["0", "0.000000123456", "0.0045678", "12345.6789"].map(money)).toEqual(
+      ["$0", "<$0.0001", "$0.0046", "$12,345.6789"],
+    );
   });
   it("uses explicit choices before the grouped defaults and calculates only reported measures", () => {
     expect(columnVisible("time", undefined)).toBe(true);
@@ -368,40 +382,14 @@ describe("request log columns", () => {
       logNumberMode: "compact",
     };
     render(
-      <UsageLogControls
-        settings={settings}
-        change={change}
-        status=""
-        onStatusChange={vi.fn()}
-      />,
+      <UsageListSettings settings={settings} change={change} close={vi.fn()} />,
     );
     expect(change).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText("列表设置"));
     expect(screen.getByRole("checkbox", { name: "结束时间" })).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox", { name: "推理" }));
     // Made to the settings as they are once it is this change's turn.
     expect(change.mock.calls[0][0]({ ...settings, logColumns: { cost: false } }))
       .toEqual({ logColumns: { cost: false, reasoning: true } });
-  });
-  it("disables settings changes until settings are loaded", () => {
-    const change = vi.fn();
-    render(
-      <UsageLogControls
-        settings={undefined}
-        change={change}
-        status=""
-        onStatusChange={vi.fn()}
-      />,
-    );
-    fireEvent.click(screen.getByText("列表设置"));
-    expect(
-      screen.getByRole("combobox", { name: "日志数字格式" }),
-    ).toBeDisabled();
-    for (const checkbox of screen.getAllByRole("checkbox")) {
-      expect(checkbox).toBeDisabled();
-    }
-    expect(screen.getByRole("button", { name: "恢复默认列" })).toBeDisabled();
-    expect(change).not.toHaveBeenCalled();
   });
   it("opens details by keyboard and retains grouped columns", () => {
     const open = vi.fn();
@@ -682,7 +670,6 @@ it("notes the mapped and returned models under the model name", () => {
   expect(notes).toEqual([
     "↳ 映射 fixture-mapped",
     "↳ 返回 fixture-other",
-    "流式",
   ]);
   expect(screen.getByText("↳ 映射 fixture-mapped")).toHaveAttribute(
     "title",

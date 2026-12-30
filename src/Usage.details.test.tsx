@@ -10,7 +10,7 @@ import {
   usageDashboard,
   usageRecord,
 } from "./test-fixtures";
-import { openDetail, renderUsage } from "./test-usage";
+import { charge, openDetail, renderUsage } from "./test-usage";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
@@ -113,8 +113,16 @@ describe("when it ended", () => {
         hour12: false,
       })
       .split(" ");
-    expect(within(row).getByText(clock)).toBeInTheDocument();
-    expect(within(row).getByText(day)).toBeInTheDocument();
+    expect(cell).toHaveTextContent(`${clock}${day}`);
+  });
+
+  it("leaves the day out where it is today", async () => {
+    const now = Date.now();
+    records = [request({}, { startedAt: now, finishedAt: now })];
+    await renderUsage();
+    const cell = screen.getByRole("row", { name: /请求详情$/ })
+      .firstElementChild!;
+    expect(cell).toHaveTextContent(/^\d\d:\d\d:\d\d$/);
   });
 
   it("opens one detail request and preserves protocol end precision and event-time basis", async () => {
@@ -126,7 +134,8 @@ describe("when it ended", () => {
       return usual("get_usage_logs", args);
     });
     render(<Usage />);
-    const table = await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("tab", { name: "请求" }));
+    const table = screen.getByRole("table");
     expect(within(table).getAllByRole("row")).toHaveLength(1);
     expect(
       within(table).queryByRole("row", { name: /请求详情$/ }),
@@ -154,9 +163,8 @@ describe("when it ended", () => {
 });
 
 describe("how it ended", () => {
-  it("renders explicit lifecycle causes and keeps legacy proxy cancellations marked as unrecorded", async () => {
+  it("tells why it ended where that was not in the ordinary way", async () => {
     const cases: [string, Partial<Attempt>, Partial<UsageRecord>][] = [
-      ["历史结束原因未记录", { outcome: "cancelled", end: null }, {}],
       [
         "客户端断开，完成状态未知",
         {
@@ -209,11 +217,9 @@ describe("how it ended", () => {
       request(attempt, { id: `fixture-ended-${i}`, ...record }),
     );
     await renderUsage(cases.length);
-    const first = within(screen.getByRole("table")).getAllByRole("row")[1];
-    expect(within(first).getByText("fixture-response")).toBeInTheDocument();
     for (const [i, [label]] of cases.entries()) {
       const drawer = await openDetail(i + 1);
-      expect(within(drawer).getAllByText(label).length).toBeGreaterThan(0);
+      expect(detailValue(drawer, "结束原因")).toHaveTextContent(label);
       if (label === "上游已完成，客户端随后断开")
         expect(
           within(drawer).queryByText("客户端断开，完成状态未知"),
@@ -270,7 +276,8 @@ describe("how it ended", () => {
       end: { cause: "completed", terminalReceived: true, responseStarted: true },
       transfer: transfer({ downstreamError: "fixture-downstream-write-error" }),
     });
-    expect(detailValue(dialog, "结束原因")).toHaveTextContent("上游已完成");
+    // It ended as it should have, so why it did goes without saying.
+    expect(within(dialog).queryByText("结束原因")).not.toBeInTheDocument();
     expect(detailValue(dialog, "下游错误")).toHaveTextContent(
       "fixture-downstream-write-error",
     );
@@ -281,9 +288,7 @@ describe("how it ended", () => {
 
   it("keeps older transfer records without optional terminal diagnostics readable", async () => {
     const dialog = await detailOf({ end: null, transfer: transfer() });
-    expect(detailValue(dialog, "结束原因")).toHaveTextContent(
-      "历史结束原因未记录",
-    );
+    expect(within(dialog).queryByText("结束原因")).not.toBeInTheDocument();
     expect(detailValue(dialog, "上游结束")).toHaveTextContent("正常 EOF");
     expect(within(dialog).getByText("已完成")).toBeInTheDocument();
   });
@@ -451,10 +456,17 @@ describe("what was not reported", () => {
       ),
     ];
     await renderUsage(2);
-    const compactRow = screen.getByText("1.2M").closest("tr")!;
-    expect(within(compactRow).getByText("1234.6M")).toBeInTheDocument();
-    expect(within(compactRow).getByText("1,234")).toBeInTheDocument();
+    const compactRow = screen.getByText("1.23M").closest("tr")!;
+    expect(within(compactRow).getByText("1.23B")).toBeInTheDocument();
+    expect(within(compactRow).getByText("1.23K")).toBeInTheDocument();
     const missingRow = within(screen.getByRole("table")).getAllByRole("row")[1];
+    // Nothing is known to have been used: that lacks no price.
+    expect(missingRow.querySelector('[data-field="cost"]')).toHaveTextContent(
+      /^—$/,
+    );
+    expect(compactRow.querySelector('[data-field="cost"]')).toHaveTextContent(
+      /^未定价$/,
+    );
     expect(
       missingRow.querySelector('[data-field="model"] strong'),
     ).toHaveTextContent("—");
@@ -476,15 +488,7 @@ describe("what was not reported", () => {
         first_token: "not_applicable",
       },
     });
-    for (const [reason, count] of [
-      ["上游未报告", 1],
-      ["提前结束", 1],
-      ["解析不完整", 1],
-      ["历史缺失", 2],
-    ] as const)
-      expect(within(drawer).getAllByLabelText(`— · ${reason}`)).toHaveLength(
-        count,
-      );
+    expect(within(drawer).getByText("没有可计费的用量")).toBeInTheDocument();
     for (const duration of values(drawer, "总耗时"))
       expect(duration).toHaveTextContent("0.000s");
     for (const firstToken of values(drawer, "首字")) {
@@ -493,6 +497,30 @@ describe("what was not reported", () => {
         "title",
         "不适用",
       );
+    }
+  });
+
+  it("says why a count is missing beside the ones there are", async () => {
+    await detailOf({
+      tokens: { input: 1000, output: null, cacheRead: null, cacheWrite: null },
+      availability: {
+        output: "ended_early",
+        cache_read: "parse_incomplete",
+        cache_write: "historical_missing",
+      },
+    });
+    for (const [name, reason] of [
+      ["输出", "提前结束"],
+      ["缓存读取", "解析不完整"],
+      ["缓存写入", "历史缺失"],
+    ]) {
+      expect(charge(name)[0]).toBe("—");
+      expect(
+        screen
+          .getByText(name, { selector: "th" })
+          .closest("tr")!
+          .querySelector("td"),
+      ).toHaveAttribute("title", reason);
     }
   });
 
@@ -547,7 +575,7 @@ describe("what was not reported", () => {
       expect(firstToken.querySelector("span")).toHaveAttribute("title", note);
     }
     // The session file times the message, so its speed is known here too.
-    for (const speed of values(drawer, "输出 TPS"))
+    for (const speed of values(drawer, "输出速度"))
       expect(speed).toHaveTextContent(/^51\.2 tok\/s$/);
   });
 });

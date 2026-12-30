@@ -283,7 +283,7 @@ describe("provider curves", () => {
     expect(figures().getByText("1 / 2 次尝试失败")).toBeVisible();
     // The rate and the 429s are of the time since the journal began, and say
     // so; the first tokens are of the whole range.
-    const since = figures().getAllByText("自 10-08 02:00 起");
+    const since = figures().getAllByText("自 10/08 02:00 起");
     expect(
       since.map(
         (line) => line.closest("div")?.querySelector("dt")?.textContent,
@@ -359,11 +359,11 @@ describe("provider curves", () => {
     // A day by the half hour: the hours of the clock between two midnights.
     const day = panel(fixture());
     expect(marks(day.container)).toEqual([
-      "10-08",
+      "10/08",
       "06:00",
       "12:00",
       "18:00",
-      "10-09",
+      "10/09",
     ]);
     day.unmount();
     // Seven days by three hours: every mark is a midnight, and none says
@@ -371,7 +371,7 @@ describe("provider curves", () => {
     const week = panel(
       fixture({ end: start + 7 * 48 * half, step: 6 * half }),
     );
-    expect(marks(week.container)).toEqual(["10-08", "10-10", "10-12", "10-14"]);
+    expect(marks(week.container)).toEqual(["10/08", "10/10", "10/12", "10/14"]);
   });
 
   it("reads nothing out where the pointer is far from every bucket", () => {
@@ -413,12 +413,12 @@ describe("provider curves", () => {
 
   it("says so where there is nothing to draw", () => {
     const { rerender } = panel(null);
-    expect(screen.getByText("正在读取曲线…")).toBeVisible();
+    expect(screen.getByText("正在读取…")).toBeVisible();
     // Reading them failed: nothing is on its way.
     rerender(<UsageCurvesPanel {...shown({ unread: true })} />);
     // Each says what is so and stops there: it does not go on to advise.
-    expect(screen.getByRole("alert")).toHaveTextContent(/^曲线没有读到$/);
-    expect(screen.queryByText("正在读取曲线…")).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/^没有读到这段时间的稳定性$/);
+    expect(screen.queryByText("正在读取…")).not.toBeInTheDocument();
     rerender(
       <UsageCurvesPanel {...shown({ curves: fixture({ providers: [] }) })} />,
     );
@@ -654,7 +654,7 @@ describe("the curves tab of the usage page", () => {
   it("reads every provider's curves once and chooses among them without asking again", async () => {
     const user = userEvent.setup();
     render(<Usage />);
-    await user.click(await screen.findByRole("tab", { name: "曲线" }));
+    await user.click(await screen.findByRole("tab", { name: "稳定性" }));
     expect(
       await screen.findByRole("heading", { name: "Fixture Limited" }),
     ).toBeVisible();
@@ -663,17 +663,16 @@ describe("the curves tab of the usage page", () => {
     const filter = (asked()[0][1] as { filter: UsageFilter }).filter;
     expect(Object.keys(filter).sort()).toEqual(["client", "end", "start"]);
     expect(filter.client).toBeUndefined();
-    // The totals of the filtered requests are not the curves' and step aside.
-    expect(screen.queryByText("估算费用")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("请求类型")).toBeDisabled();
+    // Nor can they be narrowed by what the curves do not tell apart.
+    expect(screen.queryByLabelText("请求类型")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Fixture Steady/ }));
     expect(
       await screen.findByRole("heading", { name: "Fixture Steady" }),
     ).toBeVisible();
-    expect(screen.getByLabelText("用量供应商")).toHaveValue("fixture-steady");
+    expect(screen.getByRole("combobox", { name: "供应商" })).toHaveValue("fixture-steady");
     expect(asked()).toHaveLength(1);
     // Narrowed to it, the request log is of the provider that was looked at.
-    await user.click(screen.getByRole("tab", { name: "请求日志" }));
+    await user.click(screen.getByRole("tab", { name: "请求" }));
     await waitFor(() =>
       expect(mock.command).toHaveBeenLastCalledWith(
         expect.stringMatching(/^get_usage_(logs|dashboard)$/),
@@ -682,22 +681,22 @@ describe("the curves tab of the usage page", () => {
         },
       ),
     );
-    expect(screen.getByText("估算费用")).toBeVisible();
+    expect(screen.getByLabelText("请求类型")).toBeVisible();
   });
 
   it("shows nothing of another client where reading this one's curves failed", async () => {
     const user = userEvent.setup();
     render(<Usage />);
-    await user.click(await screen.findByRole("tab", { name: "曲线" }));
+    await user.click(await screen.findByRole("tab", { name: "稳定性" }));
     expect(
       await screen.findByRole("heading", { name: "Fixture Limited" }),
     ).toBeVisible();
     answer = () => {
       throw new Error("曲线读取超时");
     };
-    await user.selectOptions(screen.getByLabelText("用量客户端"), "codex");
+    await user.selectOptions(screen.getByLabelText("平台"), "codex");
     expect(
-      await screen.findByText("曲线没有读到"),
+      await screen.findByText("没有读到这段时间的稳定性"),
     ).toHaveAttribute("role", "alert");
     // Those on the page were every client's: they are not Codex's to choose.
     expect(
@@ -706,7 +705,7 @@ describe("the curves tab of the usage page", () => {
     expect(
       screen.queryByRole("button", { name: /Fixture Steady/ }),
     ).not.toBeInTheDocument();
-    expect(screen.queryByText("正在读取曲线…")).not.toBeInTheDocument();
+    expect(screen.queryByText("正在读取…")).not.toBeInTheDocument();
     expect(screen.getByText("曲线读取超时")).toBeVisible();
 
     answer = () => fixture();
@@ -714,7 +713,7 @@ describe("the curves tab of the usage page", () => {
     expect(
       await screen.findByRole("heading", { name: "Fixture Limited" }),
     ).toBeVisible();
-    expect(screen.queryByText(/曲线没有读到/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/没有读到这段/)).not.toBeInTheDocument();
     expect(screen.queryByText("曲线读取超时")).not.toBeInTheDocument();
 
     // Read again and failing, what was read of this client stays as it is.
@@ -726,7 +725,7 @@ describe("the curves tab of the usage page", () => {
     expect(
       screen.getByRole("heading", { name: "Fixture Limited" }),
     ).toBeVisible();
-    expect(screen.queryByText(/曲线没有读到/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/没有读到这段/)).not.toBeInTheDocument();
   });
 
   it("leaves a reading under way to answer when the next refresh comes round", async () => {
@@ -736,7 +735,7 @@ describe("the curves tab of the usage page", () => {
     answer = () => new Promise((resolve) => answers.push(resolve));
     render(<Usage />);
     await flush();
-    fireEvent.click(screen.getByRole("tab", { name: "曲线" }));
+    fireEvent.click(screen.getByRole("tab", { name: "稳定性" }));
     await flush();
     expect(asked()).toHaveLength(1);
     // The range ends now, later at each refresh: each would be a new request.
@@ -750,7 +749,7 @@ describe("the curves tab of the usage page", () => {
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(asked()).toHaveLength(2);
     // Another client's are another reading, whatever is under way.
-    fireEvent.change(screen.getByLabelText("用量客户端"), {
+    fireEvent.change(screen.getByLabelText("平台"), {
       target: { value: "codex" },
     });
     await flush();
@@ -783,11 +782,11 @@ describe("the curves tab of the usage page", () => {
       return curves;
     };
     render(<Usage />);
-    await user.click(await screen.findByRole("tab", { name: "曲线" }));
+    await user.click(await screen.findByRole("tab", { name: "稳定性" }));
     await user.click(
       await screen.findByRole("button", { name: /供应商 fixture-/ }),
     );
-    const choices = screen.getByLabelText("用量供应商");
+    const choices = screen.getByRole("combobox", { name: "供应商" });
     expect(choices).toHaveValue("fixture-gone");
     expect(
       within(choices).getByRole("option", { name: "供应商 fixture-" }),
@@ -795,7 +794,7 @@ describe("the curves tab of the usage page", () => {
     // Under Antigravity the choices are its accounts, and the curves are of
     // the providers of the agy gateway.
     await user.selectOptions(
-      screen.getByLabelText("用量客户端"),
+      screen.getByLabelText("平台"),
       "antigravity",
     );
     expect(choices).toHaveValue("");
@@ -820,12 +819,12 @@ describe("the curves tab of the usage page", () => {
         ([, args]) => (args as { settings: typeof settings }).settings,
       );
     render(<Usage />);
-    await user.click(await screen.findByRole("tab", { name: "曲线" }));
+    await user.click(await screen.findByRole("tab", { name: "稳定性" }));
     // The host is second: the one rate-limited the most is shown first.
     expect(
       await screen.findByRole("heading", { name: "Fixture Top" }),
     ).toBeVisible();
-    const choices = screen.getByLabelText("用量供应商");
+    const choices = screen.getByRole("combobox", { name: "供应商" });
     await user.click(screen.getByRole("button", { name: /Fixture Top/ }));
     expect(choices).toHaveValue("fixture-top");
     // A host is no provider: the page is narrowed to none while it is shown.
@@ -874,7 +873,7 @@ describe("the curves tab of the usage page", () => {
       return curves;
     };
     render(<Usage />);
-    await user.click(await screen.findByRole("tab", { name: "曲线" }));
+    await user.click(await screen.findByRole("tab", { name: "稳定性" }));
     await user.click(
       await screen.findByRole("button", {
         name: /Antigravity 本机会话（未归属）/,
@@ -883,7 +882,7 @@ describe("the curves tab of the usage page", () => {
     expect(
       screen.getByRole("heading", { name: "Antigravity 本机会话（未归属）" }),
     ).toBeVisible();
-    const choices = screen.getByLabelText("用量供应商");
+    const choices = screen.getByRole("combobox", { name: "供应商" });
     expect(choices).toHaveValue("session");
     expect(
       within(choices).getAllByRole("option", { name: /本机会话/ }),
@@ -894,7 +893,7 @@ describe("the curves tab of the usage page", () => {
     const user = userEvent.setup();
     settings.recording = false;
     render(<Usage />);
-    await user.click(await screen.findByRole("tab", { name: "曲线" }));
+    await user.click(await screen.findByRole("tab", { name: "稳定性" }));
     expect(await screen.findByRole("note")).toHaveTextContent("网关记录已关闭");
   });
 

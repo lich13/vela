@@ -1,9 +1,10 @@
 // 覆盖请求详情的服务端工具次数、工具费，以及“上游报价”“订阅”标记。
-import { render, screen, within } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { Attempt } from "./usage-types";
 import Detail from "./UsageDetail";
-import { usageAttempt, usageRecord } from "./test-fixtures";
+import { detailValue, usageAttempt, usageRecord } from "./test-fixtures";
+import { charge } from "./test-usage";
 
 function show(attempt: Partial<Attempt>, client = "claude") {
   render(
@@ -14,11 +15,7 @@ function show(attempt: Partial<Attempt>, client = "claude") {
     />,
   );
 }
-/** The value shown beside a detail label. */
-function field(label: string) {
-  const term = screen.getByText(label, { selector: "dt" });
-  return within(term.parentElement!).getByRole("definition");
-}
+const field = (label: string) => detailValue(document.body, label);
 
 it("lists the tools a provider ran and what they added to the cost", () => {
   show({
@@ -58,18 +55,20 @@ it("lists the tools a provider ran and what they added to the cost", () => {
     },
   });
 
-  expect(screen.getByText("服务端工具")).toBeInTheDocument();
-  expect(field("网页搜索")).toHaveTextContent("2 次");
-  expect(field("X 搜索")).toHaveTextContent("1 次（帖子 44、账号 3）");
-  expect(field("网页抓取")).toHaveTextContent("1 次");
-  expect(field("代码执行")).toHaveTextContent("1 次（未计价）");
-  expect(field("Grounding 查询")).toHaveTextContent("3 次");
+  expect(charge("网页搜索")).toEqual(["2 次", "$0.01 / 次", "$0.02"]);
+  // Counted, and part of no price.
+  expect(charge("X 搜索")).toEqual(["1 次", "未计价", ""]);
+  expect(charge("X 帖子")).toEqual(["44 次", "未计价", ""]);
+  expect(charge("X 账号")).toEqual(["3 次", "未计价", ""]);
+  expect(charge("网页抓取")).toEqual(["1 次", "$0 / 次", "$0"]);
+  expect(charge("代码执行")).toEqual(["1 次", "未计价", ""]);
+  expect(charge("Grounding 查询")).toEqual(["3 次", "未计价", ""]);
+  // What the tools read to the model is charged as its input.
+  expect(charge("输入")).toEqual(["1,200", "$1 / 百万", "$0.0012"]);
   expect(field("工具提示 Token")).toHaveTextContent("200");
-  expect(field("工具费")).toHaveTextContent("$0.0400");
-  expect(field("估算费用")).toHaveTextContent("$0.0440");
-  // Tool rates are per use, not per million tokens.
-  expect(field("每次网页搜索")).toHaveTextContent("$0.01");
-  expect(field("每次网页抓取")).toHaveTextContent("$0");
+  // A record from when there was a multiplier says so.
+  expect(charge("倍率")).toEqual(["", "× 2", ""]);
+  expect(charge("合计").at(-1)).toBe("$0.0440");
   expect(screen.queryByText("计数完整性")).not.toBeInTheDocument();
 });
 
@@ -98,40 +97,45 @@ it("marks a cost the provider reported as the upstream's quote", () => {
     "grok",
   );
 
-  expect(field("估算费用")).toHaveTextContent("$0.0317 上游报价");
+  expect(charge("合计").at(-1)).toBe("$0.0317");
+  expect(
+    screen.getByText("合计", { selector: "th" }),
+  ).toHaveTextContent("合计上游报价");
+  expect(field("上游报价")).toHaveTextContent("$0.01583");
   expect(field("价格来源")).toHaveTextContent("上游报价");
-  expect(field("计价依据")).toHaveTextContent("上游报价（含 Token 与工具）");
-  expect(screen.getByText("$0.01583 × 2")).toBeInTheDocument();
-  expect(screen.queryByText("工具费")).not.toBeInTheDocument();
 });
 
-it("marks a subscription's attempt, which costs nothing", () => {
+it("prices a subscription's attempt like any other and marks it", () => {
   show(
     {
       subscription: true,
       toolUse: { webSearch: 1 },
       price: {
-        version: "subscription-v1",
-        source: "subscription",
+        version: "fixture-v1",
+        source: "sub2api",
         model: "fixture-priced",
         multiplier: "1",
-        cost: "0",
-        rates: {},
+        cost: "0.005",
+        rates: {
+          input_cost_per_token: "0.000001",
+          output_cost_per_token: "0.000002",
+        },
         basis: { subscription: true },
       },
     },
     "codex",
   );
 
-  expect(field("估算费用")).toHaveTextContent("$0.0000 订阅");
-  expect(field("计价依据")).toHaveTextContent("订阅账号（费用记 0）");
-  expect(field("网页搜索")).toHaveTextContent("1 次");
-  expect(screen.queryByText("单价 / 百万 Token")).not.toBeInTheDocument();
+  expect(charge("输入")).toEqual(["1,000", "$1 / 百万", "$0.001"]);
+  expect(charge("网页搜索")).toEqual(["1 次", "未计价", ""]);
+  expect(charge("合计").at(-1)).toBe("$0.0050");
+  expect(
+    screen.getByText("合计", { selector: "th" }),
+  ).toHaveTextContent("合计订阅");
 });
 
-it("shows no tools section for a response that ran none", () => {
+it("lists no tools for a response that ran none", () => {
   show({});
 
-  expect(screen.queryByText("服务端工具")).not.toBeInTheDocument();
-  expect(screen.queryByText("工具费")).not.toBeInTheDocument();
+  expect(screen.queryByText(/ 次$/)).not.toBeInTheDocument();
 });

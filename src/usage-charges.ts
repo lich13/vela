@@ -81,7 +81,7 @@ function tokenCharges(a: Attempt): Charge[] {
       band: rate?.band || undefined,
       count: numeric(count),
       rate: rate && tr`${rateText(rate.each * 1e6)} / 百万`,
-      cost: rate && rate.each * (count ?? 0),
+      cost: rate && count !== null ? rate.each * count : null,
     };
   };
   // Pictures and sound are part of what went in and came out, at rates of

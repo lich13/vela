@@ -1,0 +1,427 @@
+// 覆盖用量概览：五个数值与上期比较、未定价提示、图表指标与拆分、按时段与按行下钻、旧实例降级。
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setInstanceState } from "./instance";
+import { answer, calls, mock } from "./test-bridge";
+import {
+  instanceState,
+  keepUsage,
+  pricingView,
+  serveUsage,
+  usageDashboard,
+  usageState,
+  usageTrend,
+} from "./test-fixtures";
+import type {
+  Dashboard,
+  Group,
+  Totals,
+  TrendSplit,
+  UsageFilter,
+  UsageTrend,
+} from "./usage-types";
+
+vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
+vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
+
+import Usage from "./Usage";
+
+const totals = (over: Partial<Totals> = {}): Totals =>
+  usageDashboard(10, {
+    cost: "12.34567",
+    unpriced: 0,
+    success: 9,
+    cacheReadEligible: 5,
+    cacheInputEligible: 10,
+    firstTokenSumMs: 8000,
+    firstTokenSamples: 5,
+    ...over,
+  }).totals;
+const group = (id: string, over: Partial<Totals> = {}): Group => ({
+  id,
+  totals: totals(over),
+});
+
+let sums: Dashboard;
+let trend: Partial<UsageTrend>;
+beforeEach(() => {
+  mock.confirm.mockReset();
+  mock.confirm.mockResolvedValue(true);
+  trend = {};
+  sums = {
+    ...usageDashboard(10),
+    totals: totals(),
+    models: [
+      group("model-dear", { cost: "9", requests: 2 }),
+      group("model-cheap", { cost: "3", requests: 8 }),
+    ],
+    providers: [group("fixture-provider")],
+  };
+  serveUsage(
+    () => [],
+    () => sums,
+  );
+  let kept = { state: usageState, pricing: pricingView({}) };
+  keepUsage(
+    () => kept,
+    (next) => (kept = next),
+  );
+  answer("get_usage_trend", ({ split }) =>
+    usageTrend(
+      {
+        ...sums,
+        // A platform is a group like any other there.
+        ...(split === "client" && { models: [group("codex")] }),
+      },
+      split === "client" ? "model" : (split as TrendSplit),
+      trend,
+    ),
+  );
+});
+afterEach(() => act(() => setInstanceState(instanceState())));
+
+const last = (name: string): UsageFilter & { split?: string } => {
+  const [, args] = calls(name).at(-1)!;
+  return { ...args.filter, split: args.split };
+};
+const figure = (label: string) =>
+  screen.getByText(label, { selector: ".usage-figure > span" }).parentElement!;
+const table = () => screen.getByRole("table");
+const names = () =>
+  within(table())
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => within(row).getAllByRole("cell")[0].textContent);
+const ready = () => screen.findByRole("table");
+
+it("opens on five figures, each beside what it was over as long a time before", async () => {
+  trend.previous = totals({
+    cost: "10",
+    requests: 4,
+    success: 4,
+    statusKnown: 5,
+    tokens: { input: 5000, output: 0, cacheRead: 0, cacheWrite: 0 },
+    firstTokenSumMs: 2000,
+    firstTokenSamples: 1,
+  });
+  render(<Usage />);
+  await ready();
+  expect(screen.getByRole("tab", { name: "概览" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(
+    [...document.querySelectorAll(".usage-figure")].map((one) =>
+      [...one.children].map(({ textContent }) => textContent),
+    ),
+  ).toEqual([
+    ["费用（牌价）", "$12.35", "上期 $10.00（+23%）"],
+    ["Token", "10K", "上期 5K（+100%）"],
+    ["缓存命中率", "50.0%", "上期 50.0%"],
+    ["成功率", "90.0%", "上期 80.0%"],
+    ["平均首字", "1.60s", "上期 2.00s"],
+  ]);
+  const cost = within(figure("费用（牌价）")).getByText("$12.35");
+  expect(cost).toHaveAttribute("title", "$12.34567");
+  const rate = within(figure("成功率")).getByText("90.0%");
+  act(() => rate.focus());
+  expect(within(figure("成功率")).getByRole("tooltip")).toHaveTextContent(
+    "成功 9 · 错误 1",
+  );
+});
+
+it("compares with nothing where nothing is known of before, and makes up no figure", async () => {
+  sums.totals = totals({
+    success: 0,
+    statusKnown: 0,
+    cacheInputEligible: 0,
+    firstTokenSamples: 0,
+    tokens: { input: null, output: null, cacheRead: null, cacheWrite: null },
+  });
+  render(<Usage />);
+  await ready();
+  expect(screen.queryByText(/上期/)).not.toBeInTheDocument();
+  for (const [label, why] of [
+    ["缓存命中率", "无有效缓存样本"],
+    ["成功率", "没有已知结果的请求"],
+    ["平均首字", "无首字样本"],
+  ])
+    expect(within(figure(label)).getByText("—")).toHaveAttribute("title", why);
+  expect(within(figure("Token")).getByText("—")).toBeInTheDocument();
+});
+
+it("tells of requests without a price, and goes to the prices from there", async () => {
+  sums.totals = totals({ unpriced: 3 });
+  render(<Usage />);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "另有 3 个请求未定价" }),
+  );
+  expect(screen.getByRole("tab", { name: "定价" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
+it("counts by what is chosen, in the chart, in its table and in the order of the rows", async () => {
+  const user = userEvent.setup();
+  render(<Usage />);
+  await ready();
+  expect(names()).toEqual(["model-dear", "model-cheap"]);
+  expect(
+    screen.getByRole("group", { name: /^各时段的费用，按模型拆分/ }),
+  ).toBeInTheDocument();
+  await user.click(
+    within(screen.getByRole("group", { name: "图表指标" })).getByRole(
+      "button",
+      { name: "请求" },
+    ),
+  );
+  expect(names()).toEqual(["model-cheap", "model-dear"]);
+  // It is another figure of what was read already.
+  expect(calls("get_usage_trend")).toHaveLength(1);
+  await user.click(screen.getByRole("button", { name: "显示表格" }));
+  const figures = within(
+    screen.getByRole("table", { name: "各时段的请求，按模型拆分" }),
+  );
+  expect(
+    figures.getAllByRole("columnheader").map((head) => head.textContent),
+  ).toEqual(["时间", "合计", "model-cheap", "model-dear"]);
+  expect(
+    within(figures.getAllByRole("row")[1])
+      .getAllByRole("cell")
+      .map((cell) => cell.textContent),
+  ).toEqual(["10", "8", "2"]);
+});
+
+it("splits by provider or by platform, and names them", async () => {
+  const user = userEvent.setup();
+  render(<Usage />);
+  await ready();
+  const splits = within(screen.getByRole("group", { name: "拆分方式" }));
+  // Of keys nothing is said until one is handed out.
+  expect(
+    splits.getAllByRole("button").map((one) => one.textContent),
+  ).toEqual(["模型", "供应商", "平台"]);
+  await user.click(splits.getByRole("button", { name: "供应商" }));
+  await waitFor(() => expect(names()).toEqual(["Fixture Provider"]));
+  expect(last("get_usage_trend").split).toBe("provider");
+  await user.click(splits.getByRole("button", { name: "平台" }));
+  await waitFor(() => expect(names()).toEqual(["Codex"]));
+  // Of one platform alone there is nothing to split that way.
+  await user.selectOptions(screen.getByLabelText("平台"), "codex");
+  await waitFor(() => expect(last("get_usage_trend").split).toBe("model"));
+  expect(
+    screen.queryByRole("button", { name: "平台" }),
+  ).not.toBeInTheDocument();
+});
+
+it("goes from a row to its requests, those that were tried there too", async () => {
+  const user = userEvent.setup();
+  render(<Usage />);
+  await ready();
+  await user.click(screen.getByRole("button", { name: "model-cheap" }));
+  expect(screen.getByRole("tab", { name: "请求" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await waitFor(() =>
+    expect(last("get_usage_logs")).toMatchObject({
+      model: "model-cheap",
+      anyAttempt: true,
+    }),
+  );
+  expect(screen.getByLabelText("模型")).toHaveValue("model-cheap");
+  await user.click(screen.getByRole("button", { name: "清除筛选" }));
+  await waitFor(() => expect(last("get_usage_logs").model).toBeUndefined());
+  expect(last("get_usage_logs").anyAttempt).toBeUndefined();
+  expect(
+    screen.queryByRole("button", { name: "清除筛选" }),
+  ).not.toBeInTheDocument();
+});
+
+it("narrows the page to a day picked on the chart, and to an hour of it, a step at a time", async () => {
+  const user = userEvent.setup();
+  const day = (n: number, hour = 0) => new Date(2026, 9, n, hour).getTime();
+  const end = (at: number) => at - 1;
+  answer("get_usage_trend", ({ filter, split }) =>
+    usageTrend(sums, split, {
+      ...(filter.start === day(8)
+        ? { unit: "hour", slots: [day(8, 9), day(8, 10)] }
+        : { unit: "day", slots: [day(7), day(8)] }),
+      end: end(day(9)),
+    }),
+  );
+  render(<Usage />);
+  await ready();
+  const chart = () => screen.getByRole("group", { name: /^各时段的费用/ });
+  act(() => chart().focus());
+  await user.keyboard("{ArrowRight}");
+  expect(within(chart()).getByRole("status")).toHaveTextContent(
+    /^10月8日周四 \$12\.00、model-cheap \$3\.00、model-dear \$9\.00$/,
+  );
+  await user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(last("get_usage_trend")).toMatchObject({
+      start: day(8),
+      end: end(day(9)),
+    }),
+  );
+  const picked = () => screen.queryByTitle("取消按时段筛选");
+  expect(picked()).toHaveTextContent("10月8日周四");
+
+  // The hour is marked among the others of its day, which stay.
+  await waitFor(() => expect(calls("get_usage_trend")).toHaveLength(2));
+  act(() => chart().focus());
+  await user.keyboard("{End}{Enter}");
+  await waitFor(() =>
+    expect(last("get_usage_trend")).toMatchObject({
+      start: day(8, 10),
+      end: end(day(8, 11)),
+    }),
+  );
+  expect(picked()).toHaveTextContent("10月8日 10:00–11:00");
+  await user.click(screen.getByRole("tab", { name: "请求" }));
+  await waitFor(() =>
+    expect(last("get_usage_logs")).toMatchObject({
+      start: day(8, 10),
+      end: end(day(8, 11)),
+    }),
+  );
+  await user.click(picked()!);
+  expect(picked()).toHaveTextContent("10月8日周四");
+  await user.click(picked()!);
+  expect(picked()).toBeNull();
+  await waitFor(() =>
+    expect(last("get_usage_logs").start).toBe(
+      new Date().setHours(0, 0, 0, 0),
+    ),
+  );
+});
+
+it("says that some of what it counts is in no list any more", async () => {
+  trend.archived = 1200;
+  render(<Usage />);
+  expect(
+    await screen.findByText(
+      "其中 1,200 个请求已归档为每日汇总，请求列表中没有它们的明细。",
+    ),
+  ).toBeInTheDocument();
+});
+
+it("says there is nothing where nothing was asked", async () => {
+  sums = usageDashboard(0);
+  render(<Usage />);
+  expect(await screen.findByText("这段时间没有请求")).toBeInTheDocument();
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("group", { name: "图表指标" }),
+  ).not.toBeInTheDocument();
+});
+
+it("tells of an older instance by its sums alone, whose costs are no list prices", async () => {
+  const user = userEvent.setup();
+  act(() => setInstanceState(instanceState("m1", ["get_usage_trend"])));
+  render(<Usage />);
+  await ready();
+  expect(
+    within(figure("估算费用")).getByText("$12.35"),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("group", { name: "图表指标" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText(/上期/)).not.toBeInTheDocument();
+  expect(names()).toEqual(["model-dear", "model-cheap"]);
+  await user.click(screen.getByRole("button", { name: "供应商" }));
+  expect(names()).toEqual(["Fixture Provider"]);
+  await user.click(screen.getByRole("button", { name: "Fixture Provider" }));
+  await waitFor(() =>
+    expect(last("get_usage_logs").provider).toBe("fixture-provider"),
+  );
+  // It would not know what is meant by that.
+  expect(last("get_usage_logs").anyAttempt).toBeUndefined();
+  expect(calls("get_usage_trend")).toHaveLength(0);
+});
+
+it("lists the first twenty and the rest once asked, without what only ever failed", async () => {
+  const user = userEvent.setup();
+  sums.models = [
+    ...Array.from({ length: 23 }, (_, i) =>
+      group(`model-${String(i).padStart(2, "0")}`, { cost: String(50 - i) }),
+    ),
+    group("web_search", { cost: "0.01" }),
+    group("failed-only", {
+      cost: "0",
+      success: 0,
+      tokens: { input: null, output: 0, cacheRead: 0, cacheWrite: null },
+    }),
+  ];
+  render(<Usage />);
+  await ready();
+  expect(names()).toHaveLength(20);
+  await user.click(screen.getByRole("button", { name: "显示其余 4 项" }));
+  expect(names()).toHaveLength(24);
+  expect(names()).not.toContain("failed-only");
+  expect(names().at(-1)).toBe("网络搜索");
+});
+
+it("orders the rows by any of their figures, what is not known last either way", async () => {
+  const user = userEvent.setup();
+  sums.models = [
+    group("mid", { firstTokenSumMs: 8000, firstTokenSamples: 5 }),
+    group("none", { firstTokenSumMs: 0, firstTokenSamples: 0 }),
+    group("zero", { firstTokenSumMs: 0, firstTokenSamples: 2 }),
+    group("slow", { firstTokenSumMs: 6000, firstTokenSamples: 2 }),
+  ];
+  render(<Usage />);
+  await ready();
+  const sort = screen.getByRole("button", { name: "首字" });
+  await user.click(sort);
+  expect(names()).toEqual(["zero", "mid", "slow", "none"]);
+  expect(sort.closest("th")).toHaveAttribute("aria-sort", "ascending");
+  await user.click(sort);
+  expect(names()).toEqual(["slow", "mid", "zero", "none"]);
+  // It is kept for when the page is come back to, until something else counts.
+  await user.click(screen.getByRole("tab", { name: "稳定性" }));
+  await user.click(screen.getByRole("tab", { name: "概览" }));
+  expect(names()).toEqual(["slow", "mid", "zero", "none"]);
+});
+
+it("tells how many succeeded and failed behind a rate, those cut short on neither side", async () => {
+  sums.models = [
+    group("partly", { requests: 4000, statusKnown: 1500, success: 1470 }),
+    group("unknown", { requests: 40, statusKnown: 0, success: 0 }),
+  ];
+  render(<Usage />);
+  await ready();
+  expect(screen.getByText("98.0%")).toHaveAttribute(
+    "title",
+    "成功 1,470 · 错误 30",
+  );
+  expect(screen.getByTitle("没有已知结果的请求")).toHaveTextContent("—");
+});
+
+it("keeps the figures of before, dimmed, until those of other filters are read", async () => {
+  render(<Usage />);
+  await ready();
+  let settle!: (value: unknown) => void;
+  answer("get_usage_trend", () => new Promise((done) => (settle = done)));
+  fireEvent.change(screen.getByLabelText("平台"), {
+    target: { value: "codex" },
+  });
+  const body = document.querySelector(".usage-body")!;
+  await waitFor(() => expect(body).toHaveAttribute("data-stale", "true"));
+  expect(within(figure("费用（牌价）")).getByText("$12.35")).toBeVisible();
+  await act(async () =>
+    settle(usageTrend({ ...sums, totals: totals({ cost: "1" }) }, "model")),
+  );
+  expect(body).not.toHaveAttribute("data-stale");
+  expect(within(figure("费用（牌价）")).getByText("$1.00")).toBeVisible();
+});

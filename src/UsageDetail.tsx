@@ -70,7 +70,12 @@ function technicalOf(r: UsageRecord, a: Attempt): Fact[] {
     ...(moved
       ? ([
           [tr`故障转移阶段`, label(moved.stage)],
-          [tr`失败分类`, label(moved.failure)],
+          [
+            tr`失败分类`,
+            moved.failure
+              ? (failoverLabels[moved.failure] ?? tr`故障原因未确认`)
+              : tr`未记录`,
+          ],
           [tr`候选观察`, tr`${moved.eligibleCandidates} 个可用候选`],
           ...Object.entries(moved.exclusions).map(([reason, count]) => [
             tr`排除 · ${failoverLabels[reason] ?? reason}`,

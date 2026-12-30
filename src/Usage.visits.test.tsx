@@ -41,7 +41,7 @@ afterEach(() => shown("local"));
 it("is found as it was left, with what it last read there while that is read again", async () => {
   const user = userEvent.setup();
   const first = await renderUsage();
-  await user.selectOptions(screen.getByLabelText("用量客户端"), "codex");
+  await user.selectOptions(screen.getByLabelText("平台"), "codex");
   await user.selectOptions(screen.getByLabelText("请求类型"), "compaction");
   await waitFor(() =>
     expect(calls("get_usage_logs").at(-1)![1].filter).toMatchObject({
@@ -60,7 +60,7 @@ it("is found as it was left, with what it last read there while that is read aga
   render(<Usage />);
   // Before anything is answered.
   expect(rows()).toHaveLength(2);
-  expect(screen.getByLabelText("用量客户端")).toHaveValue("codex");
+  expect(screen.getByLabelText("平台")).toHaveValue("codex");
   expect(screen.getByLabelText("请求类型")).toHaveValue("compaction");
   await waitFor(() =>
     expect(calls("get_usage_logs")).toHaveLength(reads + 1),
@@ -74,26 +74,23 @@ it("is found as it was left, with what it last read there while that is read aga
 it("begins anew for another instance", async () => {
   const user = userEvent.setup();
   const first = await renderUsage();
-  await user.selectOptions(screen.getByLabelText("用量客户端"), "codex");
-  await user.click(screen.getByRole("tab", { name: "模型" }));
+  await user.selectOptions(screen.getByLabelText("平台"), "codex");
   first.unmount();
   shown("m1");
-  answer("get_usage_logs", () => new Promise(() => {}));
   render(<Usage />);
-  expect(screen.getByRole("tab", { name: "请求日志" })).toHaveAttribute(
+  expect(screen.getByRole("tab", { name: "概览" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
-  expect(screen.getByLabelText("用量客户端")).toHaveValue("");
-  expect(rows()).toHaveLength(1);
+  expect(screen.getByLabelText("平台")).toHaveValue("");
 });
 
 it("lists the requests of the provider it is asked for, whatever it was left at", async () => {
   const user = userEvent.setup();
   const first = await renderUsage();
-  await user.selectOptions(screen.getByLabelText("用量客户端"), "codex");
+  await user.selectOptions(screen.getByLabelText("平台"), "codex");
   await user.selectOptions(screen.getByLabelText("请求类型"), "compaction");
-  await user.click(screen.getByRole("tab", { name: "模型" }));
+  await user.click(screen.getByRole("tab", { name: "稳定性" }));
   first.unmount();
   const reads = calls("get_usage_logs").length;
 
@@ -116,11 +113,36 @@ it("lists the requests of the provider it is asked for, whatever it was left at"
     });
     expect(filter.operation).toBeUndefined();
   }
-  expect(screen.getByRole("tab", { name: "请求日志" })).toHaveAttribute(
+  expect(screen.getByRole("tab", { name: "请求" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
   expect(consumed).toHaveBeenCalledOnce();
+});
+
+it("shows what all of today came to where it is asked for no platform", async () => {
+  const user = userEvent.setup();
+  const first = await renderUsage();
+  await user.selectOptions(screen.getByLabelText("平台"), "codex");
+  first.unmount();
+  const reads = calls("get_usage_trend").length;
+  render(
+    <Usage
+      focus={{ clientId: null, providerId: null, sequence: 1 }}
+      consumed={() => {}}
+    />,
+  );
+  expect(screen.getByRole("tab", { name: "概览" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await waitFor(() =>
+    expect(calls("get_usage_trend").length).toBeGreaterThan(reads),
+  );
+  for (const [, { filter }] of calls("get_usage_trend").slice(reads)) {
+    expect(filter.client).toBeUndefined();
+    expect(filter.start).toBe(new Date().setHours(0, 0, 0, 0));
+  }
 });
 
 it("shows the day of what it was asked for about", async () => {

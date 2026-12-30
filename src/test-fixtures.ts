@@ -23,14 +23,18 @@ import {
 } from "./types";
 import {
   ownEntryKey,
+  tokenTotal,
   type Attempt,
   type Dashboard,
   type PricingConfig,
   type PricingView,
+  type RepricePreview,
+  type TrendSplit,
   type UsageFilter,
   type UsagePage,
   type UsageRecord,
   type UsageState,
+  type UsageTrend,
 } from "./usage-types";
 
 /**
@@ -143,6 +147,39 @@ export function usageDashboard(
   };
 }
 
+const hour = 3_600_000;
+/** `sums` as a trend: two hours, all of it made in the second. */
+export function usageTrend(
+  sums: Dashboard,
+  split: TrendSplit,
+  overrides: Partial<UsageTrend> = {},
+): UsageTrend {
+  const from = Date.UTC(2026, 9, 8, 1);
+  const groups = {
+    model: sums.models,
+    provider: sums.providers,
+    entryKey: sums.entryKeys,
+    client: undefined,
+  }[split];
+  return {
+    unit: "hour",
+    slots: [from, from + hour],
+    end: from + 2 * hour - 1,
+    totals: sums.totals,
+    series: (groups ?? []).map(({ id, totals }) => ({
+      id,
+      totals,
+      points: [
+        [1, totals.cost, tokenTotal(totals.tokens) ?? 0, totals.requests],
+      ],
+    })),
+    previous: null,
+    detailSince: sums.detailSince,
+    archived: 0,
+    ...overrides,
+  };
+}
+
 /**
  * Answers the usage page's commands from the given fixtures, twenty rows to a
  * page. Any other command fails the test. `keys` are the keys each gateway
@@ -174,6 +211,8 @@ export function serveUsage(
           return structuredClone(usageState);
         case "get_usage_dashboard":
           return dashboard();
+        case "get_usage_trend":
+          return usageTrend(dashboard(), args.split as TrendSplit);
         case "get_usage_logs": {
           const filter = args.filter as UsageFilter;
           const page = filter.page ?? 1;
@@ -213,6 +252,19 @@ export const pricingView = (models: PricingView["models"]): PricingView => ({
   revision: "fixture-revision-1",
 });
 
+/** What pricing history anew would change: nothing, unless told. */
+export const repricePreview = (
+  overrides: Partial<RepricePreview> = {},
+): RepricePreview => ({
+  token: null,
+  requests: 0,
+  before: "0",
+  after: "0",
+  archived: 0,
+  models: [],
+  ...overrides,
+});
+
 /** The revision after this one, whoever makes the change. */
 export const nextRevision = (revision: string) =>
   revision.replace(/\d+$/, (n) => String(Number(n) + 1));
@@ -239,6 +291,8 @@ export function keepUsage(
     });
     return state();
   });
+  answer("get_unpriced_usage", () => ({ requests: 0, models: [] }));
+  answer("preview_reprice", () => repricePreview());
   answer("search_pricing", (args) => searchPricing(kept().pricing, args));
   answer("get_pricing", () => structuredClone(kept().pricing));
   answer("configure_pricing", (args) => {
@@ -297,11 +351,21 @@ export function cancelDialog(dialog: HTMLElement) {
   fireEvent(dialog, new Event("cancel", { bubbles: true, cancelable: true }));
 }
 
-/** The value beside a label in a detail dialog, outside its collapsed sections. */
+/**
+ * The value beside a label in a detail dialog, folded away or not, other than
+ * those of the attempts before the one it is of.
+ */
 export function detailValue(dialog: HTMLElement, label: string): HTMLElement {
   const dt = within(dialog)
     .getAllByText(label, { selector: "dt" })
-    .find((candidate) => !candidate.closest("details"));
+    .find((candidate) => {
+      const folded = candidate.closest("details");
+      return (
+        !folded ||
+        (folded.querySelector("summary")!.textContent === "技术细节" &&
+          !folded.parentElement!.closest("details"))
+      );
+    });
   if (!dt) throw new Error(`主详情区缺少字段：${label}`);
   return dt.nextElementSibling as HTMLElement;
 }

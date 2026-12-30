@@ -315,16 +315,18 @@ export default function Usage({
       }),
   });
   const own = { scope: JSON.stringify([...narrowed, picked]) };
+  // How a client's own history is made up is not known key by key.
+  const mixed = onBoard && !entryKey;
   const claudeStats = useReading({
     ...own,
     name: "claude",
-    shown: visible && onBoard && client === "claude",
+    shown: visible && mixed && client === "claude",
     read: () => command("get_claude_usage_stats", { filter: query() }),
   });
   const piStats = useReading({
     ...own,
     name: "pi",
-    shown: visible && onBoard && client === "pi",
+    shown: visible && mixed && client === "pi",
     read: () => command("get_pi_usage_stats", { filter: query() }),
   });
   const antigravity = useAntigravityReading({
@@ -334,9 +336,12 @@ export default function Usage({
     read: () => command("get_antigravity_usage_stats", { filter: query() }),
   });
   const pi = piQuota.use("", visible && onBoard && client === "pi");
-  const stats = onBoard
-    ? { claude: claudeStats, pi: piStats, antigravity }[client]
-    : undefined;
+  const stats =
+    onBoard && client === "antigravity"
+      ? antigravity
+      : mixed
+        ? { claude: claudeStats, pi: piStats }[client]
+        : undefined;
   const main = charted ? trend : sums;
   /** What the tab shown reads, other than the quotas: the first is what it is of. */
   const readings = onBoard
@@ -352,8 +357,9 @@ export default function Usage({
   const refresh = () => {
     load();
     if (onBoard || tab === "requests") void sums.load();
-    // Only here is an account's service asked for its quota.
-    if (onBoard && client === "claude")
+    // Only here is an account's service asked for its quota: one that is
+    // shown, or that the range is a cycle of.
+    if (client === "claude" && (onBoard || cycle))
       void claudeQuota.askAnew(view.claudeAccount);
     if (onBoard && client === "pi") void piQuota.askAnew("");
     if (onBoard && client === "antigravity") void antigravity.ask();
@@ -667,7 +673,7 @@ export default function Usage({
                   visible={visible}
                 />
               )}
-              {stats?.value && !stats.lost && stats.value.requests > 0 && (
+              {mixed && stats?.value && !stats.lost && stats.value.requests > 0 && (
                 <UsageTokenMix client={client} stats={stats.value} />
               )}
               {!main.lost && (

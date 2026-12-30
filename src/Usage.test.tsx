@@ -24,13 +24,13 @@ import {
   cancelDialog,
   gatewayDemo,
   keepUsage,
-  nextRevision,
   pricingView,
   serveUsage,
   showDocument,
   usageAttempt,
   usageRecord,
   usageState,
+  usageTrend,
   viewState,
 } from "./test-fixtures";
 import { renderUsage } from "./test-usage";
@@ -44,7 +44,6 @@ vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
 import Usage from "./Usage";
-import Pricing from "./UsagePricing";
 import App from "./App";
 
 const timestamp = Date.UTC(2026, 9, 8, 2);
@@ -60,8 +59,6 @@ const zeroTokens: Tokens = {
   cacheRead: 0,
   cacheWrite: 0,
 };
-const changedElsewhere =
-  "价格已在别处修改，你的输入已保留；再次保存会写到最新的价格上";
 const automaticPrices: PricingView["models"] = {
   "gpt-alpha": {
     input_cost_per_token: "0.000001",
@@ -240,10 +237,25 @@ async function flush() {
   });
 }
 
-function reportedTokenMetric() {
-  return screen.getByText("已报告 Token", {
-    selector: ".usage-metrics .usage-metric span",
-  }).parentElement!;
+/** One of the five figures the overview opens on. */
+const figure = (label: string) =>
+  screen.getByText(label, { selector: ".usage-figure > span" }).parentElement!;
+/** What the overview shows of `sums` that were read by then. */
+const using = (output: number): Dashboard => ({
+  ...structuredClone(dashboard),
+  totals: {
+    ...dashboard.totals,
+    tokens: { ...dashboard.totals.tokens, output },
+  },
+});
+/** Picks one of what the page's menu has to do. */
+async function choose(name: string) {
+  await userEvent.click(screen.getByLabelText("更多操作"));
+  await userEvent.click(screen.getByRole("button", { name }));
+}
+async function openList() {
+  await choose("列表设置…");
+  return screen.getByRole("dialog", { name: "列表设置" });
 }
 
 const rangeLabels: Record<string, string> = {
@@ -259,7 +271,7 @@ const rangeLabels: Record<string, string> = {
 };
 
 async function chooseRange(value: string) {
-  await userEvent.click(screen.getByRole("button", { name: "用量时间范围" }));
+  await userEvent.click(screen.getByRole("button", { name: "时间范围" }));
   const dialog = screen.getByRole("dialog", { name: "选择时间范围" });
   await userEvent.click(
     within(dialog).getByRole("button", { name: rangeLabels[value] ?? value }),
@@ -270,124 +282,98 @@ async function chooseRange(value: string) {
 }
 
 describe("usage records", () => {
-  it("groups request status, column settings and number format in order only on the request tab", async () => {
+  it("has the settings of the list among the page's other work, and only where the list is", async () => {
     await renderUsage();
-    const toolbar = screen.getByRole("group", { name: "请求日志工具" });
-    await userEvent.click(within(toolbar).getByText("列表设置"));
-    const status = within(toolbar).getByRole("combobox", { name: "请求状态" });
-    const columns = within(toolbar).getByText("列表设置").closest("summary");
-    const format = within(toolbar).getByRole("combobox", {
-      name: "日志数字格式",
-    });
-    expect(status).toHaveDisplayValue("全部状态");
-    expect(format).toHaveDisplayValue("紧凑数字");
-    expect(Array.from(toolbar.querySelectorAll("select, summary"))).toEqual([
-      columns,
-      status,
-      format,
-    ]);
-    expect(
-      screen.getByRole("tablist", { name: "用量明细" }).parentElement,
-    ).toContainElement(toolbar);
-    expect(
-      within(screen.getByRole("tablist", { name: "用量明细" }))
-        .getAllByRole("tab")
-        .map((t) => t.textContent),
-    ).toEqual([
-      "请求日志",
-      "供应商",
-      "曲线",
-      "模型",
-      "Claude Code",
-      "Antigravity",
-      "pi",
-      "定价",
-    ]);
+    const menu = screen.getByLabelText("更多操作");
+    const items = () => {
+      fireEvent.click(menu);
+      const popover = menu.parentElement!.querySelector<HTMLElement>(
+        ".menu-popover",
+      )!;
+      return within(popover)
+        .getAllByRole("button")
+        .map((item) => item.textContent);
+    };
+    expect(items()).toEqual(["列表设置…", "数据来源…", "导出账单…"]);
     await userEvent.keyboard("{Escape}");
-    expect(toolbar.querySelector("details")).not.toHaveAttribute("open");
-    expect(columns).toHaveFocus();
-    for (const tab of ["供应商", "模型", "定价"]) {
+    expect(menu.parentElement).not.toHaveAttribute("open");
+    expect(menu).toHaveFocus();
+    for (const tab of ["概览", "稳定性"]) {
       await userEvent.click(screen.getByRole("tab", { name: tab }));
+      expect(items()).toEqual(["数据来源…", "导出账单…"]);
+      fireEvent.click(menu);
       expect(
-        screen.queryByRole("group", { name: "请求日志工具" }),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("combobox", { name: "日志数字格式" }),
+        screen.queryByRole("combobox", { name: "请求状态" }),
       ).not.toBeInTheDocument();
     }
-    await userEvent.click(screen.getByRole("tab", { name: "请求日志" }));
+    await userEvent.click(screen.getByRole("tab", { name: "定价" }));
+    expect(menu).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "请求" }));
     expect(
-      screen.getByRole("group", { name: "请求日志工具" }),
-    ).toBeInTheDocument();
+      screen.getByRole("combobox", { name: "请求状态" }),
+    ).toHaveDisplayValue("全部状态");
     expect(calls("set_usage_settings")).toHaveLength(0);
   });
 
-  it("saves column choices, restores defaults and switches compact and exact numbers from the toolbar", async () => {
+  it("saves column choices, restores defaults and switches compact and exact numbers", async () => {
     records[0].attempts[0].tokens.input = 12345;
     await renderUsage();
-    const toolbar = screen.getByRole("group", { name: "请求日志工具" });
-    const initialSettings = structuredClone(state.settings);
-    await userEvent.click(within(toolbar).getByText("列表设置"));
-    const output = within(toolbar).getByRole("checkbox", { name: "输出" });
+    const initial = structuredClone(state.settings);
+    const list = await openList();
+    // The table is under the dialog, and out of what is read aloud.
+    const figures = (label: string) =>
+      within(document.querySelector<HTMLElement>(".usage-request-table")!)
+        .queryByLabelText(label);
+    const output = within(list).getByRole("checkbox", { name: "输出" });
     expect(output).toBeChecked();
     await userEvent.click(output);
     await waitFor(() => expect(output).not.toBeChecked());
     expect(calls("set_usage_settings").at(-1)![1]).toEqual({
-      settings: { ...initialSettings, logColumns: { output: false } },
+      settings: { ...initial, logColumns: { output: false } },
     });
-    expect(
-      within(screen.getByRole("table")).queryByLabelText("输出"),
-    ).not.toBeInTheDocument();
+    expect(figures("输出")).not.toBeInTheDocument();
 
     await userEvent.click(
-      within(toolbar).getByRole("button", { name: "恢复默认列" }),
+      within(list).getByRole("button", { name: "恢复默认列" }),
     );
     await waitFor(() => expect(output).toBeChecked());
-    const restoredSettings = { ...initialSettings, logColumns: {} };
+    const restored = { ...initial, logColumns: {} };
     expect(calls("set_usage_settings").at(-1)![1]).toEqual({
-      settings: restoredSettings,
+      settings: restored,
     });
-    expect(
-      within(screen.getByRole("table")).getByLabelText("输出"),
-    ).toHaveTextContent("400");
+    expect(figures("输出")).toHaveTextContent("400");
 
-    const format = within(toolbar).getByRole("combobox", {
-      name: "日志数字格式",
-    });
-    const inputMetric = () =>
-      within(screen.getByRole("table")).getByLabelText("输入");
-    expect(inputMetric()).toHaveTextContent("12.3K");
-    await userEvent.selectOptions(format, "exact");
-    await waitFor(() => expect(inputMetric()).toHaveTextContent("12,345"));
-    expect(calls("set_usage_settings").at(-1)![1]).toEqual({
-      settings: { ...restoredSettings, logNumberMode: "exact" },
-    });
-    await userEvent.selectOptions(format, "compact");
-    await waitFor(() => expect(inputMetric()).toHaveTextContent("12.3K"));
-    expect(calls("set_usage_settings").at(-1)![1]).toEqual({
-      settings: { ...restoredSettings, logNumberMode: "compact" },
-    });
+    expect(figures("输入")).toHaveTextContent("12.3K");
+    const exact = within(list).getByRole("checkbox", { name: "精确数字" });
+    for (const [mode, written] of [
+      ["exact", "12,345"],
+      ["compact", "12.3K"],
+    ]) {
+      await userEvent.click(exact);
+      await waitFor(() => expect(figures("输入")).toHaveTextContent(written));
+      expect(calls("set_usage_settings").at(-1)![1]).toEqual({
+        settings: { ...restored, logNumberMode: mode },
+      });
+    }
     expect(calls("set_usage_settings")).toHaveLength(4);
   });
 
-  it("keeps both of two choices made while the first is still on its way", async () => {
+  it("keeps each of the choices made while the first is still on its way", async () => {
     await renderUsage();
-    const toolbar = screen.getByRole("group", { name: "请求日志工具" });
     const save = mock.command.getMockImplementation()!;
     const first = deferred();
     answer("set_usage_settings", async (args) => {
       if (calls("set_usage_settings").length === 1) await first.promise;
       return save("set_usage_settings", args);
     });
-    await userEvent.click(within(toolbar).getByText("列表设置"));
+    fireEvent.change(screen.getByLabelText("自动刷新"), {
+      target: { value: "60" },
+    });
+    const list = await openList();
     const column = (name: string) =>
-      within(toolbar).getByRole("checkbox", { name });
+      within(list).getByRole("checkbox", { name });
     await userEvent.click(column("输出"));
     await userEvent.click(column("费用"));
-    await userEvent.selectOptions(
-      screen.getByRole("combobox", { name: "用量刷新频率" }),
-      "60",
-    );
     await act(async () => first.resolve());
     await waitFor(() => expect(calls("set_usage_settings")).toHaveLength(3));
     expect(state.settings).toMatchObject({
@@ -398,10 +384,10 @@ describe("usage records", () => {
     expect(column("输出")).not.toBeChecked();
   });
 
-  it("omits the interruption button and filters Antigravity usage by account", async () => {
+  it("filters Antigravity usage by account", async () => {
     await renderUsage();
-    const clientSelect = screen.getByRole("combobox", { name: "用量客户端" });
-    const providerSelect = screen.getByRole("combobox", { name: "用量供应商" });
+    const clientSelect = screen.getByRole("combobox", { name: "平台" });
+    const providerSelect = screen.getByRole("combobox", { name: "供应商" });
     await userEvent.selectOptions(clientSelect, "antigravity");
     expect(
       within(providerSelect)
@@ -421,7 +407,7 @@ describe("usage records", () => {
         provider: "ag-oauth-2",
       }),
     );
-    await userEvent.click(screen.getByRole("tab", { name: "Antigravity" }));
+    await userEvent.click(screen.getByRole("tab", { name: "概览" }));
     await waitFor(() =>
       expect(
         calls("get_antigravity_usage_stats").at(-1)?.[1].filter,
@@ -432,203 +418,139 @@ describe("usage records", () => {
     );
   });
 
-  it("loads the overview while the request log is still pending", async () => {
-    const { promise: logsResponse, resolve: resolveLogs } = deferred<{
-      rows: UsageRecord[];
-      total: number;
-      page: number;
-      detailSince: number;
-    }>();
-    mock.command
-      .mockImplementationOnce(async () => ({
-        ...structuredClone(dashboard),
-        totals: { ...dashboard.totals, requests: 7 },
-      }))
-      .mockImplementationOnce(() => logsResponse);
-
+  it("tells the head of the list alone until its rows are read", async () => {
+    const page = deferred<unknown>();
+    answer("get_usage_logs", () => page.promise);
     render(<Usage />);
-
-    await waitFor(() => expect(reportedTokenMetric()).toHaveTextContent("420"));
-    expect(calls("get_usage_dashboard")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("tab", { name: "请求" }));
+    await flush();
     expect(calls("get_usage_logs")).toHaveLength(1);
-    // The head alone: what stands in for the rows is told to no one.
-    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(
-      1,
-    );
-
+    expect(screen.queryByText("暂无请求")).not.toBeInTheDocument();
+    // What stands in for the rows is told to no one.
+    const table = within(screen.getByRole("table"));
+    expect(table.getAllByRole("row")).toHaveLength(1);
     await act(async () =>
-      resolveLogs({
-        rows: structuredClone(records),
-        total: 1,
-        page: 1,
-        detailSince: 0,
-      }),
+      page.resolve({ rows: records, total: 1, page: 1, detailSince: 0 }),
     );
-    expect(
-      await within(screen.getByRole("table")).findByTitle(
-        "Fixture Provider · Codex",
-      ),
-    ).toBeInTheDocument();
+    expect(table.getByTitle("Fixture Provider · Codex")).toBeInTheDocument();
   });
 
-  it("keeps the previous overview and rows visible until a refresh resolves", async () => {
-    await renderUsage();
-    const { promise: dashboardResponse, resolve: resolveDashboard } =
-      deferred<Dashboard>();
-    mock.command.mockImplementationOnce(() => dashboardResponse);
-
+  it("keeps the overview and the rows there were until a refresh resolves", async () => {
+    render(<Usage />);
+    await waitFor(() => expect(figure("Token")).toHaveTextContent("420"));
+    const sums = deferred<unknown>();
+    answer("get_usage_trend", () => sums.promise);
     fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
+    await flush();
+    expect(figure("Token")).toHaveTextContent("420");
+    await act(async () => sums.resolve(usageTrend(using(900), "model")));
+    expect(figure("Token")).toHaveTextContent("920");
 
-    expect(reportedTokenMetric()).toHaveTextContent("420");
-    expect(
-      within(screen.getByRole("table")).getByTitle("Fixture Provider · Codex"),
-    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "请求" }));
+    const row = () =>
+      within(screen.getByRole("table")).queryByTitle(
+        "Fixture Provider · Codex",
+      );
+    await waitFor(() => expect(row()).toBeInTheDocument());
+    const page = deferred<unknown>();
+    answer("get_usage_logs", () => page.promise);
+    fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
+    await flush();
+    expect(row()).toBeInTheDocument();
     await act(async () =>
-      resolveDashboard({
-        ...structuredClone(dashboard),
-        totals: {
-          ...dashboard.totals,
-          tokens: { ...dashboard.totals.tokens, output: 900 },
-        },
-      }),
+      page.resolve({ rows: [], total: 0, page: 1, detailSince: 0 }),
     );
-    await waitFor(() => expect(reportedTokenMetric()).toHaveTextContent("920"));
-    expect(
-      within(screen.getByRole("table")).getByTitle("Fixture Provider · Codex"),
-    ).toBeInTheDocument();
+    expect(row()).not.toBeInTheDocument();
   });
 
   it("discards an older overview response after the selected range changes", async () => {
-    const { promise: staleResponse, resolve: resolveStale } =
-      deferred<Dashboard>();
-    mock.command.mockImplementationOnce(() => staleResponse);
-    render(<Usage />);
-
-    await waitFor(() => expect(screen.getByRole("table")).toBeInTheDocument());
-    dashboard = {
-      ...dashboard,
-      totals: {
-        ...dashboard.totals,
-        tokens: { ...dashboard.totals.tokens, output: 7000 },
-      },
-    };
-    await chooseRange("7");
-    await waitFor(() =>
-      expect(reportedTokenMetric()).toHaveTextContent("7.02K"),
-    );
-
-    await act(async () =>
-      resolveStale({
-        ...structuredClone(dashboard),
-        totals: {
-          ...dashboard.totals,
-          tokens: { ...dashboard.totals.tokens, output: 9900 },
-        },
-      }),
-    );
-    expect(reportedTokenMetric()).toHaveTextContent("7.02K");
-  });
-
-  it("leaves the overview and the rows under way to answer when the next refresh comes round", async () => {
-    vi.useFakeTimers();
-    state.settings.refreshSeconds = 5;
-    render(<Usage />);
-    await flush();
-    expect(reportedTokenMetric()).toHaveTextContent("420");
-    // From here on the instance answers slower than the refreshes come round.
-    const overviews: ((value: Dashboard) => void)[] = [];
-    const pages: ((value: unknown) => void)[] = [];
+    const asked: ((value: unknown) => void)[] = [];
     answer(
-      "get_usage_dashboard",
-      () => new Promise((resolve) => overviews.push(resolve)),
+      "get_usage_trend",
+      () => new Promise((resolve) => asked.push(resolve)),
     );
-    answer("get_usage_logs", () => new Promise((resolve) => pages.push(resolve)));
-    await act(async () => vi.advanceTimersByTime(5_000));
-    expect(overviews).toHaveLength(1);
-    expect(pages).toHaveLength(1);
-    // A refresh that only comes round leaves the page as it is to be used.
-    expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: /导出账单/ })).toBeEnabled();
-    expect(screen.getByRole("table")).toHaveAttribute("aria-busy", "false");
-    // The range ends now, later at each refresh: each would be a new request.
-    await act(async () => vi.advanceTimersByTime(10_000));
-    expect(overviews).toHaveLength(1);
-    expect(pages).toHaveLength(1);
-    await act(async () => {
-      overviews[0]({
-        ...structuredClone(dashboard),
-        totals: {
-          ...dashboard.totals,
-          tokens: { ...dashboard.totals.tokens, output: 900 },
-        },
-      });
-      pages[0]({
-        rows: [record(), record({ id: "fixture-later-request" })],
-        total: 2,
-        page: 1,
-        detailSince: 0,
-      });
-    });
-    expect(reportedTokenMetric()).toHaveTextContent("920");
-    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(
-      3,
-    );
-    expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled();
-    // Answered, the next refresh reads them again.
-    await act(async () => vi.advanceTimersByTime(5_000));
-    expect(overviews).toHaveLength(2);
-    expect(pages).toHaveLength(2);
-    // Refreshing by hand does not wait for it, and the page is busy until
-    // that is answered.
-    const refresh = screen.getByRole("button", { name: "刷新用量" });
-    fireEvent.click(refresh);
+    render(<Usage />);
     await flush();
-    expect(overviews).toHaveLength(3);
-    expect(pages).toHaveLength(3);
-    expect(refresh).toBeDisabled();
-    await act(async () => overviews[2](structuredClone(dashboard)));
-    expect(refresh).toBeEnabled();
+    await chooseRange("7");
+    await waitFor(() => expect(asked).toHaveLength(2));
+    await act(async () => asked[1](usageTrend(using(7000), "model")));
+    expect(figure("Token")).toHaveTextContent("7.02K");
+    await act(async () => asked[0](usageTrend(using(9900), "model")));
+    expect(figure("Token")).toHaveTextContent("7.02K");
   });
 
-  it("is not left busy by an overview that leaving its pages let go of", async () => {
+  it.each([
+    ["概览", "get_usage_trend", () => usageTrend(using(900), "model")],
+    [
+      "请求",
+      "get_usage_logs",
+      () => ({ rows: records, total: 1, page: 1, detailSince: 0 }),
+    ],
+  ] as const)(
+    "leaves what %s reads to answer when the next refresh comes round",
+    async (tab, name, answered) => {
+      vi.useFakeTimers();
+      state.settings.refreshSeconds = 5;
+      render(<Usage />);
+      fireEvent.click(screen.getByRole("tab", { name: tab }));
+      await flush();
+      // From here on the instance answers slower than the refreshes come round.
+      const asked: ((value: unknown) => void)[] = [];
+      answer(name, () => new Promise((resolve) => asked.push(resolve)));
+      await act(async () => vi.advanceTimersByTime(5_000));
+      expect(asked).toHaveLength(1);
+      // A refresh that only comes round leaves the page as it is to be used.
+      const refresh = screen.getByRole("button", { name: "刷新用量" });
+      expect(refresh).toBeEnabled();
+      expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+      // The range ends now, later at each refresh: each would be a new request.
+      await act(async () => vi.advanceTimersByTime(10_000));
+      expect(asked).toHaveLength(1);
+      await act(async () => asked[0](answered()));
+      // Answered, the next refresh reads it again.
+      await act(async () => vi.advanceTimersByTime(5_000));
+      expect(asked).toHaveLength(2);
+      // Refreshing by hand does not wait for it, and the page is busy until
+      // that is answered.
+      fireEvent.click(refresh);
+      await flush();
+      expect(asked).toHaveLength(3);
+      expect(refresh).toBeDisabled();
+      await act(async () => asked[2](answered()));
+      expect(refresh).toBeEnabled();
+    },
+  );
+
+  it("is not left busy by an overview that leaving it let go of", async () => {
     await renderUsage();
-    answer("get_usage_dashboard", () => new Promise(() => {}));
-    const bill = screen.getByRole("button", { name: /导出账单/ });
-    fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
-    expect(bill).toBeDisabled();
-    // Claude Code's own page has no overview to wait for.
-    fireEvent.click(screen.getByRole("tab", { name: "Claude Code" }));
-    await waitFor(() => expect(bill).toBeEnabled());
+    answer("get_usage_trend", () => new Promise(() => {}));
+    const refresh = screen.getByRole("button", { name: "刷新用量" });
+    fireEvent.click(screen.getByRole("tab", { name: "概览" }));
+    await waitFor(() => expect(refresh).toBeDisabled());
+    fireEvent.click(screen.getByRole("tab", { name: "稳定性" }));
+    await waitFor(() => expect(refresh).toBeEnabled());
   });
 
-  it("says nothing of the cost or of the groups before the overview is read, and nothing where reading it failed", async () => {
+  it("makes up no figure where the overview could not be read, and tells of it once it is", async () => {
     const answered = mock.command.getMockImplementation()!;
     let fail!: (reason: Error) => void;
     answer(
-      "get_usage_dashboard",
+      "get_usage_trend",
       () => new Promise((_, reject) => (fail = reject)),
     );
     render(<Usage />);
-    await waitFor(() => expect(calls("get_usage_dashboard")).toHaveLength(1));
-    const cost = () =>
-      screen.getByText("估算费用", { selector: ".usage-metric span" })
-        .parentElement!;
-    // No price is not what an overview that is not there says.
-    expect(within(cost()).getByText("—")).toBeInTheDocument();
-    expect(within(cost()).queryByText("未定价")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "供应商" }));
-    expect(screen.queryByText("暂无数据")).not.toBeInTheDocument();
+    await waitFor(() => expect(calls("get_usage_trend")).toHaveLength(1));
+    const shown = () => document.querySelector(".usage-body")!;
+    expect(shown()).not.toHaveTextContent(/\$0|未定价|没有请求/);
 
     await act(async () => fail(new Error("概览读取超时")));
     expect(screen.getByRole("alert")).toHaveTextContent("概览读取超时");
-    expect(within(cost()).getByText("—")).toBeInTheDocument();
-    expect(screen.queryByText("暂无数据")).not.toBeInTheDocument();
+    expect(shown()).not.toHaveTextContent(/\$0|未定价|没有请求/);
 
-    // Read, it has no provider to list.
     mock.command.mockImplementation(answered);
     fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
-    expect(await screen.findByText("暂无数据")).toBeInTheDocument();
-    expect(within(cost()).getByText("$0.0046")).toBeInTheDocument();
+    await waitFor(() => expect(figure("Token")).toHaveTextContent("420"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("keeps saying that the rows could not be read, and does not say there are none", async () => {
@@ -638,18 +560,19 @@ describe("usage records", () => {
       Promise.reject(new Error("请求记录读取超时")),
     );
     render(<Usage />);
+    fireEvent.click(screen.getByRole("tab", { name: "请求" }));
     await flush();
     expect(screen.getByRole("alert")).toHaveTextContent("请求记录读取超时");
-    expect(screen.queryByText("暂无请求")).not.toBeInTheDocument();
     // It is what the page shows that failed, not something the user did.
     await act(async () => vi.advanceTimersByTime(9_000));
     expect(screen.getByRole("alert")).toHaveTextContent("请求记录读取超时");
     expect(screen.queryByText("暂无请求")).not.toBeInTheDocument();
-    // The overview was read all the same, and the failure is not its page's.
-    expect(reportedTokenMetric()).toHaveTextContent("420");
-    fireEvent.click(screen.getByRole("tab", { name: "供应商" }));
+    // The overview was read all the same, and the failure is not its own.
+    fireEvent.click(screen.getByRole("tab", { name: "概览" }));
+    await flush();
+    expect(figure("Token")).toHaveTextContent("420");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "请求日志" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求" }));
     await flush();
     expect(screen.getByRole("alert")).toHaveTextContent("请求记录读取超时");
 
@@ -670,6 +593,10 @@ describe("usage records", () => {
         attempts: [attempt({ tokens: absentTokens, price: null })],
       }),
       record({
+        id: "fixture-unpriced",
+        attempts: [attempt({ price: null })],
+      }),
+      record({
         id: "fixture-zero",
         attempts: [
           attempt({
@@ -679,11 +606,10 @@ describe("usage records", () => {
         ],
       }),
     ];
-    totalRows = 2;
-    dashboard.totals.tokens = absentTokens;
-    await renderUsage(2);
+    totalRows = 3;
+    await renderUsage(3);
     const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
-    const [unavailable, zero] = rows;
+    const [unavailable, unpriced, zero] = rows;
     const cost = (row: HTMLElement) => row.querySelector('[data-field="cost"]');
     for (const label of ["输入", "输出", "缓存读", "缓存写"]) {
       expect(
@@ -693,19 +619,13 @@ describe("usage records", () => {
         within(zero).getByTitle(label).querySelector(".usage-number"),
       ).toHaveTextContent(/^0$/);
     }
-    expect(cost(unavailable)).toHaveTextContent(/^未定价$/);
+    // Without a count there is nothing to price, and so no price amiss.
+    expect(cost(unavailable)).toHaveTextContent(/^—$/);
+    expect(cost(unpriced)).toHaveTextContent(/^未定价$/);
     expect(cost(zero)).toHaveTextContent(/^\$0$/);
-    const tokenMetric = screen.getByText("已报告 Token").parentElement!;
-    expect(within(tokenMetric).getByText("—")).toBeInTheDocument();
-
-    dashboard.totals.tokens = zeroTokens;
-    fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
-    await waitFor(() =>
-      expect(within(tokenMetric).getByText("0")).toBeInTheDocument(),
-    );
   });
 
-  it("shows nine columns from the final attempt and preserves all attempts in detail", async () => {
+  it("lists what the last attempt came to, and every attempt in the details", async () => {
     const first = attempt({
       id: "fixture-first-attempt",
       provider: "provider-first",
@@ -719,20 +639,6 @@ describe("usage records", () => {
     records = [record({ attempts: [first, attempt()] })];
     await renderUsage();
     const table = screen.getByRole("table");
-    expect(
-      within(table)
-        .getAllByRole("columnheader")
-        .map((cell) => cell.textContent),
-    ).toEqual([
-        "时间",
-        "供应商",
-        "模型",
-        "输入缓存读",
-        "输出缓存写",
-        "费用",
-        "首字耗时",
-        "TPS",
-      ]);
     const row = within(table).getAllByRole("row")[1];
     const cells = within(row).getAllByRole("cell");
     expect(cells).toHaveLength(8);
@@ -742,8 +648,8 @@ describe("usage records", () => {
     expect(within(cells[3]).getByTitle("输入")).toHaveTextContent("0");
     expect(within(cells[4]).getByTitle("输出")).toHaveTextContent("400");
     expect(within(cells[3]).getByTitle("缓存读")).toHaveTextContent("20");
-    expect(cells[5]).toHaveTextContent("$0.004568×1.5");
-    expect(within(cells[5]).getByTitle("0.0045678")).toBeInTheDocument();
+    expect(cells[5]).toHaveTextContent("$0.0046×1.5");
+    expect(within(cells[5]).getByTitle("$0.0045678")).toBeInTheDocument();
     expect(within(row).queryByText("First Provider")).not.toBeInTheDocument();
     expect(within(row).queryByTitle("HTTP 503")).not.toBeInTheDocument();
 
@@ -769,7 +675,7 @@ describe("usage records", () => {
       within(firstSummary.parentElement!).getByText("fixture-first-model"),
     ).toBeVisible();
     expect(
-      within(firstSummary.parentElement!).getByText("9,999"),
+      within(firstSummary.parentElement!).getAllByText("9,999")[0],
     ).toBeVisible();
     expect(
       within(dialog).queryByText("2 · Fixture Provider · 200"),
@@ -795,10 +701,9 @@ describe("usage records", () => {
     ).toBeInTheDocument();
     expect(modelCell).not.toHaveTextContent("gpt-request-model");
     expect(modelCell).not.toHaveTextContent("gpt-response-model");
-    expect(within(modelCell).getByText("搜索")).toBeInTheDocument();
   });
 
-  it("marks streaming and compaction requests in the model cell", async () => {
+  it("marks compaction requests in the model cell", async () => {
     records = [
       record({
         id: "fixture-compaction",
@@ -814,7 +719,6 @@ describe("usage records", () => {
     const modelCell = within(screen.getByRole("table"))
       .getAllByRole("row")[1]
       .querySelector<HTMLElement>('[data-field="model"]')!;
-    expect(within(modelCell).getByText("流式")).toBeInTheDocument();
     expect(within(modelCell).getByText("压缩")).toBeInTheDocument();
   });
 
@@ -829,72 +733,63 @@ describe("usage records", () => {
     );
     await waitFor(() => expect(requestRow).toHaveFocus());
 
-    const sourcesButton = screen.getByRole("button", { name: "数据来源" });
-    fireEvent.click(sourcesButton);
+    await choose("数据来源…");
     const sources = await screen.findByRole("dialog");
     cancelDialog(sources);
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
-    await waitFor(() => expect(sourcesButton).toHaveFocus());
+    await waitFor(() => expect(screen.getByLabelText("更多操作")).toHaveFocus());
   });
 
-  it("labels per-million rates and keeps zero, media, cache, and tier values", async () => {
+  it("lists each rate per million tokens beside its count, by band where it has one", async () => {
     const rates = {
-      input_cost_per_token: "0",
+      input_cost_per_token_above_100k_tokens_priority: "0.00001",
       output_cost_per_token: "0.000002",
-      cache_read_input_token_cost: "0.000003",
+      cache_read_input_token_cost: "0",
       cache_creation_input_token_cost: "0.000004",
       cache_creation_input_token_cost_above_1hr: "0.000005",
       input_cost_per_image_token: "0.000006",
       output_cost_per_image_token: "0.000007",
       input_cost_per_audio_token: "0.000008",
       output_cost_per_audio_token: "0.000009",
-      input_cost_per_token_above_100k_tokens_priority: "0.00001",
-      output_cost_per_token_above_200k_tokens_flex: "0.000011",
     };
-    records = [
-      record({
-        attempts: [attempt({ price: { ...attempt().price!, rates } })],
-      }),
-    ];
+    // Pictures and sound are part of what went in and what came out.
+    const tokens = {
+      input: 1_300,
+      imageInput: 200,
+      audioInput: 100,
+      output: 600,
+      imageOutput: 150,
+      audioOutput: 50,
+      cacheRead: 20,
+      cacheWrite: 30,
+      cacheWrite5m: 10,
+      cacheWrite1h: 20,
+    };
+    const price = { ...attempt().price!, multiplier: "1", rates };
+    records = [record({ attempts: [attempt({ price, tokens })] })];
     await renderUsage();
     fireEvent.click(within(screen.getByRole("table")).getAllByRole("row")[1]);
     const dialog = await screen.findByRole("dialog");
-    const summary = within(dialog).getAllByText("单价 / 百万 Token")[0];
-    fireEvent.click(summary);
-    const rateList = summary.closest("details")!;
-    const pairs = [...rateList.querySelector(".detail-grid")!.children];
-
-    expect(pairs).toHaveLength(11);
-    expect(pairs.map((pair) => pair.querySelector("dt")?.textContent)).toEqual([
-      "输入",
-      "输出",
-      "缓存读取",
-      "缓存写入",
-      "缓存写入（1 小时）",
-      "图片输入",
-      "图片输出",
-      "音频输入",
-      "音频输出",
-      "输入 · 上下文 > 100K · 优先",
-      "输出 · 上下文 > 200K · 弹性",
-    ]);
     expect(
-      pairs.every((pair) => pair.classList.contains("detail-pair")),
-    ).toBe(true);
-    expect(pairs.map((pair) => pair.querySelector("dd")?.textContent)).toEqual([
-      "$0",
-      "$2",
-      "$3",
-      "$4",
-      "$5",
-      "$6",
-      "$7",
-      "$8",
-      "$9",
-      "$10",
-      "$11",
+      within(within(dialog).getByRole("table", { name: "费用明细" }))
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) =>
+          [...row.children].map((cell) => cell.textContent).join(" "),
+        ),
+    ).toEqual([
+      "输入上下文 > 100K · 优先 1,000 $10 / 百万 $0.01",
+      "缓存读取 20 $0 / 百万 $0",
+      "缓存写入（5 分钟） 10 $4 / 百万 $0.00004",
+      "缓存写入（1 小时） 20 $5 / 百万 $0.0001",
+      "输出 400 $2 / 百万 $0.0008",
+      "图片输入 200 $6 / 百万 $0.0012",
+      "图片输出 150 $7 / 百万 $0.00105",
+      "音频输入 100 $8 / 百万 $0.0008",
+      "音频输出 50 $9 / 百万 $0.00045",
+      "合计 1,950  $0.0046",
     ]);
   });
 
@@ -916,20 +811,6 @@ describe("usage records", () => {
     totalRows = records.length;
     await renderUsage();
     const table = screen.getByRole("table");
-    expect(
-      within(table)
-        .getAllByRole("columnheader")
-        .map((cell) => cell.textContent),
-    ).toEqual([
-        "时间",
-        "供应商",
-        "模型",
-        "输入缓存读",
-        "输出缓存写",
-        "费用",
-        "首字耗时",
-        "TPS",
-      ]);
     const rows = within(table).getAllByRole("row").slice(1);
     expect(rows).toHaveLength(1);
 
@@ -985,14 +866,14 @@ describe("usage records", () => {
     });
 
     await user.selectOptions(
-      screen.getByRole("combobox", { name: "用量客户端" }),
+      screen.getByRole("combobox", { name: "平台" }),
       "codex",
     );
     await waitFor(() =>
       expect(lastFilter()).toMatchObject({ page: 1, client: "codex" }),
     );
     await user.selectOptions(
-      screen.getByRole("combobox", { name: "用量供应商" }),
+      screen.getByRole("combobox", { name: "供应商" }),
       "provider-final",
     );
     expect(screen.queryByLabelText("计价模型筛选")).not.toBeInTheDocument();
@@ -1022,7 +903,7 @@ describe("usage records", () => {
       }),
     );
     await user.selectOptions(
-      screen.getByRole("combobox", { name: "用量客户端" }),
+      screen.getByRole("combobox", { name: "平台" }),
       "claude",
     );
     await waitFor(() => {
@@ -1035,6 +916,7 @@ describe("usage records", () => {
     vi.useFakeTimers();
     state.settings.refreshSeconds = 5;
     const view = render(<Usage />);
+    fireEvent.click(screen.getByRole("tab", { name: "请求" }));
     await flush();
     const initial = calls("get_usage_logs").length;
     await act(async () => vi.advanceTimersByTime(5_000));
@@ -1063,7 +945,7 @@ describe("usage records", () => {
     await flush();
     expect(calls("get_usage_logs")).toHaveLength(nativeHidden + 1);
 
-    fireEvent.change(screen.getByRole("combobox", { name: "用量刷新频率" }), {
+    fireEvent.change(screen.getByRole("combobox", { name: "自动刷新" }), {
       target: { value: "0" },
     });
     await flush();
@@ -1080,7 +962,7 @@ describe("usage records", () => {
   it("saves recording and automatic session sync as independent switches", async () => {
     const user = userEvent.setup();
     await renderUsage();
-    await user.click(screen.getByRole("button", { name: "数据来源" }));
+    await choose("数据来源…");
     const dialog = screen.getByRole("dialog");
     const recording = within(dialog).getByRole("checkbox", {
       name: "记录网关用量",
@@ -1128,7 +1010,7 @@ describe("usage records", () => {
     const onDirtyChange = vi.fn();
     render(<Usage onDirtyChange={onDirtyChange} />);
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: "数据来源" }));
+    fireEvent.click(screen.getByRole("button", { name: "数据来源…" }));
     const dialog = screen.getByRole("dialog");
     const recording = within(dialog).getByRole("checkbox", {
       name: "记录网关用量",
@@ -1190,12 +1072,12 @@ describe("usage records", () => {
     await user.click(screen.getByRole("tab", { name: "定价" }));
     await user.click(await screen.findByRole("button", { name: "gpt-alpha" }));
     const dialog = screen.getByRole("dialog");
-    const input = within(dialog).getByLabelText("输入 · USD / 百万 Token");
+    const input = within(dialog).getByLabelText("输入");
     fireEvent.change(input, { target: { value: "2.5" } });
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
 
     mock.confirm.mockResolvedValueOnce(false);
-    await user.click(screen.getByRole("tab", { name: "供应商" }));
+    await user.click(screen.getByRole("tab", { name: "概览" }));
     expect(mock.confirm).toHaveBeenCalledWith("离开定价会丢弃未保存的修改。");
     expect(screen.getByRole("tab", { name: "定价" })).toHaveAttribute(
       "aria-selected",
@@ -1204,9 +1086,9 @@ describe("usage records", () => {
     expect(input).toHaveValue("2.5");
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
 
-    await user.click(screen.getByRole("tab", { name: "供应商" }));
+    await user.click(screen.getByRole("tab", { name: "概览" }));
     await waitFor(() =>
-      expect(screen.getByRole("tab", { name: "供应商" })).toHaveAttribute(
+      expect(screen.getByRole("tab", { name: "概览" })).toHaveAttribute(
         "aria-selected",
         "true",
       ),
@@ -1214,385 +1096,6 @@ describe("usage records", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
     expect(calls("configure_pricing")).toHaveLength(0);
-  });
-});
-
-describe("usage pricing", () => {
-  it("filters model prices and preserves zero and missing rate displays", async () => {
-    render(<Pricing />);
-    await screen.findByRole("button", { name: "gpt-alpha" });
-    fireEvent.change(screen.getByRole("searchbox", { name: "搜索价格模型" }), {
-      target: { value: "GPT-ALPHA" },
-    });
-    await waitFor(() =>
-      expect(
-        within(screen.getByRole("table")).getAllByRole("row"),
-      ).toHaveLength(2),
-    );
-    const rows = within(screen.getByRole("table")).getAllByRole("row");
-    expect(rows).toHaveLength(2);
-    const cells = within(rows[1]).getAllByRole("cell");
-    expect(cells[1]).toHaveTextContent(/^1$/);
-    expect(cells[2]).toHaveTextContent(/^2$/);
-    expect(cells[3]).toHaveTextContent(/^0$/);
-    expect(cells[4]).toHaveTextContent(/^—$/);
-    expect(
-      screen.queryByRole("button", { name: "gpt-beta" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "claude-gamma" }),
-    ).not.toBeInTheDocument();
-    expect(calls("configure_pricing")).toHaveLength(0);
-  });
-
-  it("fixes a price including zero and restores automatic rates with the latest revision", async () => {
-    const user = userEvent.setup();
-    pricing.config.excluded = ["claude-gamma"];
-    render(<Pricing />);
-    await user.click(await screen.findByRole("button", { name: "gpt-alpha" }));
-    const editor = screen.getByRole("dialog");
-    fireEvent.change(within(editor).getByLabelText("输入 · USD / 百万 Token"), {
-      target: { value: "0" },
-    });
-    fireEvent.change(within(editor).getByLabelText("输出 · USD / 百万 Token"), {
-      target: { value: "2.75" },
-    });
-    await user.click(within(editor).getByRole("button", { name: "保存" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    const firstSave = calls("configure_pricing")[0][1];
-    expect(firstSave.expectedRevision).toBe("fixture-revision-1");
-    expect(firstSave.config.fixed["gpt-alpha"]).toMatchObject({
-      input_cost_per_token: "0.000000",
-      output_cost_per_token: "0.00000275",
-      cache_read_input_token_cost: "0.000000",
-      output_cost_per_image: "0.01",
-    });
-    expect(firstSave.config.fixed["gpt-alpha"]).not.toHaveProperty(
-      "cache_creation_input_token_cost",
-    );
-    expect(firstSave.config.excluded).toEqual(["claude-gamma"]);
-    const fixedRow = screen
-      .getByRole("button", { name: "gpt-alpha" })
-      .closest("tr")!;
-    expect(within(fixedRow).getByText("固定")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "gpt-alpha" }));
-    await user.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: "恢复自动价格",
-      }),
-    );
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    const restored = calls("configure_pricing")[1][1];
-    expect(restored.expectedRevision).toBe("fixture-revision-2");
-    expect(restored.config.fixed).not.toHaveProperty("gpt-alpha");
-    expect(restored.config.excluded).toEqual(["claude-gamma"]);
-    expect(restored.config.aliases).toEqual({ "fixture-alias": "gpt-alpha" });
-    const restoredCells = within(
-      screen.getByRole("button", { name: "gpt-alpha" }).closest("tr")!,
-    ).getAllByRole("cell");
-    expect(restoredCells[1]).toHaveTextContent(/^1$/);
-    expect(restoredCells[2]).toHaveTextContent(/^2$/);
-    expect(restoredCells[5]).toHaveTextContent(/^Sub2API$/);
-  });
-
-  it("shuts the menu of the prices on a press elsewhere, and imports a file picked from it", async () => {
-    const user = userEvent.setup();
-    render(<Pricing />);
-    await screen.findByRole("button", { name: "gpt-alpha" });
-    const summary = screen.getByLabelText("定价高级操作");
-    const menu = summary.closest("details")!;
-    await user.click(summary);
-    expect(menu).toHaveAttribute("open");
-    await user.click(screen.getByRole("searchbox", { name: "搜索价格模型" }));
-    expect(menu).not.toHaveAttribute("open");
-
-    const prices = '{"fixture-imported":{"input_cost_per_token":"0.000007"}}';
-    await user.upload(
-      screen.getByLabelText("导入价格 JSON"),
-      // jsdom has no `File.text`.
-      Object.assign(
-        new File([prices], "prices.json", { type: "application/json" }),
-        { text: async () => prices },
-      ),
-    );
-    await waitFor(() =>
-      expect(pricing.config.fixed).toEqual({
-        "fixture-imported": { input_cost_per_token: "0.000007" },
-      }),
-    );
-  });
-
-  it("returns focus to the price editor and sync entry points after cancellation", async () => {
-    const original = mock.command.getMockImplementation()!;
-    mock.command.mockImplementation(async (name, args) => {
-      if (name === "get_pricing") await new Promise((r) => setTimeout(r, 10));
-      return original(name, args);
-    });
-    render(<Pricing />);
-    const modelButton = await screen.findByRole("button", {
-      name: "gpt-alpha",
-    });
-    fireEvent.click(modelButton);
-    const editor = await screen.findByRole("dialog");
-    await act(async () => {
-      mock.listeners.get("pricing-state")?.(pricing);
-    });
-    await flush();
-    cancelDialog(editor);
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    await waitFor(() => expect(modelButton).toHaveFocus());
-
-    const syncButton = screen.getByRole("button", { name: "自动同步" });
-    fireEvent.click(syncButton);
-    const sync = await screen.findByRole("dialog");
-    cancelDialog(sync);
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    await waitFor(() => expect(syncButton).toHaveFocus());
-  });
-
-  it("lists the models to sync a hundred at a time, while what is picked for the results holds for all of them", async () => {
-    const price = automaticPrices["gpt-alpha"];
-    pricing.models = Object.fromEntries(
-      Array.from({ length: 120 }, (_, i) => [`fixture-${i + 100}`, price]),
-    );
-    render(<Pricing />);
-    fireEvent.click(await screen.findByRole("button", { name: "自动同步" }));
-    // By text, as asking so many rows for their roles takes seconds.
-    const dialog = within(await screen.findByRole("dialog"));
-    const listed = () => dialog.getAllByText(/^fixture-/);
-    expect(listed()).toHaveLength(100);
-    fireEvent.click(dialog.getByText("显示更多（20）"));
-    expect(listed()).toHaveLength(120);
-    fireEvent.change(dialog.getByLabelText("搜索同步模型"), {
-      target: { value: "fixture-" },
-    });
-    expect(listed()).toHaveLength(100);
-    fireEvent.click(dialog.getByText("清空结果"));
-    fireEvent.click(dialog.getByText("fixture-100"));
-    fireEvent.click(dialog.getByText("保存"));
-    await waitFor(() =>
-      expect(pricing.config.selected).toEqual(["fixture-100"]),
-    );
-  });
-
-  it("changes only filtered sync selections and saves price sync independently", async () => {
-    const user = userEvent.setup();
-    render(<Pricing />);
-    await screen.findByRole("button", { name: "gpt-alpha" });
-    await user.click(screen.getByRole("button", { name: "自动同步" }));
-    const dialog = screen.getByRole("dialog");
-    fireEvent.change(
-      within(dialog).getByRole("searchbox", { name: "搜索同步模型" }),
-      { target: { value: "GPT-" } },
-    );
-    expect(
-      within(dialog).queryByRole("checkbox", { name: /claude-gamma/ }),
-    ).not.toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "清空结果" }));
-    expect(
-      within(dialog).getByRole("checkbox", { name: /gpt-alpha/ }),
-    ).not.toBeChecked();
-    expect(
-      within(dialog).getByRole("checkbox", { name: /gpt-beta/ }),
-    ).not.toBeChecked();
-    await user.click(within(dialog).getByRole("button", { name: "全选结果" }));
-    await user.click(
-      within(dialog).getByRole("checkbox", { name: /gpt-beta/ }),
-    );
-    await user.click(
-      within(dialog).getByRole("checkbox", { name: "自动更新" }),
-    );
-    expect(calls("configure_pricing")).toHaveLength(0);
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    expect(pricing.config.selected?.slice().sort()).toEqual([
-      "claude-gamma",
-      "gpt-alpha",
-    ]);
-    expect(pricing.config.autoUpdate).toBe(false);
-    expect(pricing.config.excluded).toEqual([]);
-    expect(pricing.config.aliases).toEqual({ "fixture-alias": "gpt-alpha" });
-    expect(calls("set_usage_settings")).toHaveLength(0);
-    expect(calls("sync_usage")).toHaveLength(0);
-  });
-
-  it("keeps edited rates through price events, tells of the change made elsewhere before it saves alongside it", async () => {
-    const user = userEvent.setup();
-    render(<Pricing />);
-    await user.click(await screen.findByRole("button", { name: "gpt-alpha" }));
-    const dialog = screen.getByRole("dialog");
-    const input = within(dialog).getByLabelText("输入 · USD / 百万 Token");
-    fireEvent.change(input, { target: { value: "2.5" } });
-    pricing = {
-      ...pricing,
-      config: {
-        ...pricing.config,
-        excluded: ["claude-gamma"],
-        aliases: { "external-alias": "gpt-beta" },
-      },
-      models: {
-        ...pricing.models,
-        "gpt-alpha": {
-          ...pricing.models["gpt-alpha"],
-          input_cost_per_token: "0.000099",
-        },
-      },
-      revision: nextRevision(pricing.revision),
-    };
-    act(() => mock.listeners.get("pricing-state")?.(pricing));
-    const row = screen
-      .getByRole("button", { name: "gpt-alpha" })
-      .closest("tr")!;
-    await waitFor(() =>
-      expect(within(row).getAllByRole("cell")[1]).toHaveTextContent(/^99$/),
-    );
-    expect(input).toHaveValue("2.5");
-    expect(calls("configure_pricing")).toHaveLength(0);
-
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      changedElsewhere,
-    );
-    expect(calls("configure_pricing")[0][1].expectedRevision).toBe(
-      "fixture-revision-1",
-    );
-    expect(input).toHaveValue("2.5");
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    expect(calls("configure_pricing")[1][1]).toMatchObject({
-      expectedRevision: "fixture-revision-2",
-      config: {
-        fixed: {
-          "gpt-alpha": {
-            input_cost_per_token: "0.0000025",
-            output_cost_per_image: "0.01",
-          },
-        },
-        excluded: ["claude-gamma"],
-        aliases: { "external-alias": "gpt-beta" },
-      },
-    });
-  });
-
-  it("retains a failed price draft and retries with the reloaded revision and external prices", async () => {
-    const user = userEvent.setup();
-    const onDirtyChange = vi.fn();
-    render(<Pricing onDirtyChange={onDirtyChange} />);
-    await user.click(await screen.findByRole("button", { name: "gpt-alpha" }));
-    const dialog = screen.getByRole("dialog");
-    const output = within(dialog).getByLabelText("输出 · USD / 百万 Token");
-    fireEvent.change(output, { target: { value: "2.75" } });
-    const externalPrice = { input_cost_per_token: "0.000009" };
-    pricing = {
-      ...pricing,
-      config: {
-        ...pricing.config,
-        fixed: { "gpt-beta": externalPrice },
-        aliases: { "external-alias": "gpt-beta" },
-      },
-      models: { ...pricing.models, "gpt-beta": externalPrice },
-      revision: nextRevision(pricing.revision),
-    };
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      changedElsewhere,
-    );
-    expect(calls("get_pricing")).toHaveLength(2);
-    expect(calls("configure_pricing")[0][1].expectedRevision).toBe(
-      "fixture-revision-1",
-    );
-    expect(output).toHaveValue("2.75");
-    expect(pricing.config.fixed).not.toHaveProperty("gpt-alpha");
-    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
-
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    expect(calls("configure_pricing")).toHaveLength(2);
-    expect(calls("configure_pricing")[1][1]).toMatchObject({
-      expectedRevision: "fixture-revision-2",
-      config: {
-        fixed: {
-          "gpt-alpha": { output_cost_per_token: "0.00000275" },
-          "gpt-beta": externalPrice,
-        },
-        aliases: { "external-alias": "gpt-beta" },
-      },
-    });
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
-  });
-
-  it("retains sync selections through background updates and conflict retry", async () => {
-    const user = userEvent.setup();
-    render(<Pricing />);
-    await screen.findByRole("button", { name: "gpt-alpha" });
-    await user.click(screen.getByRole("button", { name: "自动同步" }));
-    const dialog = screen.getByRole("dialog");
-    const automatic = within(dialog).getByRole("checkbox", {
-      name: "自动更新",
-    });
-    const beta = within(dialog).getByRole("checkbox", { name: /gpt-beta/ });
-    await user.click(automatic);
-    await user.click(beta);
-    pricing = {
-      ...pricing,
-      config: {
-        ...pricing.config,
-        selected: ["gpt-beta"],
-        aliases: { "external-alias": "gpt-beta" },
-      },
-      revision: nextRevision(pricing.revision),
-    };
-    act(() => mock.listeners.get("pricing-state")?.(pricing));
-    await flush();
-    expect(calls("get_pricing")).toHaveLength(2);
-    expect(automatic).not.toBeChecked();
-    expect(beta).not.toBeChecked();
-    expect(
-      within(dialog).getByRole("checkbox", { name: /gpt-alpha/ }),
-    ).toBeChecked();
-    expect(calls("configure_pricing")).toHaveLength(0);
-
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      changedElsewhere,
-    );
-    expect(calls("configure_pricing")[0][1].expectedRevision).toBe(
-      "fixture-revision-1",
-    );
-    expect(calls("get_pricing")).toHaveLength(3);
-    expect(automatic).not.toBeChecked();
-    expect(beta).not.toBeChecked();
-
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    expect(calls("configure_pricing")[1][1].expectedRevision).toBe(
-      "fixture-revision-2",
-    );
-    // What the drawer does not show is left as it was changed elsewhere.
-    expect(pricing.config.aliases).toEqual({ "external-alias": "gpt-beta" });
-    expect(pricing.config.autoUpdate).toBe(false);
-    expect(pricing.config.selected?.slice().sort()).toEqual([
-      "claude-gamma",
-      "gpt-alpha",
-    ]);
   });
 });
 
@@ -1623,12 +1126,10 @@ describe("usage navigation", () => {
     );
     const navigation = screen.getByRole("navigation", { name: "主导航" });
     await user.click(within(navigation).getByRole("button", { name: "用量" }));
-    await screen.findByRole("tab", { name: "请求日志" });
+    await screen.findByRole("tab", { name: "请求" });
     await user.click(screen.getByRole("tab", { name: "定价" }));
     await user.click(await screen.findByRole("button", { name: "gpt-alpha" }));
-    const input = within(screen.getByRole("dialog")).getByLabelText(
-      "输入 · USD / 百万 Token",
-    );
+    const input = within(screen.getByRole("dialog")).getByLabelText("输入");
     fireEvent.change(input, { target: { value: "2.5" } });
     mock.confirm.mockResolvedValue(false);
 
@@ -1736,15 +1237,16 @@ it("reports the selected source's latest outcome and exposes mixed failures", as
   };
   const user = userEvent.setup();
   const { container } = render(<Usage />);
+  // Nothing is said of what is whole.
   const badge = () => container.querySelector(".usage-sync-status")?.textContent;
-  const clientSelect = () => screen.getByLabelText("用量客户端");
+  const clientSelect = () => screen.getByLabelText("平台");
   await waitFor(() => expect(badge()).toBe("部分未同步"));
   await user.selectOptions(clientSelect(), "antigravity");
   await waitFor(() => expect(badge()).toBe("同步失败"));
   await user.selectOptions(clientSelect(), "claude");
-  await waitFor(() => expect(badge()).toBe("已同步"));
+  await waitFor(() => expect(badge()).toBeUndefined());
   await user.selectOptions(clientSelect(), "codex");
-  await waitFor(() => expect(badge()).toBe(""));
+  await waitFor(() => expect(badge()).toBeUndefined());
   state = {
     ...state,
     reports: {
@@ -1819,14 +1321,15 @@ it("refreshes state events without reusing an older state query", async () => {
 it.each(["sync", "export"])(
   "%s completion replaces an in-flight query for a fixed range",
   async (action) => {
-    await renderUsage();
+    render(<Usage />);
+    await waitFor(() => expect(figure("Token")).toHaveTextContent("420"));
     await chooseRange("custom");
     await flush();
     const original = mock.command.getMockImplementation()!;
-    const { promise: first, resolve: finish } = deferred<Dashboard>();
+    const { promise: first, resolve: finish } = deferred<unknown>();
     let count = 0;
     mock.command.mockImplementation((name, args) => {
-      if (name === "get_usage_dashboard" && ++count === 1) return first;
+      if (name === "get_usage_trend" && ++count === 1) return first;
       if (name === "export_usage_bill")
         return Promise.resolve({
           requests: 1,
@@ -1838,17 +1341,17 @@ it.each(["sync", "export"])(
       return original(name, args);
     });
     if (action === "export") {
-      fireEvent.click(screen.getByRole("button", { name: "导出账单" }));
+      fireEvent.click(screen.getByRole("button", { name: "导出账单…" }));
       await act(async () => mock.listeners.get("app-visibility")!(false));
       await act(async () => mock.listeners.get("app-visibility")!(true));
     } else {
       fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
     }
     await flush();
-    const before = calls("get_usage_dashboard").length;
+    const before = calls("get_usage_trend").length;
     const stateReads = calls("get_usage_state").length;
     if (action === "sync") {
-      fireEvent.click(screen.getByRole("button", { name: "数据来源" }));
+      fireEvent.click(screen.getByRole("button", { name: "数据来源…" }));
       fireEvent.click(
         screen.getByRole("button", { name: "补全 Antigravity 历史" }),
       );
@@ -1856,18 +1359,15 @@ it.each(["sync", "export"])(
       fireEvent.click(screen.getByRole("button", { name: "开始导出" }));
     }
     await waitFor(() =>
-      expect(calls("get_usage_dashboard")).toHaveLength(before + 1),
+      expect(calls("get_usage_trend")).toHaveLength(before + 1),
     );
     if (action === "sync")
       expect(calls("get_usage_state")).toHaveLength(stateReads);
     else expect(screen.getByText("已导出 1 个请求、1 次尝试。")).toBeVisible();
     await act(async () => {
-      finish({
-        ...dashboard,
-        totals: { ...dashboard.totals, requests: 999999 },
-      });
+      finish(usageTrend(using(999_999), "model"));
     });
-    expect(screen.queryByText("999,999")).not.toBeInTheDocument();
+    expect(figure("Token")).toHaveTextContent("420");
   },
 );
 
@@ -1885,11 +1385,11 @@ it("reports export-only or export-and-clean summary based on bill cleanup checkb
       cleanupError: null,
     };
   });
-  fireEvent.click(screen.getByRole("button", { name: "导出账单" }));
+  fireEvent.click(screen.getByRole("button", { name: "导出账单…" }));
   fireEvent.click(screen.getByRole("button", { name: "开始导出" }));
   expect(await screen.findByText("已导出 2 个请求、3 次尝试。")).toBeVisible();
 
-  fireEvent.click(screen.getByRole("button", { name: "导出账单" }));
+  fireEvent.click(screen.getByRole("button", { name: "导出账单…" }));
   fireEvent.click(
     screen.getByRole("checkbox", { name: /删除历史记录用量/ }),
   );
@@ -1901,44 +1401,20 @@ it("reports export-only or export-and-clean summary based on bill cleanup checkb
   ).toBeVisible();
 });
 
-it("refreshes dashboard and visible request costs after pricing changes", async () => {
+it("reads what the page shows again as the prices change", async () => {
   await renderUsage();
-  fireEvent.click(screen.getByRole("tab", { name: "请求日志" }));
-  await flush();
-  const overviewReads = calls("get_usage_dashboard").length;
-  const rowReads = calls("get_usage_logs").length;
-  dashboard.totals.cost = "12.345";
+  const rows = calls("get_usage_logs").length;
   records[0].attempts[0].price!.cost = "12.345";
+  dashboard.totals.cost = "12.345";
   act(() => mock.listeners.get("pricing-state")?.(pricing));
-  await waitFor(() => {
-    expect(calls("get_usage_dashboard")).toHaveLength(overviewReads + 1);
-    expect(calls("get_usage_logs")).toHaveLength(rowReads + 1);
-    expect(screen.getAllByText(/12\.345/).length).toBeGreaterThan(0);
-  });
-});
+  expect(await screen.findByText("$12.3450")).toBeInTheDocument();
+  expect(calls("get_usage_logs")).toHaveLength(rows + 1);
 
-it("refreshes pricing rows and PriceEditor values when only Sub2API version updates", async () => {
-  await renderUsage();
-  fireEvent.click(screen.getByRole("tab", { name: "定价" }));
-  await flush();
-  const searchesBefore = calls("search_pricing").length;
-  const updatedPricing = {
-    ...pricing,
-    version: "sub2api-hash-v2",
-    updatedAt: 1_767_226_000_000,
-    models: {
-      ...pricing.models,
-      "gpt-5.2": { input_cost_per_token: 0.000009, output_cost_per_token: 0.000018 },
-    },
-  };
-  pricing = updatedPricing;
-  act(() => mock.listeners.get("pricing-state")?.(updatedPricing));
-  await waitFor(() => {
-    expect(calls("search_pricing").length).toBeGreaterThan(searchesBefore);
-  });
-  fireEvent.click(screen.getByRole("button", { name: "gpt-5.2" }));
-  const inputField = await screen.findByLabelText(/输入/);
-  expect(inputField).toHaveValue("9");
+  fireEvent.click(screen.getByRole("tab", { name: "概览" }));
+  await waitFor(() => expect(figure("费用（牌价）")).toHaveTextContent("$12.35"));
+  dashboard.totals.cost = "23.456";
+  act(() => mock.listeners.get("pricing-state")?.(pricing));
+  await waitFor(() => expect(figure("费用（牌价）")).toHaveTextContent("$23.46"));
 });
 
 describe("Claude cycles as time ranges", () => {
@@ -2000,18 +1476,20 @@ describe("Claude cycles as time ranges", () => {
     };
   });
 
+  const narrowTo = (client: string) =>
+    userEvent.selectOptions(screen.getByLabelText("平台"), client);
   async function openClaude() {
-    await renderUsage();
-    await userEvent.click(screen.getByRole("tab", { name: "Claude Code" }));
+    render(<Usage />);
+    await narrowTo("claude");
     return screen.findByRole("region", { name: "Claude 官方额度" });
   }
   async function openMenu() {
-    await userEvent.click(screen.getByRole("button", { name: "用量时间范围" }));
+    await userEvent.click(screen.getByRole("button", { name: "时间范围" }));
     return screen.getByRole("dialog", { name: "选择时间范围" });
   }
 
-  it("offers the cycles only on Claude Code's own page, between the preset ranges and the custom one", async () => {
-    await renderUsage();
+  it("offers the cycles only of Claude Code's requests, between the preset ranges and the custom one", async () => {
+    render(<Usage />);
     let dialog = await openMenu();
     expect(options(dialog)).toEqual([...presets, "自定义"]);
     expect(
@@ -2019,7 +1497,7 @@ describe("Claude cycles as time ranges", () => {
     ).not.toBeInTheDocument();
     cancelDialog(dialog);
 
-    await userEvent.click(screen.getByRole("tab", { name: "Claude Code" }));
+    await narrowTo("claude");
     await screen.findByText("最低剩余 51.8% · 当前 7d");
     dialog = await openMenu();
     expect(options(dialog)).toEqual([
@@ -2048,8 +1526,8 @@ describe("Claude cycles as time ranges", () => {
     ).not.toBeInTheDocument();
     cancelDialog(dialog);
 
-    // Antigravity's page is another client's: nothing of Claude's is listed.
-    await userEvent.click(screen.getByRole("tab", { name: "Antigravity" }));
+    // Of another platform's requests nothing of Claude's is listed.
+    await narrowTo("antigravity");
     expect(options(await openMenu())).toEqual([...presets, "自定义"]);
   });
 
@@ -2148,7 +1626,7 @@ describe("Claude cycles as time ranges", () => {
     // Still under way, it ends now.
     expect(filter.end).toBeGreaterThanOrEqual(began);
     expect(filter.end).toBeLessThanOrEqual(Date.now());
-    const button = screen.getByRole("button", { name: "用量时间范围" });
+    const button = screen.getByRole("button", { name: "时间范围" });
     expect(button).toHaveTextContent("当前 7d 周期");
     expect(button).toHaveAttribute(
       "title",
@@ -2203,7 +1681,7 @@ describe("Claude cycles as time ranges", () => {
     await userEvent.click(sevenDays);
     await waitFor(() => expect(statsFilter().start).toBe(reset));
     // The time button is a column wide: the menu tells of the reset, the button keeps the short name.
-    const button = screen.getByRole("button", { name: "用量时间范围" });
+    const button = screen.getByRole("button", { name: "时间范围" });
     expect(button).toHaveTextContent("当前 7d 周期");
     expect(button).not.toHaveTextContent("重置后");
   });
@@ -2214,7 +1692,7 @@ describe("Claude cycles as time ranges", () => {
     await chooseRange("claude:cycle");
     await waitFor(() => expect(statsFilter().start).toBe(months[0].start));
     expect(statsFilter().end).toBeLessThanOrEqual(Date.now());
-    const button = screen.getByRole("button", { name: "用量时间范围" });
+    const button = screen.getByRole("button", { name: "时间范围" });
     expect(button).toHaveTextContent("当前订阅周期");
 
     let dialog = await openMenu();
@@ -2254,7 +1732,6 @@ describe("Claude cycles as time ranges", () => {
       "title",
       expect.stringContaining(String(new Date(months[2].start).getFullYear())),
     );
-    expect(button.parentElement).toHaveClass("cycle-wide");
 
     // Opened again, the list is open on the month in force.
     dialog = await openMenu();
@@ -2266,13 +1743,13 @@ describe("Claude cycles as time ranges", () => {
     ).toHaveAttribute("aria-pressed", "false");
   });
 
-  it("keeps the cycle on the other pages while the client is Claude Code, counts today under another and takes it up again", async () => {
+  it("keeps the cycle on the other tabs while the client is Claude Code, counts today under another and takes it up again", async () => {
     await openClaude();
     await screen.findByText("最低剩余 51.8% · 当前 7d");
     await chooseRange("claude:7d");
     await waitFor(() => expect(statsFilter().start).toBe(week.start));
 
-    await userEvent.click(screen.getByRole("tab", { name: "请求日志" }));
+    await userEvent.click(screen.getByRole("tab", { name: "请求" }));
     await waitFor(() =>
       expect(lastFilter()).toMatchObject({
         start: week.start,
@@ -2283,30 +1760,27 @@ describe("Claude cycles as time ranges", () => {
       start: week.start,
       client: "claude",
     });
-    const button = screen.getByRole("button", { name: "用量时间范围" });
+    const button = screen.getByRole("button", { name: "时间范围" });
     expect(button).toHaveTextContent("当前 7d 周期");
-    // This page offers no cycles; the one in force is still a choice on it.
     let dialog = await openMenu();
-    expect(options(dialog)).toEqual([...presets, "当前 7d 周期", "自定义"]);
     expect(
-      within(dialog).getByRole("button", { name: "当前 7d 周期" }),
+      within(
+        within(dialog).getByRole("group", { name: "Claude 周期" }),
+      ).getByRole("button", { name: "当前 7d 周期" }),
     ).toHaveAttribute("aria-pressed", "true");
-    expect(
-      within(dialog).queryByRole("group", { name: "Claude 周期" }),
-    ).not.toBeInTheDocument();
     cancelDialog(dialog);
 
-    // The cycle's bounds are kept as the quota last told them, here too.
+    // The cycle's bounds are the quota's, which is asked for them here too.
     const quotaReads = calls("get_claude_usage_quota").length;
     await userEvent.click(screen.getByRole("button", { name: "刷新用量" }));
     await waitFor(() =>
       expect(calls("get_claude_usage_quota")).toHaveLength(quotaReads + 1),
     );
     expect(calls("get_claude_usage_quota").at(-1)![1]).toEqual({
-      refresh: false,
+      refresh: true,
     });
 
-    await userEvent.selectOptions(screen.getByLabelText("用量客户端"), "");
+    await narrowTo("");
     await waitFor(() => expect(lastFilter().client).toBeUndefined());
     expect(lastFilter().start).toBe(today());
     expect(button).toHaveTextContent("今日");
@@ -2319,10 +1793,7 @@ describe("Claude cycles as time ranges", () => {
     );
     cancelDialog(dialog);
 
-    await userEvent.selectOptions(
-      screen.getByLabelText("用量客户端"),
-      "claude",
-    );
+    await narrowTo("claude");
     await waitFor(() =>
       expect(lastFilter()).toMatchObject({
         start: week.start,

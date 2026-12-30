@@ -176,10 +176,12 @@ export const onSubscription = (a: Attempt) =>
   );
 /**
  * Something was used that no price is known for. One that failed before it
- * used anything, or never told, lacks no price.
+ * used anything, or never told, lacks no price; nor does a turn of Grok
+ * Build's, whose requests are charged for one by one.
  */
 export const unpriced = (a: Attempt) =>
   !a.price &&
+  a.transport !== "session_prompt" &&
   ((tokenTotal(a.tokens) ?? 0) > 0 ||
     (a.outcome === "success" && TOOL_OPERATIONS.has(a.operation ?? "model")));
 

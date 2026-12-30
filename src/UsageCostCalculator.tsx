@@ -237,7 +237,7 @@ export default function UsageCostCalculator({
               >
                 {offered.map((id) => (
                   <option key={id} value={id}>
-                    {clientName(id)}
+                    {id === "dsh" ? "DeepSeek Harness" : clientName(id)}
                   </option>
                 ))}
               </select>

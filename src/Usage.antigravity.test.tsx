@@ -1,4 +1,3 @@
-import UsageAntigravity from "./UsageAntigravity";
 import {
   act,
   fireEvent,
@@ -14,6 +13,7 @@ import { setInstanceState } from "./instance";
 import { refreshPage } from "./page-refresh";
 import { answer, calls, mock } from "./test-bridge";
 import {
+  detailValue,
   instanceState,
   serveUsage,
   tokyo,
@@ -35,6 +35,8 @@ vi.mock("./confirmation", () => ({ confirmAction: vi.fn(async () => true) }));
 import Usage from "./Usage";
 import UsageClaudeQuota from "./UsageClaudeQuota";
 import UsageLogTable from "./UsageLogTable";
+import UsageTokenMix from "./UsageTokenMix";
+import UsageTracks from "./UsageTracks";
 import Detail from "./UsageDetail";
 import Sources from "./UsageSources";
 
@@ -182,20 +184,20 @@ it("旧 agy 记录与 CLI 会话记录都显示为 Antigravity，来源只在详
   ).not.toBeInTheDocument();
   list.unmount();
 
-  const field = (label: string) =>
-    screen.getByText(label, { selector: "dt" }).nextElementSibling;
+  const field = (label: string) => detailValue(document.body, label);
+  const said = () => document.querySelector(".usage-detail-status");
   const old = render(
     <Detail record={legacy} name={(id) => id ?? ""} onClose={vi.fn()} />,
   );
-  expect(field("客户端")).toHaveTextContent(/^Antigravity$/);
+  expect(said()).toHaveTextContent(/Antigravity$/);
   expect(field("来源")).toHaveTextContent(/^网关$/);
   old.unmount();
 
   render(<Detail record={session} name={() => "本机会话"} onClose={vi.fn()} />);
-  expect(field("客户端")).toHaveTextContent(/^Antigravity$/);
+  expect(said()).toHaveTextContent(/Antigravity$/);
   expect(field("来源")).toHaveTextContent(/^Antigravity 会话$/);
   expect(field("传输")).toHaveTextContent(/^CLI 会话文件$/);
-  expect(field("首字")?.querySelector("span")).toHaveAttribute(
+  expect(field("首字").querySelector("span")).toHaveAttribute(
     "title",
     "CLI 未记录",
   );
@@ -380,7 +382,7 @@ const instances = (
   machines: [tokyo],
 });
 
-describe("Usage Antigravity statistics tab", () => {
+describe("a platform's own figures above the overview", () => {
   let statsPayload: AntigravityUsageStats;
   /** How fast the instance says it is spending: nothing, unless a test says. */
   let speedPayload: UsageSpeed;
@@ -480,15 +482,17 @@ describe("Usage Antigravity statistics tab", () => {
     }));
   });
 
-  it("locks each independent page to its client and clears incompatible filters", async () => {
+  /** Narrows the page to a platform, or to all of them with nothing. */
+  const narrow = (user: ReturnType<typeof userEvent.setup>, to: string) =>
+    user.selectOptions(screen.getByLabelText("平台"), to);
+
+  it("shows each platform's own under the page's filters, and lets a provider of another go", async () => {
     render(<Usage />);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: "Antigravity" }));
-    expect(screen.getByLabelText("用量客户端")).toBeDisabled();
-    expect(screen.getByLabelText("用量客户端")).toHaveValue("antigravity");
-    await user.selectOptions(screen.getByLabelText("用量供应商"), "ag-oauth-1");
+    await narrow(user, "antigravity");
+    await user.selectOptions(screen.getByLabelText("供应商"), "ag-oauth-1");
     await user.selectOptions(screen.getByLabelText("请求类型"), "compaction");
-    await user.click(screen.getByRole("tab", { name: "Claude Code" }));
+    await narrow(user, "claude");
     const claudeQuota = await screen.findByRole("region", {
       name: "Claude 官方额度",
     });
@@ -497,8 +501,7 @@ describe("Usage Antigravity statistics tab", () => {
     ).toBeInTheDocument();
     expect(within(claudeQuota).getByText("剩余 77.5%")).toBeInTheDocument();
     expect(within(claudeQuota).getByText("已用 22.5%")).toBeInTheDocument();
-    expect(screen.getByLabelText("用量客户端")).toHaveValue("claude");
-    expect(screen.getByLabelText("用量供应商")).toHaveValue("");
+    expect(screen.getByLabelText("供应商")).toHaveValue("");
     expect(mock.command).toHaveBeenCalledWith("get_claude_usage_stats", {
       filter: expect.objectContaining({
         client: "claude",
@@ -506,7 +509,7 @@ describe("Usage Antigravity statistics tab", () => {
         provider: undefined,
       }),
     });
-    await user.click(screen.getByRole("tab", { name: "Antigravity" }));
+    await narrow(user, "antigravity");
     expect(mock.command).toHaveBeenCalledWith("get_antigravity_usage_stats", {
       filter: expect.objectContaining({
         client: "antigravity",
@@ -514,6 +517,14 @@ describe("Usage Antigravity statistics tab", () => {
         provider: undefined,
       }),
     });
+    // Of all platforms together there is nothing of the kind.
+    await narrow(user, "");
+    expect(
+      screen.queryByLabelText("账号周期用量"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Token 构成与缓存节省"),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps local statistics usable on quota errors and stops hidden refreshes", async () => {
@@ -522,7 +533,7 @@ describe("Usage Antigravity statistics tab", () => {
     );
     render(<Usage />);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: "Claude Code" }));
+    await narrow(user, "claude");
     expect(await screen.findByText("Claude 登录已失效")).toBeInTheDocument();
     const claudeQuota = screen.getByRole("region", { name: "Claude 官方额度" });
     expect(claudeQuota.querySelector(".usage-claude-meta")).toBeNull();
@@ -571,7 +582,7 @@ describe("Usage Antigravity statistics tab", () => {
     });
     render(<Usage />);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: "Claude Code" }));
+    await narrow(user, "claude");
     const quota = await screen.findByRole("region", {
       name: "Claude 官方额度",
     });
@@ -639,50 +650,39 @@ describe("Usage Antigravity statistics tab", () => {
       refresh: false,
     });
     // Nothing is listened for where the quota is not shown.
-    await user.click(screen.getByRole("tab", { name: "请求日志" }));
+    await narrow(user, "codex");
     await waitFor(() =>
       expect(mock.listeners.has("claude-auth-state")).toBe(false),
     );
   });
 
-  it("lazily fetches Antigravity stats on tab selection, displays dual-track windows & token mix, and filters by provider", async () => {
+  it("reads Antigravity's history only for its platform, and tells its tracks and what its tokens were", async () => {
     const user = userEvent.setup();
     render(<Usage />);
+    await screen.findByText("Token", { selector: ".usage-figure > span" });
+    expect(calls("get_antigravity_usage_stats")).toHaveLength(0);
 
-    await waitFor(() => {
-      expect(mock.command).toHaveBeenCalledWith(
-        "get_usage_logs",
-        expect.anything(),
-      );
-    });
+    await narrow(user, "antigravity");
+    const mix = await screen.findByLabelText("Token 构成与缓存节省");
+    expect(calls("get_antigravity_usage_stats")).toHaveLength(1);
+    expect(within(mix).getByText("思考占输出 54.0%")).toBeInTheDocument();
+    expect(within(mix).getByText("缓存约省 $0.49")).toHaveAttribute(
+      "title",
+      "$0.4860",
+    );
     expect(
-      mock.command.mock.calls.some(
-        ([name]) => name === "get_antigravity_usage_stats",
-      ),
-    ).toBe(false);
-
-    await user.click(screen.getByRole("tab", { name: "Antigravity" }));
-
-    await waitFor(() => {
-      expect(mock.command).toHaveBeenCalledWith(
-        "get_antigravity_usage_stats",
-        expect.anything(),
-      );
-    });
-
-    const summary = await screen.findByLabelText("Token 构成与缓存节省");
-    await waitFor(() => {
-      expect(mock.command).toHaveBeenCalledWith("get_antigravity_auth_state");
-    });
+      [...mix.querySelectorAll("li")].map((one) => one.textContent),
+    ).toEqual([
+      "新输入45K",
+      "缓存写入5K",
+      "缓存读取180K",
+      "可见输出13.8K",
+      "思考输出16.2K",
+    ]);
+    const families = within(mix).getByRole("table", { name: "模型家族分布" });
     expect(
-      mock.command.mock.calls.filter(
-        ([name]) => name === "get_antigravity_usage_stats",
-      ),
-    ).toHaveLength(1);
-    expect(within(summary).getByText("54.0%")).toBeInTheDocument();
-    expect(within(summary).getByText("78.3%")).toBeInTheDocument();
-    expect(within(summary).getByText("$0.4860")).toBeInTheDocument();
-    expect(within(summary).queryByText("会话")).not.toBeInTheDocument();
+      within(families).getByRole("row", { name: /^Gemini 67\.3% 10 请求/ }),
+    ).toBeInTheDocument();
 
     const tracks = screen.getByLabelText("账号周期用量");
     expect(within(tracks).getAllByText("当前 5h")).toHaveLength(2);
@@ -700,40 +700,18 @@ describe("Usage Antigravity statistics tab", () => {
     expect(within(tracks).queryByText("速率")).not.toBeInTheDocument();
     expect(within(tracks).queryByText(/Token\/h|K\/h/)).not.toBeInTheDocument();
 
-    const creds = screen.getByLabelText("账号分布");
-    expect(
-      within(creds).getByText("oauth@example.invalid"),
-    ).toBeInTheDocument();
-    expect(
-      within(creds).getByText("backup@example.invalid"),
-    ).toBeInTheDocument();
-    await user.click(
-      within(creds).getByRole("button", {
-        name: "按 oauth@example.invalid 筛选",
-      }),
+    // Its accounts are the providers the page can be narrowed to.
+    await user.selectOptions(
+      screen.getByLabelText("供应商"),
+      "oauth@example.invalid",
     );
-
-    await waitFor(() => {
-      expect(mock.command).toHaveBeenCalledWith("get_antigravity_usage_stats", {
-        filter: expect.objectContaining({
-          client: "antigravity",
-          provider: "ag-oauth-1",
-        }),
-      });
-    });
-
-    const cancelBtn = within(creds).getByRole("button", {
-      name: "取消按 oauth@example.invalid 筛选",
-    });
-    expect(cancelBtn).toHaveAttribute("aria-pressed", "true");
-    await user.click(cancelBtn);
-
-    await waitFor(() => {
-      expect(screen.getByLabelText("用量供应商")).toHaveValue("");
-    });
+    await waitFor(() =>
+      expect(calls("get_antigravity_usage_stats").at(-1)![1].filter)
+        .toMatchObject({ client: "antigravity", provider: "ag-oauth-1" }),
+    );
   });
 
-  it("formats unpriced requests as 未定价 across summary, track windows, and provider rows", async () => {
+  it("says of a period that nothing in it has a price", async () => {
     statsPayload = buildStats({
       costUsd: "0",
       unpricedRequests: 15,
@@ -753,24 +731,14 @@ describe("Usage Antigravity statistics tab", () => {
           },
         })),
       })),
-      providers: buildStats().providers?.map((p) => ({
-        ...p,
-        costUsd: "0",
-        unpricedRequests: p.requests,
-      })),
     });
     const user = userEvent.setup();
     render(<Usage />);
 
-    await user.click(screen.getByRole("tab", { name: "Antigravity" }));
-
-    const summary = await screen.findByLabelText("Token 构成与缓存节省");
-    expect(within(summary).getByText("未定价")).toBeInTheDocument();
-    const tracks = screen.getByLabelText("账号周期用量");
-    // Each window shows it once, on its cost badge.
+    await narrow(user, "antigravity");
+    const tracks = await screen.findByLabelText("账号周期用量");
+    // Each window shows it once, in place of its cost.
     expect(within(tracks).getAllByText("未定价")).toHaveLength(4);
-    const creds = screen.getByLabelText("账号分布");
-    expect(within(creds).getAllByText("未定价")).toHaveLength(2);
   });
 
   it("follows the app's current account without changing the global usage filter", async () => {
@@ -787,7 +755,7 @@ describe("Usage Antigravity statistics tab", () => {
     };
     const user = userEvent.setup();
     render(<Usage />);
-    await user.click(screen.getByRole("tab", { name: "Antigravity" }));
+    await narrow(user, "antigravity");
     const select = await screen.findByRole("combobox", {
       name: "Antigravity 用量账号",
     });
@@ -814,7 +782,7 @@ describe("Usage Antigravity statistics tab", () => {
     const count = others().length;
     await user.selectOptions(select, "ag-oauth-1");
     expect(others()).toHaveLength(count);
-    expect(screen.getByRole("combobox", { name: "用量供应商" })).toHaveValue(
+    expect(screen.getByRole("combobox", { name: "供应商" })).toHaveValue(
       "",
     );
   });
@@ -831,38 +799,34 @@ describe("Usage Antigravity statistics tab", () => {
       for (let turn = 0; turn < 20; turn++) await Promise.resolve();
     });
   const periods = () => screen.getByLabelText("账号周期用量");
-  /** The page on the Antigravity tab with its statistics read. */
+  /** The page narrowed to Antigravity with its statistics read. */
   const open = async (user: ReturnType<typeof userEvent.setup>) => {
     const view = render(<Usage />);
-    await user.click(screen.getByRole("tab", { name: "Antigravity" }));
+    await narrow(user, "antigravity");
     await screen.findByLabelText("账号周期用量");
     return view;
   };
 
-  it("shows the history while the quota is asked for, and a failure beside the periods until a later answer", async () => {
+  it("asks Antigravity for the quota only as the page is refreshed by hand, and shows a failure beside the periods until a later answer", async () => {
     const answer = asking();
     const user = userEvent.setup();
     await open(user);
-
-    // The history and the saved periods do not wait for the answer.
+    // What was saved is shown, and nobody is asked for more.
     expect(within(periods()).getByText("配额剩余 74.5%")).toBeInTheDocument();
-    expect(
-      within(screen.getByLabelText("Token 构成与缓存节省")).getByText("54.0%"),
-    ).toBeInTheDocument();
-    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
-    expect(calls(quotaCommand)[0]).toEqual([quotaCommand]);
-    const order = mock.command.mock.calls.map(([name]) => name);
-    expect(order.indexOf(quotaCommand)).toBeGreaterThan(
-      order.indexOf(statsCommand),
-    );
+    await settle();
+    expect(calls(quotaCommand)).toHaveLength(0);
+
     const refresh = screen.getByRole("button", { name: "刷新用量" });
-    expect(refresh).toBeEnabled();
+    await user.click(refresh);
+    expect(calls(quotaCommand)).toEqual([[quotaCommand]]);
+    // The page does not wait for the answer.
+    await waitFor(() => expect(refresh).toBeEnabled());
+    expect(calls(statsCommand)).toHaveLength(2);
     expect(within(periods()).queryByRole("alert")).not.toBeInTheDocument();
 
-    // Refreshing by hand meanwhile reads the history again and asks nothing more.
+    // Refreshed again meanwhile, it asks nothing more.
     await user.click(refresh);
-    await waitFor(() => expect(calls(statsCommand)).toHaveLength(2));
-    await waitFor(() => expect(refresh).toBeEnabled());
+    await waitFor(() => expect(calls(statsCommand)).toHaveLength(3));
     expect(calls(quotaCommand)).toHaveLength(1);
 
     await act(async () =>
@@ -872,7 +836,7 @@ describe("Usage Antigravity statistics tab", () => {
       "agy 读取额度超时，请稍后再试",
     );
     // The saved periods are the ones on the page, so nothing is read again.
-    expect(calls(statsCommand)).toHaveLength(2);
+    expect(calls(statsCommand)).toHaveLength(3);
 
     // The next answer takes the failure away.
     await user.click(refresh);
@@ -883,34 +847,40 @@ describe("Usage Antigravity statistics tab", () => {
   });
 
   it.each([
-    ["Claude Code", "get_claude_usage_stats", "get_claude_usage_quota"],
-    ["Antigravity", statsCommand, quotaCommand],
-    ["pi", "get_pi_usage_stats", "get_pi_usage_quota"],
+    ["claude", "get_claude_usage_stats", "get_claude_usage_quota", 1],
+    ["antigravity", statsCommand, quotaCommand, 0],
+    ["pi", "get_pi_usage_stats", "get_pi_usage_quota", 1],
   ] as const)(
-    "has ⌘R read %s's page again and ask no account for its quota",
-    async (tab, stats, quota) => {
-      const user = userEvent.setup();
+    "has ⌘R and each turn read %s's again and ask no account for its quota",
+    async (client, stats, quota, held) => {
+      vi.useFakeTimers();
+      answer("get_usage_state", () => refreshing);
       render(<Usage />);
-      await user.click(screen.getByRole("tab", { name: tab }));
-      await waitFor(() => expect(calls(quota)).toHaveLength(1));
+      await settle();
+      fireEvent.change(screen.getByLabelText("平台"), {
+        target: { value: client },
+      });
       await settle();
       expect(calls(stats)).toHaveLength(1);
+      // What the instance holds of it, where that is a command of its own.
+      expect(calls(quota)).toHaveLength(held);
       act(() => refreshPage());
       await settle();
       expect(calls(stats)).toHaveLength(2);
-      expect(calls(quota)).toHaveLength(1);
+      await act(async () => vi.advanceTimersByTime(5_000));
+      await settle();
+      expect(calls(stats)).toHaveLength(3);
+      expect(calls(quota)).toHaveLength(held);
     },
   );
 
-  it("reads the periods again when someone else saved them, and still hears its own answer", async () => {
+  it("reads the periods again as they change, whoever asked, and only where they are shown", async () => {
     const answer = asking();
     const user = userEvent.setup();
     await open(user);
-    expect(within(periods()).getByText("配额剩余 74.5%")).toBeInTheDocument();
-    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: "刷新用量" }));
+    await waitFor(() => expect(calls(statsCommand)).toHaveLength(2));
 
-    // The tray menu or the session sync saved newer periods meanwhile, so the
-    // answer to this page will say that nothing changed.
     const next = buildStats();
     const window = next.accounts[0].tracks[0].burst5h;
     window.remainingPercent = 61;
@@ -920,118 +890,42 @@ describe("Usage Antigravity statistics tab", () => {
     expect(
       await within(periods()).findByText("配额剩余 61.0%"),
     ).toBeInTheDocument();
-    expect(calls(statsCommand)).toHaveLength(2);
-    expect(calls(quotaCommand)).toHaveLength(1);
+    expect(calls(statsCommand)).toHaveLength(3);
+    // The change its own answer speaks of is the one it was told of.
+    await act(async () => answer({ changed: true, error: null }));
+    expect(calls(statsCommand)).toHaveLength(3);
 
-    await act(async () =>
-      answer({ changed: false, error: "Antigravity 额度查询受限，请稍后重试" }),
-    );
-    expect(within(periods()).getByRole("alert")).toHaveTextContent(
-      "Antigravity 额度查询受限，请稍后重试",
-    );
-    expect(calls(statsCommand)).toHaveLength(2);
-
-    // Nothing is listened for on another tab.
-    await user.click(screen.getByRole("tab", { name: "Claude Code" }));
+    await narrow(user, "claude");
     await screen.findByRole("region", { name: "Claude 官方额度" });
     expect(mock.listeners.has("antigravity-quota")).toBe(false);
   });
 
-  it("reads the periods once where the instance told of the change its answer speaks of", async () => {
-    const answer = asking();
-    const user = userEvent.setup();
-    await open(user);
-    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
-    expect(calls(statsCommand)).toHaveLength(1);
-
-    // The instance saved what this page asked for and told of it first.
-    const next = buildStats();
-    const window = next.accounts[0].tracks[0].burst5h;
-    window.remainingPercent = 61;
-    window.period!.remainingPercent = 61;
-    statsPayload = next;
-    act(() => mock.listeners.get("antigravity-quota")?.(null));
-    expect(
-      await within(periods()).findByText("配额剩余 61.0%"),
-    ).toBeInTheDocument();
-    expect(calls(statsCommand)).toHaveLength(2);
-    await act(async () => answer({ changed: true, error: null }));
-    expect(calls(statsCommand)).toHaveLength(2);
-  });
-
-  it("drops an answer that arrives after the tab was left, and asks nothing for Claude Code", async () => {
-    const answer = asking();
-    const user = userEvent.setup();
-    await open(user);
-    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
-
-    await user.click(screen.getByRole("tab", { name: "Claude Code" }));
-    await screen.findByRole("region", { name: "Claude 官方额度" });
-    await screen.findByLabelText("Token 构成与缓存节省");
-    await user.click(screen.getByRole("button", { name: "刷新用量" }));
-    await waitFor(() =>
-      expect(calls("get_claude_usage_stats")).toHaveLength(2),
-    );
-    await act(async () =>
-      answer({ changed: true, error: "迟到的额度读取失败" }),
-    );
-    expect(calls(statsCommand)).toHaveLength(1);
-    expect(calls("get_claude_usage_stats")).toHaveLength(2);
-    expect(calls(quotaCommand)).toHaveLength(1);
-
-    // Back on the tab the quota is asked for again; the late failure is gone.
-    await user.click(screen.getByRole("tab", { name: "Antigravity" }));
-    await screen.findByLabelText("账号周期用量");
-    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(2));
-    expect(screen.queryByText("迟到的额度读取失败")).not.toBeInTheDocument();
-  });
-
-  it("asks an instance once at a time, and its answer never reaches the page of another", async () => {
+  it("drops an answer that arrives after the platform was left, or for the page of another instance", async () => {
     const answer = asking();
     const user = userEvent.setup();
     const first = await open(user);
-    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
-    first.unmount();
-
-    // Opened again, the page waits for the answer already asked for.
-    const second = await open(user);
-    await waitFor(() => expect(calls(statsCommand)).toHaveLength(2));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled(),
-    );
+    await user.click(screen.getByRole("button", { name: "刷新用量" }));
     expect(calls(quotaCommand)).toHaveLength(1);
-    second.unmount();
+    await narrow(user, "claude");
+    await screen.findByRole("region", { name: "Claude 官方额度" });
+    await act(async () =>
+      answer({ changed: true, error: "迟到的额度读取失败" }),
+    );
+    await narrow(user, "antigravity");
+    await screen.findByLabelText("账号周期用量");
+    expect(screen.queryByText("迟到的额度读取失败")).not.toBeInTheDocument();
 
+    const late = asking();
+    await user.click(screen.getByRole("button", { name: "刷新用量" }));
+    expect(calls(quotaCommand)).toHaveLength(2);
+    first.unmount();
     // Another instance is asked for itself.
     act(() => setInstanceState(instances("m1")));
     await open(user);
-    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(2));
-    const reads = calls(statsCommand).length;
-    await act(async () =>
-      answer({ changed: true, error: "本机的额度读取失败" }),
-    );
+    await user.click(screen.getByRole("button", { name: "刷新用量" }));
+    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(3));
+    await act(async () => late({ changed: true, error: "本机的额度读取失败" }));
     expect(screen.queryByText("本机的额度读取失败")).not.toBeInTheDocument();
-    expect(calls(statsCommand)).toHaveLength(reads);
-  });
-
-  it("asks for the quota again after the history of each timed refresh", async () => {
-    vi.useFakeTimers();
-    answer("get_usage_state", () => refreshing);
-    render(<Usage />);
-    await settle();
-    fireEvent.click(screen.getByRole("tab", { name: "Antigravity" }));
-    await settle();
-    expect(calls(statsCommand)).toHaveLength(1);
-    expect(calls(quotaCommand)).toHaveLength(1);
-
-    await act(async () => vi.advanceTimersByTime(5_000));
-    await settle();
-    expect(calls(statsCommand)).toHaveLength(2);
-    expect(calls(quotaCommand)).toHaveLength(2);
-    const order = mock.command.mock.calls.map(([name]) => name);
-    expect(order.lastIndexOf(quotaCommand)).toBeGreaterThan(
-      order.lastIndexOf(statsCommand),
-    );
   });
 
   it("leaves the history under way to answer when the next timed refresh comes round", async () => {
@@ -1046,21 +940,17 @@ describe("Usage Antigravity statistics tab", () => {
     );
     render(<Usage />);
     await settle();
-    fireEvent.click(screen.getByRole("tab", { name: "Antigravity" }));
+    fireEvent.change(screen.getByLabelText("平台"), {
+      target: { value: "antigravity" },
+    });
     await settle();
-    expect(calls(quotaCommand)).toHaveLength(1);
     histories = [];
 
     // The range ends now, later at each refresh: each would be a new request.
     await act(async () => vi.advanceTimersByTime(15_000));
     await settle();
     expect(histories).toHaveLength(1);
-    expect(calls(quotaCommand)).toHaveLength(1);
-    // Its answer is the page's, and its round goes on to ask for the quota.
     await act(async () => histories![0](buildStats()));
-    await settle();
-    expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled();
-    expect(calls(quotaCommand)).toHaveLength(2);
     await act(async () => vi.advanceTimersByTime(5_000));
     await settle();
     expect(histories).toHaveLength(2);
@@ -1070,7 +960,7 @@ describe("Usage Antigravity statistics tab", () => {
   const dial = (track: string) =>
     within(periods()).findByRole("meter", { name: `${track} 速率` });
 
-  it("reads how fast the shown account's tracks are spending only on the Antigravity page and while the app is on screen", async () => {
+  it("reads how fast the shown account's tracks are spending only where they are shown and while the app is on screen", async () => {
     speedPayload = speeding([
       {
         id: "ag-oauth-1",
@@ -1081,15 +971,10 @@ describe("Usage Antigravity statistics tab", () => {
     ]);
     const user = userEvent.setup();
     render(<Usage />);
-    await waitFor(() =>
-      expect(mock.command).toHaveBeenCalledWith(
-        "get_usage_logs",
-        expect.anything(),
-      ),
-    );
+    await screen.findByText("Token", { selector: ".usage-figure > span" });
     expect(calls(speedCommand)).toHaveLength(0);
 
-    await user.click(screen.getByRole("tab", { name: "Antigravity" }));
+    await narrow(user, "antigravity");
     await screen.findByLabelText("账号周期用量");
     const gemini = await dial("Gemini");
     expect(calls(speedCommand)[0]).toEqual([speedCommand]);
@@ -1112,8 +997,8 @@ describe("Usage Antigravity statistics tab", () => {
     expect(calls(speedCommand)).toHaveLength(hidden + 1);
     await dial("Gemini");
 
-    // Claude Code's page has no dial to read for.
-    await user.click(screen.getByRole("tab", { name: "Claude Code" }));
+    // Claude Code has no dial to read for.
+    await narrow(user, "claude");
     const left = calls(speedCommand).length;
     await screen.findByRole("region", { name: "Claude 官方额度" });
     expect(screen.queryByRole("meter", { name: /速率$/ })).toBeNull();
@@ -1124,57 +1009,59 @@ describe("Usage Antigravity statistics tab", () => {
     statsPayload = buildStats({ accounts: [] });
     const user = userEvent.setup();
     await open(user);
-    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
+    await settle();
     expect(screen.queryByRole("meter", { name: /速率$/ })).toBeNull();
     expect(calls(speedCommand)).toHaveLength(0);
   });
 });
 
+const tracksOf = (props: Partial<Parameters<typeof UsageTracks>[0]> = {}) => (
+  <UsageTracks
+    accounts={buildStats().accounts}
+    error={null}
+    currentAccountId="ag-oauth-1"
+    visible={false}
+    {...props}
+  />
+);
+
 it("reads each track's rate on a dial in its heading, of the account shown, and nothing spent for a track not named", async () => {
   const user = userEvent.setup();
   const base = buildStats();
-  const stats = {
-    ...base,
-    accounts: [
-      ...base.accounts,
-      { ...base.accounts[0], id: "b", name: "Fixture B" },
-    ],
-  };
-  const speed = [
-    {
-      id: "ag-oauth-1",
-      tracks: [
-        { id: "gemini", costPerHour: "0.42", level: 0.15, unpriced: false },
-        { id: "claude_gpt", costPerHour: "0", level: 0, unpriced: true },
-      ],
-    },
-    {
-      id: "b",
-      tracks: [
-        {
-          id: "claude_gpt",
-          costPerHour: "123.456",
-          level: 0.92,
-          unpriced: false,
-        },
-      ],
-    },
+  const accounts = [
+    ...base.accounts,
+    { ...base.accounts[0], id: "b", name: "Fixture B" },
   ];
-  const view = render(
-    <UsageAntigravity
-      stats={stats}
-      busy={false}
-      currentAccountId="ag-oauth-1"
-      speed={speed}
-    />,
+  answer("get_usage_speed", () =>
+    speeding([
+      {
+        id: "ag-oauth-1",
+        tracks: [
+          { id: "gemini", costPerHour: "0.42", level: 0.15, unpriced: false },
+          { id: "claude_gpt", costPerHour: "0", level: 0, unpriced: true },
+        ],
+      },
+      {
+        id: "b",
+        tracks: [
+          {
+            id: "claude_gpt",
+            costPerHour: "123.456",
+            level: 0.92,
+            unpriced: false,
+          },
+        ],
+      },
+    ]),
   );
+  const view = render(tracksOf({ accounts, visible: true }));
+  await screen.findByRole("meter", { name: "Gemini 速率" });
   const dial = (track: string) =>
     screen.getByRole("meter", { name: `${track} 速率` });
   // Between the track's name and what is left of its quota.
   expect(
     [...dial("Gemini").parentElement!.children].map((part) => part.textContent),
   ).toEqual(["Gemini", "$0.42/h", "最低剩余 74.5%"]);
-  expect(dial("Gemini").parentElement).toHaveClass("usage-ag-track-head");
   expect(dial("Gemini")).toHaveAttribute("aria-valuenow", "0.15");
   expect(within(dial("Gemini")).getByText("$0.42/h")).toHaveAttribute(
     "title",
@@ -1199,9 +1086,7 @@ it("reads each track's rate on a dial in its heading, of the account shown, and 
   expect(screen.queryByText("速率")).not.toBeInTheDocument();
 
   // Where the rate is not read there is no dial, rather than one at nothing.
-  view.rerender(
-    <UsageAntigravity stats={stats} busy={false} currentAccountId="b" />,
-  );
+  view.rerender(tracksOf({ accounts, currentAccountId: "b" }));
   expect(screen.queryByRole("meter", { name: /速率$/ })).toBeNull();
 });
 
@@ -1228,13 +1113,7 @@ it("a quota reported without a period says why in place of the period", () => {
       },
     ],
   };
-  render(
-    <UsageAntigravity
-      stats={{ ...base, accounts: [account] }}
-      busy={false}
-      currentAccountId={account.id}
-    />,
-  );
+  render(tracksOf({ accounts: [account] }));
   const card = within(screen.getByLabelText(account.name));
   expect(card.getByText("此账号未开放")).toBeInTheDocument();
   expect(card.getByText("未返回重置时间 · 剩余 100.0%")).toBeInTheDocument();
@@ -1245,19 +1124,13 @@ it("shows why the signed-in account was not read only while that account is the 
   const user = userEvent.setup();
   const base = buildStats();
   const props = {
-    stats: {
-      ...base,
-      accounts: [
-        ...base.accounts,
-        { ...base.accounts[0], id: "b", name: "Fixture B" },
-      ],
-    },
-    busy: false,
-    quotaError: "agy 读取额度超时，请稍后再试",
+    accounts: [
+      ...base.accounts,
+      { ...base.accounts[0], id: "b", name: "Fixture B" },
+    ],
+    error: "agy 读取额度超时，请稍后再试",
   };
-  const view = render(
-    <UsageAntigravity {...props} currentAccountId="ag-oauth-1" />,
-  );
+  const view = render(tracksOf(props));
   expect(screen.getByRole("alert")).toHaveTextContent(
     "agy 读取额度超时，请稍后再试",
   );
@@ -1267,7 +1140,7 @@ it("shows why the signed-in account was not read only while that account is the 
   );
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   // No account is known to be signed in: the reason stands whichever is shown.
-  view.rerender(<UsageAntigravity {...props} currentAccountId={null} />);
+  view.rerender(tracksOf({ ...props, currentAccountId: null }));
   expect(screen.getByRole("alert")).toBeInTheDocument();
 });
 
@@ -1289,12 +1162,7 @@ it("selects one account, retains manual selection on refresh, follows the curren
     unavailable,
     { ...base.accounts[0], id: "c", name: "Fixture C" },
   ];
-  const props = {
-    stats: { ...base, accounts },
-    busy: false,
-    currentAccountId: "ag-oauth-1",
-  };
-  const view = render(<UsageAntigravity {...props} />);
+  const view = render(tracksOf({ accounts }));
   const select = screen.getByRole("combobox", { name: "Antigravity 用量账号" });
   expect(select).toHaveValue("ag-oauth-1");
   // Options carry the account name only; no account type is shown.
@@ -1308,7 +1176,7 @@ it("selects one account, retains manual selection on refresh, follows the curren
   expect(known.querySelectorAll(".usage-ag-period")).toHaveLength(4);
   await user.selectOptions(select, "b");
   expect(screen.queryByLabelText("Fixture OAuth")).not.toBeInTheDocument();
-  view.rerender(<UsageAntigravity {...props} stats={{ ...props.stats }} />);
+  view.rerender(tracksOf({ accounts: [...accounts] }));
   expect(select).toHaveValue("b");
   expect(
     within(screen.getByLabelText("Fixture B")).getAllByText("未获取当前周期"),
@@ -1316,63 +1184,43 @@ it("selects one account, retains manual selection on refresh, follows the curren
   // Every account uses the two current-period cards; no date-range summary.
   await user.selectOptions(select, "c");
   const third = screen.getByLabelText("Fixture C");
-  expect(third.querySelectorAll(".usage-ag-track-card")).toHaveLength(2);
+  expect(within(third).getAllByRole("article")).toHaveLength(2);
   expect(within(third).getAllByText("当前 5h")).toHaveLength(2);
   expect(within(third).getAllByText("当前 7d")).toHaveLength(2);
-  expect(screen.getByLabelText("Token 构成与缓存节省")).toHaveTextContent(
-    "$1.2450",
-  );
-  view.rerender(<UsageAntigravity {...props} currentAccountId="b" />);
+  view.rerender(tracksOf({ accounts, currentAccountId: "b" }));
   expect(select).toHaveValue("b");
   await user.selectOptions(select, "c");
   view.rerender(
-    <UsageAntigravity
-      {...props}
-      currentAccountId="b"
-      stats={{ ...base, accounts: accounts.filter((a) => a.id !== "c") }}
-    />,
+    tracksOf({
+      accounts: accounts.filter((a) => a.id !== "c"),
+      currentAccountId: "b",
+    }),
   );
   expect(select).toHaveValue("b");
-  view.rerender(<UsageAntigravity {...props} currentAccountId={null} />);
+  view.rerender(tracksOf({ accounts, currentAccountId: null }));
   expect(select).toHaveValue("");
   expect(screen.queryByLabelText("Fixture B")).not.toBeInTheDocument();
-  view.rerender(
-    <UsageAntigravity
-      {...props}
-      currentAccountId={null}
-      stats={{ ...base, accounts: [] }}
-    />,
-  );
+  view.rerender(tracksOf({ accounts: [], currentAccountId: null }));
   expect(select).toBeDisabled();
   expect(screen.getByRole("option", { name: "暂无账号" })).toBeInTheDocument();
 });
 
-it("shows missing Claude reasoning independently of known token and savings totals", () => {
+it("says nothing of thinking or savings that were not told", () => {
   const stats = buildStats();
   stats.tokenMix.reasoningReported = false;
   stats.tokenMix.thinkingSharePercent = null;
   stats.tokenMix.cacheSavingsUsd = "0";
   stats.tokenMix.cacheWrite = 0;
-  render(
-    <UsageAntigravity
-      client="claude"
-      stats={stats}
-      busy={false}
-      currentAccountId={null}
-    />,
-  );
+  render(<UsageTokenMix client="claude" stats={stats} />);
   const mix = screen.getByRole("region", { name: "Token 构成与缓存节省" });
-  expect(mix.querySelectorAll(".usage-ag-kpis > div")).toHaveLength(5);
-  expect(within(mix).queryByText("可见输出")).not.toBeInTheDocument();
-  expect(within(mix).getByText("输出")).toBeInTheDocument();
-  expect(within(mix).getAllByText("—")).toHaveLength(1);
-  expect(within(mix).getByText("$0.0000")).toBeInTheDocument();
-  expect(within(mix).getByText("0")).toBeInTheDocument();
+  // What a part of the output was thinking is not told, nor what is not saved.
   expect(
-    screen.queryByLabelText("Antigravity 用量账号"),
-  ).not.toBeInTheDocument();
-  const models = screen.getByRole("region", { name: "模型分布" });
-  expect(within(models).getByText("Gemini")).toHaveAttribute("title", "Gemini");
+    [...mix.querySelectorAll("li > span")].map((one) => one.textContent),
+  ).toEqual(["新输入", "缓存写入", "缓存读取", "输出"]);
+  expect(within(mix).queryByText(/思考/)).not.toBeInTheDocument();
+  expect(within(mix).queryByText(/缓存约省/)).not.toBeInTheDocument();
+  // Its models are what the page's own table is split by.
+  expect(within(mix).queryByRole("table")).not.toBeInTheDocument();
 });
 
 // Local times, so what is written of them reads the same in any zone.
@@ -1605,7 +1453,7 @@ it("shows what this machine used within a Claude period beside what Claude says 
         .querySelectorAll("div"),
     ).map((item) => item.textContent);
   expect(figures(fiveHour)).toEqual(["请求1.23K", "Token5.6M", "思考78K"]);
-  expect(within(fiveHour).getByText("$12.3456")).toHaveAttribute(
+  expect(within(fiveHour).getByText("$12.35")).toHaveAttribute(
     "title",
     "12.3456",
   );

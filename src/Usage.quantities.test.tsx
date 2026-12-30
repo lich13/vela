@@ -1,6 +1,5 @@
 import {
   act,
-  fireEvent,
   render,
   screen,
   waitFor,
@@ -18,10 +17,12 @@ import {
 } from "./usage-types";
 import { answer, mock } from "./test-bridge";
 import {
+  detailValue,
   serveUsage,
   usageAttempt,
   usageRecord,
 } from "./test-fixtures";
+import { openDetail, renderUsage } from "./test-usage";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
@@ -133,17 +134,17 @@ describe("decimal compact quantities", () => {
 });
 
 it("renders compact token cells with exact titles and independent speed column", async () => {
-  render(<Usage />);
-  const row = (await screen.findByText("fixture-model-all")).closest("tr")!;
-  expect(within(row).getByText("1,234")).toHaveAttribute(
+  await renderUsage();
+  const row = screen.getByText("fixture-model-all").closest("tr")!;
+  expect(within(row).getByText("1.23K")).toHaveAttribute(
     "title",
     "1,234 · 原始输入 — · 口径未知",
   );
-  expect(within(row).getByText("1.2M")).toHaveAttribute(
+  expect(within(row).getByText("1.23M")).toHaveAttribute(
     "aria-label",
     "1,234,567",
   );
-  expect(within(row).getByText("1234.6M")).toHaveAttribute(
+  expect(within(row).getByText("1.23B")).toHaveAttribute(
     "title",
     "1,234,567,890",
   );
@@ -159,11 +160,6 @@ it("renders compact token cells with exact titles and independent speed column",
     "首字耗时",
     "TPS",
   ]);
-  const quantity = within(row).getByText("1,234");
-  fireEvent.focus(quantity);
-  expect(quantity).toHaveTextContent("1,234");
-  fireEvent.blur(quantity);
-  expect(quantity).toHaveTextContent("1,234");
 });
 
 it.each(["Escape", "blur"] as const)(
@@ -171,11 +167,11 @@ it.each(["Escape", "blur"] as const)(
   async (dismissal) => {
     const user = userEvent.setup();
     render(<Usage />);
-    await screen.findByText("fixture-model-all");
-    const metric = screen
-      .getByText("已报告 Token")
-      .closest<HTMLElement>(".usage-metric")!;
-    const controls = within(metric);
+    const controls = within(
+      (
+        await screen.findByText("Token", { selector: ".usage-figure > span" })
+      ).parentElement!,
+    );
     const quantity = controls.getByText("1.23M");
     expect(quantity).toHaveAttribute("tabindex", "0");
     expect(quantity).toHaveAttribute("title", "1,234,000");
@@ -204,25 +200,19 @@ it.each(["Escape", "blur"] as const)(
 
 it("always uses deduplicated totals and pages and resets pages when the client changes", async () => {
   const user = userEvent.setup();
-  render(<Usage />);
-  await screen.findByText("fixture-model-all");
-  expect(
-    screen.queryByRole("combobox", { name: "用量来源" }),
-  ).not.toBeInTheDocument();
-  expect(screen.queryByLabelText("计价模型筛选")).not.toBeInTheDocument();
+  await renderUsage();
   await user.click(screen.getByRole("button", { name: "下一页" }));
   await waitFor(() =>
     expect(mock.command).toHaveBeenCalledWith("get_usage_logs", {
       filter: expect.objectContaining({ page: 2 }),
     }),
   );
-  await user.selectOptions(screen.getByLabelText("用量客户端"), "codex");
+  await user.selectOptions(screen.getByLabelText("平台"), "codex");
   await waitFor(() =>
     expect(mock.command).toHaveBeenCalledWith("get_usage_logs", {
       filter: expect.objectContaining({ client: "codex", page: 1 }),
     }),
   );
-  await user.click(screen.getByRole("tab", { name: "模型" }));
   for (const [name, args] of mock.command.mock.calls) {
     if (["get_usage_dashboard", "get_usage_logs"].includes(name)) {
       expect(args.filter.source).toBeUndefined();
@@ -255,9 +245,8 @@ it("does not let an older client response replace the current selection", async 
       return original(name, args);
     },
   );
-  render(<Usage />);
-  await screen.findByText("fixture-model-all");
-  const client = screen.getByLabelText("用量客户端");
+  await renderUsage();
+  const client = screen.getByLabelText("平台");
   await user.selectOptions(client, "codex");
   await waitFor(() => expect(pending).toHaveLength(2));
   await user.selectOptions(client, "claude");
@@ -271,7 +260,6 @@ it("does not let an older client response replace the current selection", async 
 });
 
 it("marks provider mappings as estimates and reports compacted attempts with unknown costs", async () => {
-  const user = userEvent.setup();
   const detail = record();
   detail.attempts = [
     attempt({
@@ -296,17 +284,15 @@ it("marks provider mappings as estimates and reports compacted attempts with unk
     }),
   ];
   answer("get_usage_detail", () => detail);
-  render(<Usage />);
-  const row = (await screen.findByText("fixture-model-all")).closest("tr")!;
-  await user.click(row);
-  const drawer = await screen.findByRole("dialog", { name: "请求详情" });
-  expect(
-    within(drawer).getAllByText("供应商精确映射（估算）").length,
-  ).toBeGreaterThan(0);
-  expect(
-    within(drawer).getAllByText("fixture-mapping-revision").length,
-  ).toBeGreaterThan(0);
-  expect(within(drawer).getByText("含未定价项 · $3.2345")).toBeInTheDocument();
+  await renderUsage();
+  const drawer = await openDetail();
+  expect(detailValue(drawer, "计价依据")).toHaveTextContent("供应商映射");
+  expect(detailValue(drawer, "映射版本")).toHaveTextContent(
+    "fixture-mapping-revision",
+  );
+  expect(detailValue(drawer, "全部尝试费用")).toHaveTextContent(
+    "$3.2345（另有未定价）",
+  );
   expect(
     within(drawer).getByRole("heading", { name: "此前尝试" }),
   ).toBeInTheDocument();
@@ -314,5 +300,4 @@ it("marks provider mappings as estimates and reports compacted attempts with unk
     within(drawer).getByText("实际尝试").nextElementSibling,
   ).toHaveTextContent("1,001");
   expect(within(drawer).getByText(/合并 1K 次/)).toBeInTheDocument();
-  expect(within(drawer).getAllByText("请求速度").length).toBeGreaterThan(0);
 });
