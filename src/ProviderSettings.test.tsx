@@ -5,7 +5,6 @@ import type { ModelCatalog } from "./types";
 
 import { deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
 import { hasDrafts } from "./drafts";
 import ProviderSettings from "./ProviderSettings";
@@ -48,8 +47,6 @@ beforeEach(() => {
     error: null,
     retryAt: null,
   } satisfies ModelCatalog);
-  mock.confirm.mockReset();
-  mock.confirm.mockResolvedValue(false);
 });
 
 it("saves an exact model whitelist without transport or takeover controls", async () => {
@@ -123,31 +120,33 @@ it("keeps the draft and the focus through a failed catalog and a conflict, and r
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-it("keeps a draft when abandoning is cancelled and validates pending or wildcard models", async () => {
+it("takes in the models still being typed as it saves, and no wildcard among them", async () => {
   const p = props();
   render(<ProviderSettings {...p} />);
   await userEvent.type(manual(), "fixture-*");
-  await press("添加到白名单");
-  expect(await screen.findByRole("alert")).toHaveTextContent("不支持通配符");
-  expect(manual()).toHaveValue("fixture-*");
-  await press("取消");
-  expect(mock.confirm).toHaveBeenCalledOnce();
-  expect(manual()).toHaveValue("fixture-*");
+  for (const button of ["添加到白名单", "保存"]) {
+    await press(button);
+    expect(screen.getByRole("alert")).toHaveTextContent("不支持通配符");
+    expect(manual()).toHaveValue("fixture-*");
+  }
+  await userEvent.clear(manual());
+  await press("保存");
+  expect(screen.getByRole("alert")).toHaveTextContent("白名单至少选择一个模型");
+  expect(p.save).not.toHaveBeenCalled();
 
-  await userEvent.clear(manual());
-  await userEvent.type(manual(), "fixture-unadded");
-  await press("保存");
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "请先添加手填模型",
+  await userEvent.click(model("fixture-listed"));
+  await userEvent.type(manual(), "fixture-unadded, fixture-listed");
+  expect(screen.getByRole("button", { name: "白名单" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
   );
-  expect(p.save).not.toHaveBeenCalled();
-  await userEvent.clear(manual());
-  await press("白名单");
   await press("保存");
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "白名单至少选择一个模型",
+  await waitFor(() => expect(hasDrafts()).toBe(false));
+  expect(p.save).toHaveBeenCalledExactlyOnceWith(
+    policy(["fixture-listed", "fixture-unadded"]),
+    "fixture-open-revision",
+    "白名单已保存",
   );
-  expect(p.save).not.toHaveBeenCalled();
 });
 
 it("saves Claude model restrictions once, and takes nothing in while it does", async () => {

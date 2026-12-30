@@ -195,28 +195,26 @@ export default function ProviderUses({
   };
   // Which conversations an ordinary provider takes.
   const receive = has.receiving && (
-    <>
-      <label className="provider-use-field provider-use-receiving">
-        <span>{tr`接收`}</span>
-        <select
-          aria-label={tr`接收`}
-          value={values.receiving}
-          disabled={busy}
-          onChange={(e) => change({ receiving: e.target.value as Receiving })}
-        >
-          {RECEIVING.filter(
-            ([id]) => has.takeover || id === "all" || id === "new",
-          ).map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <small className="muted provider-use-note">
-        {tr`接收范围只在自动模式生效`}
-      </small>
-    </>
+    <label
+      className="provider-use-field provider-use-receiving"
+      title={tr`接收范围只在自动模式生效`}
+    >
+      <span>{tr`接收`}</span>
+      <select
+        aria-label={tr`接收`}
+        value={values.receiving}
+        disabled={busy}
+        onChange={(e) => change({ receiving: e.target.value as Receiving })}
+      >
+        {RECEIVING.filter(
+          ([id]) => has.takeover || id === "all" || id === "new",
+        ).map(([id, label]) => (
+          <option key={id} value={id}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
   return (
     <>

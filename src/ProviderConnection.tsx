@@ -405,7 +405,10 @@ export default function ProviderConnection({
         />
       </label>
       {followed && (
-        <div className="provider-followed">
+        <div
+          className="provider-followed"
+          title={tr`每次请求都取 DSH 当时的 Key，在 DSH 里更换后自动跟随；Vela 不保存它`}
+        >
           <span>API Key</span>
           <span
             className={followed.failing ? "inline-error" : undefined}
@@ -413,9 +416,6 @@ export default function ProviderConnection({
           >
             {followed.text}
           </span>
-          <small className="muted">
-            {tr`每次请求都取 DSH 当时的 Key，在 DSH 里更换后自动跟随；Vela 不保存它`}
-          </small>
         </div>
       )}
       {!followed && (

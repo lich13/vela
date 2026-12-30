@@ -15,9 +15,20 @@ import { useEdit } from "./use-edit";
 /** A rule as it is edited, with the models still being typed. */
 type Rule = { limited: boolean; selected: string[]; custom: string };
 
-const ruleOf = ({ limited, selected }: Rule) =>
-  JSON.stringify(limited ? selected : null);
-const same = (a: Rule, b: Rule) => !b.custom && ruleOf(a) === ruleOf(b);
+const typed = ({ custom }: Rule) =>
+  custom
+    .split(/[\n,，]/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+/** The models it comes to, those still being typed among them; null for every one. */
+const allowed = (rule: Rule) =>
+  rule.limited ? [...new Set([...rule.selected, ...typed(rule)])] : null;
+const same = (a: Rule, b: Rule) =>
+  JSON.stringify(allowed(a)) === JSON.stringify(allowed(b));
+const malformed = (rule: Rule) =>
+  typed(rule).some(isInvalidModelId)
+    ? tr`请输入完整模型 ID，不支持通配符`
+    : "";
 
 /** Which models a provider is sent: every one, or those picked. */
 export default function ProviderSettings({
@@ -46,18 +57,19 @@ export default function ProviderSettings({
     saved,
     revision,
     same,
-    problem: ({ limited, selected, custom }) =>
-      custom.trim()
-        ? tr`请先添加手填模型，或清空输入`
-        : limited && !selected.length
-          ? tr`白名单至少选择一个模型`
-          : "",
-    save: ({ value: { limited, selected }, revision }) =>
+    problem: (rule) => {
+      const models = allowed(rule);
+      if (!models) return "";
+      return models.length
+        ? malformed(rule)
+        : tr`白名单至少选择一个模型`;
+    },
+    save: ({ value, revision }) =>
       save(
         {
           op: "policyProvider",
           id: provider.id,
-          allowedModels: limited ? selected : null,
+          allowedModels: allowed(value),
         },
         revision,
         tr`白名单已保存`,
@@ -76,20 +88,14 @@ export default function ProviderSettings({
   } = useProviderModels(clientId, provider.id, provider.quotaVersion);
   const selectedSet = useMemo(() => new Set(selected), [selected]);
   const add = () => {
-    const values = custom
-      .split(/[\n,，]/)
-      .map((v) => v.trim())
-      .filter(Boolean);
-    if (values.some(isInvalidModelId)) {
-      edit.setError(tr`请输入完整模型 ID，不支持通配符`);
-      return;
-    }
-    change({
-      limited: true,
-      selected: [...new Set([...selected, ...values])],
-      custom: "",
-    });
-    edit.setError("");
+    const problem = malformed(edit.value);
+    if (!problem)
+      change({
+        limited: true,
+        selected: [...new Set([...selected, ...typed(edit.value)])],
+        custom: "",
+      });
+    edit.setError(problem);
   };
   const models = [...new Set([...selected, ...(catalog?.models ?? [])])].filter(
     (v) => v.toLowerCase().includes(query.toLowerCase()),
@@ -206,7 +212,13 @@ export default function ProviderSettings({
           rows={2}
           value={custom}
           disabled={saving}
-          onChange={(e) => change({ custom: e.target.value })}
+          onChange={(e) =>
+            change({
+              custom: e.target.value,
+              // Typing one asks for a whitelist, as ticking one does.
+              ...(e.target.value.trim() && { limited: true }),
+            })
+          }
         />
       </label>
       <button

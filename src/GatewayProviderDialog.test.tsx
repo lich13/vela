@@ -1179,7 +1179,6 @@ describe("risk codes met on the same host", () => {
       save: vi.fn(),
     });
     await userEvent.click(screen.getByText("风控代码与其他等待"));
-    expect(screen.getByText("暂无已遇到的报错")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "风控代码" })).toHaveValue(
       "520",
     );
@@ -1568,7 +1567,6 @@ describe("one draft over the form's tabs", () => {
     await user.type(screen.getByLabelText("名称"), "二");
     await go(user, "用途");
     expect(screen.queryByRole("dialog", { name: "确认操作" })).toBeNull();
-    expect(screen.getByText("接收范围只在自动模式生效")).toBeInTheDocument();
     await receive(user, "新对话与压缩后的对话");
     await go(user, "可靠性");
     await user.click(screen.getByRole("checkbox", { name: "完整响应后发送" }));

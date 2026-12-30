@@ -217,16 +217,14 @@ export default function ClaudeModelMapping({
                   onChange={(e) => changeFamily(family, { to: e.target.value })}
                 />
               )}
-              {asked && (
+              {!!asked?.length && (
                 <p
                   className="muted model-mapping-asked"
                   data-testid={`asked-${family}`}
                 >
-                  {asked.length
-                    ? tr`Claude Code 近期实际请求：${listOf(
-                        asked.map((entry) => `${entry.model} ×${entry.count}`),
-                      )}`
-                    : tr`近 7 天未请求`}
+                  {tr`Claude Code 近期实际请求：${listOf(
+                    asked.map((entry) => `${entry.model} ×${entry.count}`),
+                  )}`}
                 </p>
               )}
             </div>
@@ -325,7 +323,6 @@ export default function ClaudeModelMapping({
           </datalist>
         </div>
       )}
-      <p className="muted model-mapping-note">{tr`未映射的模型按原名转发`}</p>
       <div className="model-mapping-actions">
         <button
           type="button"

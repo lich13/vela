@@ -489,7 +489,7 @@ it("says how the scoring stands to upstream's, in the bank and on a report", asy
   expect(source.getByText("评分算法").nextElementSibling).toHaveTextContent(
     "兼容模式 · 上游 SDK 0.4.0，本版 SDK 0.2.2",
   );
-  expect(source.getByText(/自动退队暂停/)).toBeInTheDocument();
+  expect(source.getByTitle(/自动退队暂停/)).toBeInTheDocument();
   state.banks.lmDetector.compat = { ...compat, upstreamSdk: null };
   await emit();
   expect(source.getByText("评分算法").nextElementSibling).toHaveTextContent(
@@ -504,7 +504,7 @@ it("says how the scoring stands to upstream's, in the bank and on a report", asy
   expect(source.getByText("评分算法").nextElementSibling).toHaveTextContent(
     "与上游一致",
   );
-  expect(source.queryByText(/自动退队暂停/)).not.toBeInTheDocument();
+  expect(source.queryByTitle(/自动退队暂停/)).not.toBeInTheDocument();
 });
 
 it("restores the built-in bank where a bank was downloaded", async () => {

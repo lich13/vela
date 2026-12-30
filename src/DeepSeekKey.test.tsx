@@ -61,10 +61,8 @@ it("adds the key to every platform by default, under the name typed or none", as
   expect(
     screen.getByRole("radio", { name: "只接特殊请求（默认）" }),
   ).toBeChecked();
-  expect(
-    screen.getByText("承接压缩、辅助、搜索等请求，不处理普通对话"),
-  ).toHaveClass("muted");
   // The key is typed unseen, and nothing is sent without one.
+  expect(field()).toHaveFocus();
   expect(field()).toHaveAttribute("type", "password");
   expect(field()).toBeRequired();
   expect(screen.getByLabelText("名称（可选）")).toHaveAttribute(
@@ -270,11 +268,6 @@ it("asks an instance that follows none for nothing, and sends it nothing it does
     open();
     expect(calls("get_dsh_deepseek_key")).toHaveLength(0);
     expect(screen.queryByRole("radio")).toBeNull();
-    expect(
-      screen.getByText(
-        /会在所选平台各添加一个「仅特殊请求」的 DeepSeek\s*供应商，用来承接压缩、辅助、搜索等请求，不处理普通对话。/,
-      ),
-    ).toHaveClass("muted");
     await user.type(field(), key);
     await user.click(submit());
     await waitFor(() => expect(close).toHaveBeenCalledOnce());

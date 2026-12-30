@@ -235,20 +235,18 @@ export default function DshProfile({
           </ul>
         )}
         {key?.available ? (
-          <div>
-            <label className="provider-option">
-              <input
-                type="checkbox"
-                checked={adding}
-                disabled={busy || !preview}
-                onChange={(e) => setAddKey(e.target.checked)}
-              />
-              {tr`加入 DSH 的官方 Key（…${key.masked}）`}
-            </label>
-            <small className="muted">
-              {tr`添加为自动队列里的普通供应商，DSH 换 Key 后自动跟随`}
-            </small>
-          </div>
+          <label
+            className="provider-option"
+            title={tr`添加为自动队列里的普通供应商，DSH 换 Key 后自动跟随`}
+          >
+            <input
+              type="checkbox"
+              checked={adding}
+              disabled={busy || !preview}
+              onChange={(e) => setAddKey(e.target.checked)}
+            />
+            {tr`加入 DSH 的官方 Key（…${key.masked}）`}
+          </label>
         ) : (
           key &&
           alone && (
