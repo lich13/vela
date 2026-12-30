@@ -308,36 +308,101 @@ impl runtime::Sink for Host {
     }
 }
 
+/// The menu bar, in the language shown: what Tauri would put there by itself
+/// is in English.
 #[cfg(feature = "desktop")]
 #[cfg(target_os = "macos")]
 fn application_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    // The native predefined Quit calls NSApplication.terminate directly.
-    // Use our command so configuration restoration can finish (or report a conflict).
-    let menu = Menu::default(app)?;
-    menu.remove_at(0)?;
-    let application = tauri::menu::Submenu::with_items(
+    use i18n::tr;
+    use tauri::menu::{Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
+    type Item = PredefinedMenuItem<tauri::Wry>;
+    let line = || Item::separator(app);
+    let close = || Item::close_window(app, Some(&tr!("关闭窗口")));
+    Menu::with_items(
         app,
-        "Vela",
-        true,
         &[
-            &PredefinedMenuItem::about(app, Some(&i18n::tr!("关于 Vela")), None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::services(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::hide(app, None)?,
-            &PredefinedMenuItem::hide_others(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(
+            &Submenu::with_items(
                 app,
-                "app-quit",
-                i18n::tr!("退出 Vela"),
+                "Vela",
                 true,
-                Some("CmdOrCtrl+Q"),
+                &[
+                    &Item::about(app, Some(&tr!("关于 Vela")), None)?,
+                    &line()?,
+                    &Item::services(app, Some(&tr!("服务")))?,
+                    &line()?,
+                    &Item::hide(app, Some(&tr!("隐藏 Vela")))?,
+                    &Item::hide_others(app, Some(&tr!("隐藏其他")))?,
+                    &line()?,
+                    // The native predefined Quit calls NSApplication.terminate
+                    // directly. Use our command so configuration restoration
+                    // can finish (or report a conflict).
+                    &MenuItem::with_id(
+                        app,
+                        "app-quit",
+                        tr!("退出 Vela"),
+                        true,
+                        Some("CmdOrCtrl+Q"),
+                    )?,
+                ],
             )?,
+            &Submenu::with_items(app, tr!("文件"), true, &[&close()?])?,
+            &Submenu::with_items(
+                app,
+                tr!("编辑"),
+                true,
+                &[
+                    &Item::undo(app, Some(&tr!("撤销")))?,
+                    &Item::redo(app, Some(&tr!("重做")))?,
+                    &line()?,
+                    &Item::cut(app, Some(&tr!("剪切")))?,
+                    &Item::copy(app, Some(&tr!("拷贝")))?,
+                    &Item::paste(app, Some(&tr!("粘贴")))?,
+                    &Item::select_all(app, Some(&tr!("全选")))?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app,
+                tr!("显示"),
+                true,
+                &[&Item::fullscreen(app, Some(&tr!("进入全屏幕")))?],
+            )?,
+            // AppKit knows these two by what Tauri calls them.
+            &Submenu::with_id_and_items(
+                app,
+                WINDOW_SUBMENU_ID,
+                tr!("窗口"),
+                true,
+                &[
+                    &Item::minimize(app, Some(&tr!("最小化")))?,
+                    &Item::maximize(app, Some(&tr!("缩放")))?,
+                    &line()?,
+                    &close()?,
+                ],
+            )?,
+            &Submenu::with_id_and_items(app, HELP_SUBMENU_ID, tr!("帮助"), true, &[])?,
         ],
-    )?;
-    menu.insert(&application, 0)?;
-    Ok(menu)
+    )
+}
+/// Makes again, in the language just chosen, what was made with its text in
+/// it. The main window's page loads itself again.
+#[cfg(feature = "desktop")]
+fn show_language(app: &tauri::AppHandle, r: &Runtime) {
+    // The tray's tooltip comes with the account state.
+    let _ = r.refresh();
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let app = &handle;
+        let _ = app.state::<Arc<tray_quota::Tray>>().speak();
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(menu) = application_menu(app) {
+                let _ = app.set_menu(menu);
+            }
+            quick_macos::notify_state_changed(app);
+        }
+        #[cfg(not(target_os = "macos"))]
+        quick::Panel::speak(app);
+    });
 }
 #[cfg(feature = "desktop")]
 fn login_active(s: &login::LoginState) -> bool {
@@ -403,12 +468,10 @@ fn open_update_release() -> Result<()> {
 
 #[cfg(feature = "desktop")]
 fn tray_tooltip_text(state: &ViewState) -> String {
-    let current = state
-        .accounts
-        .iter()
-        .find(|a| a.current)
-        .map(|a| a.name.as_str())
-        .unwrap_or("未保存账号");
+    let current = state.accounts.iter().find(|a| a.current).map_or_else(
+        || i18n::tr!("未保存账号"),
+        |a| tray_quota::shown_name(&a.name),
+    );
     format!("Vela · {current}")
 }
 
@@ -433,7 +496,9 @@ async fn call(
             notifications::on_manual_open(&app);
         }
         main_window::repaint_windows(&app, &preferences.theme);
-        i18n::choose(&preferences.language);
+        if i18n::choose(&preferences.language) {
+            show_language(&app, r.inner());
+        }
         #[cfg(target_os = "macos")]
         app.state::<Arc<server::Control>>()
             .set(r.inner(), preferences.remote_control)?;

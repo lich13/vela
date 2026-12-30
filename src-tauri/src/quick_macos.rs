@@ -4,6 +4,7 @@
 
 use crate::{
     gateway::{self, quota::QuotaView, ClientId, ProviderView},
+    i18n::{locale, tr, translated},
     instances::{self, InstanceState},
     power, process_control, quick,
     quick_model::*,
@@ -27,6 +28,7 @@ use tauri::Manager;
 use tokio::sync::watch;
 
 mod actions;
+mod language;
 mod messages;
 
 use actions::Place;
@@ -34,7 +36,10 @@ use messages::*;
 
 extern "C" {
     fn vela_macos_effective_dark() -> bool;
-    fn vela_quick_init(callback: extern "C" fn(*const c_char));
+    fn vela_quick_init(
+        callback: extern "C" fn(*const c_char),
+        words: extern "C" fn(*const c_char, *const c_char) -> *const c_char,
+    );
     fn vela_quick_attach_status_item(raw: *const c_void);
     fn vela_quick_toggle(json: *const c_char) -> bool;
     fn vela_quick_render(json: *const c_char);
@@ -140,6 +145,8 @@ pub struct SpeedCardModel {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickPanelViewModel {
+    /// The language of every text here. In another, Swift makes the panel anew.
+    pub language: &'static str,
     pub appearance_mode: String,
     pub pinned: bool,
     pub busy: bool,
@@ -316,7 +323,7 @@ pub fn instance_tabs(state: Option<&InstanceState>) -> Vec<InstanceTabModel> {
         label: label.into(),
         selected: state.active == id,
     };
-    std::iter::once(tab(instances::LOCAL, "本机"))
+    std::iter::once(tab(instances::LOCAL, &tr!("本机")))
         .chain(state.machines.iter().map(|m| tab(&m.id, &m.name)))
         .collect()
 }
@@ -374,7 +381,7 @@ fn speed_dial(id: &str, label: &str, rate: &Rate) -> SpeedDialModel {
         format!("${:.digits$}", (per_hour * scale).round() / scale)
     };
     let (reading, unit) = if rate.unpriced {
-        ("未定价".into(), "")
+        (tr!("未定价"), "")
     } else if per_hour >= 99.95 {
         (fixed(0), "/h")
     } else if per_hour >= 9.995 {
@@ -388,7 +395,7 @@ fn speed_dial(id: &str, label: &str, rate: &Rate) -> SpeedDialModel {
         reading,
         unit: unit.into(),
         exact: if rate.unpriced {
-            "未定价".into()
+            tr!("未定价")
         } else {
             format!("${}/h", rate.cost_per_hour)
         },
@@ -401,7 +408,7 @@ fn speed_dial(id: &str, label: &str, rate: &Rate) -> SpeedDialModel {
 pub fn derive_speed_card(speed: &Speed, visible: &[ClientId]) -> SpeedCardModel {
     SpeedCardModel {
         idle: speed.total.level <= 0.0 && !speed.total.unpriced,
-        total: speed_dial("", "总速率", &speed.total),
+        total: speed_dial("", &tr!("总速率"), &speed.total),
         marks: speed
             .dial
             .iter()
@@ -934,7 +941,8 @@ impl Host {
             clamshell_read_error: st.power_read_error.clone(),
             quit_busy: st.quit_busy.clone(),
         };
-        let vm = QuickPanelViewModel {
+        let mut vm = QuickPanelViewModel {
+            language: locale().code(),
             appearance_mode,
             pinned: prefs.pinned,
             busy: st.busy || st.instance_busy,
@@ -963,6 +971,7 @@ impl Host {
             let next = own.and_then(|view| self.keep_pace(&r, view.ok()?));
             self.pace.send_replace(next.map(|delay| now_inst + delay));
         }
+        language::put_model(&mut vm);
         let json = serde_json::to_string(&vm).ok()?;
         CString::new(json).ok()
     }
@@ -1266,6 +1275,27 @@ impl Host {
     }
 }
 
+/// What `t` of `native/words.swift` shows for `key` and the JSON array of its
+/// values; null where the text is shown as it is written. The answer is good
+/// until the next on the same thread.
+extern "C" fn swift_words(key: *const c_char, values: *const c_char) -> *const c_char {
+    thread_local! {
+        static TOLD: std::cell::RefCell<CString> = std::cell::RefCell::default();
+    }
+    let told = || {
+        // SAFETY: Swift hands over two C strings that outlive the call.
+        let (key, values) = unsafe { (CStr::from_ptr(key), CStr::from_ptr(values)) };
+        let values: Vec<String> = serde_json::from_slice(values.to_bytes()).ok()?;
+        CString::new(translated(key.to_str().ok()?, &values)?).ok()
+    };
+    told().map_or(std::ptr::null(), |told| {
+        TOLD.with_borrow_mut(|kept| {
+            *kept = told;
+            kept.as_ptr()
+        })
+    })
+}
+
 pub fn connect(app: &tauri::AppHandle) {
     let (wake_tx, _) = watch::channel(0u64);
     let (power_wake_tx, _) = watch::channel(0u64);
@@ -1281,7 +1311,7 @@ pub fn connect(app: &tauri::AppHandle) {
         return;
     }
     let _ = app.run_on_main_thread(|| unsafe {
-        vela_quick_init(actions::on_swift_action);
+        vela_quick_init(actions::on_swift_action, swift_words);
     });
     if let Some(host) = PANEL_HOST.get() {
         host.spawn_pacer();

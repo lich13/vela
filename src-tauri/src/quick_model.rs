@@ -7,7 +7,7 @@ use crate::{
         self,
         circuit::{Cause, CircuitState, Health},
         freeze,
-        quota::{Plan, QuotaView, Subscription, Usage},
+        quota::{Plan, PlanKind, QuotaView, Subscription, Usage},
         ClientId, ProviderView,
     },
     runtime::Runtime,
@@ -308,6 +308,16 @@ fn provider_fault(p: &ProviderView) -> Option<&Cause> {
     })
 }
 
+/// The clauses that say something, in one line. Whoever shows it in another
+/// language takes it apart at the same mark, so that each clause is a text of
+/// its own.
+fn line<const N: usize>(clauses: [String; N]) -> String {
+    let told: Vec<_> = clauses.into_iter().filter(|c| !c.is_empty()).collect();
+    told.join(CLAUSES)
+}
+/// What stands between the clauses of a line.
+pub(crate) const CLAUSES: &str = " · ";
+
 fn cause_text(h: &Health) -> String {
     let Some(c) = h.cause.as_ref() else {
         return String::new();
@@ -355,27 +365,18 @@ fn health_status_for(
     // None while only a reset by hand opens the circuit: there are no
     // seconds to wait, and the text names none.
     let seconds = h.retry_seconds();
-    let wait = |seconds: u64| {
+    let wait = seconds.map_or_else(String::new, |seconds| {
         if seconds > 0 {
             format!("等待{seconds}秒")
         } else {
             "待请求探测".into()
         }
-    };
+    });
     if h.probe_in_flight {
-        return if reason.is_empty() {
-            "恢复探测中".into()
-        } else {
-            format!("恢复探测中 · {reason}")
-        };
+        return line(["恢复探测中".into(), reason]);
     }
     if h.state == CircuitState::Open {
-        return ["熔断".to_owned(), reason]
-            .into_iter()
-            .chain(seconds.map(wait))
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
+        return line(["熔断".into(), reason, wait]);
     }
     if matches!(
         h.cooldown_reason.as_deref(),
@@ -393,41 +394,30 @@ fn health_status_for(
                 "容量不足"
             }
         };
-        return match seconds {
-            Some(seconds) => format!("{head} · {}", wait(seconds)),
-            None => head.into(),
-        };
+        return line([head.into(), wait]);
     }
     if matches!(
         h.cooldown_reason.as_deref(),
         Some("single_provider_protected" | "retry_after")
     ) {
         let head = if reason.is_empty() {
-            "单供应商保护"
+            "单供应商保护".into()
         } else {
-            reason.as_str()
+            reason
         };
-        return match seconds {
-            Some(seconds) => format!("{head} · 冷却{seconds}秒"),
-            None => head.into(),
-        };
+        let cooling = seconds.map_or_else(String::new, |s| format!("冷却{s}秒"));
+        return line([head, cooling]);
     }
     if h.state == CircuitState::HalfOpen {
-        return if reason.is_empty() {
-            "待请求探测".into()
-        } else {
-            format!("待请求探测 · {reason}")
-        };
+        return line(["待请求探测".into(), reason]);
     }
     if rpm_limited {
-        return format!(
-            "{} · 等待{}秒",
-            rpm_wait_label(rpm_wait),
-            rpm_retry_in.max(1)
-        );
+        let left = format!("等待{}秒", rpm_retry_in.max(1));
+        return line([rpm_wait_label(rpm_wait).into(), left]);
     }
     if max_concurrency > 0 && active_requests >= max_concurrency as usize {
-        return format!("并发已满 · {active_requests}/{max_concurrency}");
+        let used = format!("{active_requests}/{max_concurrency}");
+        return line(["并发已满".into(), used]);
     }
     String::new()
 }
@@ -438,7 +428,7 @@ pub(crate) fn provider_status(p: &ProviderView) -> String {
         if let Some(m) = p.model_health.iter().find(|m| pending_health(&m.health)) {
             let label = strip_gpt_prefix(&m.model);
             let inner = health_status_for(&m.health, false, None, 0, 0, 0);
-            return format!("{label} · {inner}");
+            return [label, &inner].join(CLAUSES);
         }
     }
     health_status_for(
@@ -477,11 +467,12 @@ fn provider_runtime_status(p: &ProviderView, state: &gateway::View) -> String {
             limit
         };
         let checking = if p.quota_checking {
-            " · 正在核验额度"
+            "正在核验额度"
         } else {
             ""
         };
-        return format!("{head} · 原供应商等待{}秒{checking}", cap.retry_in);
+        let waits = format!("原供应商等待{}秒", cap.retry_in);
+        return line([head.into(), waits, checking.into()]);
     }
     if p.health.state != CircuitState::Closed
         || p.model_health
@@ -495,20 +486,18 @@ fn provider_runtime_status(p: &ProviderView, state: &gateway::View) -> String {
         .iter()
         .find(|w| w.provider_id == p.id)
     {
-        return format!("WS 断开 · 重连{}秒", ws.retry_in);
+        return line(["WS 断开".into(), format!("重连{}秒", ws.retry_in)]);
     }
     if let Some(retry) = state
         .transient_retries
         .iter()
         .find(|w| w.provider_id == p.id)
     {
-        let head = cause_text(&p.health);
-        let head = if head.is_empty() {
-            "上游波动"
-        } else {
-            head.as_str()
-        };
-        return format!("{head} · 原线路重试{}秒", retry.retry_in);
+        let mut head = cause_text(&p.health);
+        if head.is_empty() {
+            head = "上游波动".into();
+        }
+        return line([head, format!("原线路重试{}秒", retry.retry_in)]);
     }
     provider_status(p)
 }
@@ -561,13 +550,12 @@ fn derive_long_waits(view: &gateway::View, cancelling: &HashSet<String>) -> Vec<
                 .unwrap_or_else(|| "等待供应商".into());
             // The attempt or wait in progress first, then the whole request,
             // which a resend or a retry does not start over.
-            let mut timing_text = format!(
-                "本次 {} 秒 · 总计 {} 秒",
-                r.attempt_seconds, r.elapsed_seconds
-            );
-            if let Some(rem) = r.remaining_seconds {
-                timing_text.push_str(&format!(" · 剩余 {rem} 秒"));
-            }
+            let left = r.remaining_seconds;
+            let timing_text = line([
+                format!("本次 {} 秒", r.attempt_seconds),
+                format!("总计 {} 秒", r.elapsed_seconds),
+                left.map_or_else(String::new, |left| format!("剩余 {left} 秒")),
+            ]);
             let received_text = r
                 .received_bytes
                 .map(|bytes| format!("已收 {}", format_bytes(bytes)));
@@ -694,13 +682,14 @@ pub(crate) fn is_wallet_placeholder_name(name: Option<&str>) -> bool {
     let Some(trimmed) = name.map(str::trim).filter(|s| !s.is_empty()) else {
         return true;
     };
-    matches!(
-        trimmed,
-        "钱包余额" | "账户余额" | "余额" | "钱包" | "未识别套餐" | "订阅"
-    ) || matches!(
-        trimmed.to_ascii_lowercase().as_str(),
-        "wallet" | "wallet balance" | "walletbalance" | "account balance" | "balance"
-    )
+    // words: off
+    let chinese = ["钱包余额", "账户余额", "余额", "钱包", "未识别套餐", "订阅"];
+    // words: on
+    chinese.contains(&trimmed)
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "wallet" | "wallet balance" | "walletbalance" | "account balance" | "balance"
+        )
 }
 
 fn format_unix_full(secs: i64) -> String {
@@ -901,7 +890,9 @@ pub(crate) fn derive_quota_card(quota: Option<&QuotaView>, now_secs: u64) -> Quo
     let key_status = quota.and_then(|q| q.key_status.as_deref());
     let key_only = quota.is_some_and(|q| {
         q.source.as_deref() == Some("newapi")
-            && q.plans.first().is_some_and(|p| p.name == "Key 额度")
+            && q.plans
+                .first()
+                .is_some_and(|p| p.kind == Some(PlanKind::Key))
     });
     let headline = if let Some(first) = quota.and_then(|q| q.plans.first()) {
         if key_only {
@@ -951,7 +942,7 @@ pub(crate) fn derive_quota_card(quota: Option<&QuotaView>, now_secs: u64) -> Quo
             && !subs[0].plans.is_empty()
             && q.plans
                 .first()
-                .is_some_and(|p| p.name == subs[0].name.as_deref().unwrap_or("订阅"))
+                .is_some_and(|p| p.kind == Some(PlanKind::Subscription))
     });
     let standalone_src: Vec<Plan> = quota
         .map(|q| {
@@ -1025,7 +1016,10 @@ pub(crate) fn derive_quota_card(quota: Option<&QuotaView>, now_secs: u64) -> Quo
         .unwrap_or((None, None));
     let error_text = quota.and_then(|q| q.error.as_ref()).map(|err| {
         if let Some(retry) = quota.and_then(|q| q.retry_at) {
-            format!("{err} · {} 后重试", format_unix_full(retry as i64))
+            line([
+                err.clone(),
+                format!("{} 后重试", format_unix_full(retry as i64)),
+            ])
         } else {
             err.clone()
         }

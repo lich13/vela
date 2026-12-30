@@ -58,6 +58,10 @@ impl Locale {
 
 static SHOWN: AtomicU8 = AtomicU8::new(Locale::Hans as u8);
 pub(crate) fn locale() -> Locale {
+    #[cfg(test)]
+    if spoken().is_some() {
+        return Locale::English;
+    }
     match SHOWN.load(Ordering::Acquire) {
         1 => Locale::Hant,
         2 => Locale::English,
@@ -87,8 +91,9 @@ struct Words {
 }
 impl Words {
     fn new(gz: &[u8]) -> Self {
-        let all: HashMap<String, String> =
-            serde_json::from_reader(flate2::read::GzDecoder::new(gz)).expect("dictionary");
+        Self::of(serde_json::from_reader(flate2::read::GzDecoder::new(gz)).expect("dictionary"))
+    }
+    fn of(all: HashMap<String, String>) -> Self {
         let mut templates: Vec<_> = all
             .iter()
             .filter_map(|(key, to)| {
@@ -111,6 +116,10 @@ fn words() -> Option<&'static Words> {
         LazyLock::new(|| Words::new(include_bytes!(concat!(env!("OUT_DIR"), "/zh-Hant.json.gz"))));
     static ENGLISH: LazyLock<Words> =
         LazyLock::new(|| Words::new(include_bytes!(concat!(env!("OUT_DIR"), "/en.json.gz"))));
+    #[cfg(test)]
+    if let Some(words) = spoken() {
+        return Some(words);
+    }
     match locale() {
         Locale::Hans => None,
         Locale::Hant => Some(&HANT),
@@ -163,6 +172,12 @@ fn fill(mut text: &str, values: &[String]) -> String {
     filled
 }
 
+/// The text of `key`, with `{0}` where its first value goes. None where that is
+/// the key itself: in Simplified Chinese, and where nobody has put it yet.
+pub(crate) fn translated(key: &str, values: &[String]) -> Option<String> {
+    let to = words()?.all.get(key)?;
+    Some(fill(to, values))
+}
 /// What `tr!` expands to; `template` has a `{}` for each value.
 pub(crate) fn say(template: &str, values: &[&dyn Display]) -> String {
     let mut key = String::new();
@@ -173,8 +188,7 @@ pub(crate) fn say(template: &str, values: &[&dyn Display]) -> String {
         key.push_str(part);
     }
     let values: Vec<_> = values.iter().map(ToString::to_string).collect();
-    let to = words().and_then(|words| words.all.get(&key));
-    fill(to.unwrap_or(&key), &values)
+    translated(&key, &values).unwrap_or_else(|| fill(&key, &values))
 }
 /// The text in the language shown. Its values are `{}`: one that is to be
 /// formatted in its own way is formatted before it is handed over.
@@ -242,6 +256,26 @@ pub(crate) fn said(text: &str) -> Cow<'_, str> {
         return Cow::Owned(fill(&template.to, &told));
     }
     Cow::Borrowed(text)
+}
+
+#[cfg(test)]
+thread_local! {
+    static SPOKEN: std::cell::Cell<Option<&'static Words>> = const { std::cell::Cell::new(None) };
+}
+#[cfg(test)]
+fn spoken() -> Option<&'static Words> {
+    SPOKEN.get()
+}
+/// Runs `told` in English by `words`, on this thread alone: the language shown
+/// is one for all of a process, which is all of the tests.
+#[cfg(test)]
+pub(crate) fn in_english<T>(words: &[(&str, &str)], told: impl FnOnce() -> T) -> T {
+    let own = |(key, to): &(&str, &str)| (key.to_string(), to.to_string());
+    let words = Words::of(words.iter().map(own).collect());
+    SPOKEN.set(Some(Box::leak(Box::new(words))));
+    let told = told();
+    SPOKEN.set(None);
+    told
 }
 
 #[cfg(test)]

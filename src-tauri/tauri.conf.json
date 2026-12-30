@@ -66,7 +66,7 @@
         "template": "installer.nsi",
         "installerHooks": "installer-hooks.nsh",
         "installMode": "currentUser",
-        "languages": ["SimpChinese", "English"],
+        "languages": ["English", "TradChinese", "SimpChinese"],
         "displayLanguageSelector": false
       }
     }

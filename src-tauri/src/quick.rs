@@ -392,7 +392,7 @@ impl Panel {
                     "quick",
                     tauri::WebviewUrl::App("index.html?panel=quick".into()),
                 )
-                .title("Vela 快捷面板")
+                .title(Self::window_title())
                 .inner_size(WIDTH, HEIGHTS.0)
                 .decorations(false)
                 .resizable(false)
@@ -422,6 +422,20 @@ impl Panel {
                 }
             }
         });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn window_title() -> String {
+        crate::i18n::tr!("Vela 快捷面板")
+    }
+    /// Puts the panel's window into the language shown now: its page takes
+    /// the words of one as it loads.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn speak(app: &tauri::AppHandle) {
+        if let Some(window) = app.get_webview_window("quick") {
+            let _ = window.set_title(&Self::window_title());
+            let _ = window.reload();
+        }
     }
 
     #[cfg(not(target_os = "macos"))]

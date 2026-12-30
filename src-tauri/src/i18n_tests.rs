@@ -53,3 +53,38 @@ fn simplified_chinese_is_said_as_it_is_written() {
     assert_eq!(tr!("等待{}秒", 3), "等待3秒");
     assert_eq!(said("任何一句话"), "任何一句话");
 }
+
+#[test]
+fn a_text_is_said_in_english_with_the_terms_and_the_sentences_within_it() {
+    let words = [
+        ("打开 Vela", "Open Vela"),
+        ("无限制", "Unlimited"),
+        ("剩余 {0}", "{0} left"),
+        ("连接超时", "The connection timed out"),
+        ("无法连接 {0}：{1}", "Cannot connect to {0}: {1}"),
+        ("其余 {0} 个请求", "{0} more {0|request|requests}"),
+    ];
+    in_english(&words, || {
+        assert_eq!(locale(), Locale::English);
+        assert_eq!(tr!("打开 Vela"), "Open Vela");
+        assert_eq!(tr!("其余 {} 个请求", 1), "1 more request");
+        assert_eq!(
+            translated("其余 {0} 个请求", &["2".into()]).as_deref(),
+            Some("2 more requests")
+        );
+        assert_eq!(translated("没有译文 {0}", &["2".into()]), None);
+        assert_eq!(tr!("没有译文 {}", 2), "没有译文 2");
+        assert_eq!(said("剩余 12 USD"), "12 USD left");
+        assert_eq!(said("剩余 无限制"), "Unlimited left");
+        assert_eq!(
+            said("无法连接 打开 Vela：连接超时"),
+            "Cannot connect to Open Vela: The connection timed out"
+        );
+        // An upstream's own words stay, at the end as in the middle.
+        assert_eq!(
+            said("无法连接 东京：boom 超时"),
+            "Cannot connect to 东京: boom 超时"
+        );
+    });
+    assert_eq!(translated("打开 Vela", &[]), None);
+}

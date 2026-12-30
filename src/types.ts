@@ -585,6 +585,8 @@ export type StartupState = {
 
 export type QuotaPlan = {
   name: string;
+  /** Whose amount it is; an earlier version tells it by the name alone. */
+  kind?: "key" | "balance" | "subscription";
   remaining: number | null;
   used: number | null;
   total: number | null;

@@ -24,9 +24,9 @@ fn account(id: &str, title: Title, tracks: Vec<Track>, note: Option<&str>) -> Ac
     }
 }
 /// A title that says no more than whose the account is.
-fn titled(client: &'static str) -> Title {
+fn titled(client: &str) -> Title {
     Title {
-        client,
+        client: client.into(),
         ..Title::default()
     }
 }
@@ -186,7 +186,7 @@ fn a_row_is_drawn_as_the_title_or_the_periods_it_is_and_whatever_else_as_its_tex
     assert_eq!(
         styles(&several()),
         [
-            &Style::Title(title(ClientId::Codex, Some("work"), Some("Plus"), false)),
+            &Style::Title(title(ClientId::Codex, Some("work"), Some("Plus"), false).shown()),
             &Style::Detail(gauge("5H", Some(("72%", 9, Tone::Normal)))),
             &Style::Detail(gauge("7D", Some(("31%", 4, Tone::Normal)))),
             &Style::Separator,
@@ -282,7 +282,7 @@ fn the_menu_is_told_how_each_row_is_drawn_as_json() {
                 "kind": "title",
                 "client": "Antigravity",
                 "name": "work",
-                "plan": "Pro",
+                "plan": "（Pro）",
                 "current": true,
             },
             {"kind": "track", "name": "Gemini"},
@@ -375,7 +375,9 @@ fn as_many_rows_of_other_accounts_differ_in_which_of_them_can_be_chosen() {
 #[test]
 fn a_title_names_the_client_the_account_its_plan_and_the_one_signed_in_to() {
     assert_eq!(
-        title(ClientId::Codex, Some("work"), Some("Plus"), true).text(),
+        title(ClientId::Codex, Some("work"), Some("Plus"), true)
+            .shown()
+            .text(),
         "Codex · work（Plus） ✓"
     );
     assert_eq!(
@@ -1161,8 +1163,8 @@ fn tray_state_waits_for_instances_isolates_caches_and_invalidates_on_target_chan
         Entry::Row(Row {
             text,
             enabled: false,
-            style: Style::Title(Title { client: "实例", .. }),
-        }) if text == "实例 · Tokyo"
+            style: Style::Title(Title { client, .. }),
+        }) if text == "实例 · Tokyo" && client == "实例"
     ));
     assert_eq!(remote_entries[1], Entry::Separator);
     assert!(texts(&remote_entries)
@@ -1967,4 +1969,92 @@ fn the_overview_asks_only_the_instance_it_shows_and_what_failed_while_that_was_a
     assert!(grok(&state, "srv-1").asked && grok(&state, "srv-1").error.is_some());
     state.apply_instances(&showing("srv-1"));
     assert!(!grok(&state, "srv-1").asked && grok(&state, "srv-1").error.is_none());
+}
+
+#[test]
+fn the_menu_is_said_in_the_language_shown_and_the_overview_as_it_was_told() {
+    use crate::instances::{Connection, InstanceState, Kind, Machine, Status};
+    let mut state = TrayState::default();
+    state.apply_instances(&InstanceState {
+        revision: "1".into(),
+        active: "srv-1".into(),
+        machines: vec![Machine {
+            id: "srv-1".into(),
+            name: "周".into(),
+            kind: Kind::Linux,
+            ssh_host: "example.invalid".into(),
+            fallback_host: None,
+            use_sudo: false,
+        }],
+        connection: Connection {
+            status: Status::Connected,
+            version: Some("0.60.0".into()),
+            error: None,
+            unsupported: Vec::new(),
+        },
+    });
+    let told = |name: &str, plan: Option<&str>, note: Option<&str>| TrayQuotaAccount {
+        id: name.into(),
+        name: Some(name.into()),
+        plan: plan.map(str::to_owned),
+        current: true,
+        refreshed_at: Some(1),
+        tracks: vec![periods(None, &[("周", Some(50.0))])],
+        note: note.map(str::to_owned),
+        expired: false,
+    };
+    let (instance, generation) = state.begin_reading(Client::Pi, true).unwrap();
+    state.set_accounts(&instance, generation, Client::Pi, |accounts| {
+        let limited = "查询受限，请稍后重试";
+        apply_pi(
+            accounts,
+            vec![
+                told("xAI · 当前登录", Some("Pro"), Some(limited)),
+                // A name is not a word of Vela's, whatever it says.
+                told("xAI · 周", None, None),
+            ],
+        );
+    });
+    state.set_error(&instance, generation, Client::Claude, "连接超时".into());
+    let words = [
+        ("实例", "Instance"),
+        ("当前登录", "signed in now"),
+        ("{0}（{1}）", "{0} ({1})"),
+        ("刷新 {0}", "Read {0}"),
+        ("周", "Week"),
+        (
+            "查询受限，请稍后重试",
+            "Too many questions, try again later",
+        ),
+        ("连接超时", "Timed out"),
+        (READING, "Reading…"),
+    ];
+    let year = Local
+        .timestamp_millis_opt(1)
+        .unwrap()
+        .format("%Y/%m/%d %H:%M:%S");
+    let read = |at: i64| crate::i18n::in_english(&words, || state.entries_at(at));
+    let entries = read(now_ms());
+    let rows: Vec<_> = texts(&entries).into_iter().map(|(text, _)| text).collect();
+    let title = |name: &str| format!("pi · {name}   Read {year}");
+    let week = format!("{INDENT}Week  {}", Left::of(50.0).text());
+    assert_eq!(
+        rows,
+        [
+            "Instance · 周",
+            "---",
+            &title("xAI · signed in now (Pro)"),
+            &week,
+            "    Too many questions, try again later",
+            "---",
+            &title("xAI · 周"),
+            &week,
+            "---",
+            "Claude Code · Timed out",
+        ]
+    );
+    let overview = serde_json::to_value(state.official("srv-1")).unwrap();
+    let pi = &overview["clients"][Client::Pi as usize]["accounts"][0];
+    assert_eq!(pi["note"], "查询受限，请稍后重试");
+    assert_eq!(pi["name"], "xAI · 当前登录");
 }

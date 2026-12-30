@@ -3,6 +3,7 @@
 //! the release a check found, installs it when asked and leaves a note in
 //! `~/.vela` that tells the next launch what came of it.
 use crate::errors::code;
+use crate::i18n::{said, tr};
 use crate::storage::{self, AppError, Result};
 use crate::Runtime;
 use parking_lot::Mutex;
@@ -504,10 +505,10 @@ impl Service {
         let service = self.clone();
         let handle = app.clone();
         app.dialog()
-            .message(format!("{message}。点“退出”后 Vela 会退出。"))
-            .title("Vela 更新失败")
+            .message(tr!("{}。点“退出”后 Vela 会退出。", said(message)))
+            .title(tr!("Vela 更新失败"))
             .kind(MessageDialogKind::Error)
-            .buttons(MessageDialogButtons::OkCustom("退出".into()))
+            .buttons(MessageDialogButtons::OkCustom(tr!("退出")))
             .show(move |_| {
                 service.leaving.store(false, Ordering::Release);
                 handle.exit(0);

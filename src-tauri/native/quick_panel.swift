@@ -183,6 +183,7 @@ struct SpeedCardModel: Codable, Equatable {
 }
 
 struct QuickPanelViewModel: Codable, Equatable {
+    let language: String
     let appearanceMode: String
     let pinned: Bool
     let busy: Bool
@@ -205,14 +206,15 @@ struct QuickPanelViewModel: Codable, Equatable {
 
     /// Until Rust has told the first one.
     static let placeholder = QuickPanelViewModel(
+        language: "",
         appearanceMode: "system",
         pinned: false,
         busy: false,
         switching: false,
         freeze: FreezeCardModel(
             tone: "neutral",
-            label: "读取状态",
-            buttonLabel: "全局冻结",
+            label: t("读取状态"),
+            buttonLabel: t("全局冻结"),
             frozen: false,
             disabled: true,
             stages: []
@@ -223,7 +225,7 @@ struct QuickPanelViewModel: Codable, Equatable {
         noticeBanner: nil,
         standingError: nil,
         gateway: nil,
-        absent: AbsentModel(title: "正在读取供应商…", detail: nil, busy: true, retry: false),
+        absent: AbsentModel(title: t("正在读取供应商…"), detail: nil, busy: true, retry: false),
         controls: ControlsCardModel(
             powerError: nil,
             showClamshell: false,
@@ -1082,6 +1084,7 @@ struct PanelHeader: View, Equatable {
             }
             .buttonStyle(PanelButton(palette: palette, kind: freeze.frozen ? .primary : .filled))
             .disabled(freeze.disabled)
+            .fixedSize()
             if !instances.isEmpty { instanceMenu }
             HStack(spacing: 0) {
                 Button(action: { store.dispatch("togglePinned") }) {
@@ -1090,16 +1093,16 @@ struct PanelHeader: View, Equatable {
                         .foregroundColor(pinned ? palette.accent : palette.muted)
                 }
                 .buttonStyle(PanelButton(palette: palette, width: 24))
-                .accessibilityLabel(pinned ? "取消固定面板" : "固定面板")
-                .help(pinned ? "取消固定面板" : "固定面板")
+                .accessibilityLabel(pinned ? t("取消固定面板") : t("固定面板"))
+                .help(pinned ? t("取消固定面板") : t("固定面板"))
                 Button(action: { store.dispatch("closePanel") }) {
                     Image(systemName: "xmark")
                         .font(.panel(.sm, .medium))
                         .foregroundColor(palette.muted)
                 }
                 .buttonStyle(PanelButton(palette: palette, width: 24))
-                .accessibilityLabel("关闭快捷面板")
-                .help("关闭快捷面板")
+                .accessibilityLabel(t("关闭快捷面板"))
+                .help(t("关闭快捷面板"))
             }
             .padding(.trailing, -4)
         }
@@ -1131,7 +1134,7 @@ struct PanelHeader: View, Equatable {
             QuickPopupMenuOverlay(
                 isEnabled: !busy,
                 opens: .left,
-                accessibilityTitle: "当前实例：\(name)",
+                accessibilityTitle: t("当前实例：\(name)"),
                 items: {
                     instances.map { tab in
                         QuickPopupItemSpec(title: tab.label, checked: tab.selected, enabled: !tab.selected) {
@@ -1206,10 +1209,10 @@ struct PlatformTabs: View, Equatable {
 
     private static func says(_ state: String?) -> String {
         switch state {
-        case "running": return "运行中"
-        case "piOnly": return "仅为 pi 运行"
-        case "attention": return "需处理"
-        case "stopped": return "已停用"
+        case "running": return t("运行中")
+        case "piOnly": return t("仅为 pi 运行")
+        case "attention": return t("需处理")
+        case "stopped": return t("已停用")
         default: return ""
         }
     }
@@ -1395,8 +1398,12 @@ struct SpeedDial: View {
                         .font(.panel(.xs))
                         .foregroundColor(palette.muted)
                     HStack(alignment: .firstTextBaseline, spacing: 1) {
+                        // A word in place of a number keeps between the marks.
                         Text(dial.reading).font(.panel(.lg, .semibold).monospacedDigit())
                             .foregroundColor(palette.ink)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(width: dial.unit.isEmpty ? 56 : nil)
                         Text(dial.unit).font(.panel(.xs)).foregroundColor(palette.muted)
                     }
                 }
@@ -1439,7 +1446,7 @@ struct SpeedCard: View, Equatable {
                         .frame(maxWidth: .infinity)
                         .help(client.exact)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(client.label) 速率")
+                        .accessibilityLabel(t("\(client.label) 速率"))
                         .accessibilityValue(client.reading + client.unit)
                     }
                 }
@@ -1498,7 +1505,7 @@ struct GatewayBar: View, Equatable {
             }
             Spacer(minLength: 4)
             PanelSegments(
-                choices: [Mode(id: "manual", label: "手动"), Mode(id: "auto", label: "自动")],
+                choices: [Mode(id: "manual", label: t("手动")), Mode(id: "auto", label: t("自动"))],
                 chosen: gateway.mode,
                 padding: 10,
                 palette: palette,
@@ -1512,7 +1519,7 @@ struct GatewayBar: View, Equatable {
             .disabled(busy)
             .opacity(busy ? 0.6 : 1)
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("路由模式")
+            .accessibilityLabel(t("路由模式"))
             Toggle(
                 "",
                 isOn: Binding(get: { gateway.running }, set: { _ in store.act("toggleGatewayPower") })
@@ -1549,7 +1556,7 @@ struct LongWaits: View, Equatable {
                     store.waitsOpen.toggle()
                     store.askRefit()
                 }) {
-                    Text(all ? "收起" : "其余 \(waits.count - 2) 个请求")
+                    Text(all ? t("收起") : t("其余 \(waits.count - 2) 个请求"))
                         .font(.panel(.sm))
                         .foregroundColor(palette.accent)
                         .frame(maxWidth: .infinity)
@@ -1578,6 +1585,8 @@ struct LongWaits: View, Equatable {
                 }
                 Text("\(wait.phaseText) · \(wait.timingText)")
                     .foregroundColor(palette.muted)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let received = wait.receivedText, let rate = wait.rateText {
                     Text("\(received) · \(rate)").foregroundColor(palette.muted)
                 }
@@ -1585,7 +1594,7 @@ struct LongWaits: View, Equatable {
             .font(.panel(.sm).monospacedDigit())
             .lineLimit(1)
             Button(action: { store.act("cancelWait", ["requestId": wait.requestId]) }) {
-                Text(wait.cancelling ? "重发中…" : "重发")
+                Text(wait.cancelling ? t("重发中…") : t("重发"))
                     .font(.panel(.sm, .medium))
                     .foregroundColor(palette.ink)
             }
@@ -1642,8 +1651,8 @@ struct ProviderRow: View, Equatable {
                         .rotationEffect(.degrees(open ? 90 : 0))
                 }
                 .buttonStyle(PanelButton(palette: palette, width: 20))
-                .accessibilityLabel(open ? "收起 \(provider.name) 的设置" : "展开 \(provider.name) 的设置")
-                .help(open ? "收起" : "展开接收范围、上限、编辑与测试")
+                .accessibilityLabel(open ? t("收起 \(provider.name) 的设置") : t("展开 \(provider.name) 的设置"))
+                .help(open ? t("收起") : t("展开接收范围、上限、编辑与测试"))
             }
             .frame(height: 24)
             if provider.specialOnly || provider.handoffStatus != nil || provider.runtimeAlert != nil {
@@ -1692,10 +1701,10 @@ struct ProviderRow: View, Equatable {
                     .onChanged { store.dragged(provider.id, by: $0.translation.height) }
                     .onEnded { _ in store.drop() }
             )
-            .accessibilityLabel("排序 \(provider.name)")
-            .accessibilityAction(named: "上移") { store.move(provider.id, by: -1) }
-            .accessibilityAction(named: "下移") { store.move(provider.id, by: 1) }
-            .help("拖动排序，右键可上移或下移")
+            .accessibilityLabel(t("排序 \(provider.name)"))
+            .accessibilityAction(named: t("上移")) { store.move(provider.id, by: -1) }
+            .accessibilityAction(named: t("下移")) { store.move(provider.id, by: 1) }
+            .help(t("拖动排序，右键可上移或下移"))
     }
 
     /// Its turn in the queue, or the mark of the one chosen.
@@ -1725,7 +1734,7 @@ struct ProviderRow: View, Equatable {
                     .foregroundColor(palette.quota(provider.quota.tone))
             }
             .buttonStyle(PanelButton(palette: palette, padding: 5))
-            .accessibilityLabel("\(provider.name) 额度 \(provider.quota.compactValue)")
+            .accessibilityLabel(t("\(provider.name) 额度 \(provider.quota.compactValue)"))
             .help([provider.quota.subscriptionLabel, provider.quota.headline].compactMap { $0 }.joined(separator: " · "))
             RefreshQuota(store: store, provider: provider, palette: palette)
         }
@@ -1737,22 +1746,27 @@ struct ProviderRow: View, Equatable {
         Button(action: {
             store.act(byQueue ? "toggleProviderQueue" : "selectProvider", ["id": provider.id])
         }) {
-            Text(byQueue ? provider.queueLabel : provider.selectLabel)
-                .font(.panel(.sm, .medium))
-                .foregroundColor(inUse ? palette.accent : palette.ink)
-                .frame(width: 42)
+            ZStack {
+                // As wide as any row's, so that they stand in a column.
+                ForEach([t("已入队"), t("未入队"), t("已选择"), t("选择")], id: \.self) { Text($0).hidden() }
+                Text(byQueue ? provider.queueLabel : provider.selectLabel)
+            }
+            .font(.panel(.sm, .medium))
+            .foregroundColor(inUse ? palette.accent : palette.ink)
+            .frame(minWidth: 42)
+            .fixedSize()
         }
         .buttonStyle(PanelButton(palette: palette, kind: inUse ? .tinted : .filled, padding: 5))
         .disabled(busy)
         .accessibilityLabel("\(provider.name) \(byQueue ? provider.queueLabel : provider.selectLabel)")
-        .help(byQueue ? (provider.queued ? "移出队列" : "加入队列") : "手动模式只使用所选供应商")
+        .help(byQueue ? (provider.queued ? t("移出队列") : t("加入队列")) : t("手动模式只使用所选供应商"))
     }
 
     /// What there is to say of it now: nothing, as a rule.
     private var says: some View {
         HStack(spacing: 8) {
             if provider.specialOnly {
-                Text("仅特殊请求").foregroundColor(palette.muted).fixedSize()
+                Text(t("仅特殊请求")).foregroundColor(palette.muted).fixedSize()
             }
             if let handoff = provider.handoffStatus {
                 Text(handoff).foregroundColor(palette.accent).fixedSize()
@@ -1764,21 +1778,24 @@ struct ProviderRow: View, Equatable {
                     store.openMain("logs", more)
                 }) {
                     HStack(spacing: 3) {
-                        Text(alert).truncationMode(.tail)
+                        Text(alert)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
                         Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
                     }
                     .foregroundColor(palette.warning)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("\(alert)（点击查看日志）")
+                .help(t("\(alert)（点击查看日志）"))
                 if provider.canReset == true {
-                    Button("重置") { store.act("resetProvider", ["id": provider.id]) }
+                    Button(t("重置")) { store.act("resetProvider", ["id": provider.id]) }
                         .buttonStyle(.plain)
                         .foregroundColor(palette.accent)
                         .disabled(busy)
-                        .accessibilityLabel("\(provider.name) 重置熔断")
-                        .help("重置熔断")
+                        .accessibilityLabel(t("\(provider.name) 重置熔断"))
+                        .help(t("重置熔断"))
                         .fixedSize()
                 }
             }
@@ -1786,29 +1803,49 @@ struct ProviderRow: View, Equatable {
         }
         .font(.panel(.xs, .medium).monospacedDigit())
         .lineLimit(1)
-        .frame(height: 16)
+        .frame(minHeight: 16)
     }
 
+    /// The limits beside the policies, or on a line of their own where the
+    /// words of the language shown leave them no room there.
     private var settings: some View {
-        HStack(spacing: 4) {
-            if provider.showCodexPolicies {
-                policy("压缩后", provider.handoffAfterCompaction, "handoffAfterCompaction")
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                if provider.showCodexPolicies {
+                    policy(t("压缩后"), provider.handoffAfterCompaction, "handoffAfterCompaction")
+                }
+                if provider.showNewThreads {
+                    policy(t("新线程"), provider.takeNewThreads, "takeNewThreads")
+                }
+                if limitsBeside { limits }
+                Spacer(minLength: 0)
+                icon(t("编辑 API"), action: "edit") {
+                    Image(systemName: "square.and.pencil").font(.panel(.sm)).foregroundColor(palette.muted)
+                }
+                icon(t("连接测试"), action: "testing") {
+                    ConnectionTestPulseIcon(color: palette.muted)
+                }
             }
-            if provider.showNewThreads {
-                policy("新线程", provider.takeNewThreads, "takeNewThreads")
-            }
-            limit(provider.concurrencyLabel, "concurrency", provider.maxConcurrency > 0)
-            limit(provider.rpmLabel, "rpm", provider.maxRpm > 0)
-            Spacer(minLength: 0)
-            icon("编辑 API", action: "edit") {
-                Image(systemName: "square.and.pencil").font(.panel(.sm)).foregroundColor(palette.muted)
-            }
-            icon("连接测试", action: "testing") {
-                ConnectionTestPulseIcon(color: palette.muted)
-            }
+            if !limitsBeside { HStack(spacing: 4) { limits } }
         }
         .fixedSize(horizontal: false, vertical: true)
         .disabled(busy)
+    }
+
+    private var limitsBeside: Bool {
+        guard provider.showCodexPolicies, provider.showNewThreads else { return true }
+        let words = [t("压缩后"), t("新线程"), provider.concurrencyLabel, provider.rpmLabel].joined()
+        let font = NSFont.systemFont(ofSize: PanelType.xs.rawValue, weight: .medium)
+        let marks: CGFloat = provider.handoffAfterCompaction || provider.takeNewThreads ? 24 : 0
+        // The padding of the four, what is between them, and the two icons.
+        let around: CGFloat = 4 * 14 + 5 * 4 + 2 * 24 + marks
+        return (words as NSString).size(withAttributes: [.font: font]).width + around <= 354
+    }
+
+    @ViewBuilder
+    private var limits: some View {
+        limit(provider.concurrencyLabel, "concurrency", provider.maxConcurrency > 0)
+        limit(provider.rpmLabel, "rpm", provider.maxRpm > 0)
     }
 
     private func policy(_ label: String, _ on: Bool, _ field: String) -> some View {
@@ -1850,18 +1887,18 @@ struct ProviderRow: View, Equatable {
 
     private func menu() -> [QuickPopupItemSpec] {
         var items = [
-            QuickPopupItemSpec(title: "编辑 API", action: { openInMain("edit") }),
-            QuickPopupItemSpec(title: "连接测试", action: { openInMain("testing") }),
+            QuickPopupItemSpec(title: t("编辑 API"), action: { openInMain("edit") }),
+            QuickPopupItemSpec(title: t("连接测试"), action: { openInMain("testing") }),
         ]
         if provider.canReset == true {
-            items.append(QuickPopupItemSpec(title: "重置熔断") {
+            items.append(QuickPopupItemSpec(title: t("重置熔断")) {
                 store.act("resetProvider", ["id": provider.id])
             })
         }
         return items + [
             .separator,
-            QuickPopupItemSpec(title: "上移", enabled: provider.canMoveUp) { store.move(provider.id, by: -1) },
-            QuickPopupItemSpec(title: "下移", enabled: provider.canMoveDown) { store.move(provider.id, by: 1) },
+            QuickPopupItemSpec(title: t("上移"), enabled: provider.canMoveUp) { store.move(provider.id, by: -1) },
+            QuickPopupItemSpec(title: t("下移"), enabled: provider.canMoveDown) { store.move(provider.id, by: 1) },
         ]
     }
 }
@@ -1883,7 +1920,7 @@ private struct RefreshQuota: View {
         }
         .buttonStyle(PanelButton(palette: palette, width: 20))
         .disabled(provider.quota.refreshDisabled)
-        .accessibilityLabel("刷新 \(provider.name) 额度")
+        .accessibilityLabel(t("刷新 \(provider.name) 额度"))
         .help(provider.quota.refreshTitle)
     }
 }
@@ -1999,15 +2036,17 @@ struct PanelFooter: View, Equatable {
         HStack(spacing: 2) {
             Button(action: { store.dispatch("openMain") }) {
                 HStack(spacing: 3) {
-                    Text("打开 Vela")
+                    Text(t("打开 Vela"))
                     Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
                 }
             }
             .buttonStyle(PanelButton(palette: palette, padding: 6))
-            Button("管理供应商") {
+            .fixedSize()
+            Button(t("管理供应商")) {
                 store.openMain("gateway", store.clientId.isEmpty ? [:] : ["clientId": store.clientId])
             }
             .buttonStyle(PanelButton(palette: palette, padding: 6))
+            .fixedSize()
             Spacer(minLength: 4)
             if let controls = controls {
                 if controls.showClamshell { clamshell(controls) }
@@ -2023,7 +2062,10 @@ struct PanelFooter: View, Equatable {
 
     private func clamshell(_ controls: ControlsCardModel) -> some View {
         HStack(spacing: 6) {
-            Text("合盖不休眠").accessibilityHidden(true)
+            Text(t("合盖不休眠"))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .accessibilityHidden(true)
             if controls.clamshellReadError != nil {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.panel(.xs))
@@ -2038,10 +2080,10 @@ struct PanelFooter: View, Equatable {
             )
             .toggleStyle(PanelSwitch(palette: palette, height: 16))
             .disabled(controls.clamshellDisabled || switching)
-            .accessibilityLabel("合盖不休眠")
+            .accessibilityLabel(t("合盖不休眠"))
         }
         .padding(.trailing, 4)
-        .help(controls.clamshellReadError ?? "用电池时合上盖子也不休眠")
+        .help(controls.clamshellReadError ?? t("用电池时合上盖子也不休眠"))
     }
 
     private func quit(_ controls: ControlsCardModel) -> some View {
@@ -2049,7 +2091,7 @@ struct PanelFooter: View, Equatable {
         let quitting = clients.first(where: { $0.0 == controls.quitBusy })?.1
         return Group {
             if let quitting = quitting {
-                ProgressView().controlSize(.mini).help("正在退出 \(quitting)…")
+                ProgressView().controlSize(.mini).help(t("正在退出 \(quitting)…"))
             } else {
                 Image(systemName: "ellipsis").font(.panel(.sm, .semibold))
             }
@@ -2062,10 +2104,10 @@ struct PanelFooter: View, Equatable {
             QuickPopupMenuOverlay(
                 isEnabled: quitting == nil && !switching,
                 opens: .left,
-                accessibilityTitle: "退出客户端",
+                accessibilityTitle: t("退出客户端"),
                 items: {
                     clients.map { target, name in
-                        QuickPopupItemSpec(title: "退出 \(name)") {
+                        QuickPopupItemSpec(title: t("退出 \(name)")) {
                             store.dispatch("forceQuit", ["target": target])
                         }
                     }
@@ -2092,7 +2134,7 @@ struct PanelToasts: View {
     private var toasts: [Toast] {
         let model = store.model
         let texts: [(String, String?, Bool, String?)] = [
-            ("decode", store.decodeFailed ? "面板数据格式不符，显示的是上一次的内容" : nil, true, nil),
+            ("decode", store.decodeFailed ? t("面板数据格式不符，显示的是上一次的内容") : nil, true, nil),
             ("power", model.remote ? nil : model.controls.powerError, true, "dismissPowerError"),
             ("error", model.errorBanner, true, "dismissError"),
             ("notice", model.noticeBanner, false, "dismissNotice"),
@@ -2123,7 +2165,7 @@ struct PanelToasts: View {
                                 .foregroundColor(palette.muted)
                         }
                         .buttonStyle(PanelButton(palette: palette, height: 20, width: 20))
-                        .accessibilityLabel("关闭提示")
+                        .accessibilityLabel(t("关闭提示"))
                     }
                 }
                 .font(.panel(.sm))
@@ -2199,13 +2241,13 @@ struct LimitSheet: View {
 
     var body: some View {
         Sheet(palette: palette, width: 264, close: store.closeLimit) {
-            Text("\(draft.providerName) · \(draft.kind == "rpm" ? "RPM 上限" : "并发上限")")
+            Text(draft.kind == "rpm" ? t("\(draft.providerName) · RPM 上限") : t("\(draft.providerName) · 并发上限"))
                 .font(.panel(.md, .semibold))
                 .foregroundColor(palette.ink)
                 .lineLimit(1)
                 .truncationMode(.middle)
             VStack(alignment: .leading, spacing: 5) {
-                Text("上限（0 不限）").font(.panel(.sm)).foregroundColor(palette.muted)
+                Text(t("上限（0 不限）")).font(.panel(.sm)).foregroundColor(palette.muted)
                 TextField("0", text: $value, onCommit: submit)
                     .focused($focused)
                     .textFieldStyle(.plain)
@@ -2218,7 +2260,7 @@ struct LimitSheet: View {
                         RoundedRectangle(cornerRadius: Metric.small, style: .continuous)
                             .strokeBorder(focused ? palette.accent : palette.lineStrong, lineWidth: focused ? 1.5 : 0.5)
                     )
-                    .accessibilityLabel("上限（0 不限）")
+                    .accessibilityLabel(t("上限（0 不限）"))
                     .onAppear { DispatchQueue.main.async { focused = true } }
             }
             if let error = store.model.limitError, !error.isEmpty {
@@ -2230,11 +2272,11 @@ struct LimitSheet: View {
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
                 Button(action: store.closeLimit) {
-                    Text("取消").font(.panel(.sm, .medium)).foregroundColor(palette.ink)
+                    Text(t("取消")).font(.panel(.sm, .medium)).foregroundColor(palette.ink)
                 }
                 .buttonStyle(PanelButton(palette: palette, kind: .filled, height: 28, padding: 14))
                 Button(action: submit) {
-                    Text(store.model.busy ? "保存中…" : "保存")
+                    Text(store.model.busy ? t("保存中…") : t("保存"))
                         .font(.panel(.sm, .medium))
                         .foregroundColor(palette.onAccent)
                 }
@@ -2273,7 +2315,7 @@ struct QuotaSheet: View {
         GeometryReader { panel in
             Sheet(palette: palette, width: 388, close: { store.showDetail(nil) }) {
                 HStack(spacing: 8) {
-                    Text("\(provider.name) 额度")
+                    Text(t("\(provider.name) 额度"))
                         .font(.panel(.md, .semibold))
                         .foregroundColor(palette.ink)
                         .lineLimit(1)
@@ -2283,7 +2325,7 @@ struct QuotaSheet: View {
                         Image(systemName: "xmark").font(.panel(.sm, .medium)).foregroundColor(palette.muted)
                     }
                     .buttonStyle(PanelButton(palette: palette, width: 24))
-                    .accessibilityLabel("关闭额度详情")
+                    .accessibilityLabel(t("关闭额度详情"))
                 }
                 ScrollView(.vertical) {
                     content.background(
@@ -2326,13 +2368,13 @@ struct QuotaSheet: View {
                         Spacer(minLength: 4)
                         if let expires = subscription.expiresText { note(expires) }
                     }
-                    plans("周期", unit: subscription.unitBadge, subscription.plans)
+                    plans(t("周期"), unit: subscription.unitBadge, subscription.plans)
                 }
                 .padding(10)
                 .background(ground)
             }
             if !detail.standalonePlans.isEmpty {
-                plans("额度", unit: detail.standaloneUnit, detail.standalonePlans)
+                plans(t("额度"), unit: detail.standaloneUnit, detail.standalonePlans)
                     .padding(10)
                     .background(ground)
             }
@@ -2363,7 +2405,7 @@ struct QuotaSheet: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                         .rotationEffect(.degrees(store.usageOpen ? 90 : 0))
-                    Text("用量统计").font(.panel(.sm, .medium))
+                    Text(t("用量统计")).font(.panel(.sm, .medium))
                 }
                 .foregroundColor(palette.muted)
             }
@@ -2371,7 +2413,7 @@ struct QuotaSheet: View {
             .padding(.leading, -6)
             if store.usageOpen {
                 VStack(spacing: 5) {
-                    cells("时间", "请求", "Token", "费用").foregroundColor(palette.muted)
+                    cells(t("时间"), t("请求"), "Token", t("费用")).foregroundColor(palette.muted)
                     ForEach(detail.usageRows) { row in
                         cells(row.label, row.requests, row.tokens, row.cost).foregroundColor(palette.ink)
                     }
@@ -2384,7 +2426,10 @@ struct QuotaSheet: View {
 
     private func cells(_ first: String, _ rest: String...) -> some View {
         HStack {
-            Text(first).foregroundColor(palette.muted).frame(width: 44, alignment: .leading)
+            Text(first)
+                .minimumScaleFactor(0.8)
+                .foregroundColor(palette.muted)
+                .frame(width: 44, alignment: .leading)
             ForEach(Array(rest.enumerated()), id: \.offset) { _, text in
                 Text(text).frame(maxWidth: .infinity, alignment: .trailing)
             }
@@ -2396,9 +2441,9 @@ struct QuotaSheet: View {
     private func plans(_ label: String, unit: String?, _ rows: [QuotaPlanRowModel]) -> some View {
         VStack(spacing: 6) {
             planLine(
-                Text(unit.map { "\(label)（\($0)）" } ?? label),
-                Text("剩余"),
-                Text("已用 / 上限")
+                Text(unit.map { t("\(label)（\($0)）") } ?? label),
+                Text(t("剩余")),
+                Text(t("已用 / 上限"))
             )
             .font(.panel(.xs))
             .foregroundColor(palette.muted)
@@ -2733,6 +2778,9 @@ struct QuickPanelRootView: View {
         .clipShape(shape)
         .overlay(shape.strokeBorder(palette.lineStrong, lineWidth: 0.5))
         .environment(\.colorScheme, palette.isDark ? .dark : .light)
+        // In another language it is another panel: parts of it draw themselves
+        // again for what Rust tells alone.
+        .id(store.model.language)
     }
 
     private func top(_ palette: QuickPalette) -> some View {
@@ -2798,27 +2846,27 @@ struct QuickPanelRootView: View {
             let open = { store.openMain("gateway", ["clientId": gateway.clientId]) }
             if let name = gateway.unattached {
                 EmptyNote(
-                    title: "尚未接入 \(name)",
-                    detail: "请先在主窗口导入并接入 \(name)",
-                    button: "导入并接入",
+                    title: t("尚未接入 \(name)"),
+                    detail: t("请先在主窗口导入并接入 \(name)"),
+                    button: t("导入并接入"),
                     alone: !listed,
                     palette: palette,
                     action: open
                 )
             } else {
-                EmptyNote(title: "尚无供应商", button: "添加供应商", alone: !listed, palette: palette, action: open)
+                EmptyNote(title: t("尚无供应商"), button: t("添加供应商"), alone: !listed, palette: palette, action: open)
             }
         } else if let absent = model.absent {
             EmptyNote(
                 title: absent.title,
                 detail: absent.detail,
                 busy: absent.busy,
-                button: absent.retry ? "重试" : nil,
+                button: absent.retry ? t("重试") : nil,
                 alone: true,
                 palette: palette
             ) { store.dispatch("retry", ["instanceId": store.instanceId]) }
         } else {
-            EmptyNote(title: "未显示平台", button: "设置平台", alone: true, palette: palette) {
+            EmptyNote(title: t("未显示平台"), button: t("设置平台"), alone: true, palette: palette) {
                 store.openMain("settings")
             }
         }
@@ -2920,6 +2968,7 @@ final class QuickPanelController: NSObject {
 
     private func show() {
         let panel = ensurePanel()
+        panel.title = t("Vela 快捷面板")
         applyAppearance(store.model.appearanceMode)
         anchor = trayAnchor()
         fit(opening: true)
@@ -2948,7 +2997,6 @@ final class QuickPanelController: NSObject {
             backing: .buffered,
             defer: false
         )
-        made.title = "Vela 快捷面板"
         made.isFloatingPanel = true
         made.level = .popUpMenu
         made.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
@@ -3115,8 +3163,13 @@ public func vela_macos_effective_dark() -> Bool {
 }
 
 @_cdecl("vela_quick_init")
-public func vela_quick_init(_ callback: @escaping @convention(c) (UnsafePointer<CChar>?) -> Void) {
+public func vela_quick_init(
+    _ callback: @escaping @convention(c) (UnsafePointer<CChar>?) -> Void,
+    _ words: @escaping @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> UnsafePointer<CChar>?
+) {
     dispatchPrecondition(condition: .onQueue(.main))
+    // Before the panel's own first words.
+    askWords = words
     QuickPanelController.shared.setCallback(callback)
 }
 

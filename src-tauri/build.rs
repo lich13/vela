@@ -44,6 +44,7 @@ fn build_seeds() {
 fn build_quick() {
     println!("cargo:rerun-if-changed=native/quick_panel.swift");
     println!("cargo:rerun-if-changed=native/tray_menu.swift");
+    println!("cargo:rerun-if-changed=native/words.swift");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -92,6 +93,7 @@ fn build_quick() {
             sdk,
             "native/quick_panel.swift",
             "native/tray_menu.swift",
+            "native/words.swift",
             "-o",
             lib.to_str().unwrap(),
         ],
