@@ -759,9 +759,10 @@ pub(super) struct Filter {
     body: Body,
     /// What came of an event that is not whole yet.
     held: Vec<u8>,
-    /// How much of `held` was looked through for the event's end: up to the
-    /// start of the last line.
+    /// Where the last line of `held` starts.
     line: usize,
+    /// How much of `held` was looked through for that line's end.
+    seen: usize,
 }
 /// What the body of an accepted answer is. All but the events are read whole.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -782,6 +783,7 @@ impl Filter {
             body,
             held: Vec::new(),
             line: 0,
+            seen: 0,
         })
     }
     /// What can be sent of the body now that `data` came.
@@ -810,33 +812,40 @@ impl Filter {
         self.held.extend_from_slice(&data);
         let mut held = std::mem::take(&mut self.held);
         let ready = self.ready(&held);
-        if ready == 0 && held.len() > EVENT_LIMIT {
-            self.line = 0;
+        if ready > 0 {
+            self.held = held.split_off(ready);
+            return Ok(self.events(held.into()));
+        }
+        if held.len() > EVENT_LIMIT {
+            (self.line, self.seen) = (0, 0);
             return Ok(held.into());
         }
-        self.held = held.split_off(ready);
-        Ok(self.events(held.into()))
+        self.held = held;
+        Ok(Bytes::new())
     }
     /// How much of `data` is whole events, comments and blank lines. A line
     /// that ends in a carriage return is not over until what follows shows
-    /// whether a line feed is part of its end. `line` is left at the start of
-    /// the last line of what stays.
+    /// whether a line feed is part of its end. `line` and `seen` are left as
+    /// they are of what stays.
     fn ready(&mut self, data: &[u8]) -> usize {
         let mut ready = 0;
-        while let Some(end) = memchr::memchr2(b'\r', b'\n', &data[self.line..]) {
-            let end = self.line + end;
-            let next = match (data[end], data.get(end + 1)) {
-                (b'\r', None) => break,
-                (b'\r', Some(b'\n')) => end + 2,
+        loop {
+            let end = memchr::memchr2(b'\r', b'\n', &data[self.seen..]);
+            self.seen = end.map_or(data.len(), |end| self.seen + end);
+            let end = self.seen;
+            let next = match (data.get(end), data.get(end + 1)) {
+                (None, _) | (Some(b'\r'), None) => break,
+                (Some(b'\r'), Some(b'\n')) => end + 2,
                 _ => end + 1,
             };
             let comment = ready == self.line && data[self.line] == b':';
             if end == self.line || comment {
                 ready = next;
             }
-            self.line = next;
+            (self.line, self.seen) = (next, next);
         }
         self.line -= ready;
+        self.seen -= ready;
         ready
     }
     /// What is still held, once no more comes: an answer read whole, or an
@@ -847,7 +856,7 @@ impl Filter {
             let last = std::mem::take(self.decoder.sink());
             self.held.extend(last);
         }
-        self.line = 0;
+        (self.line, self.seen) = (0, 0);
         let held = Bytes::from(std::mem::take(&mut self.held));
         match self.body {
             Body::Events => {}
@@ -1033,6 +1042,30 @@ mod tests {
         }
         assert_eq!(said("—", 1), None);
         assert_eq!(said(r"\ud83d\ude00", 6), None);
+    }
+
+    /// However long an event is, what came of it is neither moved nor looked
+    /// through again until its end comes.
+    #[test]
+    fn a_long_event_is_held_in_place_while_it_comes() {
+        let audience = Audience::new(ClientId::Codex, "/v1/responses", Vec::new().into());
+        let mut filter = Filter::new(audience, "", Body::Events).unwrap();
+        let mut told = filter.feed("data: {\"delta\":\"".into()).unwrap().len();
+        filter.held.reserve(1 << 20);
+        let at = filter.held.as_ptr();
+        for _ in 0..64 {
+            told += filter.feed(vec![b'x'; 4096].into()).unwrap().len();
+            assert_eq!(filter.held.as_ptr(), at);
+            assert_eq!(filter.seen, filter.held.len());
+        }
+        assert_eq!(told, 0);
+        // A line's end may come cut in two.
+        assert!(filter.feed("\"}\r".into()).unwrap().is_empty());
+        assert_eq!(filter.seen, filter.held.len() - 1);
+        assert!(filter.feed("\n\r".into()).unwrap().is_empty());
+        let event = filter.feed("\ndata: ".into()).unwrap();
+        assert_eq!(event.len(), 16 + 64 * 4096 + 2 + 4);
+        assert_eq!(filter.held, b"data: ");
     }
 
     #[test]
