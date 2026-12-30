@@ -20,6 +20,29 @@ const RECEIVING: [Receiving, string][] = [
   ["both", tr`新对话与压缩后的对话`],
 ];
 
+/** What is said of the model and effort each kind of request is taken over with. */
+const TAKEOVERS = {
+  compaction: {
+    model: tr`压缩模型`,
+    modelHint: tr`填写后，不论客户端请求什么模型，压缩请求都改用该模型；留空则沿用客户端请求的模型`,
+    effort: tr`压缩思考强度`,
+    effortHint: tr`选定后，压缩请求改用该思考强度，不沿用原线程的；跟随客户端则不改动`,
+  },
+  auxiliary: {
+    model: tr`辅助模型`,
+    modelHint: tr`填写后，不论客户端请求什么模型，辅助请求都改用该模型；留空则沿用客户端请求的模型`,
+    effort: tr`辅助思考强度`,
+    effortHint: tr`选定后，辅助请求改用该思考强度，不沿用原线程的；跟随客户端则不改动`,
+  },
+  // A search has no thread whose effort it would otherwise keep.
+  webSearch: {
+    model: tr`搜索模型`,
+    modelHint: tr`填写后，不论客户端请求什么模型，网络搜索请求都改用该模型；留空则沿用客户端请求的模型`,
+    effort: tr`搜索思考强度`,
+    effortHint: tr`选定后，网络搜索请求改用该思考强度；跟随客户端则不改动`,
+  },
+};
+
 /** The provider's listed models, as suggestions: none where they cannot be read. */
 function useSuggestions(clientId: ClientId, providerId: string | undefined, wanted: boolean) {
   const [models, setModels] = useState<string[]>([]);
@@ -130,25 +153,18 @@ export default function ProviderUses({
       ),
     ];
   };
-  // The model and effort a takeover sends its requests with. A search has no
-  // thread whose effort it would otherwise keep.
-  const takeoverModel = (
-    name: string,
-    requests: string,
-    kind: "compaction" | "auxiliary" | "webSearch",
-  ) => {
-    const model = `${kind}Model` as const,
+  // The model and effort a takeover sends its requests with.
+  const takeoverModel = (kind: keyof typeof TAKEOVERS) => {
+    const says = TAKEOVERS[kind],
+      model = `${kind}Model` as const,
       effort = `${kind}Effort` as const;
     return (
       <>
-        <label
-          className="provider-use-field"
-          title={tr`填写后，不论客户端请求什么模型，${requests}都改用该模型；留空则沿用客户端请求的模型`}
-        >
+        <label className="provider-use-field" title={says.modelHint}>
           <span>{tr`模型`}</span>
           <input
             type="text"
-            aria-label={tr`${name}模型`}
+            aria-label={says.model}
             list={models.length ? suggestions : undefined}
             maxLength={256}
             spellCheck={false}
@@ -158,13 +174,10 @@ export default function ProviderUses({
             onChange={(e) => change({ [model]: e.target.value })}
           />
         </label>
-        <label
-          className="provider-use-field"
-          title={tr`选定后，${requests}改用该思考强度${kind === "webSearch" ? "" : tr`，不沿用原线程的`}；跟随客户端则不改动`}
-        >
+        <label className="provider-use-field" title={says.effortHint}>
           <span>{tr`强度`}</span>
           <select
-            aria-label={tr`${name}思考强度`}
+            aria-label={says.effort}
             value={values[effort]}
             disabled={busy}
             onChange={(e) => change({ [effort]: e.target.value })}
@@ -241,7 +254,7 @@ export default function ProviderUses({
             busy={busy}
             onChange={(takeCompaction) => change({ takeCompaction })}
           >
-            {takeoverModel(tr`压缩`, tr`压缩请求`, "compaction")}
+            {takeoverModel("compaction")}
           </Use>
           <Use
             label={tr`辅助请求`}
@@ -250,7 +263,7 @@ export default function ProviderUses({
             busy={busy}
             onChange={(takeAuxiliary) => change({ takeAuxiliary })}
           >
-            {takeoverModel(tr`辅助`, tr`辅助请求`, "auxiliary")}
+            {takeoverModel("auxiliary")}
             {has.review && (
               <label
                 className="provider-use-note provider-use-name"
@@ -271,16 +284,16 @@ export default function ProviderUses({
       {has.search && (
         <Use
           label={tr`网络搜索`}
-          title={tr`勾选后，本供应商加入搜索队列：客户端搜索工具发出的网络搜索请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列。请只在供应商支持网络搜索时勾选${
+          title={
             clientId === "grok"
-              ? tr`。Grok 的搜索模型需指向 vela 或 vela/<模型 ID>（config.toml 的 [models] web_search），搜索请求才会经过网关`
-              : ""
-          }`}
+              ? tr`勾选后，本供应商加入搜索队列：客户端搜索工具发出的网络搜索请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列。请只在供应商支持网络搜索时勾选。Grok 的搜索模型需指向 vela 或 vela/<模型 ID>（config.toml 的 [models] web_search），搜索请求才会经过网关`
+              : tr`勾选后，本供应商加入搜索队列：客户端搜索工具发出的网络搜索请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列。请只在供应商支持网络搜索时勾选`
+          }
           checked={search}
           busy={busy}
           onChange={(takeWebSearch) => change({ takeWebSearch })}
         >
-          {has.searchModel && takeoverModel(tr`搜索`, tr`网络搜索请求`, "webSearch")}
+          {has.searchModel && takeoverModel("webSearch")}
         </Use>
       )}
       {has.tools && (

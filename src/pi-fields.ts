@@ -55,7 +55,7 @@ const resource = (key: string, label: string, hint: string): PiField => ({
 
 /** From pi 1.9.0's settings reference, grouped as the configuration page shows them. */
 export const piFields: Record<string, PiField[]> = {
-  [tr`模型`]: [
+  model: [
     {
       path: ["defaultProvider"],
       label: tr`默认 provider`,
@@ -124,7 +124,7 @@ export const piFields: Record<string, PiField[]> = {
       tr`provider 从请求中丢弃推理内容时提示`,
     ),
   ],
-  [tr`交互`]: [
+  interaction: [
     {
       path: ["steeringMode"],
       label: tr`引导消息`,
@@ -186,7 +186,7 @@ export const piFields: Record<string, PiField[]> = {
       hint: tr`未单独设置的项目如何处理信任；只在 agent 目录的设置中生效`,
     },
   ],
-  [tr`工具`]: [
+  tools: [
     {
       path: ["defaultTools"],
       label: tr`默认工具`,
@@ -215,7 +215,7 @@ export const piFields: Record<string, PiField[]> = {
       section: "codemode",
     },
   ],
-  [tr`会话与压缩`]: [
+  compaction: [
     {
       path: ["sessionDir"],
       label: tr`会话目录`,
@@ -278,7 +278,7 @@ export const piFields: Record<string, PiField[]> = {
       section: tr`分支摘要`,
     },
   ],
-  [tr`显示`]: [
+  display: [
     {
       path: ["theme"],
       label: tr`主题`,
@@ -487,7 +487,7 @@ export const piFields: Record<string, PiField[]> = {
       section: "Markdown",
     },
   ],
-  [tr`网络与重试`]: [
+  network: [
     {
       path: ["transport"],
       label: tr`传输方式`,
@@ -613,7 +613,7 @@ export const piFields: Record<string, PiField[]> = {
       hint: tr`pi update 更新自身时运行的命令及参数，可用 {packageName}、{version}、{installSpec}；只在 agent 目录的设置中生效`,
     },
   ],
-  [tr`资源`]: [
+  resources: [
     {
       path: ["enableSkillCommands"],
       label: tr`技能命令`,
@@ -630,7 +630,7 @@ export const piFields: Record<string, PiField[]> = {
     resource("prompts", tr`提示模板`, tr`提示模板文件或目录`),
     resource("themes", tr`主题`, tr`主题文件或目录`),
   ],
-  [tr`高级`]: [
+  advanced: [
     {
       path: ["collapseChangelog"],
       label: tr`精简更新日志`,

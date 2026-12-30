@@ -1,3 +1,5 @@
+import { createElement, Fragment, type ReactNode } from "react";
+
 /**
  * The words of the interface. The source is written in Simplified Chinese and
  * is itself the key: `tr` looks up what it says in the language shown, and
@@ -76,6 +78,28 @@ export function tr(parts: TemplateStringsArray, ...values: unknown[]): string {
     ? String.raw({ raw: parts }, ...values)
     : fill(found, values);
 }
+
+type Said = string | false | null | undefined;
+const joined = (by: string, latin: string) => (texts: readonly Said[]) =>
+  texts.filter(Boolean).join(locale === "en" ? latin : by);
+/** Things named one after another. */
+export const listOf = joined(cjk`、`, ", ");
+/** What is said of one thing, one after another on a line. */
+export const clauses = joined(cjk`；`, "; ");
+/** Sentences that follow one another, each with its own full stop. */
+export const sentences = joined("", " ");
+
+/** Holds the place in a `tr` of the element of `woven` at this index. */
+export const slot = (at: number) => `\0${at}\0`;
+/** A sentence with elements in it, wherever the language shown has them. */
+export const woven = (text: string, ...elements: ReactNode[]) =>
+  createElement(
+    Fragment,
+    null,
+    ...text
+      .split("\0")
+      .map((part, i) => (i % 2 ? elements[Number(part)] : part)),
+  );
 
 const PLACE = /\{\d+\}/;
 /** Sentences with values in them, by what stands around those. */

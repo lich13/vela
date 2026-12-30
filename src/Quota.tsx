@@ -1,4 +1,5 @@
-import { cjk, tr } from "./i18n";
+import { cjk, localeTag, said, slot, tr, woven } from "./i18n";
+import { dateTime } from "./short-time";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -243,7 +244,7 @@ function emptyQuota(p: Provider): ProviderQuota {
   };
 }
 const number = (n: number) =>
-  n.toLocaleString(undefined, { maximumFractionDigits: 3 });
+  n.toLocaleString(localeTag(), { maximumFractionDigits: 3 });
 // A capsule shows whole units from 1 up and two decimals below, cut off rather
 // than rounded so it never overstates the balance. Micro-units come first:
 // 0.29 * 100 on its own would be cut to 0.28.
@@ -253,7 +254,7 @@ const capsuleNumber = (n: number) => {
   return (
     fine ? Math.trunc(micro / 1e4) / 100 : Math.trunc(micro / 1e6)
   ).toLocaleString(
-    undefined,
+    localeTag(),
     fine
       ? { minimumFractionDigits: 2, maximumFractionDigits: 2 }
       : { maximumFractionDigits: 0 },
@@ -264,13 +265,16 @@ const amount = (p: QuotaPlan) =>
     ? tr`无限制`
     : p.remaining == null
       ? tr`未返回剩余额度`
-      : `${number(p.remaining)} ${p.unit}`;
+      : `${number(p.remaining)} ${said(p.unit)}`;
 const capsuleAmount = (p: QuotaPlan, missing = tr`未返回剩余额度`) =>
   p.unlimited
     ? tr`无限制`
     : p.remaining == null
       ? missing
-      : `${capsuleNumber(p.remaining)} ${p.unit}`;
+      : `${capsuleNumber(p.remaining)} ${said(p.unit)}`;
+/** Whether it is what a New API key has left, and not the account's balance. */
+const ofKey = (p: QuotaPlan) =>
+  p.kind ? p.kind === "key" : p.name === cjk`Key 额度`;
 const isWalletPlaceholderName = (name?: string | null) =>
   !name ||
   /^(钱包余额|账户余额|余额|钱包|未识别套餐|订阅|wallet(\s*balance)?|account\s*balance|balance)$/i.test(
@@ -279,11 +283,11 @@ const isWalletPlaceholderName = (name?: string | null) =>
 const pad2 = (n: number) => String(n).padStart(2, "0");
 const date = (value: string | number) => {
   const d = new Date(value);
-  return Number.isNaN(d.valueOf()) ? "" : d.toLocaleString();
+  return Number.isNaN(d.valueOf()) ? "" : dateTime(d);
 };
 const shortDate = (value: string | number) => {
   const d = new Date(value);
-  return Number.isNaN(d.valueOf()) ? "" : d.toLocaleDateString();
+  return Number.isNaN(d.valueOf()) ? "" : d.toLocaleDateString(localeTag());
 };
 const resetTime = (value: string | number) => {
   const d = new Date(value);
@@ -365,11 +369,11 @@ function QuotaPlans({ plans, label = tr`周期` }: { plans: QuotaPlan[]; label?:
   if (!plans.length) return null;
   const unit = plans.every((p) => p.unit === plans[0].unit) ? plans[0].unit : null;
   const value = (n: number | null, p: QuotaPlan) =>
-    n == null ? "—" : `${number(n)}${unit ? "" : ` ${p.unit}`}`;
+    n == null ? "—" : `${number(n)}${unit ? "" : ` ${said(p.unit)}`}`;
   return <table className="quota-plan-table">
-    <thead><tr><th scope="col">{label}{unit && <span className="quota-unit">{unit}</span>}</th><th scope="col">{tr`剩余`}</th><th scope="col">{tr`已用 / 上限`}</th></tr></thead>
+    <thead><tr><th scope="col">{label}{unit && <span className="quota-unit">{said(unit)}</span>}</th><th scope="col">{tr`剩余`}</th><th scope="col">{tr`已用 / 上限`}</th></tr></thead>
     <tbody>{plans.map((p, i) => <tr key={i}>
-      <th scope="row"><span>{p.name}</span>{p.resetAt && <time title={date(p.resetAt) || p.resetAt}>{tr`重置`} {resetTime(p.resetAt) || p.resetAt}</time>}</th>
+      <th scope="row"><span>{said(p.name)}</span>{p.resetAt && <time title={date(p.resetAt) || p.resetAt}>{tr`重置 ${resetTime(p.resetAt) || p.resetAt}`}</time>}</th>
       <td>{p.unlimited ? tr`无限制` : value(p.remaining, p)}</td>
       <td>{value(p.used, p)}<span className="quota-separator"> / </span>{p.unlimited ? "∞" : value(p.total, p)}</td>
     </tr>)}</tbody>
@@ -416,15 +420,19 @@ export function QuotaInfo({
     };
   }, [retryAt]);
   const loading = quota?.state === "loading";
-  const keyStatus = quota?.keyStatus;
-  const keyOnly = quota?.source === "newapi" && quota.plans[0]?.name === cjk`Key 额度`;
+  const keyStatus = said(quota?.keyStatus);
+  const failure = said(quota?.error);
+  const first = quota?.plans[0];
+  const keyOnly = quota?.source === "newapi" && !!first && ofKey(first);
   const formatHeadline = (fmt: (p: QuotaPlan) => string) =>
-    quota?.plans[0]
+    first
       ? keyOnly
-        ? quota.plans[0].unlimited
+        ? first.unlimited
           ? tr`Key 配额无限制`
-          : tr`Key 剩余 ${fmt(quota.plans[0])}`
-        : `${quota.plans[0].unlimited ? "" : tr`剩余 `}${fmt(quota.plans[0])}`
+          : tr`Key 剩余 ${fmt(first)}`
+        : first.unlimited
+          ? fmt(first)
+          : tr`剩余 ${fmt(first)}`
       : (keyStatus ??
         (quota?.state === "unsupported"
           ? tr`不可查询`
@@ -434,8 +442,8 @@ export function QuotaInfo({
               ? tr`查询中…`
               : tr`未查询`));
   const headline = formatHeadline(amount);
-  const compactHeadline = terse && quota?.plans[0]
-    ? capsuleAmount(quota.plans[0], tr`未返回额度`)
+  const compactHeadline = terse && first
+    ? capsuleAmount(first, tr`未返回额度`)
     : formatHeadline(capsuleAmount);
   const source = quota?.source ? QUOTA_SOURCES[quota.source] : "";
   const expiry = quota?.expiresAtUnix
@@ -457,7 +465,8 @@ export function QuotaInfo({
       : null;
   const subscriptionLabel = subscriptionName || (subscriptions.length > 1 ? tr`${subscriptions.length} 个套餐` : null);
   const repeatedSubscriptionSummary = quota?.source === "sub2api" && subscriptions.length === 1 &&
-    subscriptions[0].plans.length > 0 && quota.plans[0]?.name === (subscriptions[0].name ?? cjk`订阅`);
+    subscriptions[0].plans.length > 0 && !!first &&
+    (first.kind ? first.kind === "subscription" : first.name === (subscriptions[0].name ?? cjk`订阅`));
   const standalonePlans = (quota?.plans ?? []).filter((plan, index) => {
     // Sub2API's single-subscription summary combines the most restrictive
     // remaining amount with a different window's usage. It belongs only in the
@@ -479,8 +488,8 @@ export function QuotaInfo({
             {quota?.plans.length ? compactHeadline : (keyStatus ?? "—")}
           </button>
         <button
-          className={`icon-button${quota?.error ? " quota-query-error" : ""}`}
-          title={quota?.error ?? tr`刷新额度`}
+          className={`icon-button${failure ? " quota-query-error" : ""}`}
+          title={failure ?? tr`刷新额度`}
           disabled={
             loading ||
             Boolean(quota?.retryAt && quota.retryAt > Date.now() / 1000)
@@ -528,10 +537,11 @@ export function QuotaInfo({
       {keyStatus && quota && quota.plans.length > 0 && <div className="quota-notices">
         <span className="quota-warning">{keyStatus}</span>
       </div>}
-      {quota?.error && (
+      {failure && (
         <div className="quota-error" role="status">
-          {quota.error}
-          {quota.retryAt ? tr` · ${date(quota.retryAt * 1000)} 后重试` : ""}
+          {retryAt
+            ? tr`${failure} · ${date(retryAt * 1000)} 后重试`
+            : failure}
         </div>
       )}
       {subscriptions.map((subscription, i) => <section className="quota-subscription-detail" key={i} aria-label={subscription.name ?? tr`未识别套餐`}>
@@ -543,7 +553,7 @@ export function QuotaInfo({
         <QuotaPlans plans={subscription.plans} />
       </section>)}
       {standalonePlans.length > 0 && <section className="quota-subscription-detail" aria-label={tr`额度窗口`}><QuotaPlans plans={standalonePlans} label={tr`额度`} /></section>}
-      {expiry && <div className="quota-key-expiry">{tr`Key 到期`} <time title={expiryTitle || undefined}>{expiry}</time></div>}
+      {expiry && <div className="quota-key-expiry">{woven(tr`Key 到期 ${slot(0)}`, <time title={expiryTitle || undefined}>{expiry}</time>)}</div>}
       {quota && (quota.today || quota.totalUsage) && <details className="quota-usage">
         <summary>{tr`用量统计`}</summary>
         <table><thead><tr><th scope="col">{tr`时间`}</th><th scope="col">{tr`请求`}</th><th scope="col">Token</th><th scope="col">{tr`费用`}</th></tr></thead>

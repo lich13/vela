@@ -123,7 +123,9 @@ export default function QuickProvider({
         <button
           type="button"
           className="icon-button quick-more"
-          aria-label={tr`${open ? tr`收起` : tr`展开`} ${p.name} 的设置`}
+          aria-label={
+            open ? tr`收起 ${p.name} 的设置` : tr`展开 ${p.name} 的设置`
+          }
           aria-expanded={open}
           title={open ? tr`收起` : tr`展开接收范围、上限、编辑与测试`}
           onClick={toggle}

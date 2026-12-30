@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import {
   Suspense,
   lazy,
@@ -73,7 +73,7 @@ export function useInstanceSelect(confirm?: () => Promise<boolean>) {
         ? state.connection.status
         : ("local" as const),
     /** What failed other than the connection itself, where that is told elsewhere. */
-    failure: offline && failure === state.connection.error ? "" : failure,
+    failure: offline && failure === said(state.connection.error) ? "" : failure,
   };
 }
 const statusLabel = {

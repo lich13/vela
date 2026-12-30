@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { clauses, tr } from "./i18n";
 import type { ReactNode } from "react";
 import {
   Braces,
@@ -193,9 +193,12 @@ export default function ConfigFrame({
       )}
       {error && (
         <div className="banner error" role="alert">
-          {error.message}
-          {error.line ? tr`（第 ${error.line} 行）` : ""}
-          {kept && dirty && tr`；草稿已保留`}
+          {clauses([
+            error.line
+              ? tr`${error.message}（第 ${error.line} 行）`
+              : error.message,
+            kept && dirty && tr`草稿已保留`,
+          ])}
         </div>
       )}
       <div className="config-body" inert={locked && busy}>

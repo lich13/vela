@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { localeTag, said, tr } from "./i18n";
 import { ChevronLeft, ChevronRight, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { command } from "./bridge";
@@ -318,7 +318,7 @@ export default function EventLog({
   };
   usePageRefresh(refresh);
 
-  const problem = error || log.error || read?.error;
+  const problem = error || log.error || said(read?.error);
   const narrowed = Object.values(filters).some(Boolean);
   const pages = Math.max(1, Math.ceil((read?.total ?? 0) / PAGE));
   const body = useKeptScroll<HTMLDivElement>("logs", scope);
@@ -428,7 +428,7 @@ export default function EventLog({
       </div>
       {read && (
         <div className="event-pagination">
-          <span>{tr`${read.total.toLocaleString()} 条`}</span>
+          <span>{tr`${read.total.toLocaleString(localeTag())} 条`}</span>
           <button
             className="icon-button"
             aria-label={tr`上一页`}

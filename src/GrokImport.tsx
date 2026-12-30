@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import type { GrokImportPreview } from "./bridge-contracts";
@@ -63,6 +63,8 @@ export default function GrokImport({
     };
   }, []);
   const model = preview?.models.find((m) => m.key === preview.selected);
+  const failure =
+    error || previewError || said(preview?.error || model?.error);
   return (
     <Modal title={tr`接入 Grok 当前配置`} close={close} busy={busy} compact>
       <label>
@@ -92,19 +94,19 @@ export default function GrokImport({
         <summary>{tr`配置来源`}</summary>
         <dl className="import-summary">
           <dt>{tr`读取层`}</dt>
-          <dd>{preview?.layers?.join(" → ") || tr`用户配置`}</dd>
+          <dd>{preview?.layers?.map((l) => said(l)).join(" → ") || tr`用户配置`}</dd>
           <dt>{tr`模型来源`}</dt>
-          <dd>{preview?.modelSource || tr`未知`}</dd>
+          <dd>{said(preview?.modelSource) || tr`未知`}</dd>
           <dt>{tr`协议`}</dt>
           <dd>{model?.protocol || tr`未识别`}</dd>
         </dl>
         {preview?.unknown?.map((message) => (
-          <p key={message}>{message}</p>
+          <p key={message}>{said(message)}</p>
         ))}
       </details>
-      {(error || previewError || preview?.error || model?.error) && (
+      {failure && (
         <p className="form-error" role="alert">
-          {error || previewError || preview?.error || model?.error}
+          {failure}
         </p>
       )}
       <footer className="modal-actions">

@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -236,7 +236,7 @@ export default function CodexAccounts({
       {official?.state === "conflict" || official?.state === "unavailable" ? (
         <div className="banner error" role="alert">
           <AlertTriangle size={14} />
-          <span>{official.error}</span>
+          <span>{said(official.error)}</span>
           {(official.enabled || official.accountId) && (
             <button
               className="text-button"
@@ -303,7 +303,7 @@ export default function CodexAccounts({
                           : undefined
                       }
                     >
-                      {a.subscription?.label || tr`未识别`}
+                      {said(a.subscription?.label) || tr`未识别`}
                     </span>
                   )}
                   {connected && <span className="tag">{tr`官方连接`}</span>}

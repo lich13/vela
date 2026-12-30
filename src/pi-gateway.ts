@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { cjk, listOf, said, tr } from "./i18n";
 import { clientName } from "./usage-types";
 import type {
   PiGatewayInfo,
@@ -26,7 +26,7 @@ export const piNodes: readonly string[] = [
  * nodes, as Rust's `pi_config::HIDDEN_KEY` spells it: the keys never leave
  * Rust, and a save keeps the one on disk.
  */
-export const piHiddenKey = tr`（由 Vela 网关管理，不在此显示）`;
+export const piHiddenKey = cjk`（由 Vela 网关管理，不在此显示）`;
 
 /**
  * What the gateway page says of pi: the version installed on the machine
@@ -80,7 +80,9 @@ export function piLinkNotes(link: PiLinkInfo): string[] {
       : []),
     ...(link.enabled && link.identityMissing
       ? [
-          tr`尚未记录 ${client} 的客户端身份，按 pi 自己的身份转发；正常启用 ${client} 网关并使用一次后生效${link.clientId === "codex" ? tr`，Codex 目录还需有有效的 installation_id` : ""}`,
+          link.clientId === "codex"
+            ? tr`尚未记录 ${client} 的客户端身份，按 pi 自己的身份转发；正常启用 ${client} 网关并使用一次后生效，Codex 目录还需有有效的 installation_id`
+            : tr`尚未记录 ${client} 的客户端身份，按 pi 自己的身份转发；正常启用 ${client} 网关并使用一次后生效`,
         ]
       : []),
     ...(node ? [node] : []),
@@ -108,8 +110,6 @@ export const piWebProviderNames: Record<PiWebProvider, string> = {
   gemini: "Gemini",
 };
 
-/** pi-web-access reads its settings once, as pi loads it. */
-export const piReloadHint = tr`重新加载 pi 后生效`;
 
 /**
  * What the row of pi's web search switch says: the file that cannot be read
@@ -123,13 +123,13 @@ export function piWebNotes(
   platforms: string[],
 ): string[] {
   return [
-    ...(web.error ? [web.error] : []),
+    ...(web.error ? [said(web.error)] : []),
     ...(web.enabled && !web.error && web.file === "modified"
       ? [tr`web-search.json 被外部修改，已停止写入`]
       : []),
     ...(web.enabled && !running ? [tr`pi 网关启用后写入`] : []),
     ...(web.enabled && web.backends.length === 0 && platforms.length > 0
-      ? [tr`接入 ${platforms.join(tr`、`)} 后写入`]
+      ? [tr`接入 ${listOf(platforms)} 后写入`]
       : []),
     ...web.pathOverrides.map(
       (name) => tr`环境变量 ${name} 可能让 pi-web-access 改读其他位置的配置`,
@@ -146,15 +146,20 @@ export function piWebBackendNotes(backend: PiWebBackend): string[] {
   const overridden = backend.overrides.map(
     (name) => tr`环境变量 ${name} 会覆盖 Vela 写入的配置`,
   );
-  const written = backend.written && overridden.length === 0;
+  const client = clientName(backend.clientId);
   return [
-    tr`经 ${clientName(backend.clientId)}${written ? tr` · 已写入` : ""}`,
-    ...(backend.skipped ? [backend.skipped] : []),
+    backend.written && !overridden.length
+      ? tr`经 ${client} · 已写入`
+      : tr`经 ${client}`,
+    ...(backend.skipped ? [said(backend.skipped)] : []),
     ...overridden,
   ];
 }
 
-/** What turning pi's web search on or off, or choosing a model for it, says. */
+/**
+ * What turning pi's web search on or off, or choosing a model for it, says.
+ * pi-web-access reads its settings once, as pi loads it.
+ */
 export function piWebNotice(
   enabled: boolean,
   running: boolean,
@@ -164,12 +169,11 @@ export function piWebNotice(
     return enabled
       ? tr`已开启 pi 网络搜索走 Vela，pi 网关启用后写入 web-search.json`
       : tr`已关闭 pi 网络搜索走 Vela`;
-  const done = model
-    ? tr`已更新搜索模型`
+  return model
+    ? tr`已更新搜索模型，重新加载 pi 后生效`
     : enabled
-      ? tr`已写入 web-search.json`
-      : tr`已还原 web-search.json`;
-  return tr`${done}，${piReloadHint}`;
+      ? tr`已写入 web-search.json，重新加载 pi 后生效`
+      : tr`已还原 web-search.json，重新加载 pi 后生效`;
 }
 
 /** What setting or clearing pi's default model says. */

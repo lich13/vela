@@ -23,7 +23,7 @@ type Draft = {
 // The alias becomes an ssh argument: no option-like or shell-like values.
 const validAlias = (value: string) =>
   /^[A-Za-z0-9._-]+$/.test(value) && !value.startsWith("-");
-const aliasRule = tr`只能包含字母、数字、点、下划线和连字符，且不能以连字符开头`;
+
 // The option that turns the list into a text box; no alias can be this.
 const typeIt = ":type";
 
@@ -176,9 +176,14 @@ export default function InstanceManager({
   const target = (d: Draft) => {
     const sshHost = d.sshHost.trim();
     const fallbackHost = d.fallbackHost.trim() || null;
-    if (!validAlias(sshHost)) throw new Error(tr`SSH 主机别名${aliasRule}`);
+    if (!validAlias(sshHost))
+      throw new Error(
+        tr`SSH 主机别名只能包含字母、数字、点、下划线和连字符，且不能以连字符开头`,
+      );
     if (fallbackHost && !validAlias(fallbackHost))
-      throw new Error(tr`备用别名${aliasRule}`);
+      throw new Error(
+        tr`备用别名只能包含字母、数字、点、下划线和连字符，且不能以连字符开头`,
+      );
     // A Mac's app belongs to the user who logs in.
     const useSudo = d.kind === "linux" && d.useSudo;
     return { kind: d.kind, sshHost, fallbackHost, useSudo };
@@ -211,9 +216,13 @@ export default function InstanceManager({
                 <div>
                   <strong>{machine.name}</strong>
                   <span>
-                    {machine.kind === "mac" && "Mac · "}
-                    {machine.sshHost}
-                    {machine.fallbackHost && tr` · 备用 ${machine.fallbackHost}`}
+                    {[
+                      machine.kind === "mac" && "Mac",
+                      machine.sshHost,
+                      machine.fallbackHost && tr`备用 ${machine.fallbackHost}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                 </div>
                 <button

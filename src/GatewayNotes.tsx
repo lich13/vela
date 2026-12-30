@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { listOf, tr } from "./i18n";
 import { useState } from "react";
 import { dshWebNotes } from "./dsh-web-tools";
 import { useInstance } from "./instance";
@@ -30,7 +30,7 @@ function agyNotes(shell: GatewayState["agyShell"], server: boolean): string[] {
       : []),
     ...(shell.profiles.length
       ? [
-          tr`agy 函数已写入 ${shell.profiles.join(tr`、`)}`,
+          tr`agy 函数已写入 ${listOf(shell.profiles)}`,
           ...(shell.command
             ? [tr`其他 shell 可手动运行：${shell.command}`]
             : []),

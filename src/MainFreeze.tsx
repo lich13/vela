@@ -37,7 +37,8 @@ export default function SidebarFreeze() {
   } = useFreeze();
   // Why a server does not answer is told once, over the page.
   const offline = instance.connection.status === "offline";
-  const text = readError && !offline ? tr`重试` : state?.frozen ? tr`解冻` : tr`冻结`;
+  const retry = !!readError && !offline;
+  const freezes = !retry && !state?.frozen;
   return (
     <>
       <IceLayer ready={!!state?.frozen && !draining} motion={motion} />
@@ -51,18 +52,18 @@ export default function SidebarFreeze() {
         <button
           type="button"
           className="secondary compact"
-          aria-label={text === tr`冻结` ? tr`全局冻结` : undefined}
+          aria-label={freezes ? tr`全局冻结` : undefined}
           title={
             draining
               ? tr`进行中的请求收尾后才能解冻`
-              : text === tr`冻结`
+              : freezes
                 ? tr`暂存所有平台的新请求，等进行中的请求收尾`
                 : undefined
           }
           disabled={offline || (!state && !readError) || busy || draining}
           onClick={() => void toggle()}
         >
-          {text}
+          {retry ? tr`重试` : freezes ? tr`冻结` : tr`解冻`}
         </button>
         {error && !offline && (
           <p role="alert" title={error}>

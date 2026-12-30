@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { listOf, tr } from "./i18n";
 import { ChevronDown } from "lucide-react";
 import { useSyncExternalStore } from "react";
 import { useDetailsMenu } from "./DetailsMenu";
@@ -86,13 +86,11 @@ export default function EventFilters({
     select("reason", tr`原因`, tr`全部原因`, Object.entries(reasons)),
   ];
   // Those put away are still seen to leave something out.
-  const away = [
+  const away = listOf([
     categories[filters.category as keyof typeof categories],
     levels[filters.level as keyof typeof levels],
     reasons[filters.reason as keyof typeof reasons],
-  ]
-    .filter(Boolean)
-    .join(tr`、`);
+  ]);
   const { from, to } = filters;
   const span =
     from && to

@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { useState } from "react";
 import { UserRound } from "lucide-react";
 import type { PiFileKey, PiFileView } from "./bridge-contracts";
@@ -48,7 +48,7 @@ function AuthSummary({
   } catch {
     /* The summary says why the file could not be read. */
   }
-  if (!logins) return <div className="empty">{text}</div>;
+  if (!logins) return <div className="empty">{said(text)}</div>;
   return (
     <div className="config-scroll">
       <div className="config-content">
@@ -156,7 +156,7 @@ export default function PiConfigEditor({
     >
       {doc?.warning && (
         <div className="banner warning" role="status">
-          {doc.warning}
+          {said(doc.warning)}
         </div>
       )}
       {doc?.readOnly ? (

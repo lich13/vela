@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { sentences, tr } from "./i18n";
 import { command } from "./bridge";
 import { confirmAction } from "./confirmation";
 
@@ -28,7 +28,7 @@ async function restart(version: string, ask: boolean) {
   if (
     (ask || drafts) &&
     !(await confirmAction(
-      tr`更新已下载。${RESTART}${drafts ? DROPPED : ""}`,
+      sentences([tr`更新已下载。`, RESTART, drafts && DROPPED]),
       tr`重新启动`,
     ))
   )
@@ -43,7 +43,7 @@ async function restart(version: string, ask: boolean) {
 export async function downloadAndRestart(version: string) {
   if (
     !(await confirmAction(
-      `${RESTART}${unsaved() ? DROPPED : ""}`,
+      sentences([RESTART, unsaved() && DROPPED]),
       tr`下载并重新启动`,
     ))
   )

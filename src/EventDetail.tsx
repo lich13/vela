@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import type { Go } from "./destination";
@@ -16,7 +16,7 @@ import {
   timeoutPhases,
   wireStatus,
 } from "./event-labels";
-import { circuitTrigger, reasonText } from "./event-text";
+import { circuitTrigger, messageOf, reasonText } from "./event-text";
 import FailureRuleDialog from "./FailureRuleDialog";
 import type { ErrorResponse } from "./failure-policy-types";
 import {
@@ -138,12 +138,16 @@ export default function EventDetail({
           </p>
         )}
         {r.details?.rawError?.incomplete && (
-          <p role="alert">{r.details.rawError.incomplete}</p>
+          <p role="alert">{said(r.details.rawError.incomplete)}</p>
         )}
         {raw && (
           <section aria-label={tr`完整错误响应`} className="event-raw">
             <div className="group-heading">
-              <h3>{tr`完整错误响应${raw.base64 ? tr`（Base64）` : ""}`}</h3>
+              <h3>
+                {raw.base64
+                  ? tr`完整错误响应（Base64）`
+                  : tr`完整错误响应`}
+              </h3>
               <button
                 type="button"
                 className="secondary compact"
@@ -168,7 +172,7 @@ export default function EventDetail({
                 {copiedRaw ? tr`已复制` : tr`复制完整错误`}
               </button>
             </div>
-            {raw.incomplete && <p role="alert">{raw.incomplete}</p>}
+            {raw.incomplete && <p role="alert">{said(raw.incomplete)}</p>}
             {raw.event && <p>{tr`事件：${raw.event}`}</p>}
             <pre>{raw.body}</pre>
             {!!raw.headers.length && (
@@ -226,7 +230,7 @@ export default function EventDetail({
               : []),
             [tr`网关诊断码`, r.details?.localCode ?? r.errorCode],
             [tr`上游错误类型`, r.details?.upstreamType ?? tr`未提供`],
-            [tr`错误摘要`, r.details?.message ?? reasonText(r)],
+            [tr`错误摘要`, messageOf(r) ?? reasonText(r)],
             [tr`参数`, r.details?.parameter ?? tr`未提供`],
             [tr`阶段`, phases[r.details?.phase ?? ""] ?? tr`未提供`],
             [

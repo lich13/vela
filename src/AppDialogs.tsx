@@ -1,4 +1,4 @@
-import { LOCALE_NAMES, tr } from "./i18n";
+import { LOCALE_NAMES, said, tr } from "./i18n";
 import {
   Fragment,
   useEffect,
@@ -143,7 +143,7 @@ export function AddAccount({
               ) : (
                 <Check size={16} />
               )}
-              <span>{login.message}</span>
+              <span>{said(login.message)}</span>
             </div>
           )}
           {login.code && running && (

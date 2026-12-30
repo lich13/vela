@@ -13,6 +13,32 @@ export type Entry = {
   section?: string;
   hint?: string;
 };
+/** What the groups of curated settings are called. */
+const groupNames: Record<string, string> = {
+  model: tr`模型`,
+  permissions: tr`权限`,
+  preferences: tr`偏好`,
+  environment: tr`环境变量`,
+  approvals: tr`审批与沙箱`,
+  features: tr`功能`,
+  interface: tr`界面`,
+  safety: tr`权限与安全`,
+  session: tr`会话`,
+  look: tr`外观与交互`,
+  execution: tr`执行与安全`,
+  remote: tr`远程与插件`,
+  status: tr`状态栏与标题`,
+  interaction: tr`交互`,
+  tools: tr`工具`,
+  compaction: tr`会话与压缩`,
+  display: tr`显示`,
+  network: tr`网络与重试`,
+  resources: tr`资源`,
+  advanced: tr`高级`,
+};
+/** A group of settings: what it is known by, and what it is called. */
+export type Group = readonly [id: string, name: string];
+export const curatedGroup = (id: string): Group => [id, groupNames[id] ?? id];
 /** Marks a row as the one that sets `path`. */
 export const setting = (path: Path) => ({ "data-setting": path.join(".") });
 
@@ -41,7 +67,7 @@ export default function ConfigForm({
 }: {
   /** Names the list of the groups. */
   label: string;
-  groups: readonly string[];
+  groups: readonly Group[];
   /** Everything that can be looked for; asked for while something is. */
   entries: () => Entry[];
   children: (shown: {
@@ -60,8 +86,9 @@ export default function ConfigForm({
   }>({ turn: 0 });
   const [query, setQuery] = useState("");
   const content = useRef<HTMLDivElement>(null);
+  const names = new Map(groups);
   const group =
-    at.group !== undefined && groups.includes(at.group) ? at.group : groups[0];
+    at.group !== undefined && names.has(at.group) ? at.group : groups[0]?.[0];
   const pick = (next: string) =>
     setAt(({ turn }) => ({ group: next, turn: turn + 1 }));
   useEffect(() => {
@@ -100,13 +127,13 @@ export default function ConfigForm({
           </label>
           {!found ? (
             <nav className="config-groups" aria-label={label}>
-              {groups.map((name) => (
+              {groups.map(([id, name]) => (
                 <button
-                  key={name}
+                  key={id}
                   type="button"
                   title={name}
-                  aria-pressed={name === group}
-                  onClick={() => name !== group && pick(name)}
+                  aria-pressed={id === group}
+                  onClick={() => id !== group && pick(id)}
                 >
                   {name}
                 </button>
@@ -134,7 +161,7 @@ export default function ConfigForm({
                     <span>{entry.label}</span>
                     <span className="muted">
                       {[
-                        entry.group,
+                        names.get(entry.group),
                         entry.section ?? entry.path.slice(0, -1).join("."),
                       ]
                         .filter(Boolean)

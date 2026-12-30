@@ -1,3 +1,4 @@
+import { said } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import type { DshOfficialModel } from "./bridge-contracts";
@@ -15,7 +16,7 @@ export function useDshCatalog() {
       const result = await command("dsh_official_models", { refresh: true });
       if (seq !== generation.current) return;
       setModels(result.models);
-      setError(result.error ?? "");
+      setError(said(result.error ?? ""));
     } catch (e) {
       if (seq === generation.current) setError(errorOf(e).message);
     } finally {

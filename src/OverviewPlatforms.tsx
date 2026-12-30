@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, slot, tr, woven } from "./i18n";
 import { useState } from "react";
 import { CalendarClock, RotateCcw, Snowflake, X } from "lucide-react";
 import type { ClientFreeze } from "./bridge-contracts";
@@ -186,9 +186,12 @@ function FreezeNote({
       <div className="platform-note" data-tone="ice">
         <CalendarClock size={13} aria-hidden="true" />
         <span>
-          <time dateTime={new Date(resumeAt).toISOString()}>
-            {localSecond(resumeAt).replace("T", " ")}
-          </time>{tr`自动恢复`}
+          {woven(
+            tr`${slot(0)} 自动恢复`,
+            <time dateTime={new Date(resumeAt).toISOString()}>
+              {localSecond(resumeAt).replace("T", " ")}
+            </time>,
+          )}
         </span>
         <button
           type="button"
@@ -341,9 +344,9 @@ export default function Platform({
         error,
         refused,
         offline ? "" : readError,
-        state.error,
-        state.configError,
-        state.resumeError,
+        said(state.error),
+        said(state.configError),
+        said(state.resumeError),
       ].filter(Boolean),
     ),
   ];

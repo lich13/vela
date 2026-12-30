@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import type { EventRecord } from "./EventLog";
 import { limitLabel, quotaCheckLabel } from "./limit-labels";
 import { routingOutcome } from "./routing-labels";
@@ -83,6 +83,18 @@ export function primaryCode(r: EventRecord) {
   );
 }
 
+/** What it says went wrong. Another program's own words stay as they came. */
+export function messageOf(r: EventRecord) {
+  const told = r.details;
+  if (!told?.message) return undefined;
+  return (r.origin === "upstream" || r.origin === "gateway") &&
+    !told.rawError &&
+    !told.upstreamCode &&
+    !told.upstreamType
+    ? said(told.message)
+    : told.message;
+}
+
 export function summaryMessage(r: EventRecord) {
   if (r.reason === "circuit_open")
     return [reasonText(r), circuitTrigger(r)].filter(Boolean).join(" · ");
@@ -91,10 +103,10 @@ export function summaryMessage(r: EventRecord) {
       .filter(Boolean)
       .join(" · ");
   // What became of the connection is all in the message.
-  if (r.reason === "instance_link") return r.details?.message || reasonText(r);
+  if (r.reason === "instance_link") return messageOf(r) || reasonText(r);
   if (r.origin === "gateway") return reasonText(r);
   return [
-    r.details?.message || reasonText(r),
+    messageOf(r) || reasonText(r),
     r.details?.upstreamReason !== primaryCode(r)
       ? r.details?.upstreamReason
       : null,

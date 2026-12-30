@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { dshRouteLabel } from "./dsh-profile";
 import type { DshProfileCurrent } from "./types";
 
@@ -28,7 +28,7 @@ export default function DshRoutes({
             {dshRouteLabel(current)}
           </span>
           {current.kind === "unknown" && current.reason && (
-            <span className="form-error">{current.reason}</span>
+            <span className="form-error">{said(current.reason)}</span>
           )}
         </li>
       ))}

@@ -1,4 +1,5 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
+import { dateTime } from "./short-time";
 import type { ViewState } from "./types";
 export default function AuthSyncNotice({
   state,
@@ -15,9 +16,9 @@ export default function AuthSyncNotice({
     <div
       className={sync.state === "older" ? "banner warning" : "auth-sync"}
       role="status"
-      title={new Date(sync.at * 1000).toLocaleString()}
+      title={dateTime(sync.at * 1000)}
     >
-      <span>{sync.message}</span>
+      <span>{said(sync.message)}</span>
       {sync.state === "older" && sync.accountId && (
         <button
           className="text-button"

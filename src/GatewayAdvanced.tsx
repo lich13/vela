@@ -63,14 +63,14 @@ export default function Advanced({
   const formId = useId();
   const basic: [NumberField, string][] = [
     ["port", tr`共享本地端口`],
-    ["endpointProbeSeconds", tr`端点测速间隔 / 秒`],
+    ["endpointProbeSeconds", tr`端点测速间隔`],
   ];
   // The few that decide how long a client is kept waiting; the rest folds.
   const main: [NumberField, string][] = [
-    ["firstByteSeconds", tr`首字节 / 秒`],
-    ["retryBudgetSeconds", tr`排队与重试等待 / 秒`],
+    ["firstByteSeconds", tr`首字节`],
+    ["retryBudgetSeconds", tr`排队与重试等待`],
     ["maxRetries", tr`最大重试次数`],
-    ["cooldownSeconds", tr`熔断等待 / 秒`],
+    ["cooldownSeconds", tr`熔断等待`],
   ];
   const groups: {
     name: string;
@@ -79,13 +79,13 @@ export default function Advanced({
     {
       name: tr`限流与容量`,
       fields: [
-        ["rateLimitSeconds", tr`限流基础等待 / 秒`],
-        ["capacityRetrySeconds", tr`容量错误等待 / 秒`],
+        ["rateLimitSeconds", tr`限流基础等待`],
+        ["capacityRetrySeconds", tr`容量错误等待`],
       ],
     },
     {
       name: tr`额度与认证`,
-      fields: [["hardFailureCooldownSeconds", tr`额度／认证冷却 / 秒`]],
+      fields: [["hardFailureCooldownSeconds", tr`额度／认证冷却`]],
     },
     {
       name: tr`服务与网络故障`,
@@ -93,17 +93,17 @@ export default function Advanced({
         ["failureThreshold", tr`连续失败阈值`],
         ["transientFailureThreshold", tr`5xx 连续失败阈值`],
         ["successThreshold", tr`恢复成功次数`],
-        ["queueSeconds", tr`排队等待 / 秒`],
+        ["queueSeconds", tr`排队等待`],
         ["maxWaiting", tr`最多等待请求`],
-        ["connectSeconds", tr`连接超时 / 秒`],
-        ["compactionSeconds", tr`压缩首字 / 秒`],
-        ["idleSeconds", tr`流静默 / 秒`],
+        ["connectSeconds", tr`连接超时`],
+        ["compactionSeconds", tr`压缩首字`],
+        ["idleSeconds", tr`流静默`],
         ...(clientId === "claude"
-          ? [["stallSeconds", tr`传输中静默 / 秒`] as [NumberField, string]]
+          ? [["stallSeconds", tr`传输中静默`] as [NumberField, string]]
           : []),
         ...(clientId === "codex"
           ? [
-              ["websocketRetrySeconds", tr`WebSocket 断开等待 / 秒`] as [
+              ["websocketRetrySeconds", tr`WebSocket 断开等待`] as [
                 NumberField,
                 string,
               ],
@@ -186,9 +186,9 @@ export default function Advanced({
   useDraft({ dirty: () => editing, save: submit, discard });
   const field = ([key, label]: [NumberField, string]) => (
     <label key={key} className="policy-parameter">
-      <span>{label.split(" / ")[0]}</span>
+      <span>{label}</span>
       <input
-        aria-label={label}
+        aria-label={key.endsWith("Seconds") ? tr`${label} / 秒` : label}
         form={formId}
         type="number"
         disabled={busy || (key === "port" && !!listener.runningClients.length)}
@@ -257,7 +257,7 @@ export default function Advanced({
         />
       </label>
       {draft.networkProbe && field(["networkProbeAttempts", tr`探测次数`])}
-      {draft.networkProbe && field(["holdIdleSeconds", tr`断网时静默 / 秒`])}
+      {draft.networkProbe && field(["holdIdleSeconds", tr`断网时静默`])}
     </>
   );
   const saveRow = (

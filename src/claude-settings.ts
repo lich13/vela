@@ -96,7 +96,7 @@ const promptCacheOptions: [string, string][] = [
   ["1h", tr`1 小时（1h）`],
 ];
 export const fields: Record<string, Field[]> = {
-  [tr`模型`]: [
+  model: [
     {
       label: tr`默认模型`,
       path: ["model"],
@@ -172,7 +172,7 @@ export const fields: Record<string, Field[]> = {
       ] as [string, string, string][]
     ).map(envFlag(tr`云平台`)),
   ],
-  [tr`权限`]: [
+  permissions: [
     {
       label: tr`默认权限模式`,
       path: ["permissions", "defaultMode"],
@@ -194,7 +194,7 @@ export const fields: Record<string, Field[]> = {
       hint: tr`启用命令执行沙箱，隔离文件系统与网络访问`,
     },
   ],
-  [tr`偏好`]: [
+  preferences: [
     {
       label: tr`回复语言`,
       path: ["language"],

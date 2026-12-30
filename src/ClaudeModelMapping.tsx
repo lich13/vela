@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { listOf, tr } from "./i18n";
 import { useEffect, useId, useMemo, useState } from "react";
 import {
   ArrowRight,
@@ -223,9 +223,9 @@ export default function ClaudeModelMapping({
                   data-testid={`asked-${family}`}
                 >
                   {asked.length
-                    ? tr`Claude Code 近期实际请求：${asked
-                        .map((entry) => `${entry.model} ×${entry.count}`)
-                        .join(tr`、`)}`
+                    ? tr`Claude Code 近期实际请求：${listOf(
+                        asked.map((entry) => `${entry.model} ×${entry.count}`),
+                      )}`
                     : tr`近 7 天未请求`}
                 </p>
               )}
@@ -241,8 +241,9 @@ export default function ClaudeModelMapping({
         onClick={() => setExactOpen((open) => !open)}
       >
         {exactOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        {tr`按模型 ID 单独指定`}
-        {rows.length > 0 && tr`（${rows.length}）`}
+        {rows.length > 0
+          ? tr`按模型 ID 单独指定（${rows.length}）`
+          : tr`按模型 ID 单独指定`}
       </button>
       {exactOpen && (
         <div className="model-mapping-exact" id={exactPanel}>

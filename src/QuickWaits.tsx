@@ -1,9 +1,15 @@
 import { tr } from "./i18n";
+import { clockTime } from "./short-time";
 import { useEffect, useMemo, useState } from "react";
 import { command } from "./bridge";
 import { errorOf, type ClientId, type GatewayState } from "./types";
 import { refit } from "./quick-height";
 import { formatBytes } from "./usage-format";
+/** How long this attempt has gone on, all of them, and what is left. */
+const timing = (attempt: number, total: number, left: number | null) =>
+  left == null
+    ? tr`本次 ${attempt} 秒 · 总计 ${total} 秒`
+    : tr`本次 ${attempt} 秒 · 总计 ${total} 秒 · 剩余 ${left} 秒`;
 /** How many are listed until all of them are asked for. */
 const FEW = 2;
 const phases: Record<string, string> = {
@@ -101,18 +107,18 @@ export default function QuickWaits({
                 <span title={r.model ?? undefined}>
                   {r.model ?? tr`未指定模型`}
                 </span>
-                <time>
-                  {new Date(r.startedAt * 1000).toLocaleTimeString("zh-CN", {
-                    hour12: false,
-                  })}
-                </time>
+                <time>{clockTime(r.startedAt * 1000)}</time>
               </div>
               <div className="quick-wait-timing">
                 <span>{phases[r.phase] ?? r.phase}</span>
                 <span>
-                  {tr`本次 ${r.attemptSeconds + elapsed(r.phase)} 秒 · 总计 ${r.elapsedSeconds + elapsed(r.phase)} 秒`}
-                  {r.remainingSeconds != null &&
-                    tr` · 剩余 ${Math.max(0, r.remainingSeconds - elapsed(r.phase))} 秒`}
+                  {timing(
+                    r.attemptSeconds + elapsed(r.phase),
+                    r.elapsedSeconds + elapsed(r.phase),
+                    r.remainingSeconds == null
+                      ? null
+                      : Math.max(0, r.remainingSeconds - elapsed(r.phase)),
+                  )}
                 </span>
               </div>
               {r.receivedBytes != null && (

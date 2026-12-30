@@ -65,6 +65,9 @@ export function credentialPath(path: readonly (string | number)[]) {
 export type NamedTables = {
   /** The tab name. */
   label: string;
+  /** What is said while there is none, and over the form that adds one. */
+  none: string;
+  add: string;
   path: string[];
   /** Keys a new sub-table can start with; a TOML table exists once it has one. */
   first: string[];
@@ -101,12 +104,12 @@ const searches: [string, string][] = [
 ];
 
 /**
- * Curated settings per file: group name → fields, in display order. Keys the
+ * Curated settings per file: group → fields, in display order. Keys the
  * file does not hold yet can still be set from here; everything else in the
  * file is shown by the generic tree.
  */
 export const codexFields: Record<string, Field[]> = {
-  [tr`模型`]: [
+  model: [
     {
       label: tr`模型`,
       path: ["model"],
@@ -159,7 +162,7 @@ export const codexFields: Record<string, Field[]> = {
       hint: tr`单次工具返回结果写入上下文时保留的最大 Token 数`,
     },
   ],
-  [tr`审批与沙箱`]: [
+  approvals: [
     {
       label: tr`审批策略`,
       path: ["approval_policy"],
@@ -188,7 +191,7 @@ export const codexFields: Record<string, Field[]> = {
       hint: tr`在 workspace-write 沙箱下除当前工作区外额外允许写入的目录列表`,
     },
   ],
-  [tr`功能`]: [
+  features: [
     {
       label: tr`网页搜索`,
       path: ["web_search"],
@@ -229,7 +232,7 @@ export const codexFields: Record<string, Field[]> = {
       hint: tr`点击终端中文件路径链接时唤起的外部编辑器`,
     },
   ],
-  [tr`界面`]: [
+  interface: [
     {
       label: tr`隐藏推理过程`,
       path: ["hide_agent_reasoning"],
@@ -278,6 +281,8 @@ export const codexFields: Record<string, Field[]> = {
 export const codexTables: NamedTables[] = [
   {
     label: tr`模型供应商`,
+    none: tr`还没有模型供应商`,
+    add: tr`添加模型供应商`,
     path: ["model_providers"],
     first: ["base_url"],
     fields: [
@@ -386,6 +391,8 @@ export const codexTables: NamedTables[] = [
   },
   {
     label: tr`配置档`,
+    none: tr`还没有配置档`,
+    add: tr`添加配置档`,
     path: ["profiles"],
     first: ["model"],
     fields: [
@@ -459,6 +466,8 @@ export const codexTables: NamedTables[] = [
   },
   {
     label: tr`MCP 服务器`,
+    none: tr`还没有 MCP 服务器`,
+    add: tr`添加 MCP 服务器`,
     path: ["mcp_servers"],
     first: ["command", "url"],
     fields: [
@@ -577,7 +586,7 @@ export const codexTables: NamedTables[] = [
   },
 ];
 export const grokFields: Record<string, Field[]> = {
-  [tr`权限与安全`]: [
+  safety: [
     {
       label: tr`默认以自动权限模式启动`,
       path: ["default_auto_mode"],
@@ -634,7 +643,7 @@ export const grokFields: Record<string, Field[]> = {
       hint: tr`最高优先级，始终禁止执行的工具权限规则列表`,
     },
   ],
-  [tr`功能`]: [
+  features: [
     {
       label: tr`停用网页搜索`,
       path: ["disable_web_search"],
@@ -662,7 +671,7 @@ export const grokFields: Record<string, Field[]> = {
       hint: tr`启动 Grok Build CLI 时自动检查并提示新版本`,
     },
   ],
-  [tr`会话`]: [
+  session: [
     {
       label: tr`自动压缩阈值（%）`,
       path: ["session", "auto_compact_threshold_percent"],
@@ -678,7 +687,7 @@ export const grokFields: Record<string, Field[]> = {
       hint: tr`执行 Bash 工具前自动加载工作区 .envrc 定义的环境变量`,
     },
   ],
-  [tr`界面`]: [
+  interface: [
     {
       label: tr`主题`,
       path: ["ui", "theme"],

@@ -29,7 +29,13 @@ export function providerRuntimeStatus(
     (w) => w.providerId === p.id && w.existingOwner,
   );
   if (capacity)
-    return tr`${limit || tr`临时限流`} · 原供应商等待${capacity.retryIn}秒${p.quotaChecking ? tr` · 正在核验额度` : ""}`;
+    return [
+      limit || tr`临时限流`,
+      tr`原供应商等待${capacity.retryIn}秒`,
+      p.quotaChecking && tr`正在核验额度`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
   if (
     p.health.state !== "closed" ||
     p.modelHealth.some((m) => m.health.state !== "closed")
@@ -39,7 +45,7 @@ export function providerRuntimeStatus(
   if (reconnect) return tr`WS 断开 · 重连${reconnect.retryIn}秒`;
   const retry = state.transientRetries.find((w) => w.providerId === p.id);
   if (retry)
-    return tr`${causeText(p) || tr`上游波动`} · 原线路重试${retry.retryIn}秒`;
+    return `${causeText(p) || tr`上游波动`} · ${tr`原线路重试${retry.retryIn}秒`}`;
   return providerStatus(p);
 }
 export function providerHandoffStatus(
@@ -131,7 +137,7 @@ function providerStatus(p: Provider): string {
   if (h.state === "half_open")
     return [tr`待请求探测`, reason].filter(Boolean).join(" · ");
   if (p.rpmLimited)
-    return tr`${rpmWaitLabel(p.rpmWaitReason)} · 等待${Math.max(1, p.rpmRetryIn)}秒`;
+    return `${rpmWaitLabel(p.rpmWaitReason)} · ${wait(Math.max(1, p.rpmRetryIn))}`;
   if (p.maxConcurrency > 0 && p.activeRequests >= p.maxConcurrency)
     return tr`并发已满 · ${p.activeRequests}/${p.maxConcurrency}`;
   return "";

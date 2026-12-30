@@ -11,10 +11,14 @@ export type PathDescriber = (path: Path) => string | undefined;
 
 const SEP = "\0";
 
+/** The hint without the key it ends on in brackets, whichever these are. */
 function cleanHint(hint: string | undefined, lastKey: string): string {
   if (!hint) return "";
-  const suffix = tr`（${lastKey}）`;
-  return hint.endsWith(suffix) ? hint.slice(0, -suffix.length) : hint;
+  const told = hint.slice(0, -1);
+  return /[)）]$/.test(hint) && /[(（]$/.test(told.slice(0, -lastKey.length)) &&
+    told.endsWith(lastKey)
+    ? told.slice(0, -lastKey.length - 1).trimEnd()
+    : hint;
 }
 
 function formatFieldDesc(field: Field, lastKey: string): string {

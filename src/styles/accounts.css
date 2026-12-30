@@ -146,7 +146,7 @@
   gap: 8px;
 }
 
-.quota-periods {
+.quota-track > .quota-periods {
   display: grid;
   grid-template-columns: auto 44px 4ch;
   align-items: center;
@@ -155,11 +155,11 @@
 }
 
 /* Its three parts keep the columns of the lines above and below. */
-.quota-periods > span {
+.quota-track > .quota-periods > span {
   display: contents;
 }
 
-.quota-periods > span > :last-child {
+.quota-track > .quota-periods > span > :last-child {
   text-align: right;
 }
 
@@ -178,7 +178,7 @@
 }
 
 @media (max-width: 1060px) {
-  .quota-periods {
+  .quota-track > .quota-periods {
     grid-template-columns: auto 4ch;
   }
 
@@ -218,6 +218,12 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  white-space: nowrap;
+}
+
+/* What is done with the export stands in one row. */
+.modal:has(.exchange-format):lang(en) {
+  width: 580px;
 }
 
 .exchange-format select {

@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import type { OfficialQuota } from "./bridge-contracts";
 import { currentInstance } from "./instance";
 import { officialQuota } from "./official-quota";
@@ -21,7 +21,7 @@ export default function AccountQuota({
 }) {
   const tracks = (account?.tracks ?? []).filter((t) => t.periods.length);
   const about = [
-    account?.note,
+    said(account?.note),
     account?.refreshedAt && tr`刷新于 ${date(account.refreshedAt)}`,
   ].filter(Boolean);
   if (!tracks.length)
@@ -37,7 +37,7 @@ export default function AccountQuota({
     <span className="account-quota">
       {tracks.map(({ name, periods }) => (
         <span key={name} className="quota-track">
-          {name && <span>{name}</span>}
+          {name && <span>{said(name)}</span>}
           <span className="quota-periods">
             {periods.map(({ label, remaining, bounds }) => {
               const left = remaining == null ? NaN : parseFloat(remaining);
@@ -47,13 +47,13 @@ export default function AccountQuota({
                 <span
                   key={label}
                   title={[
-                    bounds && tr`${label} 周期至 ${date(bounds.end)}`,
+                    bounds && tr`${said(label)} 周期至 ${date(bounds.end)}`,
                     ...about,
                   ]
                     .filter(Boolean)
                     .join("\n")}
                 >
-                  <span>{label}</span>
+                  <span>{said(label)}</span>
                   <span className={`quota-bar ${tone ?? ""}`}>
                     <span style={{ width: `${left || 0}%` }} />
                   </span>

@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { subscriptions } from "./subscriptions";
 import { useCallback, useEffect, useState } from "react";
 import { command } from "./bridge";
@@ -65,7 +65,7 @@ export default function ProviderImports({
   useEffect(() => {
     if (!active && available && !blocked && queue[0]) {
       setRevision("");
-      setError(queue[0].error ?? "");
+      setError(said(queue[0].error) ?? "");
       setClientId(queue[0].provider?.clientId ?? "");
       const provider = queue[0].provider;
       const choices = provider?.clientId
@@ -111,6 +111,7 @@ export default function ProviderImports({
       .catch((e) => setError(errorOf(e).message))
       .finally(() => setBusy(false));
   };
+  const failure = error || revisionError || said(active?.importError);
   if (!active)
     return error ? (
       <div className="toast error" role="alert">
@@ -193,9 +194,9 @@ export default function ProviderImports({
           </div>
         </dl>
       )}
-      {(error || revisionError || active.importError) && (
+      {failure && (
         <div role="alert" className="form-error">
-          {error || revisionError || active.importError}
+          {failure}
         </div>
       )}
       <div className="modal-actions">

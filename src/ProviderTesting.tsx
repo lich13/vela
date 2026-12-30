@@ -1,4 +1,5 @@
-import { tr } from "./i18n";
+import { listOf, said, tr } from "./i18n";
+import { dateTime } from "./short-time";
 import { flushTestPrompt, useTestPrompt } from "./provider-test-prompt";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronRight, Copy, RefreshCw } from "lucide-react";
@@ -47,7 +48,7 @@ const basisLabel = (
   groups: number[] = [],
 ) =>
   basis === "sample_family"
-    ? tr`第 ${groups.join(tr`、`)} 组出现较低家族`
+    ? tr`第 ${listOf(groups.map(String))} 组出现较低家族`
     : basis === "aggregate"
       ? tr`汇总依据`
       : "";
@@ -83,9 +84,7 @@ type Tab = (typeof tabs)[number][0];
 const active = (job: ProviderTestJob) =>
   ["queued", "running"].includes(job.status);
 const date = (at: number | null | undefined) =>
-  at == null
-    ? "—"
-    : new Date(at).toLocaleString("zh-CN", { hour12: false });
+  at == null ? "—" : dateTime(at);
 const duration = (job: ProviderTestJob, now: number) =>
   `${((active(job) && job.startedAt ? Math.max(0, now - job.startedAt) : job.elapsedMs) / 1000).toFixed(2)} s`;
 
@@ -692,7 +691,7 @@ export default function ProviderTesting({
       ) : (
         (catalogError || models?.error) && (
           <p className="provider-test-error" role="alert">
-            {catalogError || models?.error}
+            {catalogError || said(models?.error)}
           </p>
         )
       )}
@@ -993,7 +992,7 @@ export default function ProviderTesting({
             </dl>
             {status?.error && (
               <p className="provider-test-error" role="alert">
-                {status.error}
+                {said(status.error)}
               </p>
             )}
             {mark && (
@@ -1030,7 +1029,7 @@ export default function ProviderTesting({
                 <span>
                   {mark.queueRemoved ? tr`已退出自动队列` : tr`退队未完成`}
                 </span>
-                {mark.error && <span role="alert">{mark.error}</span>}
+                {mark.error && <span role="alert">{said(mark.error)}</span>}
                 <span>{tr`重新入队请使用供应商队列开关。`}</span>
               </div>
             )}
@@ -1052,7 +1051,7 @@ export default function ProviderTesting({
           (() => {
             const bank = state.banks.lmDetector;
             const updating = bankRun?.busy || bank.updating;
-            const failure = bankRun?.error ?? bank.error;
+            const failure = bankRun?.error ?? said(bank.error);
             return (
               <section
                 className="provider-test-bank-source"
@@ -1137,7 +1136,7 @@ export default function ProviderTesting({
       <footer className="provider-test-footer">
         {(error || (state ? "" : readError) || state?.error) && (
           <p className="provider-test-error" role="alert">
-            {error || (state ? "" : readError) || state?.error}
+            {error || (state ? "" : readError) || said(state?.error)}
           </p>
         )}
         {notice && <p role="status">{notice}</p>}
@@ -1251,9 +1250,10 @@ function ErrorDetail({ detail }: { detail: ProviderTestError }) {
   // while that text is the one shown.
   const [copied, setCopied] = useState<string | null>(null),
     [failed, setFailed] = useTransientError<{ text: string } | null>(null);
+  const message = said(detail.message);
   const text = [
     detail.httpStatus != null ? `HTTP ${detail.httpStatus}` : "",
-    detail.message,
+    message,
     detail.body,
     detail.truncated ? tr`错误正文超出响应上限或读取中断，以上内容不完整。` : "",
   ]
@@ -1284,7 +1284,7 @@ function ErrorDetail({ detail }: { detail: ProviderTestError }) {
           {copied === text ? tr`已复制` : tr`复制错误`}
         </button>
       </div>
-      <p>{detail.message}</p>
+      <p>{message}</p>
       {detail.body && <pre>{detail.body}</pre>}
       {detail.truncated && (
         <p>{tr`错误正文超出响应上限或读取中断，以上内容不完整。`}</p>
@@ -1353,7 +1353,7 @@ function ConnectionReply({
       ) : (
         job?.error && (
           <p className="provider-test-error" role="alert">
-            {job.error}
+            {said(job.error)}
           </p>
         )
       )}
@@ -1366,6 +1366,13 @@ function ConnectionReply({
   );
 }
 
+/** How what the tokenizer tells stands to the model that was asked for. */
+const claims: Record<string, string> = {
+  consistent: tr`与请求型号一致`,
+  inconsistent: tr`与请求型号不一致`,
+  uncertain: tr`与请求型号关系无法确定`,
+};
+
 function TestResult({
   detail: { job, output },
   visible,
@@ -1375,6 +1382,7 @@ function TestResult({
   visible: boolean;
   showReply: boolean;
 }) {
+  const verdict = job.tokenizerResult?.verdict;
   return (
     <section className="provider-test-detail" aria-label={tr`测试详情`}>
       {showReply && job.kind === "connection" && (
@@ -1525,11 +1533,19 @@ function TestResult({
       {job.tokenizerResult && (
         <details className="provider-test-diagnostics">
           <summary>
-            {tr`分词器探测 · ${statuses[job.tokenizerResult.status] ?? job.tokenizerResult.status}${job.tokenizerResult.verdict
-              ? job.tokenizerResult.verdict.kind === "unknown"
-                ? tr` · 无法确定`
-                : ` · ${job.tokenizerResult.verdict.kind === "exact" ? tr`匹配` : tr`相近`} ${job.tokenizerResult.verdict.top.id}`
-              : ""}`}
+            {[
+              tr`分词器探测`,
+              statuses[job.tokenizerResult.status] ??
+                job.tokenizerResult.status,
+              verdict &&
+                (verdict.kind === "unknown"
+                  ? tr`无法确定`
+                  : verdict.kind === "exact"
+                    ? tr`匹配 ${verdict.top.id}`
+                    : tr`相近 ${verdict.top.id}`),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </summary>
           {job.tokenizerResult.baselineDrift && (
             <p className="provider-test-hint">
@@ -1537,13 +1553,15 @@ function TestResult({
             </p>
           )}
           {job.tokenizerResult.error && (
-            <p className="provider-test-error">{job.tokenizerResult.error}</p>
+            <p className="provider-test-error">
+              {said(job.tokenizerResult.error)}
+            </p>
           )}
-          {job.tokenizerResult.verdict && (
+          {verdict && (
             <p>
-              {tr`置信度 ${percent(job.tokenizerResult.verdict.confidence)}`}
-              {job.tokenizerResult.verdict.claim &&
-                tr` · 与请求型号${{ consistent: tr`一致`, inconsistent: tr`不一致`, uncertain: tr`关系无法确定` }[job.tokenizerResult.verdict.claim.status] ?? tr`关系无法确定`}`}
+              {tr`置信度 ${percent(verdict.confidence)}`}
+              {verdict.claim &&
+                ` · ${claims[verdict.claim.status] ?? claims.uncertain}`}
             </p>
           )}
           {job.tokenizerResult.steps?.map((step, i) => (
@@ -1551,7 +1569,7 @@ function TestResult({
               <span>{step.probe ?? tr`对照`}</span>
               <span>
                 {step.tokens == null
-                  ? (step.error ?? tr`等待用量`)
+                  ? (said(step.error) ?? tr`等待用量`)
                   : `${step.tokens} tokens`}
               </span>
             </div>
@@ -1570,7 +1588,7 @@ function TestResult({
       )}
       {job.kind !== "connection" && job.error && !output?.error && (
         <p className="provider-test-error" role="alert">
-          {job.error}
+          {said(job.error)}
         </p>
       )}
       {job.kind !== "connection" && output?.text && (
@@ -1652,7 +1670,7 @@ function TestResult({
                 )}
                 {group.error && !output?.groupErrors[String(group.index)] && (
                   <p className="provider-test-error" role="alert">
-                    {group.error}
+                    {said(group.error)}
                   </p>
                 )}
                 {group.uncertain && (

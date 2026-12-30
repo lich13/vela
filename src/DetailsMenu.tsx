@@ -135,7 +135,7 @@ export const AccountMenu = ({
   children: ReactNode;
 }) => (
   <DetailsMenu
-    label={tr`管理 ` + name}
+    label={tr`管理 ${name}`}
     summary={<MoreHorizontal size={18} />}
   >
     {children}

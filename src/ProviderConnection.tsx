@@ -100,10 +100,22 @@ function useReveal(
   };
 }
 
+/** What is said of showing each credential, and of one saved elsewhere. */
+const TOKEN = {
+  show: tr`显示 Token`,
+  hide: tr`隐藏 Token`,
+  kept: tr`服务器上保存的 Token 不能在本机显示`,
+};
+const ACCESS_TOKEN = {
+  show: tr`显示访问令牌`,
+  hide: tr`隐藏访问令牌`,
+  kept: tr`服务器上保存的访问令牌不能在本机显示`,
+};
+
 /** A credential's field, with the button that shows what stands in it. */
 function SecretField({
   label,
-  name,
+  names,
   secret,
   value,
   required,
@@ -114,8 +126,7 @@ function SecretField({
   children,
 }: {
   label: string;
-  /** What the button that shows it calls it. */
-  name: string;
+  names: typeof TOKEN;
   secret: ReturnType<typeof useReveal>;
   value: string;
   required?: boolean;
@@ -130,11 +141,11 @@ function SecretField({
     <label>
       {label}
       <SecretInput
-        name={name}
+        names={names}
         shown={secret.shown}
         toggle={() => void secret.toggle()}
         busy={secret.busy}
-        locked={kept ? tr`服务器上保存的${name}不能在本机显示` : undefined}
+        locked={kept ? names.kept : undefined}
         required={required}
         disabled={disabled}
         value={secret.value ?? value}
@@ -459,7 +470,7 @@ export default function ProviderConnection({
           label={
             vertex ? "Google API Key" : keyLabel(clientId, connectionMode)
           }
-          name=" Token"
+          names={TOKEN}
           secret={secret}
           value={token}
           required={!item}
@@ -490,7 +501,7 @@ export default function ProviderConnection({
       {!kind && !followed && quotaAsked && (
         <SecretField
           label={tr`账号访问令牌（可选）`}
-          name={tr`访问令牌`}
+          names={ACCESS_TOKEN}
           secret={access}
           value={quotaAccessToken ?? ""}
           disabled={busy}

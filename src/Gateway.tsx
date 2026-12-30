@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { ChevronRight, Network, Plus, SlidersHorizontal } from "lucide-react";
 import {
   useCallback,
@@ -425,11 +425,11 @@ function GatewayContent({
     );
   const auto = state.mode === "auto";
   const errors = [
-    clientId === "pi" && state.running && state.modelCatalogError,
-    error || readError || state.error || state.configError,
+    clientId === "pi" && state.running && said(state.modelCatalogError),
+    error || readError || said(state.error || state.configError),
     // What stopped the client coming back has a bar of its own: another
     // error of the page neither hides it nor ends it.
-    state.resumeError,
+    said(state.resumeError),
   ];
   return (
     <section className="page gateway-page">
@@ -445,7 +445,7 @@ function GatewayContent({
         )}
         {state.configWarning && (
           <div className="banner warning" role="status">
-            {state.configWarning}
+            {said(state.configWarning)}
           </div>
         )}
         <GatewayNotes clientId={clientId} state={state} />

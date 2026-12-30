@@ -60,7 +60,7 @@ describe("Claude lossless configuration edits", () => {
     expect(sensitive(["env", "ANTHROPIC_CUSTOM_HEADERS"])).toBe(true);
     expect(sensitive(["env", "CLAUDE_CODE_GATEWAY_HINT_HEADERS"])).toBe(false);
     expect(sensitive(["env", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"])).toBe(false);
-    expect(fields.模型.find((f) => f.label === "默认模型")?.override).toEqual([
+    expect(fields.model.find((f) => f.label === "默认模型")?.override).toEqual([
       "env",
       "ANTHROPIC_MODEL",
     ]);

@@ -5,7 +5,7 @@ import { describeFromFields } from "./config-descriptions";
 import { JsonSettings } from "./ConfigJson";
 
 const antigravityFields: Record<string, Field[]> = {
-  [tr`外观与交互`]: [
+  look: [
     {
       path: ["userSettings", "themeMode"],
       label: tr`主题模式`,
@@ -46,7 +46,7 @@ const antigravityFields: Record<string, Field[]> = {
       hint: tr`任务完成或需要人工确认时播放提示音`,
     },
   ],
-  [tr`执行与安全`]: [
+  execution: [
     {
       path: ["userSettings", "autoExecutionPolicy"],
       label: tr`命令自动执行策略`,
@@ -89,7 +89,7 @@ const antigravityFields: Record<string, Field[]> = {
       ],
     },
   ],
-  [tr`远程与插件`]: [
+  remote: [
     {
       path: ["userSettings", "remoteControlEnabled"],
       label: tr`远程控制`,
@@ -187,7 +187,7 @@ export default function AntigravitySettings({
             editing={editing}
             flagUnknown
           />
-          {group === tr`远程与插件` && <PluginsOverview text={text} />}
+          {group === "remote" && <PluginsOverview text={text} />}
         </>
       )}
     </JsonSettings>

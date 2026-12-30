@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { clauses, listOf, said, sentences, tr } from "./i18n";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import type { DeepSeekKeyResult, DshDeepSeekKey } from "./bridge-contracts";
@@ -12,29 +12,33 @@ import { useWindowDialog } from "./window-dialogs";
 
 /** The platforms told by name, as a notice lists them. */
 const named = (results: DeepSeekKeyResult[], status: DeepSeekKeyResult["status"]) =>
-  results
-    .filter((r) => r.status === status)
-    .map((r) => clientName(r.clientId))
-    .join(tr`、`);
+  listOf(
+    results
+      .filter((r) => r.status === status)
+      .map((r) => clientName(r.clientId)),
+  );
 /** What went well of one answer: the platforms added to, then those that had the key. */
 function summary(results: DeepSeekKeyResult[]) {
   const added = named(results, "added"),
     exists = named(results, "exists");
-  return [added && tr`已添加到 ${added}`, exists && tr`${exists} 已存在`]
-    .filter(Boolean)
-    .join(tr`；`);
+  return clauses([
+    added && tr`已添加到 ${added}`,
+    exists && tr`${exists} 已存在`,
+  ]);
 }
 
 /** Where DSH keeps the key it is set up with, and how far it is in use there. */
 function origin(key: DshDeepSeekKey): string {
   const file = key.source === "env" ? ".env" : ".credentials.yaml";
-  const use = {
-    all: tr`，各 profile 的新会话都在使用`,
-    some: tr`，部分 profile 的新会话在使用`,
-    none: tr`，目前没有 profile 的新会话使用`,
-    unknown: "",
-  }[key.inUse];
-  return tr`读自 DSH 的 ${file}${use}。Vela 不保存这个 Key，DSH 换 Key 后自动跟随。`;
+  return sentences([
+    {
+      all: tr`读自 DSH 的 ${file}，各 profile 的新会话都在使用。`,
+      some: tr`读自 DSH 的 ${file}，部分 profile 的新会话在使用。`,
+      none: tr`读自 DSH 的 ${file}，目前没有 profile 的新会话使用。`,
+      unknown: tr`读自 DSH 的 ${file}。`,
+    }[key.inUse],
+    tr`Vela 不保存这个 Key，DSH 换 Key 后自动跟随。`,
+  ]);
 }
 
 /**
@@ -173,7 +177,7 @@ export default function DeepSeekKey({
             <label>
               DeepSeek API Key
               <SecretInput
-                name=" Key"
+                names={{ show: tr`显示 Key`, hide: tr`隐藏 Key` }}
                 shown={shown}
                 toggle={() => setShown(!shown)}
                 required
@@ -191,7 +195,7 @@ export default function DeepSeekKey({
               <small className="muted">
                 {reading
                   ? tr`正在读取 DSH 的 Key…`
-                  : tr`没有可跟随的 DSH Key：${unread || dsh?.message || tr`DSH 未设置官方 Key`}`}
+                  : tr`没有可跟随的 DSH Key：${unread || said(dsh?.message) || tr`DSH 未设置官方 Key`}`}
               </small>
             )}
           </div>
@@ -266,7 +270,7 @@ export default function DeepSeekKey({
           <div className="form-error" role="alert">
             {failed.map((r) => (
               <div key={r.clientId}>
-                {tr`${clientName(r.clientId)}：`}{r.message || tr`添加失败`}
+                {tr`${clientName(r.clientId)}：${said(r.message) || tr`添加失败`}`}
               </div>
             ))}
           </div>

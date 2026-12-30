@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { clauses, tr } from "./i18n";
 import { useState, type ReactNode } from "react";
 import {
   AlertTriangle,
@@ -118,11 +118,14 @@ export function importNotice({
   updated: number;
   skipped: number;
 }) {
-  const kept = skipped ? tr`${skipped} 个账号本机的登录相同或更新` : "";
-  return added || updated
-    ? tr`已导入 ${added} 个账号，更新 ${updated} 个` +
-        (kept && tr`；${kept}，未改动`)
-    : tr`没有可导入的账号${kept && tr`，${kept}`}`;
+  if (added || updated)
+    return clauses([
+      tr`已导入 ${added} 个账号，更新 ${updated} 个`,
+      skipped > 0 && tr`${skipped} 个账号本机的登录相同或更新，未改动`,
+    ]);
+  return skipped
+    ? tr`没有可导入的账号，${skipped} 个账号本机的登录相同或更新`
+    : tr`没有可导入的账号`;
 }
 
 /**
@@ -374,7 +377,7 @@ export function AccountRow({
             type="button"
             className="secondary compact"
             disabled={switchDisabled}
-            aria-label={tr`切换到 ` + name}
+            aria-label={tr`切换到 ${name}`}
             onClick={onSwitch}
           >
             {tr`切换`}
