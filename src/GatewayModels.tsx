@@ -363,6 +363,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
             {tr`刷新全部供应商`}
           </button>
           <button
+            title={view ? indexed(view.modelsDev) : undefined}
             disabled={busy}
             onClick={() =>
               void run(async () => {
@@ -396,10 +397,11 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
       )}
       {view && (
         <>
-          <p className="model-index muted">
-            {indexed(view.modelsDev)}
-            {view.modelsDev.error && ` · ${said(view.modelsDev.error)}`}
-          </p>
+          {view.modelsDev.error && (
+            <p className="form-error" role="status">
+              {said(view.modelsDev.error)}
+            </p>
+          )}
           {adding && searcher}
           {view.models.length ? (
             <ul className="group model-rows">

@@ -41,6 +41,7 @@ export default function Advanced({
   revision,
   busy,
   save,
+  wrote,
   children,
 }: {
   /** What else is set of the gateway, among its own settings. */
@@ -51,6 +52,8 @@ export default function Advanced({
   revision: string;
   busy: boolean;
   save: (s: GatewaySettings, revision: EditRevision) => Promise<void>;
+  /** A rule written here took the gateway from one revision to the next. */
+  wrote: (from: string, to: string) => void;
 }) {
   const [localDraft, setLocalDraft] = useState<GatewaySettings | null>(null),
     [rawValues, setRawValues] = useState<DraftValues>({}),
@@ -294,9 +297,7 @@ export default function Advanced({
               clientId={clientId}
               rules={rules}
               revision={revision}
-              moved={(from, to) => {
-                if (baseRevision.current === from) baseRevision.current = to;
-              }}
+              wrote={wrote}
             />
             {groups.map((group) => (
               <section className="failure-policy-group" key={group.name}>
@@ -326,16 +327,12 @@ function FailureRules({
   clientId,
   rules,
   revision,
-  moved,
+  wrote,
 }: {
   clientId: ClientId;
   rules: FailureRule[];
   revision: string;
-  /**
-   * A rule written here took the gateway from one revision to the next. The
-   * parameters' draft was not written over, so its baseline goes along.
-   */
-  moved: (from: string, to: string) => void;
+  wrote: (from: string, to: string) => void;
 }) {
   const [editing, setEditing] = useState<Partial<FailureRule> | null>(null),
     [deleting, setDeleting] = useState(""),
@@ -373,7 +370,7 @@ function FailureRules({
                   expectedRevision: revision,
                   edit: { op: "deleteFailureRule", id: rule.id },
                 });
-                moved(revision, next.revision);
+                wrote(revision, next.revision);
               } catch (e) {
                 setError(errorOf(e).message);
               } finally {
@@ -398,7 +395,7 @@ function FailureRules({
           clientId={clientId}
           initial={editing}
           close={() => setEditing(null)}
-          saved={(state, from) => moved(from, state.revision)}
+          saved={(state, from) => wrote(from, state.revision)}
         />
       )}
     </div>

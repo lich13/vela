@@ -1,4 +1,4 @@
-import { waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import type userEvent from "@testing-library/user-event";
 import { expect } from "vitest";
 
@@ -26,3 +26,7 @@ export async function pick(
   await user.click(menu.querySelector("summary")!);
   await user.click(within(menu).getByRole("button", { name: item }));
 }
+
+/** Opens the dialog a provider is added to the gateway in by hand. */
+export const addProvider = async (user: ReturnType<typeof userEvent.setup>) =>
+  user.click(await screen.findByRole("button", { name: "添加" }));

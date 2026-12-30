@@ -82,9 +82,9 @@ export default function ProviderReliability({
         : [],
     [met, listed],
   );
-  const option = (label: string, field: Switches, note?: string) => (
+  const option = (label: string, field: Switches, title?: string) => (
     <div className="provider-option-row">
-      <label className="provider-option">
+      <label className="provider-option" title={title}>
         <input
           type="checkbox"
           checked={values[field]}
@@ -93,7 +93,6 @@ export default function ProviderReliability({
         />
         <span>{label}</span>
       </label>
-      {note && <small className="muted">{note}</small>}
     </div>
   );
   const numberField = (
@@ -206,11 +205,6 @@ export default function ProviderReliability({
                   onChange={(e) => change({ riskCodes: e.target.value })}
                 />
               </label>
-              {!options.length && (
-                <small className="muted provider-risk-options">
-                  {tr`暂无已遇到的报错`}
-                </small>
-              )}
               {numberField(
                 tr`限流静默`,
                 tr`供应商返回 429 等限流后，至少隔这么多秒才向它发出下一个请求：重试和新请求都等待，期间再次限流则重新计时；0 为不限制`,

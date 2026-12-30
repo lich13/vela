@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { answer, calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-import { hasDrafts, settleDrafts } from "./drafts";
+import { hasDrafts } from "./drafts";
 import type { EventRecord } from "./EventLog";
 import ProviderOverview from "./ProviderOverview";
 import {
@@ -149,6 +149,64 @@ it.each([
   },
 );
 
+it("tells the quota on one row over the caps, by the cycle least is left of", async () => {
+  const refreshQuota = vi.fn();
+  const weekly = quotaPlan({
+    name: "每周",
+    remaining: 15,
+    used: 35,
+    total: 50,
+    resetAt: new Date(2030, 0, 6, 8).toISOString(),
+  });
+  const quota = quotaFixture(provider, {
+    plans: [quotaPlan({ kind: "subscription" })],
+    subscriptions: [
+      {
+        name: "Pro",
+        status: "active",
+        expiresAt: null,
+        active: true,
+        plans: [quotaPlan(), weekly],
+      },
+      {
+        name: "旧套餐",
+        status: "expired",
+        expiresAt: null,
+        active: false,
+        plans: [quotaPlan({ name: "每月", remaining: 0 })],
+      },
+    ],
+  });
+  const { rerender } = render(shown({ quota, refreshQuota }));
+  const group = part("额度、并发与 RPM");
+  expect(group.getByRole("button", { name: "剩余 8 USD" })).toBeInTheDocument();
+  expect(
+    group.getByText("每周 · 剩余 15 USD · 2030/01/06 08:00:00 重置"),
+  ).toBeInTheDocument();
+  await userEvent.click(
+    group.getByRole("button", { name: `刷新 ${provider.name} 额度` }),
+  );
+  expect(refreshQuota).toHaveBeenCalledOnce();
+
+  // What went wrong with asking comes before what was read last.
+  rerender(shown({ quota: { ...quota, error: "查询失败" } }));
+  expect(group.getByText("查询失败")).toHaveClass("error");
+  expect(group.queryByText(/每周/)).toBeNull();
+
+  // An amount that is no cycle's stands alone, and a quota switched off not at all.
+  rerender(
+    shown({
+      quota: quotaFixture(provider, {
+        plans: [quotaPlan({ kind: "balance", total: null, used: null })],
+      }),
+    }),
+  );
+  expect(group.queryByText(/重置$|^每/)).toBeNull();
+  rerender(shown({ provider: { ...provider, quotaOff: true }, quota }));
+  expect(group.queryByText("额度")).toBeNull();
+  expect(group.getAllByRole("spinbutton")).toHaveLength(2);
+});
+
 it("lists the latest errors in Vela's own words and opens the log on the one pressed", async () => {
   events = [
     eventRecord({
@@ -236,61 +294,6 @@ it("writes a cap where it is read, by itself, and lets go of it on Escape", asyn
     { op: "concurrencyProvider", id: "provider-1", maxConcurrency: 9 },
     "r1",
     "并发上限已保存",
-  );
-});
-
-it("saves both caps as the page is left, the second over what the first left and over nothing changed elsewhere", async () => {
-  const user = userEvent.setup();
-  render(shown());
-  const type = async (name: string, value: string) => {
-    const cap = screen.getByRole("spinbutton", { name });
-    await user.clear(cap);
-    await user.type(cap, value);
-  };
-  const leave = async () => {
-    let left!: Promise<boolean>;
-    act(() => {
-      left = settleDrafts("离开前要保存吗？");
-    });
-    await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "保存",
-      }),
-    );
-    return act(() => left);
-  };
-  const sent = () =>
-    save.mock.calls.map(([{ op }, revision]) => [op, revision]);
-  // The gateway as it is: a write over any other revision is refused.
-  let revision = "r1";
-  save.mockImplementation(async (_, expected) => {
-    if (expected !== revision)
-      throw { code: "CONFLICT", message: "网关设置已变化" };
-    return { revision: (revision = `${revision}+`) };
-  });
-  await type("并发上限", "8");
-  await type("RPM 上限", "90");
-  expect(await leave()).toBe(true);
-  expect(sent()).toEqual([
-    ["concurrencyProvider", "r1"],
-    ["rpmProvider", "r1+"],
-  ]);
-  expect(hasDrafts()).toBe(false);
-
-  // Changed elsewhere between the two, the second is told of it.
-  revision = "r1";
-  save.mockClear();
-  const usual = save.getMockImplementation()!;
-  save.mockImplementationOnce(async (...args) => {
-    const next = await usual(...args);
-    revision = "elsewhere";
-    return next;
-  });
-  await type("并发上限", "8");
-  await type("RPM 上限", "90");
-  expect(await leave()).toBe(false);
-  expect(part("并发与 RPM").getByRole("alert")).toHaveTextContent(
-    "网关设置已变化",
   );
 });
 

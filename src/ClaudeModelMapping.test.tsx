@@ -109,8 +109,8 @@ it("maps whole families, shows what each was asked for, and restores a saved map
   expect(screen.getByTestId("asked-haiku")).toHaveTextContent(
     "claude-haiku-4-5-20251001 ×2",
   );
-  expect(screen.getByTestId("asked-fable")).toHaveTextContent("近 7 天未请求");
-  expect(screen.getByTestId("asked-sonnet")).toHaveTextContent("近 7 天未请求");
+  expect(screen.queryByTestId("asked-fable")).toBeNull();
+  expect(screen.queryByTestId("asked-sonnet")).toBeNull();
   // With nothing changed there is nothing to save.
   expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
 
@@ -287,7 +287,6 @@ it("reloads the provider's models on request", async () => {
       force: false,
     }),
   );
-  expect(screen.getByText("未映射的模型按原名转发")).toBeInTheDocument();
   catalog = { models: ["upstream-new"], error: null, stale: false };
   await user.click(screen.getByRole("button", { name: "刷新模型列表" }));
   expect(mock.command).toHaveBeenCalledWith("list_provider_models", {

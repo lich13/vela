@@ -31,23 +31,29 @@
   height: var(--control);
   min-width: var(--control);
   border-radius: var(--radius-sm);
-  font-weight: 500;
-  white-space: nowrap;
-  list-style: none;
-}
-
-.gateway-menu > summary:not([aria-label]) {
-  padding: 0 12px;
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-}
-
-.gateway-menu > summary[aria-label] {
   color: var(--muted);
+  list-style: none;
 }
 
 .gateway-menu > summary::-webkit-details-marker {
   display: none;
+}
+
+/* What is added by hand, and beside it where else it can come from. */
+.gateway-add {
+  display: flex;
+}
+
+.gateway-add > .secondary:not(:last-child) {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+
+.gateway-add > .gateway-menu > summary {
+  min-width: 26px;
+  border: 1px solid var(--line-strong);
+  border-left: 0;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--surface);
 }
 
 .gateway-menu[open] > summary,
@@ -450,6 +456,11 @@
   outline: none;
 }
 
+.provider-head > .name-input {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
 .provider-head-actions {
   flex: none;
   display: flex;
@@ -560,8 +571,13 @@
   align-items: center;
 }
 
-.provider-overview .group > .quota-area {
-  padding: 10px 12px;
+/* One amount is what the row is read for. */
+.provider-overview .quota-compact {
+  font-size: var(--text-md);
+}
+
+.provider-overview .quota-value {
+  font-weight: 600;
 }
 
 .provider-today {
@@ -631,11 +647,6 @@
   margin-bottom: 20px;
 }
 
-.section-note {
-  margin: 6px 2px 0;
-  font-size: var(--text-sm);
-}
-
 .gateway-section .group > * + *,
 .model-rows > li + li,
 .policy-parameter + .policy-parameter {
@@ -654,6 +665,10 @@
 .gateway-section .group-row select {
   flex: 0 1 auto;
   max-width: 50%;
+}
+
+.gateway-address > .muted {
+  margin-left: auto;
 }
 
 .policy-parameters {
@@ -796,12 +811,6 @@
 .provider-option-row {
   padding: 6px 0;
   border-bottom: 1px solid var(--line);
-}
-
-/* What an option comes with is told under its text. */
-.gateway-form .provider-option + small {
-  display: block;
-  margin: 0 0 4px 22px;
 }
 
 .provider-token-input {
@@ -1107,8 +1116,7 @@
   font-weight: 600;
 }
 
-.model-mapping-asked,
-.model-mapping-note {
+.model-mapping-asked {
   margin: 0;
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
@@ -1226,15 +1234,8 @@
   gap: 6px 12px;
 }
 
-.model-panel-heading p,
-.model-index {
+.model-panel-heading p {
   margin: 0;
-}
-
-.model-index {
-  margin: 4px 0 8px;
-  font-size: var(--text-xs);
-  overflow-wrap: anywhere;
 }
 
 .model-actions {

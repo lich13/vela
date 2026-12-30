@@ -1,16 +1,21 @@
 import { said, sense, tr } from "./i18n";
+import { arrayMove } from "@dnd-kit/sortable";
 import { ChevronRight, Network, Plus, SlidersHorizontal } from "lucide-react";
 import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
+  type MouseEvent,
 } from "react";
 import { command } from "./bridge";
-import type { ProviderAction } from "./bridge-contracts";
+import type { GatewayEdit, ProviderAction } from "./bridge-contracts";
 import ClientSelection, { quickClientName } from "./ClientSelection";
 import { confirmAction } from "./confirmation";
+import { openMenu } from "./context-menu";
+import { copyText } from "./copy";
 import type { Go } from "./destination";
 import { hasDrafts, settleDrafts } from "./drafts";
 import {
@@ -23,7 +28,9 @@ import type { EditRevision } from "./gateway-edit";
 import GatewayControls from "./GatewayControls";
 import GatewayDialogs, { type Dialog } from "./GatewayDialogs";
 import GatewayNotes from "./GatewayNotes";
+import ProviderMenu, { type Place } from "./GatewayProviderMenu";
 import ProviderPane, {
+  type Naming,
   type ProviderAct,
   type ProviderTab,
 } from "./GatewayProviderPane";
@@ -31,7 +38,8 @@ import ProviderRow from "./GatewayProviderRow";
 import GatewaySettingsPane from "./GatewaySettings";
 import { otherInstances, useInstance } from "./instance";
 import LoadFailure from "./LoadFailure";
-import { useKept } from "./page-memory";
+import { useOwnWrites } from "./own-writes";
+import { remember, useKept } from "./page-memory";
 import { usePageRefresh } from "./page-refresh";
 import PageBar from "./PageBar";
 import { usePreferredClient } from "./preferred-client";
@@ -86,6 +94,8 @@ export default function Gateway({
   enabledClients?: readonly ClientId[];
 }) {
   const [clientId, prefer] = usePreferredClient(enabledClients);
+  // The platform that was gone to for what is set of its gateway.
+  const [toSettings, setToSettings] = useState<ClientId | null>(null);
   useEffect(() => {
     if (!focus) return;
     // What was edited here was settled before the page was asked for this.
@@ -93,6 +103,16 @@ export default function Gateway({
     // A platform the instance has off has no page to show the provider on.
     else props.onFocusHandled?.();
   }, [focus?.sequence]);
+  const change = async (id: ClientId, settings = false) => {
+    if (
+      id === clientId ||
+      !(await settleDrafts(tr`有未保存的修改，切换前要保存吗？`))
+    )
+      return;
+    if (settings) remember(shownOf(id), SETTINGS);
+    setToSettings(settings ? id : null);
+    prefer(id);
+  };
   if (!clientId)
     return (
       <section className="page">
@@ -109,13 +129,8 @@ export default function Gateway({
       clientId={clientId}
       visibleClients={enabledClients}
       focusProvider={focus?.clientId === clientId ? focus : null}
-      onClientChange={async (id) => {
-        if (
-          id !== clientId &&
-          (await settleDrafts(tr`有未保存的修改，切换前要保存吗？`))
-        )
-          prefer(id);
-      }}
+      atSettings={toSettings === clientId}
+      onClientChange={change}
     />
   );
 }
@@ -123,6 +138,8 @@ export default function Gateway({
 /** What lies beside the list: a provider, by its id, or the gateway's own settings. */
 const SETTINGS = "settings";
 type Shown = { provider: string } | typeof SETTINGS;
+/** What that is kept under for each platform. */
+const shownOf = (id: ClientId) => `gateway-shown:${id}`;
 
 /** The provider a platform's page opens on: the one it sends to. */
 const firstShown = (state: GatewayState): Shown | null => {
@@ -136,21 +153,28 @@ function GatewayContent({
   quotaRefreshSeconds = 60,
   clientId,
   visibleClients,
+  atSettings,
   onClientChange,
   notify,
+  go: goTo,
   onDirtyChange,
   onFocusHandled,
   focusProvider,
 }: GatewayProps & {
   clientId: ClientId;
   visibleClients: readonly ClientId[];
-  onClientChange: (id: ClientId) => Promise<void>;
+  /** It was gone to for what is set of the gateway itself. */
+  atSettings: boolean;
+  onClientChange: (id: ClientId, settings?: boolean) => Promise<void>;
 }) {
   const at = useInstance();
   // Where else a copy of a provider can go. A server never takes over agy,
   // so its providers stay on the machine they are on.
-  const elsewhere =
-    clientId === "agy" ? [] : otherInstances(at.state, at.state.active);
+  const elsewhere = useMemo(
+    () =>
+      clientId === "agy" ? [] : otherInstances(at.state, at.state.active),
+    [clientId, at.state],
+  );
   const {
     state,
     readError,
@@ -161,8 +185,21 @@ function GatewayContent({
     setError,
     action,
     run,
-    edit,
+    edit: write,
   } = useGateway(clientId);
+  const own = useOwnWrites();
+  const edit = useCallback(
+    async (payload: GatewayEdit, expected?: EditRevision) => {
+      const from =
+        expected === undefined
+          ? gateways.entry(clientId).get()?.revision
+          : own.follow(expected);
+      const next = await write(payload, from);
+      if (next && from) own.wrote(from, next.revision);
+      return next;
+    },
+    [clientId, own, write],
+  );
   usePageRefresh(refresh);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const closeDialog = useCallback(() => setDialog(null), []);
@@ -177,17 +214,20 @@ function GatewayContent({
 
   // Coming back to the page finds open what was open as it was left.
   const [shown, show] = useKept<Shown | null>(
-    `gateway-shown:${clientId}`,
+    shownOf(clientId),
     () => null,
   );
   const [tab, setTab] = useState<ProviderTab>("overview");
   // Whether the pane stands in the list's place, where there is room for one.
-  const [opened, setOpened] = useState(false);
+  const [opened, setOpened] = useState(atSettings);
   // Coming back to a pane is a new look at it: what was shown on request in
   // it, as a token, is not shown still.
   const [visit, setVisit] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const detail = useRef<HTMLDivElement>(null);
+  const listHidden = () =>
+    !!list.current && getComputedStyle(list.current).display === "none";
 
   // The provider shown as it was last known: one deleted elsewhere stays for
   // as long as something of it is being edited.
@@ -207,7 +247,10 @@ function GatewayContent({
     }
   }, [state, shown, gone, show]);
 
-  /** Shows something else beside the list, once what is edited there is settled. */
+  /**
+   * Shows something else beside the list, once what is edited there is
+   * settled. Resolves to whether it is shown.
+   */
   const go = async (next: Shown, at?: ProviderTab) => {
     const other =
       next === SETTINGS || shown === SETTINGS || next.provider !== id;
@@ -215,15 +258,15 @@ function GatewayContent({
       (other || (at && at !== tab)) &&
       !(await settleDrafts(tr`有未保存的修改，切换前要保存吗？`))
     )
-      return;
+      return false;
     show(next);
     if (at) setTab(at);
     setOpened(true);
     // Where the pane took the list's place, what was pressed is gone.
     requestAnimationFrame(() => {
-      if (list.current && getComputedStyle(list.current).display === "none")
-        heading.current?.focus({ preventScroll: true });
+      if (listHidden()) heading.current?.focus({ preventScroll: true });
     });
+    return true;
   };
   const back = useCallback(async () => {
     if (!(await settleDrafts(tr`有未保存的修改，返回前要保存吗？`))) return;
@@ -308,15 +351,90 @@ function GatewayContent({
       visibleClients,
       run,
       edit,
-      update,
+      update: (next, from) => {
+        if (from) own.wrote(from, next.revision);
+        update(next);
+      },
       open: setDialog,
       notify,
     });
-  const duplicate = (p: Provider) =>
+  // Whose name is being edited, and where.
+  const [naming, setNaming] = useState<{
+    id: string;
+    at: "list" | "pane";
+  } | null>(null);
+  const names = useMemo(
+    (): Naming | null =>
+      naming && {
+        save: (name) => edit({ op: "renameProvider", id: naming.id, name }),
+        done: () => {
+          setNaming(null);
+          // The field goes with the focus: the name has it back.
+          requestAnimationFrame(() => {
+            if (document.activeElement !== document.body) return;
+            const row = [
+              ...(list.current?.querySelectorAll<HTMLElement>(
+                "[data-provider-id]",
+              ) ?? []),
+            ].find((row) => row.dataset.providerId === naming.id);
+            (naming.at === "pane"
+              ? heading.current
+              : row?.querySelector<HTMLElement>(".provider-open")
+            )?.focus({ preventScroll: true });
+          });
+        },
+      },
+    [edit, naming],
+  );
+  const namesAt = (id: string, at: "list" | "pane") =>
+    naming?.id === id && naming.at === at ? names : null;
+  // A form holds the name too, and would write the old one back.
+  const rename = async (id: string, at: "list" | "pane") => {
+    if (await settleDrafts(tr`有未保存的修改，重命名前要保存吗？`))
+      setNaming({ id, at: listHidden() ? "pane" : at });
+  };
+  /** Puts a copy beside a provider, and has it named where it is opened. */
+  const duplicate = async (p: Provider) => {
+    const before = new Set(state?.providers.map(({ id }) => id));
+    let copy: Provider | undefined;
+    try {
+      await action(async () => {
+        const next = await edit({ op: "duplicateProvider", id: p.id });
+        copy = next?.providers.find(({ id }) => !before.has(id));
+      });
+    } catch {
+      return;
+    }
+    notify(tr`已创建副本`);
+    if (copy && (await go({ provider: copy.id }, "overview")))
+      setNaming({ id: copy.id, at: "pane" });
+  };
+  const copyTo = (p: Provider, target: Place) =>
     run(async () => {
-      await edit({ op: "duplicateProvider", id: p.id });
-      notify(tr`已创建副本`);
+      await command("copy_provider", {
+        clientId,
+        providerId: p.id,
+        instance: at.state.active,
+        target: target.id,
+      });
+      notify(tr`已在「${target.name}」创建副本`);
     });
+  const move = (id: string, by: "first" | "up" | "down") => {
+    const ids = state?.providers.map((p) => p.id) ?? [];
+    const from = ids.indexOf(id);
+    const to = by === "first" ? 0 : by === "up" ? from - 1 : from + 1;
+    if (to >= 0 && to < ids.length)
+      run(() => edit({ op: "reorder", ids: arrayMove(ids, from, to) }));
+  };
+  const openCaps = async (id: string) => {
+    if (!(await go({ provider: id }, "overview"))) return;
+    requestAnimationFrame(() => {
+      const cap =
+        detail.current?.querySelector<HTMLInputElement>(".provider-cap input");
+      cap?.focus();
+      cap?.select();
+    });
+  };
   const remove = async (p: Provider) => {
     if (await confirmAction(tr`删除供应商“${p.name}”？`, tr`删除`))
       run(async () => {
@@ -334,15 +452,18 @@ function GatewayContent({
   asked.current = (action, id) => {
     const p = state?.providers.find((p) => p.id === id);
     if (!p) return;
+    if (typeof action === "object") return copyTo(p, action.copyTo);
     switch (action) {
       case "open":
         return void go({ provider: id });
-      case "quota":
-        return void go({ provider: id }, "overview");
       case "choose":
         return actions?.choose(p);
       case "queue":
         return run(() => edit({ op: "queueProvider", id, queued: !p.queued }));
+      case "first":
+      case "up":
+      case "down":
+        return move(id, action);
       case "reset":
         return run(async () => {
           await edit({ op: "reset", id });
@@ -350,14 +471,35 @@ function GatewayContent({
         });
       case "testing":
         return setDialog({ kind: "testing", item: p });
+      case "rename":
+        return void rename(id, "list");
+      case "retitle":
+        return void rename(id, "pane");
+      case "connection":
+      case "whitelist":
+      case "modelMap":
+        return void go({ provider: id }, action);
+      case "caps":
+        return void openCaps(id);
+      case "copyAddress":
+        // As its form shows it.
+        return void copyText(p.directBaseUrl ?? p.baseUrl).then(
+          () => notify(tr`地址已复制`),
+          (e) => setError(errorOf(e).message),
+        );
       case "duplicate":
-        return elsewhere.length
-          ? setDialog({ kind: "copy", item: p, elsewhere })
-          : duplicate(p);
-      case "delete":
-        return void remove(p);
+        return void duplicate(p);
       case "refreshQuota":
         return void quota.refresh(id);
+      case "usage":
+        return goTo?.({ page: "usage", of: { clientId, providerId: id } });
+      case "logs":
+        return goTo?.({
+          page: "logs",
+          event: { id: null, clientId, providerId: id },
+        });
+      case "delete":
+        return void remove(p);
     }
   };
   const act = useCallback(
@@ -427,6 +569,34 @@ function GatewayContent({
       </section>
     );
   const auto = state.mode === "auto";
+  const ends = (id: string) => ({
+    first: state.providers[0]?.id === id,
+    last: state.providers.at(-1)?.id === id,
+  });
+  /** The menu of the row the pointer is on; a dialog opened from it has none. */
+  const rowMenu = (e: MouseEvent) => {
+    const row = (e.target as Element).closest<HTMLElement>(
+      "[data-provider-id], dialog",
+    );
+    const p = state.providers.find(
+      (p) => p.id === row?.dataset.providerId,
+    );
+    if (p)
+      openMenu(
+        e,
+        <ProviderMenu
+          clientId={clientId}
+          provider={p}
+          mode={state.mode}
+          chosen={!auto && state.selected === p.id}
+          {...ends(p.id)}
+          elsewhere={elsewhere}
+          disabled={busy}
+          rename="rename"
+          act={act}
+        />,
+      );
+  };
   const errors = [
     clientId === "pi" && state.running && said(state.modelCatalogError),
     error || readError || said(state.error || state.configError),
@@ -468,7 +638,7 @@ function GatewayContent({
               </span>
             )}
           </div>
-          <div className="gateway-rows">
+          <div className="gateway-rows" onContextMenu={rowMenu}>
             {state.providers.length ? (
               <SortableProviders
                 providers={state.providers}
@@ -495,6 +665,7 @@ function GatewayContent({
                       handoff={providerHandoffStatus(p, state)}
                       quota={quota.quotaFor(p)}
                       disabled={rowBusy}
+                      naming={namesAt(p.id, "list")}
                       act={act}
                       openLog={openLog}
                     />
@@ -516,7 +687,7 @@ function GatewayContent({
             <ChevronRight size={14} />
           </button>
         </div>
-        <div className="gateway-detail">
+        <div className="gateway-detail" ref={detail}>
           {shown === SETTINGS ? (
             <GatewaySettingsPane
               clientId={clientId}
@@ -527,6 +698,12 @@ function GatewayContent({
               edit={edit}
               saveSettings={saveSettings}
               update={update}
+              wrote={own.wrote}
+              toPi={
+                visibleClients.includes("pi")
+                  ? () => void onClientChange("pi", true)
+                  : undefined
+              }
               notify={notify}
               heading={heading}
               back={back}
@@ -544,6 +721,9 @@ function GatewayContent({
               quota={quota.quotaFor(provider)}
               gone={gone}
               disabled={busy}
+              {...ends(provider.id)}
+              elsewhere={elsewhere}
+              naming={namesAt(provider.id, "pane")}
               tab={tab}
               onTab={setTab}
               heading={heading}
@@ -585,8 +765,6 @@ function GatewayContent({
           if (id) void go({ provider: id }, "overview");
         }}
         save={save}
-        run={run}
-        duplicate={duplicate}
         update={update}
         refresh={refresh}
         notify={notify}

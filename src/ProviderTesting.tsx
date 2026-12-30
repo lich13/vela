@@ -528,7 +528,11 @@ export default function ProviderTesting({
           type="button"
           className="icon-button"
           aria-label={tr`重新拉取模型`}
-          title={tr`重新拉取模型`}
+          title={
+            models?.fetchedAt
+              ? tr`重新拉取模型 · 上次拉取 ${date(models.fetchedAt)}`
+              : tr`重新拉取模型`
+          }
           disabled={busy || catalogLoading || (testing && !!running.length)}
           onClick={() => void loadCatalog(true)}
         >
@@ -683,9 +687,6 @@ export default function ProviderTesting({
         <p className="provider-test-hint" role="status">
           {tr`正在读取模型目录…`}
         </p>
-      )}
-      {models?.fetchedAt && (
-        <p className="provider-test-hint">{tr`上次拉取 ${date(models.fetchedAt)}`}</p>
       )}
       {models?.errorDetail ? (
         <ErrorDetail detail={models.errorDetail} />
@@ -1101,7 +1102,13 @@ export default function ProviderTesting({
                     {bank.compat && (
                       <div>
                         <dt>{tr`评分算法`}</dt>
-                        <dd>
+                        <dd
+                          title={
+                            bank.compat.exact
+                              ? undefined
+                              : tr`上游为这份指纹数据评分所用的算法文件或 SDK 版本与本版不同，或版本无从确认；本版仍可读取并评分：检测与报告照常，结果标注“兼容模式”，自动退队暂停；升级应用后恢复。`
+                          }
+                        >
                           {bank.compat.exact
                             ? tr`与上游一致`
                             : tr`兼容模式 · 上游 SDK ${bank.compat.upstreamSdk ?? tr`未知`}，本版 SDK ${bank.compat.sdk}`}
@@ -1109,11 +1116,6 @@ export default function ProviderTesting({
                       </div>
                     )}
                   </dl>
-                  {bank.compat?.exact === false && (
-                    <p className="provider-test-hint">
-                      {tr`上游为这份指纹数据评分所用的算法文件或 SDK 版本与本版不同，或版本无从确认；本版仍可读取并评分：检测与报告照常，结果标注“兼容模式”，自动退队暂停；升级应用后恢复。`}
-                    </p>
-                  )}
                   {!updating && failure && (
                     <p className="provider-test-error" role="alert">
                       {failure}
@@ -1683,9 +1685,6 @@ function TestResult({
             </details>
           ))}
         </div>
-      )}
-      {!output && (
-        <p className="provider-test-hint">{tr`原始输出已释放，仅保留摘要。`}</p>
       )}
     </section>
   );

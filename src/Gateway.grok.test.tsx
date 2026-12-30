@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ClientId, GatewayState } from "./types";
 
 import { calls, mock } from "./test-bridge";
-import { pick } from "./test-menu";
+import { addProvider } from "./test-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
@@ -70,7 +70,7 @@ it("switches to Grok and saves a provider with the selected upstream protocol", 
   );
   expect(localStorage.getItem("vela.client")).toBe("grok");
 
-  await pick(user, "添加", "手动填写");
+  await addProvider(user);
   const dialog = await screen.findByRole("dialog", { name: "添加供应商" });
   const protocol = within(dialog).getByLabelText("API 协议");
   expect(protocol).toHaveValue("responses");
@@ -148,13 +148,11 @@ it("offers the model list switch to Codex and Grok and saves it as an edit", asy
       }),
     ),
   );
-  // What is held, since when, and the last download's error; then a download by hand.
-  expect(
-    await screen.findByText(
-      /^14 个模型 · 版本 1a2b3c4d · 最近更新 .+ · fixture download error$/,
-    ),
-  ).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "立即更新" }));
+  // The last download's error, and what is held since when where it is renewed.
+  expect(await screen.findByText("fixture download error")).toBeInTheDocument();
+  const renew = screen.getByRole("button", { name: "立即更新" });
+  expect(renew.title).toMatch(/^14 个模型 · 版本 1a2b3c4d · 最近更新 .+$/);
+  await user.click(renew);
   await waitFor(() =>
     expect(mock.command).toHaveBeenCalledWith(
       "update_codex_catalog",

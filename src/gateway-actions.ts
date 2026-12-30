@@ -118,7 +118,8 @@ export function gatewayActions({
   visibleClients: readonly ClientId[];
   run: (fn: () => Promise<unknown>) => void;
   edit: (payload: GatewayEdit) => Promise<unknown>;
-  update: (state: GatewayState) => void;
+  /** Takes what a command answered; `from` is the revision it was sent against. */
+  update: (state: GatewayState, from?: string) => void;
   open: (dialog: GatewayDialog) => void;
   notify: (text: string) => void;
 }) {
@@ -217,7 +218,7 @@ export function gatewayActions({
         expectedRevision: state.revision,
         expectedConfigRevision: state.configRevision,
       });
-      update(next);
+      update(next, state.revision);
       told(next);
     });
   };
@@ -229,7 +230,7 @@ export function gatewayActions({
         enabled,
         expectedRevision: state.revision,
       });
-      update(next);
+      update(next, state.revision);
       notify(
         !enabled
           ? tr`已停用，pi 接入保留`

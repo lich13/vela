@@ -105,8 +105,9 @@ export default function DeepSeekKey({
     chosen: T,
     choose: (value: T) => void,
     text: string,
+    title?: string,
   ) => (
-    <label className="provider-option">
+    <label className="provider-option" title={title}>
       <input
         type="radio"
         name={group}
@@ -177,6 +178,7 @@ export default function DeepSeekKey({
             <label>
               DeepSeek API Key
               <SecretInput
+                data-autofocus
                 names={{ show: tr`显示 Key`, hide: tr`隐藏 Key` }}
                 shown={shown}
                 toggle={() => setShown(!shown)}
@@ -200,7 +202,7 @@ export default function DeepSeekKey({
             )}
           </div>
         )}
-        {follows ? (
+        {follows && (
           <div className="provider-switches" role="radiogroup" aria-label={tr`用途`}>
             {option(
               "deepseek-key-use",
@@ -208,11 +210,7 @@ export default function DeepSeekKey({
               ordinary,
               setOrdinary,
               tr`只接特殊请求（默认）`,
-            )}
-            {!ordinary && (
-              <small className="muted">
-                {tr`承接压缩、辅助、搜索等请求，不处理普通对话`}
-              </small>
+              tr`承接压缩、辅助、搜索等请求，不处理普通对话`,
             )}
             {option(
               "deepseek-key-use",
@@ -220,17 +218,9 @@ export default function DeepSeekKey({
               ordinary,
               setOrdinary,
               tr`也接普通对话`,
-            )}
-            {ordinary && (
-              <small className="muted">
-                {tr`加入自动队列，与其他供应商一起处理普通对话，也承接压缩、辅助、搜索等请求`}
-              </small>
+              tr`加入自动队列，与其他供应商一起处理普通对话，也承接压缩、辅助、搜索等请求`,
             )}
           </div>
-        ) : (
-          <p className="muted confirmation-message">
-            {tr`会在所选平台各添加一个「仅特殊请求」的 DeepSeek 供应商，用来承接压缩、辅助、搜索等请求，不处理普通对话。`}
-          </p>
         )}
         <label>
           {tr`名称（可选）`}

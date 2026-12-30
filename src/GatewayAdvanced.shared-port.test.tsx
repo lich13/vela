@@ -22,6 +22,7 @@ it("disables the shared port while any gateway client is running", () => {
       listener={listener(["claude"])}
       revision="fixture-gateway-revision"
       busy={false}
+      wrote={() => {}}
       save={vi.fn(async () => {})}
     />,
   );
@@ -38,6 +39,7 @@ it("allows editing the shared port when no gateway client is running", async () 
       listener={listener([])}
       revision="fixture-gateway-revision"
       busy={false}
+      wrote={() => {}}
       save={vi.fn(async () => {})}
     />,
   );

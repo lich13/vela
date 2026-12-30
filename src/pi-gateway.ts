@@ -29,31 +29,19 @@ export const piNodes: readonly string[] = [
 export const piHiddenKey = cjk`（由 Vela 网关管理，不在此显示）`;
 
 /**
- * What the gateway page says of pi: the version installed on the machine
- * the gateway runs on, and of its own files: whether the gateway's `vela`
- * node stands in models.json, whether a login of that name in auth.json
- * would be used in its place, a block comment pi cannot read, and a default
- * model changed outside. What is wrong comes before what is only so; nothing
- * where the node is not written.
+ * What the gateway page says is wrong with pi's own files: the gateway's
+ * `vela` node changed in models.json or another's there under its name, a
+ * login of that name in auth.json that would be used in its place, a block
+ * comment pi cannot read, and a default model changed outside.
  */
 export function piNodeNotes(pi: PiGatewayInfo | null | undefined): string[] {
   if (!pi) return [];
-  const node =
-    pi.node === "managed"
-      ? tr`已写入 models.json`
-      : pi.node === "modified"
-        ? tr`vela 节点被外部修改`
-        : pi.node === "foreign"
-          ? tr`models.json 已有同名 vela 节点`
-          : null;
-  const written = pi.node === "managed";
-  const plain = [pi.version && `pi ${pi.version}`, written && node];
   return [
-    ...(node && !written ? [node] : []),
+    ...(pi.node === "modified" ? [tr`vela 节点被外部修改`] : []),
+    ...(pi.node === "foreign" ? [tr`models.json 已有同名 vela 节点`] : []),
     ...(pi.authConflict ? [tr`auth.json 有同名 vela 登录`] : []),
     ...(pi.blockComments ? [tr`models.json 含区块注释，pi 可能读不出`] : []),
     ...(pi.defaultModified ? [tr`pi 默认模型已被外部修改`] : []),
-    ...(plain.some(Boolean) ? [plain.filter(Boolean).join(" · ")] : []),
   ];
 }
 
@@ -138,21 +126,16 @@ export function piWebNotes(
 }
 
 /**
- * What a provider's row says: the platform it goes through and whether it
- * is written, why it is not, and the variables that take the place of what
- * was written. One of those keeps it from being told as written.
+ * What a provider's row says: the platform it goes through, why it is not
+ * written, and the variables that take the place of what was.
  */
 export function piWebBackendNotes(backend: PiWebBackend): string[] {
-  const overridden = backend.overrides.map(
-    (name) => tr`环境变量 ${name} 会覆盖 Vela 写入的配置`,
-  );
-  const client = clientName(backend.clientId);
   return [
-    backend.written && !overridden.length
-      ? tr`经 ${client} · 已写入`
-      : tr`经 ${client}`,
+    tr`经 ${clientName(backend.clientId)}`,
     ...(backend.skipped ? [said(backend.skipped)] : []),
-    ...overridden,
+    ...backend.overrides.map(
+      (name) => tr`环境变量 ${name} 会覆盖 Vela 写入的配置`,
+    ),
   ];
 }
 

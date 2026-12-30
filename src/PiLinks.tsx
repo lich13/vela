@@ -67,7 +67,6 @@ function DefaultModel({
     <div className="group-row">
       <div className="row-copy">
         {tr`pi 默认模型`}
-        <small>{tr`pi 新会话使用的供应商与模型`}</small>
       </div>
       <select
         aria-label={tr`pi 默认模型`}
@@ -160,9 +159,6 @@ export default function PiLinks({
             );
           })}
         </div>
-        <p className="muted section-note">
-          {tr`在 pi 的 /model 选择 vela-codex 等节点的模型，请求经该平台的网关、以该平台客户端记下的身份转发。`}
-        </p>
       </section>
       {(starts || web) && (
         <section className="gateway-section" aria-label={tr`默认模型与网络搜索`}>
@@ -173,14 +169,11 @@ export default function PiLinks({
             {starts && <DefaultModel pi={pi} busy={busy} set={setDefault} />}
             {web && (
               <div className="group-row">
-                <div className="row-copy">
+                <div
+                  className="row-copy"
+                  title={tr`pi-web-access 经已接入平台的官方原生搜索，排在原有搜索源之前；共用这组设置的 DeepSeek 网页抓取、Gemini 视频与网页读取等也会改走 Vela。写入 ${web.path}，关闭、断开平台或停用 pi 网关时还原`}
+                >
                   {tr`pi 网络搜索走 Vela`}
-                  <small>
-                    {tr`pi-web-access 经已接入平台的官方原生搜索，排在原有搜索源之前；写入 ${web.path}，关闭、断开平台或停用 pi 网关时还原`}
-                  </small>
-                  <small>
-                    {tr`DeepSeek 网页抓取、Gemini 视频与网页读取等共用这组设置的功能也会改走 Vela`}
-                  </small>
                   {piWebNotes(web, running, platforms).map((note) => (
                     <small key={note}>{note}</small>
                   ))}

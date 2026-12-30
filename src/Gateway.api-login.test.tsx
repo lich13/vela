@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayState } from "./types";
 
 import { calls, mock } from "./test-bridge";
-import { pick } from "./test-menu";
+import { addProvider } from "./test-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 
 import Gateway from "./Gateway";
@@ -57,7 +57,7 @@ async function openProviderEditor(
   action: "add" | "edit",
 ) {
   if (action === "add") {
-    await pick(user, "添加", "手动填写");
+    await addProvider(user);
     return screen.getByRole("dialog", { name: "添加供应商" });
   }
   const { name } = codexState.providers[0];
@@ -296,13 +296,7 @@ it("edits search policy only beside the list and discards a cancelled draft", as
   );
   expect(calls("update_gateway")).toHaveLength(0);
   await user.click(within(dialog).getByRole("button", { name: "取消" }));
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "确认操作" })).getByRole(
-      "button",
-      { name: "放弃修改" },
-    ),
-  );
-  await waitFor(() => expect(hasDrafts()).toBe(false));
+  expect(hasDrafts()).toBe(false);
   expect(
     within(dialog).getByRole("checkbox", { name: "网络搜索" }),
   ).not.toBeChecked();

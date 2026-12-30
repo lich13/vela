@@ -1,23 +1,17 @@
 import { tr } from "./i18n";
-import {
-  ChevronLeft,
-  CircleDot,
-  Copy,
-  Ellipsis,
-  ListMinus,
-  ListPlus,
-  RotateCcw,
-  Trash2,
-} from "lucide-react";
+import { ChevronLeft, Ellipsis } from "lucide-react";
 import { memo, useId, type RefObject } from "react";
 import ClaudeModelMapping from "./ClaudeModelMapping";
 import ConnectionTestIcon from "./ConnectionTestIcon";
-import DetailsMenu, { MenuItem } from "./DetailsMenu";
+import { openMenu } from "./context-menu";
+import DetailsMenu from "./DetailsMenu";
 import DshModelMapping from "./DshModelMapping";
 import { settleDrafts } from "./drafts";
 import { followedKey } from "./followed-key";
 import type { SaveProvider } from "./gateway-edit";
 import { providerUses } from "./gateway-routing";
+import ProviderMenu, { type Place } from "./GatewayProviderMenu";
+import NameInput, { renamedBy } from "./NameInput";
 import type { FormTab } from "./provider-draft";
 import ProviderEndpoints from "./ProviderEndpoints";
 import ProviderForm from "./ProviderForm";
@@ -43,15 +37,35 @@ const isFormTab = (tab: ProviderTab): tab is FormTab =>
 /** What is asked of the page about a provider, from its row or its pane. */
 export type ProviderAct =
   | "open"
-  /** Its quota in full, which the overview has. */
-  | "quota"
   | "choose"
   | "queue"
+  /** Moves it in the list, which is the order of the queue. */
+  | "first"
+  | "up"
+  | "down"
   | "reset"
   | "testing"
+  /** Edits its name, in the list or in the head of its pane. */
+  | "rename"
+  | "retitle"
+  /** What is set of it, beside the list. */
+  | "connection"
+  | "caps"
+  | "whitelist"
+  | "modelMap"
+  | "copyAddress"
   | "duplicate"
-  | "delete"
-  | "refreshQuota";
+  | { copyTo: Place }
+  | "refreshQuota"
+  | "usage"
+  | "logs"
+  | "delete";
+
+/** What becomes of a name edited in place. */
+export type Naming = {
+  save: (name: string) => Promise<unknown>;
+  done: () => void;
+};
 
 /** The tabs a provider has. DSH maps its fixed model slots in place of a whitelist. */
 const tabsOf = (clientId: ClientId): Tab<ProviderTab>[] => [
@@ -88,6 +102,10 @@ function ProviderPane({
   quota,
   gone,
   disabled,
+  first,
+  last,
+  elsewhere,
+  naming,
   tab: wanted,
   onTab,
   heading,
@@ -111,6 +129,13 @@ function ProviderPane({
   gone: boolean;
   /** Something of the page's is under way. */
   disabled: boolean;
+  /** Where it stands in the list. */
+  first: boolean;
+  last: boolean;
+  /** The other instances a copy of it can go to. */
+  elsewhere: readonly Place[];
+  /** Its name is being edited in the head. */
+  naming: Naming | null;
   tab: ProviderTab;
   onTab: (tab: ProviderTab) => void;
   heading: RefObject<HTMLHeadingElement | null>;
@@ -138,17 +163,32 @@ function ProviderPane({
   };
   const ask = (action: ProviderAct) => () => act(action, p.id);
   const off = disabled || gone;
-  const auto = mode === "auto";
-  const queues = auto || p.specialOnly;
-  const queueText = p.queued ? tr`移出自动队列` : tr`加入自动队列`;
+  const queues = mode === "auto" || p.specialOnly;
   const uses =
     providerUses(clientId, p, { mode, selected: null }).join(" · ") ||
     tr`未设置用途`;
   const followed = followedKey(p);
   const editing = { provider: p, revision, disabled: off, save };
+  const menu = (
+    <ProviderMenu
+      clientId={clientId}
+      provider={p}
+      mode={mode}
+      chosen={chosen}
+      first={first}
+      last={last}
+      elsewhere={elsewhere}
+      disabled={off}
+      rename="retitle"
+      act={act}
+    />
+  );
   return (
     <section className="provider-pane" aria-label={p.name}>
-      <header className="provider-head">
+      <header
+        className="provider-head"
+        onContextMenu={(e) => openMenu(e, menu)}
+      >
         <button
           type="button"
           className="icon-button pane-back"
@@ -157,9 +197,24 @@ function ProviderPane({
         >
           <ChevronLeft size={18} />
         </button>
-        <h2 ref={heading} tabIndex={-1} title={p.name}>
-          {p.name}
-        </h2>
+        {naming && !gone ? (
+          <NameInput
+            value={p.name}
+            label={tr`重命名 ${p.name}`}
+            maxLength={120}
+            save={naming.save}
+            done={naming.done}
+          />
+        ) : (
+          <h2
+            ref={heading}
+            tabIndex={-1}
+            title={p.name}
+            {...(!gone && renamedBy(ask("retitle")))}
+          >
+            {p.name}
+          </h2>
+        )}
         {p.specialOnly && (
           <span className="tag" title={tr`仅承接特殊请求，不处理普通对话`}>
             {tr`仅特殊请求`}
@@ -195,38 +250,7 @@ function ProviderPane({
             label={tr`${p.name} 更多操作`}
             summary={<Ellipsis size={16} />}
           >
-            {!p.specialOnly &&
-              (auto ? (
-                <MenuItem
-                  icon={CircleDot}
-                  disabled={off}
-                  onPick={ask("choose")}
-                >
-                  {tr`只用这家（切到手动）`}
-                </MenuItem>
-              ) : (
-                <MenuItem
-                  icon={p.queued ? ListMinus : ListPlus}
-                  disabled={off}
-                  onPick={ask("queue")}
-                >
-                  {queueText}
-                </MenuItem>
-              ))}
-            <MenuItem icon={RotateCcw} disabled={off} onPick={ask("reset")}>
-              {tr`重置熔断`}
-            </MenuItem>
-            <MenuItem icon={Copy} disabled={off} onPick={ask("duplicate")}>
-              {tr`创建副本`}
-            </MenuItem>
-            <MenuItem
-              icon={Trash2}
-              danger
-              disabled={off}
-              onPick={ask("delete")}
-            >
-              {tr`删除`}
-            </MenuItem>
+            {menu}
           </DetailsMenu>
         </div>
         <p className="provider-line muted">
