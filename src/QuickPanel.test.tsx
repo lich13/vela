@@ -1161,6 +1161,181 @@ it("marks a provider kept for what it takes over, numbers it among none and queu
   ).toBeEnabled();
 });
 
+/** Asks for the menu of a provider's row; what it offers, null where it has none. */
+const askMenu = (name: string) => {
+  const title = screen.getByText(name, { selector: ".provider-title" });
+  act(() => {
+    fireEvent.contextMenu(title);
+  });
+  const menu = document.querySelector(".context-menu");
+  return menu && [...menu.querySelectorAll("button")];
+};
+const pickItem = async (
+  user: ReturnType<typeof userEvent.setup>,
+  name: string,
+  item: string,
+) => {
+  const items = askMenu(name);
+  await user.click(items!.find((button) => button.textContent === item)!);
+};
+/** Answers with `gateway` as it is by then, and lets the panel take it in. */
+const serve = async (gateway: GatewayState) => {
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(async (name, args) =>
+    name === "get_gateway" || name === "update_gateway"
+      ? structuredClone(gateway)
+      : original(name, args),
+  );
+  render(<QuickPanel />);
+  await screen.findByText(gateway.providers[0].name);
+};
+
+it("offers in a provider's menu what can be done to it as it stands", async () => {
+  const gateway = structuredClone(gatewayDemo);
+  gateway.providers.splice(2);
+  await serve(gateway);
+  const [first, last] = gateway.providers;
+  const show = (change: Partial<GatewayState>) =>
+    act(() => mock.listeners.get("gateway-state")!({ ...gateway, ...change }));
+  const texts = (name: string) => askMenu(name)!.map((item) => item.textContent);
+  const off = (name: string) =>
+    askMenu(name)!
+      .filter((item) => item.disabled)
+      .map((item) => item.textContent);
+  const rest = ["移到最前", "上移", "下移", "连接测试", "编辑 API", "并发上限", "RPM 上限", "查看额度", "查看日志"];
+
+  expect(texts(first.name)).toEqual(["已选择", ...rest]);
+  expect(off(first.name)).toEqual(["已选择", "移到最前", "上移"]);
+  expect(texts(last.name)).toEqual(["选择", ...rest]);
+  expect(off(last.name)).toEqual(["下移"]);
+
+  // By the queue it is put to use and taken out again, wherever it stands.
+  show({
+    mode: "auto",
+    providers: [
+      { ...first, health: { ...first.health, state: "open", available: false } },
+      { ...last, queued: false, quotaOff: true },
+    ],
+  });
+  expect(texts(first.name)).toEqual([
+    "移出队列",
+    ...rest.slice(0, 4),
+    "重置熔断",
+    ...rest.slice(4),
+  ]);
+  expect(off(first.name)).toEqual(["移到最前", "上移"]);
+  expect(texts(last.name)).toEqual([
+    "加入队列",
+    ...rest.filter((item) => item !== "查看额度"),
+  ]);
+
+  // One kept for what it takes over is queued where the others are chosen.
+  show({ providers: [first, { ...last, specialOnly: true }] });
+  expect(texts(last.name)[0]).toBe("移出队列");
+});
+
+it("does by a provider's menu what the row and the main window do", async () => {
+  const gateway = structuredClone(gatewayDemo);
+  const [first, second] = gateway.providers;
+  gateway.providers = [first, second, { ...structuredClone(second), id: "third", name: "third" }];
+  const tripped = gateway.providers.map((p) => ({
+    ...p,
+    health: { ...p.health, state: "open" as const, available: false },
+  }));
+  const show = (change: Partial<GatewayState>) =>
+    act(() => mock.listeners.get("gateway-state")!({ ...gateway, ...change }));
+  const user = userEvent.setup();
+  await serve(gateway);
+
+  await pickItem(user, "third", "移到最前");
+  await pickItem(user, "third", "上移");
+  await pickItem(user, first.name, "下移");
+  await pickItem(user, second.name, "选择");
+  show({ mode: "auto" });
+  await pickItem(user, second.name, "移出队列");
+  show({ providers: tripped });
+  await pickItem(user, second.name, "重置熔断");
+  expect(calls("update_gateway").map(([, args]) => args.edit)).toEqual([
+    { op: "reorder", ids: ["third", "primary", "backup"] },
+    { op: "reorder", ids: ["primary", "third", "backup"] },
+    { op: "reorder", ids: ["backup", "primary", "third"] },
+    { op: "select", id: "backup" },
+    { op: "queueProvider", id: "backup", queued: false },
+    { op: "reset", id: "backup" },
+  ]);
+
+  await pickItem(user, second.name, "连接测试");
+  await pickItem(user, second.name, "编辑 API");
+  await pickItem(user, second.name, "查看日志");
+  const at = { clientId: "codex", providerId: "backup" };
+  expect(calls("open_main").map(([, args]) => args)).toEqual([
+    { page: "gateway", providerAction: "testing", ...at },
+    { page: "gateway", providerAction: "edit", ...at },
+    { page: "logs", eventId: null, ...at },
+  ]);
+
+  await pickItem(user, second.name, "查看额度");
+  expect(
+    screen.getByRole("dialog", { name: `${second.name} 额度` }),
+  ).toBeInTheDocument();
+});
+
+it("opens a limit's field from the menu, whether or not the row shows its settings", async () => {
+  const gateway = structuredClone(gatewayDemo);
+  const [open, shut] = gateway.providers;
+  Object.assign(shut, {
+    handoffAfterCompaction: false,
+    takeNewThreads: false,
+    maxConcurrency: 0,
+    maxRpm: 0,
+  });
+  const user = userEvent.setup();
+  await serve(gateway);
+  await pickItem(user, open.name, "RPM 上限");
+  expect(screen.getByRole("spinbutton")).toHaveFocus();
+  expect(
+    screen.getByRole("dialog", { name: `${open.name} RPM 上限` }),
+  ).toBeInTheDocument();
+  // The field is no part of the row, whose menu would shut it again.
+  act(() => {
+    fireEvent.contextMenu(screen.getByText("上限（0 不限）"));
+  });
+  expect(document.querySelector(".context-menu")).toBeNull();
+
+  expect(
+    screen.queryByRole("button", { name: `${shut.name} 并发上限` }),
+  ).toBeNull();
+  await pickItem(user, shut.name, "并发上限");
+  const field = screen.getByRole("spinbutton");
+  expect(field).toHaveFocus();
+  await user.clear(field);
+  await user.type(field, "7{Enter}");
+  expect(calls("update_gateway").map(([, args]) => args.edit)).toEqual([
+    { op: "concurrencyProvider", id: shut.id, maxConcurrency: 7 },
+  ]);
+});
+
+it("gives a provider's menu the keys before the panel, and has none while something is being written", async () => {
+  const written = deferred<GatewayState>();
+  const user = userEvent.setup();
+  await serve(structuredClone(gatewayDemo));
+  const { name } = gatewayDemo.providers[1];
+  askMenu(name);
+  await user.keyboard("{ArrowDown}");
+  expect(screen.getByRole("button", { name: "选择" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(document.querySelector(".context-menu")).toBeNull();
+  expect(calls("hide_quick")).toHaveLength(0);
+  await user.keyboard("{Escape}");
+  expect(calls("hide_quick")).toHaveLength(1);
+
+  answer("update_gateway", () => written.promise);
+  await pickItem(user, name, "选择");
+  expect(askMenu(name)).toBeNull();
+  await act(async () => written.resolve(structuredClone(gatewayDemo)));
+  expect(askMenu(name)).not.toBeNull();
+});
+
 it("shows no quota and no refresh for a provider whose quota is switched off, and asks nothing of it", async () => {
   const gateway = structuredClone(gatewayDemo);
   const [off, asked] = gateway.providers;
