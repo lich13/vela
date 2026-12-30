@@ -722,8 +722,9 @@ pub(super) async fn told(
         Some(UNREADABLE.into())
     };
     let told = said.and_then(|said| {
-        let rules = &gateway.request_state().store.settings.custom_failure_rules[..];
-        Audience::new(client, path, rules.into()).body(parts.status, &parts.headers, &said)
+        // Copied, so that no other request waits for the state meanwhile.
+        let rules = gateway.request_state().store.settings.custom_failure_rules[..].into();
+        Audience::new(client, path, rules).body(parts.status, &parts.headers, &said)
     });
     let Some((status, kind, told)) = told else {
         let body = body.map_or_else(replay::empty, |body| body.body());
