@@ -63,9 +63,11 @@ impl Key {
     fn of(instance: &str, notice: &Notice) -> Self {
         Self {
             instance: instance.into(),
-            // A quota read and one refused for are the same quota.
+            // A quota read and one refused for are the same quota, and a
+            // machine that refuses is as little connected as one out of reach.
             about: match notice.reason {
                 Reason::QuotaExhausted => Reason::QuotaReading,
+                Reason::InstanceRefused => Reason::InstanceUnreachable,
                 reason => reason,
             },
             platform: notice.platform,
@@ -222,7 +224,8 @@ impl Book {
                     _ => false,
                 };
             entry.told.notice = notice;
-            !before.stands || rested
+            // A machine out of reach that then refuses is dialed no more.
+            !before.stands || rested || before.notice.reason != reason
         };
         let due = if entry.told.stands {
             let louder = if worse || entry.shown == Shown::No {

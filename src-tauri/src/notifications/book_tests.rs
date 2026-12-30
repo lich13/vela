@@ -190,6 +190,28 @@ fn what_could_not_be_shown_is_tried_again_when_next_met_with() {
 }
 
 #[test]
+fn a_machine_that_refuses_after_it_was_out_of_reach_is_heard_and_is_back_once() {
+    let mut f = Fixture::new();
+    let say = |f: &mut Fixture, reason, state| {
+        let notice = Notice {
+            state,
+            ..Notice::new(reason, None)
+        };
+        f.hear(SERVER, notice)
+    };
+    say(&mut f, Reason::InstanceUnreachable, State::Raised);
+    let first = f.take().remove(0);
+    say(&mut f, Reason::InstanceRefused, State::Raised);
+    let refused = f.take().remove(0);
+    assert_eq!((refused.id, refused.loudness), (first.id, Loudness::Sound));
+    say(&mut f, Reason::InstanceRefused, State::Cleared);
+    assert_eq!(f.heard(), [(Loudness::Banner, false)]);
+    // The next time is news again.
+    say(&mut f, Reason::InstanceUnreachable, State::Raised);
+    assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+}
+
+#[test]
 fn a_quota_is_told_of_where_it_crosses_a_limit_and_not_as_it_moves_about_it() {
     let mut f = Fixture::new();
     assert!(!f.read(Some(20.), None));

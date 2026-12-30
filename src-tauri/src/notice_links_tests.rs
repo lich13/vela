@@ -402,6 +402,19 @@ async fn nothing_is_said_of_the_machines_while_this_one_has_no_network() {
     links.state(&selected(LOCAL, Status::Local, &[TOKYO]));
     after(Duration::from_secs(7200)).await;
     assert_eq!(fleet.said().await, []);
+
+    // One that refused is dialed no more, and does not count.
+    let fleet = Fleet::new();
+    let links = fleet.links();
+    let nagoya = "nagoya";
+    fleet.down.lock().extend([TOKYO, OSAKA]);
+    links.wanted(true);
+    links.state(&selected(nagoya, Status::Offline, &[TOKYO, OSAKA, nagoya]));
+    links.refused(nagoya);
+    let refused = (nagoya.into(), Reason::InstanceRefused, State::Raised);
+    assert_eq!(fleet.said().await, [refused]);
+    after(Duration::from_secs(7200)).await;
+    assert_eq!(fleet.said().await, []);
 }
 
 #[tokio::test(start_paused = true)]
@@ -417,4 +430,34 @@ async fn a_machine_that_refused_is_told_of_until_it_is_back() {
         fleet.said().await,
         [told(State::Raised), told(State::Cleared)]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_takes_the_place_of_a_machine_out_of_reach_and_ends_with_one_word() {
+    let told = |reason, state| (TOKYO.to_string(), reason, state);
+    // Lost, and refused before it was out of reach for long: it is not said
+    // to be dialed on.
+    let fleet = Fleet::new();
+    let links = fleet.links();
+    links.wanted(true);
+    links.state(&selected(TOKYO, Status::Connected, &[TOKYO]));
+    settle().await;
+    links.state(&selected(TOKYO, Status::Connecting, &[TOKYO]));
+    links.refused(TOKYO);
+    links.state(&selected(TOKYO, Status::Offline, &[TOKYO]));
+    after(Duration::from_secs(3600)).await;
+    let refused = told(Reason::InstanceRefused, State::Raised);
+    assert_eq!(fleet.said().await, std::slice::from_ref(&refused));
+    links.state(&selected(TOKYO, Status::Connected, &[TOKYO]));
+    let back = told(Reason::InstanceRefused, State::Cleared);
+    assert_eq!(fleet.said().await, std::slice::from_ref(&back));
+
+    // Refused after it was said to be out of reach.
+    links.state(&selected(TOKYO, Status::Connecting, &[TOKYO]));
+    after(Duration::from_secs(400)).await;
+    let unreachable = told(Reason::InstanceUnreachable, State::Raised);
+    assert_eq!(fleet.said().await, [unreachable]);
+    links.refused(TOKYO);
+    links.state(&selected(TOKYO, Status::Connected, &[TOKYO]));
+    assert_eq!(fleet.said().await, [refused, back]);
 }
