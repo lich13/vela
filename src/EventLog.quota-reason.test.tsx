@@ -81,7 +81,5 @@ it("reads old event records without an upstream reason field", async () => {
   await user.click(summary);
 
   const dialog = await screen.findByRole("dialog", { name: "上游限流" });
-  expect(
-    within(dialog).getByText("上游原因").nextElementSibling,
-  ).toHaveTextContent("未提供");
+  expect(within(dialog).queryByText("上游原因")).toBeNull();
 });

@@ -7,10 +7,11 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EventRecord } from "./EventLog";
 
 import { answer, calls, deferred, mock } from "./test-bridge";
+import { askMenu, pickItem, shutMenu } from "./test-context-menu";
 import { cancelDialog, eventRecord, showDocument } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
@@ -65,6 +66,8 @@ beforeEach(() => {
   );
   showDocument();
 });
+
+afterEach(shutMenu);
 
 function eventCalls() {
   return calls("get_app_events");
@@ -971,13 +974,13 @@ it("sends the window to an event's provider and to its usage", async () => {
   render(<EventLog go={go} />);
   await screen.findByRole("option", { name: "Fixture Provider" });
   await user.click(await screen.findByRole("button", { name: /模型不支持/ }));
-  await user.click(await screen.findByRole("button", { name: "查看供应商" }));
+  await user.click(await screen.findByRole("button", { name: "打开供应商" }));
   expect(go).toHaveBeenLastCalledWith({
     page: "gateway",
     clientId: "codex",
     provider: { id: "provider-1" },
   });
-  await user.click(screen.getByRole("button", { name: "查看用量" }));
+  await user.click(screen.getByRole("button", { name: "当天用量" }));
   expect(go).toHaveBeenLastCalledWith({
     page: "usage",
     of: { clientId: "codex", providerId: "provider-1", at: record.lastAt },
@@ -991,9 +994,150 @@ it("has nowhere to show a provider deleted since", async () => {
   await screen.findByRole("option", { name: "Fixture Provider" });
   await user.click(await screen.findByRole("button", { name: /模型不支持/ }));
   expect(
-    await screen.findByRole("button", { name: "查看用量" }),
+    await screen.findByRole("button", { name: "当天用量" }),
   ).toBeInTheDocument();
   expect(
-    screen.queryByRole("button", { name: "查看供应商" }),
+    screen.queryByRole("button", { name: "打开供应商" }),
   ).not.toBeInTheDocument();
+});
+
+it("goes through the events listed by the arrows and the buttons beside the title", async () => {
+  eventRecords = ["a", "b", "c"].map((id) =>
+    eventRecord({ ...record, id, details: { message: `消息 ${id}` } }),
+  );
+  const user = userEvent.setup();
+  render(<EventLog />);
+  await user.click(await screen.findByText("消息 a"));
+  const dialog = await screen.findByRole("dialog");
+  const shown = (id: string) =>
+    waitFor(() =>
+      expect(within(dialog).getByText("错误摘要").nextSibling).toHaveTextContent(
+        `消息 ${id}`,
+      ),
+    );
+  await shown("a");
+  const up = within(dialog).getByRole("button", { name: "上一条" });
+  const down = within(dialog).getByRole("button", { name: "下一条" });
+  expect(up).toBeDisabled();
+  await user.click(down);
+  await shown("b");
+  expect(up).toBeEnabled();
+  // One pressed before the last was read goes on from the one asked for.
+  await user.keyboard("{ArrowDown}");
+  await shown("c");
+  expect(down).toBeDisabled();
+  await user.keyboard("{ArrowDown}{ArrowUp}{ArrowUp}");
+  await shown("a");
+  // A field above it has uses of its own for the arrows.
+  await user.click(within(dialog).getByRole("button", { name: "加入故障规则" }));
+  const rule = await screen.findByRole("dialog", { name: "加入故障规则" });
+  within(rule).getByLabelText("关键词").focus();
+  await user.keyboard("{ArrowDown}");
+  await shown("a");
+});
+
+it("lists the minutes around a time it is sent to, for the reason given", async () => {
+  const at = new Date(2026, 4, 6, 7, 8, 9).getTime();
+  const { rerender } = render(
+    <EventLog
+      focus={{
+        id: null,
+        clientId: "codex",
+        providerId: "provider-1",
+        at,
+        sequence: 1,
+      }}
+    />,
+  );
+  const second = (minute: number) =>
+    new Date(2026, 4, 6, 7, minute).getTime() / 1000;
+  await waitFor(() =>
+    expect(eventCalls().at(-1)?.[1].filter).toEqual({
+      origin: "upstream",
+      page: 1,
+      clientId: "codex",
+      providerId: "provider-1",
+      from: second(3),
+      to: second(13),
+    }),
+  );
+  rerender(
+    <EventLog
+      focus={{
+        id: null,
+        clientId: "codex",
+        providerId: null,
+        reason: "network",
+        sequence: 2,
+      }}
+    />,
+  );
+  await waitFor(() =>
+    expect(eventCalls().at(-1)?.[1].filter).toEqual({
+      origin: "upstream",
+      page: 1,
+      clientId: "codex",
+      reason: "network",
+      from: null,
+      to: null,
+    }),
+  );
+});
+
+it("narrows its time to a span that goes on until now", async () => {
+  const user = userEvent.setup();
+  render(<EventLog />);
+  await screen.findByText("MODEL_UNAVAILABLE");
+  await user.click(screen.getByText("全部时间"));
+  await user.click(screen.getByRole("button", { name: "24 小时" }));
+  await waitFor(() => {
+    const { from, to } = eventCalls().at(-1)![1].filter;
+    expect(to).toBeNull();
+    expect(Date.now() / 1000 - from).toBeGreaterThanOrEqual(86_400);
+    expect(Date.now() / 1000 - from).toBeLessThan(86_400 + 120);
+  });
+  // Shut, as a menu is once something of it is picked.
+  expect(screen.getByLabelText("开始时间").closest("details")!.open).toBe(false);
+});
+
+it("opens nothing at the end of a drag over a row's text", async () => {
+  render(<EventLog />);
+  const code = await screen.findByText("MODEL_UNAVAILABLE");
+  getSelection()!.selectAllChildren(code);
+  fireEvent.click(code);
+  getSelection()!.removeAllRanges();
+  await act(async () => {});
+  expect(calls("get_app_event")).toHaveLength(0);
+  fireEvent.click(code);
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+});
+
+it("narrows to an event's provider or reason from the menu of its row", async () => {
+  render(<EventLog go={vi.fn()} />);
+  await screen.findByRole("option", { name: "Fixture Provider" });
+  const row = await screen.findByText("MODEL_UNAVAILABLE");
+  // There is no answer of the upstream's to copy, nor to tell it by.
+  expect(askMenu(row)).toEqual([
+    "查看详情",
+    "只看此供应商",
+    "只看此原因",
+    "打开供应商",
+    "当天用量",
+    "复制摘要",
+  ]);
+  pickItem("只看此供应商");
+  await waitFor(() =>
+    expect(eventCalls().at(-1)?.[1].filter).toMatchObject({
+      clientId: "codex",
+      providerId: "provider-1",
+    }),
+  );
+  askMenu(await screen.findByText("MODEL_UNAVAILABLE"));
+  pickItem("只看此原因");
+  await waitFor(() =>
+    expect(eventCalls().at(-1)?.[1].filter).toMatchObject({
+      providerId: "provider-1",
+      reason: "model_unavailable",
+    }),
+  );
 });

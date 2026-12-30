@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import { useCopied } from "./copy";
 import type { Go } from "./destination";
-import { Drawer } from "./Drawer";
+import { Drawer, Facts, type Steps } from "./Drawer";
 import type { EventRecord } from "./EventLog";
 import {
   actionText,
@@ -17,7 +17,14 @@ import {
   timeoutPhases,
   wireStatus,
 } from "./event-labels";
-import { circuitTrigger, messageOf, reasonText } from "./event-text";
+import {
+  circuitTrigger,
+  headersText,
+  messageOf,
+  reasonText,
+  responseText,
+  ruleOf,
+} from "./event-text";
 import FailureRuleDialog from "./FailureRuleDialog";
 import type { ErrorResponse } from "./failure-policy-types";
 import {
@@ -38,11 +45,14 @@ import {
 import { useTransientError } from "./transient-error";
 import { errorOf } from "./types";
 
+const yes = (is: boolean) => (is ? tr`是` : tr`否`);
+
 export default function EventDetail({
   event: r,
   provider,
   gone,
   go,
+  steps,
   onClose,
 }: {
   event: EventRecord;
@@ -50,6 +60,7 @@ export default function EventDetail({
   /** The provider is no longer among its platform's. */
   gone: boolean;
   go?: Go;
+  steps: Steps;
   onClose: () => void;
 }) {
   const [raw, setRaw] = useState<ErrorResponse | null>(null);
@@ -78,9 +89,13 @@ export default function EventDetail({
   const [addingRule, setAddingRule] = useState(false);
 
   const clientId = platform(r.clientId);
+  const rule = ruleOf(r);
+  const told = r.details ?? {};
+  const { quotaCheck, circuit, routing, delivery } = told;
+  const opened = r.reason === "circuit_open";
   return (
     <>
-      <Drawer title={reasonText(r)} onClose={onClose}>
+      <Drawer title={reasonText(r)} steps={steps} onClose={onClose}>
         {clientId && (
           <div className="event-actions">
             {go && r.providerId && !gone && (
@@ -94,7 +109,7 @@ export default function EventDetail({
                   })
                 }
               >
-                {tr`查看供应商`}
+                {tr`打开供应商`}
               </button>
             )}
             {go && (
@@ -107,20 +122,17 @@ export default function EventDetail({
                   })
                 }
               >
-                {tr`查看用量`}
+                {tr`当天用量`}
               </button>
             )}
-            {r.origin === "upstream" &&
-              (r.details?.upstreamCode ||
-                r.details?.message ||
-                r.details?.upstreamType) && (
-                <button
-                  className="secondary compact"
-                  onClick={() => setAddingRule(true)}
-                >
-                  {tr`加入故障规则`}
-                </button>
-              )}
+            {rule && (
+              <button
+                className="secondary compact"
+                onClick={() => setAddingRule(true)}
+              >
+                {tr`加入故障规则`}
+              </button>
+            )}
           </div>
         )}
         {(copyError || rawError) && (
@@ -142,15 +154,11 @@ export default function EventDetail({
               <button
                 type="button"
                 className="secondary compact"
-                onClick={() => {
-                  const headers = raw.headers
-                    .map((header) => `${header.name}: ${header.value}`)
-                    .join("\n");
-                  void copy(
-                    `${headers}${headers ? "\n\n" : ""}${raw.body}`,
-                    r.id,
-                  ).catch((error) => setCopyError(errorOf(error).message));
-                }}
+                onClick={() =>
+                  void copy(responseText(raw), r.id).catch((error) =>
+                    setCopyError(errorOf(error).message),
+                  )
+                }
               >
                 {copied === r.id ? tr`已复制` : tr`复制完整错误`}
               </button>
@@ -161,217 +169,149 @@ export default function EventDetail({
             {!!raw.headers.length && (
               <details>
                 <summary>{tr`响应头`}</summary>
-                <pre>
-                  {raw.headers
-                    .map((header) => `${header.name}: ${header.value}`)
-                    .join("\n")}
-                </pre>
+                <pre>{headersText(raw)}</pre>
               </details>
             )}
           </section>
         )}
-        <dl className="detail-grid">
-          {[
+        <Facts
+          items={[
             [tr`类别`, categories[r.category]],
             [tr`HTTP 状态`, wireStatus(r)],
             [
               tr`影响范围`,
-              r.details?.healthScope === "model"
+              told.healthScope === "model"
                 ? tr`当前模型 · ${r.model ?? "—"}`
-                : r.details?.healthScope === "provider"
+                : told.healthScope === "provider"
                   ? tr`整个供应商`
-                  : r.details?.healthScope === "request"
-                    ? tr`仅此请求`
-                    : tr`历史未记录`,
+                  : told.healthScope === "request" && tr`仅此请求`,
             ],
-            [tr`上游错误码`, r.details?.upstreamCode ?? "—"],
-            [tr`上游原因`, r.details?.upstreamReason ?? tr`未提供`],
+            [tr`上游错误码`, told.upstreamCode],
+            [tr`上游原因`, told.upstreamReason],
             [
               tr`网关分类`,
-              limitLabel(r.details) ||
-                (r.details?.errorBasis ? tr`未识别分类` : reasonText(r)),
+              limitLabel(told) ||
+                (told.errorBasis ? tr`未识别分类` : reasonText(r)),
             ],
-            ...(r.details?.rpmWaitReason
-              ? [[tr`RPM 等待原因`, rpmWaitLabel(r.details.rpmWaitReason)]]
-              : []),
-            ...(r.details?.quotaCheck
-              ? [
-                  [tr`额度核验`, quotaCheckLabel(r.details.quotaCheck)],
-                  [
-                    tr`查询来源`,
-                    (
-                      {
-                        sub2_api: "Sub2API",
-                        new_api: "new-api",
-                        deepseek: "DeepSeek",
-                      } as Record<string, string>
-                    )[r.details.quotaCheck.source] ?? tr`未识别来源`,
-                  ],
-                  [tr`查询依据`, quotaBasisLabel(r.details.quotaCheck.basis)],
-                  [tr`检查时间`, time(r.details.quotaCheck.checkedAt)],
-                ]
-              : []),
-            [tr`网关诊断码`, r.details?.localCode ?? r.errorCode],
-            [tr`上游错误类型`, r.details?.upstreamType ?? tr`未提供`],
+            told.rpmWaitReason && [
+              tr`RPM 等待原因`,
+              rpmWaitLabel(told.rpmWaitReason),
+            ],
+            quotaCheck && [tr`额度核验`, quotaCheckLabel(quotaCheck)],
+            quotaCheck && [
+              tr`查询来源`,
+              (
+                {
+                  sub2_api: "Sub2API",
+                  new_api: "new-api",
+                  deepseek: "DeepSeek",
+                } as Record<string, string>
+              )[quotaCheck.source] ?? tr`未识别来源`,
+            ],
+            quotaCheck && [tr`查询依据`, quotaBasisLabel(quotaCheck.basis)],
+            quotaCheck && [tr`检查时间`, time(quotaCheck.checkedAt)],
+            [tr`网关诊断码`, told.localCode ?? r.errorCode],
+            [tr`上游错误类型`, told.upstreamType],
             [tr`错误摘要`, messageOf(r) ?? reasonText(r)],
-            [tr`参数`, r.details?.parameter ?? tr`未提供`],
-            [tr`阶段`, phases[r.details?.phase ?? ""] ?? tr`未提供`],
-            [
+            [tr`参数`, told.parameter],
+            [tr`阶段`, phases[told.phase ?? ""]],
+            told.countedFailure != null && [
               tr`计入熔断`,
-              r.details?.countedFailure == null
-                ? tr`历史未记录`
-                : r.details.countedFailure
-                  ? tr`是`
-                  : tr`否`,
+              yes(told.countedFailure),
             ],
             [tr`客户端`, client(r.clientId)],
             [tr`供应商`, provider],
-            ...(r.details?.pi
-              ? [
-                  [tr`pi 供应商`, r.details.pi.provider || tr`未提供`],
-                  [tr`线路`, piRoute(r.details.pi)],
-                ]
-              : []),
+            [tr`pi 供应商`, told.pi?.provider],
+            told.pi && [tr`线路`, piRoute(told.pi)],
             [tr`处理结果`, actionText(r)],
-            ...(r.details?.customRuleId ? [[tr`分类依据`, tr`自定义规则`]] : []),
-            ...(r.details?.ruleConflict
-              ? [[tr`规则冲突`, tr`多个规则指向不同类别，保留原分类`]]
-              : []),
-            ...(r.reason === "circuit_open"
-              ? [
-                  [tr`熔断原因`, circuitCause(r)],
-                  [tr`触发条件`, circuitTrigger(r)],
-                  [
-                    tr`发生时等待`,
-                    r.details?.circuit?.retryAt != null &&
-                    r.details.waitSeconds != null
-                      ? tr`${r.details.waitSeconds} 秒`
-                      : tr`未记录`,
-                  ],
-                  [
-                    tr`预计探测时间`,
-                    r.details?.circuit?.retryAt != null
-                      ? time(r.details.circuit.retryAt)
-                      : tr`未记录`,
-                  ],
-                  [tr`触发事件`, r.details?.causeId ?? tr`未记录`],
-                ]
-              : []),
-            ...(r.details?.timeoutPhase
-              ? [
-                  [
-                    tr`超时阶段`,
-                    timeoutPhases[r.details.timeoutPhase] ??
-                      r.details.timeoutPhase,
-                  ],
-                ]
-              : []),
-            ...(r.details?.timeoutSeconds != null
-              ? [[tr`配置阈值`, tr`${r.details.timeoutSeconds} 秒`]]
-              : []),
-            ...(r.details?.lastProgressMs != null
-              ? [[tr`最后上游进展距结束`, tr`${r.details.lastProgressMs} 毫秒`]]
-              : []),
-            ...(r.details?.circuit
-              ? [
-                  [
-                    tr`连续失败`,
-                    `${r.details.circuit.failures} / ${r.details.circuit.failureThreshold}`,
-                  ],
-                  [
-                    tr`失败请求`,
-                    `${r.details.circuit.failedRequests} / ${r.details.circuit.requests}`,
-                  ],
-                ]
-              : []),
-            ...(r.reason !== "circuit_open" && r.details?.causeId
-              ? [[tr`触发事件`, r.details.causeId]]
-              : []),
-            [tr`模型`, r.model || tr`未提供`],
-            [tr`尝试次数`, r.attempt ?? "—"],
-            ...(r.details?.routing
-              ? [
-                  [tr`线程调度`, routingReason(r.details.routing.decision)],
-                  [tr`路由结果`, routingOutcome(r.details.routing.outcome)],
-                  [tr`输入证据`, routingInput(r.details.routing.evidence.input)],
-                  ...(r.details.routing.evidence.identity
-                    ? [
-                        [
-                          tr`线程身份`,
-                          routingIdentity(r.details.routing.evidence.identity),
-                        ],
-                      ]
-                    : []),
-                  ...(r.details.routing.evidence.boundary
-                    ? [
-                        [
-                          tr`边界状态`,
-                          routingBoundary(r.details.routing.evidence.boundary),
-                        ],
-                      ]
-                    : []),
-                  ...(r.details.routing.evidence.restriction
-                    ? [
-                        [
-                          tr`准入限制`,
-                          routingRestriction(
-                            r.details.routing.evidence.restriction,
-                          ),
-                        ],
-                      ]
-                    : []),
-                  ...(r.details.routing.failure
-                    ? [
-                        [
-                          tr`故障转移依据`,
-                          routingFailure(r.details.routing.failure),
-                        ],
-                      ]
-                    : []),
-                  ...(r.details.routing.attemptId
-                    ? [[tr`关联尝试`, r.details.routing.attemptId]]
-                    : []),
-                ]
-              : []),
-            ...(r.details?.delivery
-              ? [
-                  [tr`请求持续`, tr`${r.details.delivery.durationMs} 毫秒`],
-                  [tr`上游已读取`, tr`${r.details.delivery.upstreamBytes} 字节`],
-                  [
-                    tr`交给传输层`,
-                    tr`${r.details.delivery.handedBytes} 字节（不代表客户端已收到）`,
-                  ],
-                  [
-                    tr`已观察上游终态`,
-                    r.details.delivery.terminalReceived ? tr`是` : tr`否`,
-                  ],
-                  [
-                    tr`终态已交给传输层`,
-                    r.details.delivery.terminalHandedOff ? tr`是` : tr`否`,
-                  ],
-                  [tr`请求标识摘要`, r.details.delivery.requestHash ?? tr`未记录`],
-                  [tr`响应标识摘要`, r.details.delivery.responseHash ?? tr`未记录`],
-                ]
-              : []),
+            told.customRuleId && [tr`分类依据`, tr`自定义规则`],
+            told.ruleConflict && [
+              tr`规则冲突`,
+              tr`多个规则指向不同类别，保留原分类`,
+            ],
+            opened && [tr`熔断原因`, circuitCause(r)],
+            opened && circuit && [tr`触发条件`, circuitTrigger(r)],
+            // How long it waits is told only beside when that began.
+            opened &&
+              circuit?.retryAt != null &&
+              told.waitSeconds != null && [
+                tr`发生时等待`,
+                tr`${told.waitSeconds} 秒`,
+              ],
+            opened &&
+              circuit?.retryAt != null && [
+                tr`预计探测时间`,
+                time(circuit.retryAt),
+              ],
+            told.timeoutPhase && [
+              tr`超时阶段`,
+              timeoutPhases[told.timeoutPhase] ?? told.timeoutPhase,
+            ],
+            told.timeoutSeconds != null && [
+              tr`配置阈值`,
+              tr`${told.timeoutSeconds} 秒`,
+            ],
+            told.lastProgressMs != null && [
+              tr`最后上游进展距结束`,
+              tr`${told.lastProgressMs} 毫秒`,
+            ],
+            circuit && [
+              tr`连续失败`,
+              `${circuit.failures} / ${circuit.failureThreshold}`,
+            ],
+            circuit && [
+              tr`失败请求`,
+              `${circuit.failedRequests} / ${circuit.requests}`,
+            ],
+            [tr`触发事件`, told.causeId],
+            [tr`模型`, r.model],
+            [tr`尝试次数`, r.attempt],
+            routing && [tr`线程调度`, routingReason(routing.decision)],
+            routing && [tr`路由结果`, routingOutcome(routing.outcome)],
+            routing && [tr`输入证据`, routingInput(routing.evidence.input)],
+            routing?.evidence.identity && [
+              tr`线程身份`,
+              routingIdentity(routing.evidence.identity),
+            ],
+            routing?.evidence.boundary && [
+              tr`边界状态`,
+              routingBoundary(routing.evidence.boundary),
+            ],
+            routing?.evidence.restriction && [
+              tr`准入限制`,
+              routingRestriction(routing.evidence.restriction),
+            ],
+            routing?.failure && [
+              tr`故障转移依据`,
+              routingFailure(routing.failure),
+            ],
+            [tr`关联尝试`, routing?.attemptId],
+            delivery && [tr`请求持续`, tr`${delivery.durationMs} 毫秒`],
+            delivery && [tr`上游已读取`, tr`${delivery.upstreamBytes} 字节`],
+            delivery && [
+              tr`交给传输层`,
+              tr`${delivery.handedBytes} 字节（不代表客户端已收到）`,
+            ],
+            delivery && [
+              tr`已观察上游终态`,
+              yes(delivery.terminalReceived),
+            ],
+            delivery && [
+              tr`终态已交给传输层`,
+              yes(delivery.terminalHandedOff),
+            ],
+            [tr`请求标识摘要`, delivery?.requestHash],
+            [tr`响应标识摘要`, delivery?.responseHash],
             [tr`首次发生`, time(r.firstAt)],
             [tr`最近发生`, time(r.lastAt)],
             [tr`合并次数`, r.count],
-          ].map(([key, value]) => (
-            <div key={key} className="detail-pair">
-              <dt>{key}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-        </dl>
+          ]}
+        />
       </Drawer>
-      {addingRule && clientId && (
+      {addingRule && clientId && rule && (
         <FailureRuleDialog
           clientId={clientId}
-          initial={{
-            value: r.details?.upstreamCode ?? "",
-            matchKind: r.details?.upstreamCode ? "code" : "keyword",
-            category: r.details?.errorBasis ?? "",
-          }}
+          initial={rule}
           close={() => setAddingRule(false)}
         />
       )}

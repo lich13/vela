@@ -115,7 +115,7 @@ export function circuitCause(r: EventRecord) {
         (value, index, values) =>
           Boolean(value) && values.indexOf(value) === index,
       )
-      .join(" · ") || tr`原因未记录`
+      .join(" · ") || null
   );
 }
 export function actionText(r: EventRecord) {

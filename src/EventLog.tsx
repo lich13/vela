@@ -1,9 +1,18 @@
 import { localeTag, said, tr } from "./i18n";
 import { ChevronLeft, ChevronRight, RefreshCw, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import { command } from "./bridge";
 import { confirmAction } from "./confirmation";
+import { openMenu } from "./context-menu";
 import type { Go } from "./destination";
+import { stepsOf } from "./Drawer";
 import EventDetail from "./EventDetail";
 import EventFilters, { noFilters, type Filters } from "./EventFilters";
 import EventRow from "./EventRow";
@@ -11,10 +20,13 @@ import {
   displayName,
   external,
   origins,
+  platform,
   type actions,
   type categories,
 } from "./event-labels";
-import type { reasons } from "./event-text";
+import { eventItems } from "./event-menu";
+import { ruleOf, type reasons } from "./event-text";
+import FailureRuleDialog from "./FailureRuleDialog";
 import { gatewayDirectory } from "./gateway-directory";
 import type { QuotaCheck } from "./limit-labels";
 import PageBar from "./PageBar";
@@ -24,7 +36,7 @@ import { subscriptions } from "./subscriptions";
 import Tabs from "./Tabs";
 import { useTransientError } from "./transient-error";
 import { errorOf, type ClientId } from "./types";
-import { endOf } from "./usage-format";
+import { endOf, localSecond } from "./usage-format";
 import { useReading } from "./usage-readings";
 import type { RoutingDetails } from "./usage-types";
 import { useVisible } from "./visibility";
@@ -112,6 +124,9 @@ export type EventPage = {
 };
 
 const PAGE = 50;
+/** How far before and after a time what belongs to it is looked for. */
+const AROUND = 5 * 60_000;
+const minute = (at: number) => localSecond(at).slice(0, 16);
 
 type View = { origin: EventOrigin; page: number; filters: Filters };
 const initialView = (): View => ({
@@ -130,6 +145,7 @@ export default function EventLog({
     id: string | null;
     clientId: ClientId;
     providerId: string | null;
+    reason?: string;
     /** A time, in milliseconds: only the minutes around it. */
     at?: number;
     sequence: number;
@@ -142,6 +158,10 @@ export default function EventLog({
   const [error, setError] = useTransientError();
   const [clearing, setClearing] = useState(false);
   const [selected, setSelected] = useState<EventRecord | null>(null);
+  /** The one last asked for, which may yet have to be read. */
+  const [asked, setAsked] = useState<string>();
+  /** The event a failure rule is being written for. */
+  const [ruled, setRuled] = useState<EventRecord | null>(null);
   const visible = useVisible("app-visibility", (message) => setError(message));
   const detailSequence = useRef(0);
   useEffect(
@@ -163,6 +183,11 @@ export default function EventLog({
         ...noFilters,
         clientId: focus.clientId,
         providerId: focus.providerId ?? "",
+        reason: focus.reason ?? "",
+        ...(focus.at !== undefined && {
+          from: minute(focus.at - AROUND),
+          to: minute(focus.at + AROUND),
+        }),
       },
     }));
   }
@@ -178,6 +203,7 @@ export default function EventLog({
       .then((record) => {
         if (record && request === detailSequence.current) {
           setView((now) => ({ ...now, origin: record.origin }));
+          setAsked(record.id);
           setSelected(record);
         }
       })
@@ -255,7 +281,10 @@ export default function EventLog({
       ),
     [directory.value],
   );
-  const known = (r: EventRecord) => names.get(`${r.clientId}:${r.providerId}`);
+  const known = useCallback(
+    (r: EventRecord) => names.get(`${r.clientId}:${r.providerId}`),
+    [names],
+  );
   const name = (r: EventRecord) =>
     r.providerId
       ? (known(r)?.name ?? tr`供应商 ${r.providerId.slice(0, 8)}`)
@@ -273,19 +302,19 @@ export default function EventLog({
   }, [names, filters.clientId, filters.providerId, read?.items]);
 
   const turn = (page: number) => setView((now) => ({ ...now, page }));
-  const change = (key: keyof Filters, value: string) =>
-    setView((now) => ({
-      ...now,
-      page: 1,
-      filters: {
-        ...now.filters,
-        [key]: value,
-        ...(key === "clientId" ? { providerId: "" } : {}),
-      },
-    }));
+  const change = useCallback(
+    (next: Partial<Filters>) =>
+      setView((now) => ({
+        ...now,
+        page: 1,
+        filters: { ...now.filters, ...next },
+      })),
+    [setView],
+  );
   const open = useCallback(
     (r: EventRecord) => {
       const request = ++detailSequence.current;
+      setAsked(r.id);
       void command("get_app_event", { id: r.id })
         .then((value) => {
           if (request === detailSequence.current) setSelected(value || r);
@@ -300,6 +329,29 @@ export default function EventLog({
     detailSequence.current++;
     setSelected(null);
   };
+  const menu = useCallback(
+    (e: MouseEvent, r: EventRecord) =>
+      openMenu(
+        e,
+        eventItems({
+          event: r,
+          gone: directory.value !== undefined && !known(r),
+          go,
+          open: () => open(r),
+          ofProvider: external(r.origin)
+            ? undefined
+            : () =>
+                change({
+                  clientId: platform(r.clientId) ?? "",
+                  providerId: r.providerId ?? "",
+                }),
+          ofReason: () => change({ reason: r.reason }),
+          addRule: () => setRuled(r),
+          failed: (e) => setError(errorOf(e).message),
+        }),
+      ),
+    [directory.value, known, go, open, change, setError],
+  );
   const clear = async () => {
     if (!(await confirmAction(tr`清空全部日志（包含全部来源）？`, tr`清空`))) return;
     setClearing(true);
@@ -408,6 +460,7 @@ export default function EventLog({
                 record={r}
                 providerName={name(r)}
                 onSelect={open}
+                onMenu={menu}
               />
             ))}
             {waiting &&
@@ -459,7 +512,15 @@ export default function EventLog({
           // One deleted since has no place to be shown in.
           gone={directory.value !== undefined && !known(selected)}
           go={go}
+          steps={stepsOf(items, asked, open)}
           onClose={close}
+        />
+      )}
+      {ruled && (
+        <FailureRuleDialog
+          clientId={platform(ruled.clientId)!}
+          initial={ruleOf(ruled)!}
+          close={() => setRuled(null)}
         />
       )}
     </section>
