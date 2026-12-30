@@ -140,6 +140,11 @@
 }
 
 /* What is looked for, over the group it is in. */
+/* The one Enter goes to. */
+.config-found button[aria-current]:not([aria-pressed="true"]) {
+  background: var(--hover);
+}
+
 .config-found button span {
   display: block;
   overflow: hidden;

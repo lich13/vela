@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   GatewayFreeze,
   InstanceState,
@@ -17,6 +17,7 @@ import { clients } from "./ClientSelection";
 import { setInstanceState } from "./instance";
 import { FreezeProvider } from "./MainFreeze";
 import { answer, calls, deferred, mock } from "./test-bridge";
+import { askMenu, pickItem, shutMenu } from "./test-context-menu";
 import {
   eventRecord,
   gatewayDemo,
@@ -129,6 +130,8 @@ beforeEach(() => {
   );
 });
 
+afterEach(shutMenu);
+
 const show = (enabled: readonly ClientId[] = ["codex", "claude"]) =>
   render(
     <FreezeProvider>
@@ -226,11 +229,9 @@ describe("platforms", () => {
     show();
     const codex = await row("Codex");
     expect(codex.getByText(/^备用工作空间/)).toBeInTheDocument();
-    expect(codex.getByText("最近使用 · 共 2 家")).toBeInTheDocument();
     expect(codex.queryByRole("combobox")).toBeNull();
     const claude = await row("Claude Code");
     expect(claude.getByText("api.example.com")).toBeInTheDocument();
-    expect(claude.getByText("队列首位 · 共 2 家")).toBeInTheDocument();
   });
 
   it("takes what needs the gateway page's own dialogs there", async () => {
@@ -332,6 +333,83 @@ describe("platforms", () => {
     answer("get_gateway", ({ clientId }) => gateway(clientId));
     await user.click(codex.getByRole("button", { name: "重试" }));
     expect(await row("Codex")).toBeDefined();
+  });
+});
+
+describe("the menu of a platform", () => {
+  it("leads to its pages, starts and stops it, and turns its mode over", async () => {
+    states.codex = { mode: "auto" };
+    answer("start_gateway", () => ({ ...gateway("codex"), running: true }));
+    answer("update_gateway", () => gateway("codex"));
+    show(["codex", "grok"]);
+    const codex = (await screen.findByRole("group", { name: "Codex 路由模式" }))
+      .closest("section")!;
+    expect(askMenu(codex)).toEqual([
+      "打开网关",
+      "今日用量",
+      "日志",
+      "账号",
+      "启用",
+      "改为手动",
+      "冻结",
+    ]);
+    pickItem("账号");
+    expect(go).toHaveBeenLastCalledWith({ page: "accounts", clientId: "codex" });
+    askMenu(codex);
+    pickItem("今日用量");
+    expect(go).toHaveBeenLastCalledWith({
+      page: "usage",
+      of: { clientId: "codex", providerId: null, at: expect.any(Number) },
+    });
+    askMenu(codex);
+    pickItem("改为手动");
+    await waitFor(() =>
+      expect(calls("update_gateway")[0][1]).toMatchObject({
+        clientId: "codex",
+        edit: { op: "mode", mode: "manual" },
+      }),
+    );
+    await waitFor(() =>
+      expect(within(codex).getByRole("button", { name: "启用" })).toBeEnabled(),
+    );
+    askMenu(codex);
+    pickItem("启用");
+    expect(await within(codex).findByText("运行中")).toBeInTheDocument();
+    expect(askMenu(codex)).toContain("停用");
+    // Grok's login is the CLI's own.
+    const grok = (await row("Grok Build")).getByRole("group", {
+      name: "Grok Build 路由模式",
+    });
+    expect(askMenu(grok)).not.toContain("账号");
+  });
+
+  it("has one frozen go on after a while", async () => {
+    answer("get_gateway_freeze", () => codexFreeze({ frozen: true }));
+    answer("set_gateway_freeze_resume", ({ resumeAt }) =>
+      codexFreeze({ frozen: true, resumeAt }),
+    );
+    show();
+    const codex = await row("Codex");
+    const on = await codex.findByText("已冻结");
+    expect(askMenu(on).slice(-4)).toEqual([
+      "解冻",
+      "30 分钟后恢复",
+      "1 小时后恢复",
+      "定时恢复…",
+    ]);
+    const before = Date.now();
+    pickItem("30 分钟后恢复");
+    await waitFor(() =>
+      expect(calls("set_gateway_freeze_resume")).toHaveLength(1),
+    );
+    const { clientId, resumeAt } = calls("set_gateway_freeze_resume")[0][1];
+    expect(clientId).toBe("codex");
+    expect(resumeAt - before).toBeGreaterThanOrEqual(1_800_000);
+    expect(resumeAt - before).toBeLessThan(1_810_000);
+    await codex.findByText(/自动恢复/);
+    askMenu(on);
+    pickItem("修改恢复时间…");
+    expect(codex.getByLabelText("恢复时间")).toBeInTheDocument();
   });
 });
 
@@ -443,11 +521,11 @@ describe("the freeze of a platform", () => {
 });
 
 describe("the official quota", () => {
-  const account = (name: string, remaining: string) => ({
+  const account = (name: string, remaining: string, current = true) => ({
     id: name,
     name,
     plan: "Pro",
-    current: true,
+    current,
     refreshedAt: Date.now(),
     tracks: [
       {
@@ -469,7 +547,7 @@ describe("the official quota", () => {
     const user = userEvent.setup();
     show();
     const quotas = await region("官方额度");
-    expect(await quotas.findByText(/^还没有查询过/)).toBeInTheDocument();
+    expect(await quotas.findByText("尚未查询")).toBeInTheDocument();
     act(refreshPage);
     await waitFor(() => expect(calls("get_official_quota")).toHaveLength(2));
     expect(calls("refresh_official_quota")).toHaveLength(0);
@@ -495,15 +573,46 @@ describe("the official quota", () => {
         { client: "claude", asked: true, error: "额度查询失败" },
       ]),
     );
-    const codex = await region("Codex 官方额度");
-    expect(codex.getByText("工作账号")).toBeInTheDocument();
-    expect(codex.getByRole("meter", { name: "5H 剩余" })).toHaveAttribute(
-      "aria-valuenow",
-      "62",
+    expect(quotas.getByText("工作账号").closest("button")).toHaveTextContent(
+      "Codex工作账号Pro5H 62%",
     );
     expect(quotas.getByRole("alert")).toHaveTextContent(
       "Claude Code：额度查询失败",
     );
+  });
+
+  it("has a line for the login in use of Codex and Antigravity, and for each of the others'", async () => {
+    answer("get_official_quota", () =>
+      quota([
+        {
+          client: "codex",
+          accounts: [account("在用", "62"), account("备用", "8", false)],
+        },
+        // Which one is in use is not known: all are told of.
+        {
+          client: "antigravity",
+          accounts: [account("甲", "100", false), account("乙", "21", false)],
+        },
+        {
+          client: "pi",
+          accounts: [account("工作", "71"), account("团队", "95", false)],
+        },
+        { client: "grok", accounts: [account("g@example.invalid", "40")] },
+      ]),
+    );
+    const user = userEvent.setup();
+    show();
+    const quotas = await region("官方额度");
+    await quotas.findByText("在用");
+    expect(quotas.queryByText("备用")).toBeNull();
+    expect(quotas.getByText("甲")).toBeInTheDocument();
+    expect(quotas.getByText("团队")).toBeInTheDocument();
+    expect(quotas.getByText("工作").closest("button")).toHaveTextContent("当前");
+    expect(quotas.getByText("62%").parentElement!.title).toMatch(/重置$/);
+    await user.click(quotas.getByText("乙"));
+    expect(go).toHaveBeenLastCalledWith({ page: "accounts", clientId: "agy" });
+    // Vela keeps no accounts of Grok's.
+    expect(quotas.getByText("40%").closest("button")).toBeNull();
   });
 
   it("says a failure all platforms share once, and that nobody is signed in once asked", async () => {
@@ -538,7 +647,7 @@ describe("the official quota", () => {
     const user = userEvent.setup();
     show();
     const quotas = await region("官方额度");
-    await quotas.findByText(/^还没有查询过/);
+    await quotas.findByText("尚未查询");
     await user.click(quotas.getByRole("button", { name: "刷新" }));
     expect(await quotas.findByRole("alert")).toHaveTextContent(
       "实例已切换，请重试",
@@ -579,6 +688,62 @@ describe("what last went wrong", () => {
     });
     await user.click(faults.getByRole("button", { name: "查看全部" }));
     expect(go).toHaveBeenLastCalledWith({ page: "logs" });
+  });
+
+  it("offers of a failure what the log does", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    events = [
+      eventRecord({
+        providerId: "primary",
+        reason: "rate_limit",
+        details: {
+          upstreamCode: "rate_limited",
+          message: "请求过多",
+          rawError: { id: "raw", digest: "digest" },
+        },
+      }),
+    ];
+    answer("get_app_event_raw", () => ({
+      headers: [{ name: "retry-after", value: "8", base64: false }],
+      event: null,
+      body: "{}",
+      base64: false,
+    }));
+    show();
+    await row("Codex");
+    const fault = await (await region("最近异常")).findByText("请求过多");
+    expect(askMenu(fault)).toEqual([
+      "查看详情",
+      "只看此供应商",
+      "只看此原因",
+      "打开供应商",
+      "当天用量",
+      "加入故障规则…",
+      "复制完整错误",
+      "复制摘要",
+    ]);
+    pickItem("只看此原因");
+    expect(go).toHaveBeenLastCalledWith({
+      page: "logs",
+      event: {
+        id: null,
+        clientId: "codex",
+        providerId: null,
+        reason: "rate_limit",
+      },
+    });
+    askMenu(fault);
+    await act(async () => {});
+    pickItem("复制完整错误");
+    await waitFor(() =>
+      expect(writeText).toHaveBeenLastCalledWith("retry-after: 8\n\n{}"),
+    );
+    askMenu(fault);
+    pickItem("加入故障规则…");
+    const rule = await screen.findByRole("dialog", { name: "加入故障规则" });
+    expect(within(rule).getByLabelText("错误码")).toHaveValue("rate_limited");
+    vi.unstubAllGlobals();
   });
 
   it("reads once for a burst of failures", async () => {

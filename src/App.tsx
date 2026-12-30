@@ -226,6 +226,7 @@ function Shell({
     id: string | null;
     clientId: ClientId;
     providerId: string | null;
+    reason?: string;
     at?: number;
     sequence: number;
   } | null>(null);

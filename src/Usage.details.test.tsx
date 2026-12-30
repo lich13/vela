@@ -474,7 +474,7 @@ describe("what was not reported", () => {
       expect(within(missingRow).getByLabelText(label)).toHaveTextContent(/^—$/);
   });
 
-  it("shows reasoned missing token fields and preserves a real zero duration", async () => {
+  it("leaves out what was not reported and preserves a real zero duration", async () => {
     const drawer = await detailOf({
       tokens: unreported,
       durationMs: 0,
@@ -491,13 +491,9 @@ describe("what was not reported", () => {
     expect(within(drawer).getByText("没有可计费的用量")).toBeInTheDocument();
     for (const duration of values(drawer, "总耗时"))
       expect(duration).toHaveTextContent("0.000s");
-    for (const firstToken of values(drawer, "首字")) {
-      expect(firstToken).toHaveTextContent("—");
-      expect(firstToken.querySelector("span")).toHaveAttribute(
-        "title",
-        "不适用",
-      );
-    }
+    expect(
+      within(drawer).queryByText("首字", { selector: "dt" }),
+    ).not.toBeInTheDocument();
   });
 
   it("says why a count is missing beside the ones there are", async () => {
@@ -525,7 +521,7 @@ describe("what was not reported", () => {
   });
 
   it.each(["codex", "claude"])(
-    "marks a %s session first-token value as not applicable",
+    "leaves a %s session's first token out where none was measured",
     async (source) => {
       const drawer = await detailOf(
         {
@@ -534,13 +530,9 @@ describe("what was not reported", () => {
         },
         { source },
       );
-      for (const firstToken of values(drawer, "首字")) {
-        expect(firstToken).toHaveTextContent("—");
-        expect(firstToken.querySelector("span")).toHaveAttribute(
-          "title",
-          "不适用",
-        );
-      }
+      expect(
+        within(drawer).queryByText("首字", { selector: "dt" }),
+      ).not.toBeInTheDocument();
     },
   );
 

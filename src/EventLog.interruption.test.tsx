@@ -188,7 +188,8 @@ it("keeps legacy interruption records readable when delivery details are absent"
   const dialog = await screen.findByRole("dialog", {
     name: "请求交付提前结束",
   });
-  expect(dialog).toHaveTextContent("历史未记录");
+  expect(dialog).toHaveTextContent("网关诊断码REQUEST_INTERRUPTED");
+  expect(dialog).not.toHaveTextContent("计入熔断");
   expect(dialog).not.toHaveTextContent("请求持续");
   expect(dialog).not.toHaveTextContent("终态已交给传输层");
 });

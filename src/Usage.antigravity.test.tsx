@@ -197,10 +197,9 @@ it("旧 agy 记录与 CLI 会话记录都显示为 Antigravity，来源只在详
   expect(said()).toHaveTextContent(/Antigravity$/);
   expect(field("来源")).toHaveTextContent(/^Antigravity 会话$/);
   expect(field("传输")).toHaveTextContent(/^CLI 会话文件$/);
-  expect(field("首字").querySelector("span")).toHaveAttribute(
-    "title",
-    "CLI 未记录",
-  );
+  expect(
+    screen.queryByText("首字", { selector: "dt" }),
+  ).not.toBeInTheDocument();
 });
 
 it("runs explicit app history repair through the existing synchronization command", async () => {
@@ -482,6 +481,9 @@ describe("a platform's own figures above the overview", () => {
     }));
   });
 
+  /** Unfolds the periods of the accounts. */
+  const unfold = (user: ReturnType<typeof userEvent.setup>) =>
+    user.click(periods().querySelector("summary")!);
   /** Narrows the page to a platform, or to all of them with nothing. */
   const narrow = (user: ReturnType<typeof userEvent.setup>, to: string) =>
     user.selectOptions(screen.getByLabelText("平台"), to);
@@ -687,8 +689,13 @@ describe("a platform's own figures above the overview", () => {
     const tracks = screen.getByLabelText("账号周期用量");
     expect(within(tracks).getAllByText("当前 5h")).toHaveLength(2);
     expect(within(tracks).getAllByText("当前 7d")).toHaveLength(2);
+    // What is left at the least stands on the line it is folded to, of the
+    // account that is told of.
+    expect(tracks.querySelector("details")).not.toHaveAttribute("open");
+    expect(tracks.querySelector("summary")).toHaveTextContent(
+      "账号用量Fixture OAuth最低剩余 42.0%",
+    );
     expect(within(tracks).getByText("最低剩余 74.5%")).toBeInTheDocument();
-    expect(within(tracks).getByText("最低剩余 42.0%")).toBeInTheDocument();
     expect(within(tracks).getByText("配额剩余 74.5%")).toBeInTheDocument();
     expect(within(tracks).getByText("配额剩余 42.0%")).toBeInTheDocument();
     // A period counts what it was spent on; how fast is the dial's to say.
@@ -976,6 +983,10 @@ describe("a platform's own figures above the overview", () => {
 
     await narrow(user, "antigravity");
     await screen.findByLabelText("账号周期用量");
+    // Folded, there is no dial to read for.
+    await settle();
+    expect(calls(speedCommand)).toHaveLength(0);
+    await unfold(user);
     const gemini = await dial("Gemini");
     expect(calls(speedCommand)[0]).toEqual([speedCommand]);
     expect(gemini).toHaveAttribute("aria-valuenow", "0.15");
@@ -1009,6 +1020,7 @@ describe("a platform's own figures above the overview", () => {
     statsPayload = buildStats({ accounts: [] });
     const user = userEvent.setup();
     await open(user);
+    await unfold(user);
     await settle();
     expect(screen.queryByRole("meter", { name: /速率$/ })).toBeNull();
     expect(calls(speedCommand)).toHaveLength(0);
@@ -1055,6 +1067,7 @@ it("reads each track's rate on a dial in its heading, of the account shown, and 
     ]),
   );
   const view = render(tracksOf({ accounts, visible: true }));
+  await user.click(view.container.querySelector("summary")!);
   await screen.findByRole("meter", { name: "Gemini 速率" });
   const dial = (track: string) =>
     screen.getByRole("meter", { name: `${track} 速率` });

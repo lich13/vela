@@ -189,7 +189,7 @@ export default function Overview({
             </div>
           </section>
           <div className="overview-columns">
-            <OverviewQuota offline={offline} />
+            <OverviewQuota offline={offline} go={go} />
             <OverviewFaults offline={offline} go={go} />
           </div>
         </div>

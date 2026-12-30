@@ -1,7 +1,6 @@
 import { said, tr } from "./i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Ban,
   Calculator,
   FolderOpen,
   History,
@@ -28,30 +27,32 @@ import UsageReprice, { RepriceStatus } from "./UsageReprice";
 import { momentText } from "./usage-format";
 import { changedElsewhere } from "./usage-price-save";
 import {
-  clientName,
-  compact,
-  numeric,
-  tokenTotal,
   type PricingConfig,
   type PricingView,
   type RepricePreview,
   type RepriceScope,
-  type UnpricedUsage,
+  type UnpricedModel,
   type UsageFilter,
 } from "./usage-types";
 
 export default function Pricing({
   onDirtyChange,
   filter = {},
+  wanted,
+  onRequests,
 }: {
   onDirtyChange?: (dirty: boolean) => void;
   /** What the calculator opens on. */
   filter?: UsageFilter;
+  /** Opened on what has no price, or on the price of one model. */
+  wanted?: { model?: string };
+  /** Lists the requests of a model. */
+  onRequests?: (model: string) => void;
 }) {
   const { remote, supports } = useInstance();
   const command = useCommand();
   const [view, setView] = useState<PricingView | null>(null);
-  const [unpriced, setUnpriced] = useState<UnpricedUsage | null>(null);
+  const [unpriced, setUnpriced] = useState<UnpricedModel[] | null>(null);
   const [edit, setEdit] = useState<PriceEdit | null>(null);
   const [sheet, setSheet] = useState<"settings" | "calculator" | null>(null);
   const [repricing, setRepricing] = useState<{
@@ -77,8 +78,13 @@ export default function Pricing({
     }
     if (!counted) return;
     await command("get_unpriced_usage", { filter: {} }).then(
-      setUnpriced,
-      (e) => setError(errorOf(e).message),
+      ({ models }) =>
+        // An older instance counts those that named none among them.
+        setUnpriced(models.filter(({ model }) => model !== "unknown")),
+      (e) => {
+        setUnpriced((now) => now ?? []);
+        setError(errorOf(e).message);
+      },
     );
   }, [command, counted, setError]);
   useEffect(() => {
@@ -141,7 +147,12 @@ export default function Pricing({
       return config;
     });
   const exclude = async (model: string) => {
-    if (!(await confirmAction(tr`不再为 ${model} 计价？`, tr`不计价`))) return;
+    // What was filled in for it is lost.
+    if (
+      view?.config.fixed[model] &&
+      !(await confirmAction(tr`不再为 ${model} 计价？`, tr`不计价`))
+    )
+      return;
     await apply([model], (config) => {
       delete config.fixed[model];
       return {
@@ -150,6 +161,20 @@ export default function Pricing({
       };
     });
   };
+  /** Opens the price of a model that is used with none. */
+  const price = (model: string, as?: string) =>
+    view &&
+    setEdit({
+      model,
+      card: view.config.fixed[model] ?? view.models[model] ?? {},
+      as,
+      unpriced: true,
+    });
+  const [opened, setOpened] = useState(false);
+  if (wanted?.model && view && !opened) {
+    setOpened(true);
+    price(wanted.model);
+  }
   const run = async (task: () => Promise<PricingView | void>) => {
     setBusy(true);
     setError("");
@@ -294,71 +319,14 @@ export default function Pricing({
       {view?.reprice && (seen || view.reprice.error) && (
         <RepriceStatus progress={view.reprice} />
       )}
-      {unpriced && unpriced.models.length > 0 && (
-        <section aria-label={tr`未定价的模型`}>
-          <div className="group-heading">
-            <h2>{tr`未定价的模型`}</h2>
-            <span className="muted">
-              {tr`${numeric(unpriced.requests)} 个请求没有计入费用`}
-            </span>
-          </div>
-          <div className="group usage-unpriced">
-            {unpriced.models.map((one) => (
-              <div className="group-row" key={one.model}>
-                <span className="row-copy">
-                  <strong title={one.model}>{one.model}</strong>
-                  <small>{one.clients.map(clientName).join(tr`、`)}</small>
-                </span>
-                <span className="usage-unpriced-count">
-                  {tr`${numeric(one.requests)} 个请求`}
-                  <small>{tr`${compact(tokenTotal(one.tokens))} Token`}</small>
-                </span>
-                <button
-                  type="button"
-                  className="secondary compact"
-                  disabled={busy || !view}
-                  aria-label={tr`按另一个模型给 ${one.model} 计价`}
-                  onClick={() =>
-                    setEdit({
-                      model: one.model,
-                      card: {},
-                      as: "",
-                      unpriced: true,
-                    })
-                  }
-                >
-                  {tr`按另一个模型计价`}
-                </button>
-                <button
-                  type="button"
-                  className="secondary compact"
-                  disabled={busy || !view}
-                  aria-label={tr`填写 ${one.model} 的价格`}
-                  onClick={() =>
-                    setEdit({ model: one.model, card: {}, unpriced: true })
-                  }
-                >
-                  {tr`填写价格`}
-                </button>
-                <button
-                  type="button"
-                  className="icon-button"
-                  title={tr`不计价`}
-                  aria-label={tr`不为 ${one.model} 计价`}
-                  disabled={busy || !view}
-                  onClick={() => void exclude(one.model)}
-                >
-                  <Ban size={15} />
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
       <UsagePriceTable
         view={view}
         busy={busy}
+        unpriced={unpriced}
+        first={wanted && "unpriced"}
         onEdit={setEdit}
+        onPrice={price}
+        onRequests={onRequests}
         onRestore={(model) => void restore(model)}
         onExclude={(model) => void exclude(model)}
         onError={setError}

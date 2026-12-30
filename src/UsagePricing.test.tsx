@@ -1,4 +1,4 @@
-// 覆盖定价页：未定价模型的处理、价格编辑与试算、恢复自动价格与不计价、历史重算、计价设置和旧实例。
+// 覆盖定价页：未定价筛选与处理、行的菜单、价格编辑与试算、恢复自动价格与不计价、历史重算、计价设置和旧实例。
 import {
   act,
   fireEvent,
@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setInstanceState } from "./instance";
 import { answer, calls, mock } from "./test-bridge";
+import { askMenu, pickItem, shutMenu } from "./test-context-menu";
 import {
   cancelDialog,
   instanceState,
@@ -98,20 +99,32 @@ async function open(model: string) {
   await userEvent.click(await screen.findByRole("button", { name: model }));
   return within(screen.getByRole("dialog", { name: model }));
 }
-/** A model that was used with nothing to price it by. */
-const without = (model: string) =>
+/** Models that were used with nothing to price them by. */
+const without = (...models: string[]) =>
   answer("get_unpriced_usage", () => ({
-    requests: 1204,
-    models: [
-      {
-        model,
-        clients: ["dsh", "codex"],
-        requests: 1204,
-        tokens: { input: 3_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
-        lastAt: 0,
-      },
-    ],
+    requests: 1204 * models.length,
+    models: models.map((model) => ({
+      model,
+      clients: ["dsh", "codex"],
+      requests: 1204,
+      tokens: { input: 3_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+      lastAt: 0,
+    })),
   }));
+/** Which models there are to list, and the ones that are. */
+const lists = () =>
+  within(screen.getByRole("group", { name: "列出的模型" }))
+    .getAllByRole("button")
+    .map((one) =>
+      one.getAttribute("aria-pressed") === "true"
+        ? `[${one.textContent}]`
+        : one.textContent,
+    );
+const rowOf = (model: string) =>
+  screen.getByRole("button", { name: model }).closest("tr")!;
+/** Shows the models that have no price. */
+const listUnpriced = async () =>
+  userEvent.click(await screen.findByRole("button", { name: /^未定价/ }));
 
 it("lists the models that were used, tells no price from free, and finds another among all of them", async () => {
   render(<Pricing />);
@@ -207,16 +220,13 @@ it("prices a model used without a price as another one, telling what that makes 
     repricePreview({ requests: 1204, after: "3.25" }),
   );
   render(<Pricing />);
-  const section = within(
-    await screen.findByRole("region", { name: "未定价的模型" }),
-  );
-  expect(section.getByText("1,204 个请求没有计入费用")).toBeInTheDocument();
-  expect(section.getByText("DSH、Codex")).toBeInTheDocument();
-  await user.click(
-    section.getByRole("button", {
-      name: "按另一个模型给 fixture-unpriced 计价",
-    }),
-  );
+  await listUnpriced();
+  expect(cells("fixture-unpriced").slice(1, 4)).toEqual([
+    "DSH、Codex",
+    "1,204",
+    "3M",
+  ]);
+  await pick("fixture-unpriced", "按另一个模型计价…");
   const drawer = within(
     screen.getByRole("dialog", { name: "fixture-unpriced" }),
   );
@@ -250,24 +260,137 @@ it("prices a model used without a price as another one, telling what that makes 
   expect(calls("reprice_usage")).toHaveLength(0);
 });
 
-it("stops pricing a model it is not to price, once that is confirmed", async () => {
-  const user = userEvent.setup();
-  without("fixture-unpriced");
-  render(<Pricing />);
-  const none = await screen.findByRole("button", {
-    name: "不为 fixture-unpriced 计价",
+it("offers what has no price only where something has none, and never what named no model", async () => {
+  // Of nothing without a price there is nothing to list.
+  let view = render(<Pricing />);
+  await screen.findByRole("button", { name: "gpt-alpha" });
+  expect(lists()).toEqual(["[用过的]", "全部"]);
+  view.unmount();
+
+  // What an older instance counts for requests that named no model is no
+  // model to give a price to.
+  without("unknown");
+  view = render(<Pricing />);
+  await screen.findByRole("button", { name: "gpt-alpha" });
+  expect(lists()).toEqual(["[用过的]", "全部"]);
+  view.unmount();
+
+  without("unknown", "fixture-unpriced", "fixture-other");
+  view = render(<Pricing />);
+  await listUnpriced();
+  expect(lists()).toEqual(["用过的", "全部", "[未定价 2]"]);
+  expect(
+    screen.queryByRole("button", { name: "unknown" }),
+  ).not.toBeInTheDocument();
+  // They are all here: searching among them asks nothing of the instance.
+  const searches = calls("search_pricing").length;
+  fireEvent.change(screen.getByRole("searchbox", { name: "搜索价格模型" }), {
+    target: { value: "OTHER" },
   });
-  mock.confirm.mockResolvedValueOnce(false);
-  await user.click(none);
-  expect(mock.confirm).toHaveBeenCalledWith(
-    "不再为 fixture-unpriced 计价？",
-    "不计价",
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "fixture-unpriced" }),
+    ).not.toBeInTheDocument(),
   );
-  expect(calls("configure_pricing")).toHaveLength(0);
-  await user.click(none);
+  expect(rowOf("fixture-other")).toBeInTheDocument();
+  expect(calls("search_pricing")).toHaveLength(searches);
+  view.unmount();
+
+  // An instance that does not count them is asked for none.
+  const asked = calls("get_unpriced_usage").length;
+  act(() => setInstanceState(instanceState("m1", ["get_unpriced_usage"])));
+  render(<Pricing />);
+  await screen.findByRole("button", { name: "gpt-alpha" });
+  expect(
+    screen.queryByRole("group", { name: "列出的模型" }),
+  ).not.toBeInTheDocument();
+  expect(calls("get_unpriced_usage")).toHaveLength(asked);
+});
+
+it("opens on what has no price, or on the price of the one it was asked for", async () => {
+  without("fixture-unpriced");
+  const view = render(<Pricing wanted={{}} />);
+  await screen.findByRole("button", { name: "fixture-unpriced" });
+  expect(lists()).toEqual(["用过的", "全部", "[未定价 1]"]);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  view.unmount();
+  render(<Pricing wanted={{ model: "fixture-unpriced" }} />);
+  const editor = await screen.findByRole("dialog", {
+    name: "fixture-unpriced",
+  });
+  // Shut, it stays shut.
+  await userEvent.click(
+    within(editor).getByRole("button", { name: "取消" }),
+  );
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("stops pricing a model at a word, and asks first only where a price set for it is lost", async () => {
+  without("fixture-unpriced");
+  pricing.config.fixed = { "gpt-alpha": { input_cost_per_token: "0.000009" } };
+  pricing.models["gpt-alpha"] = pricing.config.fixed["gpt-alpha"];
+  render(<Pricing />);
+  await screen.findByRole("button", { name: "gpt-alpha" });
+  await listUnpriced();
+  await pick("fixture-unpriced", "不计价");
   await waitFor(() =>
     expect(pricing.config.excluded).toEqual(["fixture-unpriced"]),
   );
+  expect(mock.confirm).not.toHaveBeenCalled();
+
+  await userEvent.click(screen.getByRole("button", { name: "用过的" }));
+  await screen.findByRole("button", { name: "gpt-alpha" });
+  mock.confirm.mockResolvedValueOnce(false);
+  await pick("gpt-alpha", "不计价");
+  expect(mock.confirm).toHaveBeenCalledWith("不再为 gpt-alpha 计价？", "不计价");
+  expect(pricing.config.fixed).toHaveProperty("gpt-alpha");
+  await pick("gpt-alpha", "不计价");
+  await waitFor(() =>
+    expect(pricing.config.excluded).toEqual(["fixture-unpriced", "gpt-alpha"]),
+  );
+  expect(pricing.config.fixed).toEqual({});
+});
+
+it("has the menu of a model under the pointer too, and its price two presses away", async () => {
+  without("fixture-unpriced");
+  pricing.config.fixed = { "gpt-alpha": { input_cost_per_token: "0.000009" } };
+  pricing.models["gpt-alpha"] = pricing.config.fixed["gpt-alpha"];
+  const onRequests = vi.fn();
+  render(<Pricing onRequests={onRequests} />);
+  await screen.findByRole("button", { name: "gpt-alpha" });
+  const rest = ["不计价", "查看该模型的请求", "复制模型 ID"];
+  expect(askMenu(rowOf("gpt-alpha"))).toEqual([
+    "编辑价格…",
+    "按另一个模型计价…",
+    "恢复自动价格",
+    ...rest,
+  ]);
+  pickItem("查看该模型的请求");
+  expect(onRequests).toHaveBeenCalledWith("gpt-alpha");
+  // Nobody set the price of this one.
+  expect(askMenu(rowOf("gpt-beta"))).toEqual([
+    "编辑价格…",
+    "按另一个模型计价…",
+    ...rest,
+  ]);
+  shutMenu();
+  fireEvent.doubleClick(rowOf("gpt-beta").cells[1]);
+  await userEvent.click(
+    within(screen.getByRole("dialog", { name: "gpt-beta" })).getByRole(
+      "button",
+      { name: "取消" },
+    ),
+  );
+  await listUnpriced();
+  expect(askMenu(rowOf("fixture-unpriced"))).toEqual([
+    "编辑价格…",
+    "按另一个模型计价…",
+    ...rest,
+  ]);
+  pickItem("编辑价格…");
+  expect(
+    screen.getByRole("dialog", { name: "fixture-unpriced" }),
+  ).toBeInTheDocument();
 });
 
 it("fixes a price including zero, and goes back to the automatic one with the latest revision", async () => {

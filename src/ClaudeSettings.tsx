@@ -12,8 +12,8 @@ import {
   Remove,
   Scalar,
   Settings,
-  secretRow,
-  sourceOnly,
+  SecretRow,
+  SourceOnly,
   sourceOnlySecret,
   type Editing,
 } from "./config-controls";
@@ -61,9 +61,9 @@ function Environment({ editing }: { editing: Editing }) {
             <label title={desc ? `${key}\n${desc}` : key}>{key}</label>
             <div className="setting-value">
               {v !== null && typeof v === "object" ? (
-                sourceOnly
+                <SourceOnly path={path} />
               ) : sourceOnlySecret(path, v, editing) ? (
-                secretRow
+                <SecretRow path={path} />
               ) : field?.kind === "select" ? (
                 <select
                   aria-label={key}

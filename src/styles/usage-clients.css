@@ -1,12 +1,55 @@
 @layer pages {
-/* What Claude Code, Antigravity and pi have of their own, over what the page
-   says of every platform: their quotas, and what their tokens were. */
-.usage-quota {
-  margin-bottom: 14px;
+/* What Claude Code, Antigravity and pi have of their own, under what the page
+   says of every platform: their quotas, and what their tokens were, each in a
+   line until it is opened. */
+.usage-fold {
+  margin-top: 14px;
+  overflow: hidden;
 }
 
-.usage-quota .usage-empty {
+.usage-fold summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  padding: 8px 14px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  list-style: none;
+}
+
+.usage-fold summary::-webkit-details-marker {
+  display: none;
+}
+
+.usage-fold summary:hover {
+  background: var(--hover);
+}
+
+.usage-fold h2 {
+  color: var(--ink);
+}
+
+.usage-fold summary > svg {
+  align-self: center;
+  margin-left: auto;
+}
+
+.usage-fold details[open] > summary > svg {
+  transform: rotate(180deg);
+}
+
+.usage-fold details > :not(summary) {
+  border-top: 1px solid var(--line);
+}
+
+.usage-fold .usage-empty {
   padding: 16px 12px;
+}
+
+.usage-fold > .form-error {
+  margin: 0;
+  padding: 0 14px 9px;
 }
 
 /* --- A share of a whole. What is left of a period says how much by its
@@ -60,29 +103,14 @@
 /* --- What the tokens were: what went in in shades of one colour, what came
    out in shades of another. */
 .usage-mix {
-  margin-bottom: 14px;
-  padding: 9px 14px 11px;
-}
-
-.usage-mix > header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 16px;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-.usage-mix > header > h2 {
-  margin-right: auto;
-  color: var(--ink);
+  padding: 10px 14px 11px;
 }
 
 .usage-mix-bar {
   display: flex;
   gap: 2px;
   height: 8px;
-  margin: 8px 0;
+  margin-bottom: 8px;
   border-radius: 4px;
   overflow: hidden;
 }
@@ -231,10 +259,6 @@
   overflow: hidden;
 }
 
-.usage-pi-quota-group {
-  overflow: hidden;
-}
-
 .usage-ag-window {
   display: grid;
   align-content: start;
@@ -314,12 +338,13 @@
 }
 
 /* --- Claude's quota. */
-.usage-claude-head-title,
 .usage-claude-head-meta {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 2px 10px;
+  padding: 6px 14px;
 }
 
 .usage-claude-meta {
@@ -351,7 +376,8 @@
 .usage-claude-extra {
   display: flex;
   gap: 10px;
-  margin: 6px 2px 0;
+  margin: 0;
+  padding: 7px 14px;
   color: var(--muted);
   font-size: var(--text-sm);
 }
@@ -362,10 +388,6 @@
 }
 
 /* --- pi's logins, under the provider each is of. */
-.usage-pi-quota-group + .usage-pi-quota-group {
-  margin-top: 10px;
-}
-
 .usage-pi-quota-group > h3 {
   padding: 9px 14px 0;
 }

@@ -10,19 +10,23 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, it, expect, vi } from "vitest";
 import type { ClientId, ConfigDocument } from "./types";
 import { calls, mock as mocks } from "./test-bridge";
+import { askMenu, pickItem } from "./test-context-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./CodeMirrorSurface", () => ({
   default: ({
     value,
     onChange,
     ariaLabel,
+    at,
   }: {
     value: string;
     onChange: (s: string) => void;
     ariaLabel: string;
+    at?: (string | number)[];
   }) => (
     <textarea
       aria-label={ariaLabel}
+      data-at={at?.join(".")}
       value={value}
       onChange={(e) => onChange(e.target.value)}
     />
@@ -145,7 +149,7 @@ it("keeps invalid source, and protects drafts from other-client and external eve
   );
   expect(
     await screen.findByText(
-      "配置文件已被其他操作修改（如网关接管），草稿已保留。请重新读取后合并。",
+      "配置文件已被其他操作修改（如网关接管），草稿已保留。",
     ),
   ).toBeInTheDocument();
   expect(source).toHaveValue('{"env":');
@@ -906,7 +910,7 @@ it("shows the platforms the instance has on, Antigravity by agy, and the first o
 });
 
 const banner =
-  "配置文件已被其他操作修改（如网关接管），草稿已保留。请重新读取后合并。";
+  "配置文件已被其他操作修改（如网关接管），草稿已保留。";
 const reads = () => names().filter((name) => name === "read_config").length;
 function pendingSave() {
   const gate: { open?: () => void } = {};
@@ -1104,4 +1108,52 @@ it("saves the draft first where that is chosen, and stays with one whose save is
     "read_config",
     { clientId: "grok" },
   ]);
+});
+
+it("reads a file changed elsewhere again from where that is said, once the draft may go", async () => {
+  const user = userEvent.setup();
+  mount();
+  const model = await screen.findByLabelText("默认模型");
+  fireEvent.change(model, { target: { value: "draft" } });
+  doc.revision = "r2";
+  doc.text = JSON.stringify({ env: { ANTHROPIC_MODEL: "elsewhere" } });
+  await act(async () => refreshPage());
+  const reread = async (said: string, name: string) => {
+    const alert = (await screen.findByText(said)).closest<HTMLElement>(
+      '[role="alert"]',
+    )!;
+    await user.click(within(alert).getByRole("button", { name: "重新读取" }));
+    const asked = screen.getByRole("dialog", { name: "确认操作" });
+    expect(asked).toHaveTextContent("重新读取会丢弃未保存的草稿。");
+    await user.click(within(asked).getByRole("button", { name }));
+  };
+  await reread(banner, "取消");
+  expect(screen.getByLabelText("默认模型")).toHaveValue("draft");
+  // A save refused for it offers the same.
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await reread("配置已变化，草稿已保留", "放弃修改");
+  await waitFor(() =>
+    expect(screen.getByLabelText("默认模型")).toHaveValue("elsewhere"),
+  );
+  expect(screen.queryByText(banner)).not.toBeInTheDocument();
+  expect(screen.queryByText("未保存")).not.toBeInTheDocument();
+});
+
+it("opens the source on the setting it is asked for, and on nothing once it is opened by itself", async () => {
+  const user = userEvent.setup();
+  doc.text = JSON.stringify({ model: { odd: 1 }, env: { FIXTURE: "1" } });
+  mount();
+  await user.click(await screen.findByRole("button", { name: "环境变量" }));
+  const row = screen.getByText("FIXTURE").closest(".setting-row")!;
+  expect(askMenu(row)).toEqual(["删除", "复制键名", "复制值", "在原文中定位"]);
+  pickItem("在原文中定位");
+  expect(await screen.findByLabelText("JSON 编辑器")).toHaveAttribute(
+    "data-at",
+    "env.FIXTURE",
+  );
+  await user.click(screen.getByRole("button", { name: "可视化" }));
+  await user.click(screen.getByRole("button", { name: "JSON" }));
+  expect(await screen.findByLabelText("JSON 编辑器")).not.toHaveAttribute(
+    "data-at",
+  );
 });

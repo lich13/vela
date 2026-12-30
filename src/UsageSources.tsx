@@ -2,6 +2,7 @@ import { said, tr } from "./i18n";
 import "./styles/usage-forms.css";
 import { useState } from "react";
 import { Drawer } from "./Drawer";
+import Switch from "./Switch";
 import { command } from "./bridge";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
@@ -21,72 +22,55 @@ export default function Sources({
   onClose: () => void;
   onChange: (v: UsageState) => void;
 }) {
-  const [draft, setDraft] = useState(state.settings),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useTransientError();
-  const run = async (
-    name: "set_usage_settings" | "sync_usage",
-    args: { rebuild?: string } = {},
-  ) => {
-    if (busy) return;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useTransientError();
+  const run = async (change: Promise<UsageState>) => {
     setBusy(true);
     setError("");
     try {
-      if (name === "set_usage_settings") {
-        const { recording, autoSync } = draft;
-        onChange(await changeUsageSettings(() => ({ recording, autoSync })));
-      } else {
-        onChange(await command(name, args));
-      }
+      onChange(await change);
     } catch (e) {
       setError(errorOf(e).message);
     } finally {
       setBusy(false);
     }
   };
-  const dirty =
-    draft.recording !== state.settings.recording ||
-    draft.autoSync !== state.settings.autoSync;
-  const close = async () => {
-    if (busy) return;
-    if (dirty && !(await confirmAction(tr`放弃未保存的设置？`))) return;
-    onClose();
-  };
+  const sync = (rebuild?: string) =>
+    void run(command("sync_usage", rebuild ? { rebuild } : {}));
   return (
-    <Drawer title={tr`数据来源`} onClose={() => void close()}>
+    <Drawer title={tr`数据来源`} onClose={onClose}>
       <div className="group usage-source-list">
-        {["proxy", "codex", "claude", "grok", "antigravity", "pi"].map((id) => (
-          <div key={id}>
-            <b>{id === "proxy" ? tr`网关` : clientName(id)}</b>
-            <span>{tr`${numeric(counts[id] ?? 0)} 条`}</span>
-            {state.reports[id] && (
-              <span>
-                {tr`导入 ${numeric(state.reports[id].imported)} · 合并 ${numeric(state.reports[id].merged ?? 0)} · 待核对 ${numeric(state.reports[id].pending ?? 0)}${state.syncing
-                  ? ` · ${state.reports[id].files}/${state.reports[id].totalFiles ?? 0}`
-                  : ""}`}
-              </span>
-            )}
-            {!!state.reports[id]?.historicalBefore && (
-              <span>{tr`历史日汇总已保留`}</span>
-            )}
-            {state.reports[id]?.completedAt && (
-              <time>{date(state.reports[id].completedAt!)}</time>
-            )}
-            {!!state.reports[id]?.errors && (
-              <span className="form-error">
-                {state.reports[id].lastError
-                  ? tr`${state.reports[id].errors} 项未同步：${said(state.reports[id].lastError)}`
-                  : tr`${state.reports[id].errors} 项未同步`}
-              </span>
-            )}
-          </div>
-        ))}
+        {["proxy", "codex", "claude", "grok", "antigravity", "pi"].map((id) => {
+          const report = state.reports[id];
+          return (
+            <div key={id}>
+              <b>{id === "proxy" ? tr`网关` : clientName(id)}</b>
+              <span>{tr`${numeric(counts[id] ?? 0)} 条`}</span>
+              {report && state.syncing && (
+                <span>
+                  {report.files}/{report.totalFiles ?? 0}
+                </span>
+              )}
+              {!!report?.pending && (
+                <span>{tr`待核对 ${numeric(report.pending)}`}</span>
+              )}
+              {report?.completedAt && <time>{date(report.completedAt)}</time>}
+              {!!report?.errors && (
+                <span className="form-error">
+                  {report.lastError
+                    ? tr`${report.errors} 项未同步：${said(report.lastError)}`
+                    : tr`${report.errors} 项未同步`}
+                </span>
+              )}
+            </div>
+          );
+        })}
       </div>
       <div className="usage-actions usage-source-actions">
         <button
           className="secondary compact"
           disabled={busy || state.syncing}
-          onClick={() => void run("sync_usage")}
+          onClick={() => sync()}
         >
           {tr`同步会话`}
         </button>
@@ -96,7 +80,7 @@ export default function Sources({
           onClick={() =>
             void confirmAction(tr`重建 Codex 会话用量？网关记录和会话文件已清理的记录会保留。`, tr`重建`).then(
               (ok) => {
-                if (ok) return run("sync_usage", { rebuild: "codex" });
+                if (ok) sync("codex");
               },
             )
           }
@@ -111,7 +95,7 @@ export default function Sources({
               tr`重建 Claude Code 会话用量？网关记录和会话文件已清理的记录会保留。`,
               tr`重建`,
             ).then((ok) => {
-              if (ok) return run("sync_usage", { rebuild: "claude" });
+              if (ok) sync("claude");
             })
           }
         >
@@ -125,7 +109,7 @@ export default function Sources({
               tr`重建 Grok Build 轮次汇总？网关记录和会话文件已清理的记录会保留。`,
               tr`重建`,
             ).then((ok) => {
-              if (ok) return run("sync_usage", { rebuild: "grok" });
+              if (ok) sync("grok");
             })
           }
         >
@@ -137,7 +121,7 @@ export default function Sources({
           onClick={() =>
             void confirmAction(tr`重建 pi 会话用量？网关记录和会话文件已清理的记录会保留。`, tr`重建`).then(
               (ok) => {
-                if (ok) return run("sync_usage", { rebuild: "pi" });
+                if (ok) sync("pi");
               },
             )
           }
@@ -147,56 +131,36 @@ export default function Sources({
         <button
           className="secondary compact"
           disabled={busy || state.syncing}
-          onClick={() => void run("sync_usage", { rebuild: "antigravity" })}
+          onClick={() => sync("antigravity")}
         >
           {tr`补全 Antigravity 历史`}
         </button>
       </div>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void run("set_usage_settings");
-        }}
-      >
-        <div className="group">
-          <label className="group-row">
-            <span className="row-copy">{tr`记录网关用量`}</span>
-            <input
-              type="checkbox"
-              checked={draft.recording}
-              onChange={(e) =>
-                setDraft({ ...draft, recording: e.target.checked })
+      <div className="group">
+        {(
+          [
+            ["recording", tr`记录网关用量`],
+            ["autoSync", tr`自动同步会话`],
+          ] as const
+        ).map(([key, text]) => (
+          <div key={key} className="group-row">
+            <span className="row-copy">{text}</span>
+            <Switch
+              label={text}
+              checked={state.settings[key]}
+              disabled={busy}
+              onChange={(on) =>
+                void run(changeUsageSettings(() => ({ [key]: on })))
               }
             />
-          </label>
-          <label className="group-row">
-            <span className="row-copy">{tr`自动同步会话`}</span>
-            <input
-              type="checkbox"
-              checked={draft.autoSync}
-              onChange={(e) => setDraft({ ...draft, autoSync: e.target.checked })}
-            />
-          </label>
-        </div>
-        {error && (
-          <p role="alert" className="form-error">
-            {error}
-          </p>
-        )}
-        <div className="form-actions">
-          <button
-            type="button"
-            className="secondary"
-            disabled={busy}
-            onClick={() => void close()}
-          >
-            {tr`关闭`}
-          </button>
-          <button className="primary" disabled={busy}>
-            {tr`保存`}
-          </button>
-        </div>
-      </form>
+          </div>
+        ))}
+      </div>
+      {error && (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
+      )}
     </Drawer>
   );
 }

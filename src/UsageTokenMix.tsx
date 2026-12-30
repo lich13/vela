@@ -1,5 +1,6 @@
 import { said, tr } from "./i18n";
-import "./styles/usage-clients.css";
+import UsageFold from "./UsageFold";
+import { Unpriced } from "./UsageUnpriced";
 import { dollars } from "./usage-format";
 import {
   clientName,
@@ -83,69 +84,78 @@ export default function UsageTokenMix({
   const parts = partsOf(client, stats);
   const parted = client === "pi" ? tr`供应商分布` : tr`模型家族分布`;
   return (
-    <section className="group usage-mix" aria-label={tr`Token 构成与缓存节省`}>
-      <header>
-        <h2>{tr`Token 构成`}</h2>
-        {mix.thinkingSharePercent != null && (
-          <span>{tr`思考占输出 ${mix.thinkingSharePercent.toFixed(1)}%`}</span>
-        )}
-        {Number(mix.cacheSavingsUsd) > 0 && (
-          <span title={`$${mix.cacheSavingsUsd}`}>
-            {tr`缓存约省 ${dollars(mix.cacheSavingsUsd)}`}
-          </span>
-        )}
-      </header>
-      <div
-        className="usage-mix-bar"
-        role="img"
-        aria-label={tr`Token 构成：总计 ${numeric(mix.total)}`}
-      >
-        {kinds
-          .filter(({ value }) => value > 0)
-          .map(({ key, label, value }) => (
-            <span
-              key={key}
-              data-segment={key}
-              style={{ flexGrow: value / whole }}
-              title={tr`${label}：${numeric(value)}`}
-            />
-          ))}
-      </div>
-      <ul className="usage-mix-legend">
-        {kinds.map(({ key, label, value }) => (
-          <li key={key}>
-            <i data-segment={key} aria-hidden="true" />
-            <span>{label}</span>
-            <b title={numeric(value)}>{compact(value)}</b>
-          </li>
-        ))}
-      </ul>
-      {parts.length > 0 && (
-        <table className="usage-parts" aria-label={parted}>
-          <tbody>
-            {parts.map((one) => (
-              <tr key={one.id}>
-                <th scope="row" title={one.label}>
-                  {one.label}
-                </th>
-                <td>{one.sharePercent.toFixed(1)}%</td>
-                <td title={numeric(one.requests)}>
-                  {tr`${compact(one.requests)} 请求`}
-                </td>
-                <td title={numeric(one.tokens)}>{tr`${compact(one.tokens)} Token`}</td>
-                <td>
-                  {tr`思考 ${one.reasoningReported === false ? "—" : compact(one.reasoningTokens)}`}
-                </td>
-                <td title={`$${one.costUsd}`}>
-                  {Number(one.costUsd) === 0 && (one.unpricedRequests ?? 0) > 0
-                    ? tr`未定价`
-                    : dollars(one.costUsd)}
-                </td>
-              </tr>
+    <UsageFold
+      title={tr`Token 构成`}
+      label={tr`Token 构成与缓存节省`}
+      line={
+        <>
+          {mix.thinkingSharePercent != null && (
+            <span>{tr`思考占输出 ${mix.thinkingSharePercent.toFixed(1)}%`}</span>
+          )}
+          {Number(mix.cacheSavingsUsd) > 0 && (
+            <span title={`$${mix.cacheSavingsUsd}`}>
+              {tr`缓存约省 ${dollars(mix.cacheSavingsUsd)}`}
+            </span>
+          )}
+        </>
+      }
+    >
+      <div className="usage-mix">
+        <div
+          className="usage-mix-bar"
+          role="img"
+          aria-label={tr`Token 构成：总计 ${numeric(mix.total)}`}
+        >
+          {kinds
+            .filter(({ value }) => value > 0)
+            .map(({ key, label, value }) => (
+              <span
+                key={key}
+                data-segment={key}
+                style={{ flexGrow: value / whole }}
+                title={tr`${label}：${numeric(value)}`}
+              />
             ))}
-          </tbody>
-        </table>
-      )}
-    </section>
+        </div>
+        <ul className="usage-mix-legend">
+          {kinds.map(({ key, label, value }) => (
+            <li key={key}>
+              <i data-segment={key} aria-hidden="true" />
+              <span>{label}</span>
+              <b title={numeric(value)}>{compact(value)}</b>
+            </li>
+          ))}
+        </ul>
+        {parts.length > 0 && (
+          <table className="usage-parts" aria-label={parted}>
+            <tbody>
+              {parts.map((one) => (
+                <tr key={one.id}>
+                  <th scope="row" title={one.label}>
+                    {one.label}
+                  </th>
+                  <td>{one.sharePercent.toFixed(1)}%</td>
+                  <td title={numeric(one.requests)}>
+                    {tr`${compact(one.requests)} 请求`}
+                  </td>
+                  <td title={numeric(one.tokens)}>{tr`${compact(one.tokens)} Token`}</td>
+                  <td>
+                    {tr`思考 ${one.reasoningReported === false ? "—" : compact(one.reasoningTokens)}`}
+                  </td>
+                  <td title={`$${one.costUsd}`}>
+                    {Number(one.costUsd) === 0 &&
+                    (one.unpricedRequests ?? 0) > 0 ? (
+                      <Unpriced />
+                    ) : (
+                      dollars(one.costUsd)
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </UsageFold>
   );
 }

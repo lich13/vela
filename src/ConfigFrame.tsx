@@ -1,5 +1,5 @@
 import { clauses, tr } from "./i18n";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   Braces,
   Eye,
@@ -13,6 +13,7 @@ import ClientSelection from "./ClientSelection";
 import { formatJson, type Path } from "./claude-settings";
 import { useChangesPreview } from "./config-draft";
 import type { ConfigFile } from "./config-file";
+import { SourcePlace } from "./config-place";
 import { confirmAction } from "./confirmation";
 import PageBar from "./PageBar";
 import Skeleton from "./Skeleton";
@@ -103,6 +104,29 @@ export default function ConfigFrame({
   const over = async (question: string, label: string, go: () => void) => {
     if (!dirty || (await confirmAction(question, label))) go();
   };
+  const reread = () =>
+    void over(tr`重新读取会丢弃未保存的草稿。`, tr`放弃修改`, () =>
+      void file.load(),
+    );
+  const rereading = (
+    <button
+      type="button"
+      className="text-button"
+      disabled={busy}
+      onClick={reread}
+    >
+      {tr`重新读取`}
+    </button>
+  );
+  /** What the source was last asked to open on, and in which reading of the file. */
+  const [asked, setAsked] = useState<{ at: Path; doc: unknown } | null>(null);
+  const place = {
+    locate: (at: Path) => {
+      setAsked({ at, doc });
+      void file.show(false);
+    },
+    at: asked?.doc === doc ? asked?.at : undefined,
+  };
   return (
     <section className="page config-page">
       <PageBar
@@ -117,7 +141,10 @@ export default function ConfigFrame({
                     type="button"
                     aria-pressed={file.visual === visual}
                     disabled={waiting}
-                    onClick={() => void file.show(visual)}
+                    onClick={() => {
+                      setAsked(null);
+                      void file.show(visual);
+                    }}
                   >
                     {visual ? tr`可视化` : source}
                   </button>
@@ -128,11 +155,7 @@ export default function ConfigFrame({
               label={dirty ? tr`撤销草稿并重新读取` : tr`重新读取配置`}
               icon={RotateCcw}
               disabled={busy || file.loading}
-              onClick={() =>
-                void over(tr`重新读取会丢弃未保存的草稿。`, tr`放弃修改`, () =>
-                  void file.load(),
-                )
-              }
+              onClick={reread}
             />
             {!readOnly && (
               <button
@@ -188,27 +211,33 @@ export default function ConfigFrame({
       </div>
       {file.changed && error?.code !== "CONFLICT" && (
         <div className="banner warning" role="alert">
-          {tr`配置文件已被其他操作修改（如网关接管），草稿已保留。请重新读取后合并。`}
+          <span>{tr`配置文件已被其他操作修改（如网关接管），草稿已保留。`}</span>
+          {rereading}
         </div>
       )}
       {error && (
         <div className="banner error" role="alert">
-          {clauses([
-            error.line
-              ? tr`${error.message}（第 ${error.line} 行）`
-              : error.message,
-            kept && dirty && tr`草稿已保留`,
-          ])}
+          <span>
+            {clauses([
+              error.line
+                ? tr`${error.message}（第 ${error.line} 行）`
+                : error.message,
+              kept && dirty && tr`草稿已保留`,
+            ])}
+          </span>
+          {error.code === "CONFLICT" && rereading}
         </div>
       )}
       <div className="config-body" inert={locked && busy}>
-        {doc
-          ? children
-          : file.loading && (
-              <div className="config-waiting">
-                <Skeleton rows={6} label={tr`正在读取配置…`} />
-              </div>
-            )}
+        {doc ? (
+          <SourcePlace value={place}>{children}</SourcePlace>
+        ) : (
+          file.loading && (
+            <div className="config-waiting">
+              <Skeleton rows={6} label={tr`正在读取配置…`} />
+            </div>
+          )
+        )}
       </div>
       {preview.modal}
     </section>

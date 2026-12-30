@@ -3,11 +3,13 @@ import { useState } from "react";
 import { CalendarClock, RotateCcw, Snowflake, X } from "lucide-react";
 import type { ClientFreeze } from "./bridge-contracts";
 import { clientName } from "./ClientSelection";
+import { openMenu } from "./context-menu";
 import type { Go } from "./destination";
 import { gatewayActions, useGateway } from "./gateway-actions";
 import GatewaySwitches from "./GatewaySwitches";
 import { useInstance } from "./instance";
 import { useFreeze } from "./MainFreeze";
+import { MenuItem, MenuLine } from "./menu";
 import { circuitTripped, providerRuntimeStatus } from "./provider-status";
 import { useTransientError } from "./transient-error";
 import { errorOf, type ClientId, type GatewayState, type Provider } from "./types";
@@ -102,23 +104,21 @@ function Exit({
       </select>
     );
   }
-  const queue = providers.filter(ordinary);
-  const last = providers.find((p) => p.id === state.lastSuccessful);
-  const shown = last ?? queue[0];
+  const shown =
+    providers.find((p) => p.id === state.lastSuccessful) ??
+    providers.find(ordinary);
   return shown ? (
-    <span className="platform-exit">
-      <span className="platform-exit-name" title={shown.name}>
-        {shown.name}
-      </span>
-      <small>
-        {tr`${last ? tr`最近使用` : tr`队列首位`} · 共 ${queue.length} 家`}
-      </small>
+    <span className="platform-exit" title={shown.name}>
+      {shown.name}
     </span>
   ) : (
-    <span className="platform-exit">
-      <span className="platform-exit-name warning">{tr`队列为空`}</span>
-      <small>{tr`在网关页把供应商加入队列`}</small>
-    </span>
+    <button
+      type="button"
+      className="text-button platform-exit warning"
+      onClick={() => go({ page: "gateway", clientId })}
+    >
+      {tr`队列为空`}
+    </button>
   );
 }
 
@@ -130,6 +130,7 @@ function FreezeNote({
   setTime,
   disabled,
   attempt,
+  resume,
 }: {
   state: ClientFreeze;
   name: string;
@@ -139,12 +140,10 @@ function FreezeNote({
   disabled: boolean;
   /** Resolves to whether it was done; why not is told by the row. */
   attempt: (action: () => Promise<void>) => Promise<boolean>;
+  /** Has it go on by itself then, or no longer. */
+  resume: (at: number | null) => Promise<void>;
 }) {
-  const { setResume } = useFreeze();
-  const { clientId, resumeAt } = state;
-  const resume = async (at: number | null) => {
-    if (await attempt(() => setResume(clientId, at))) setTime(null);
-  };
+  const { resumeAt } = state;
   if (time !== null)
     return (
       <form
@@ -154,7 +153,7 @@ function FreezeNote({
           e.preventDefault();
           const at = new Date(time).getTime();
           void (Number.isFinite(at)
-            ? resume(Math.trunc(at))
+            ? resume(at)
             : attempt(() => Promise.reject({ message: tr`请选择有效的恢复时间` })));
         }}
       >
@@ -252,6 +251,16 @@ export default function Platform({
     }
   };
   const [time, setTime] = useState<string | null>(null);
+  const resume = async (at: number | null) => {
+    if (await attempt(() => control.setResume(clientId, at))) setTime(null);
+  };
+  const setFrozen = (frozen: boolean) =>
+    void attempt(async () => {
+      await control.setFrozen(frozen, clientId);
+      setTime(null);
+    });
+  const pickTime = () =>
+    setTime(localSecond(freeze?.resumeAt ?? Date.now()));
   const draining = !!freeze?.frozen && freeze.draining > 0;
   const ready = !!freeze?.frozen && !draining;
   const status = freeze?.frozen
@@ -291,9 +300,44 @@ export default function Platform({
       </span>
     </button>
   );
+  const places = (
+    <>
+      <MenuItem onPick={() => go({ page: "gateway", clientId })}>
+        {tr`打开网关`}
+      </MenuItem>
+      <MenuItem
+        onPick={() =>
+          go({
+            page: "usage",
+            of: { clientId, providerId: null, at: Date.now() / 1000 },
+          })
+        }
+      >
+        {tr`今日用量`}
+      </MenuItem>
+      <MenuItem
+        onPick={() =>
+          go({ page: "logs", event: { id: null, clientId, providerId: null } })
+        }
+      >
+        {tr`日志`}
+      </MenuItem>
+      {/* The other two have no accounts of their own to list. */}
+      {clientId !== "grok" && clientId !== "dsh" && (
+        <MenuItem onPick={() => go({ page: "accounts", clientId })}>
+          {tr`账号`}
+        </MenuItem>
+      )}
+    </>
+  );
   if (!state)
     return (
-      <section className="platform-row" data-client={clientId} aria-label={name}>
+      <section
+        className="platform-row"
+        data-client={clientId}
+        aria-label={name}
+        onContextMenu={(e) => openMenu(e, places)}
+      >
         {title}
         {readError && !offline ? (
           <div className="platform-notes">
@@ -352,8 +396,64 @@ export default function Platform({
   ];
   const pending =
     freeze && (draining || freeze.resumeAt !== null || (ready && time !== null));
+  const settling = !state.running && state.recoveryPending;
+  const on = state.running || state.piOnly;
+  const auto = state.mode === "auto";
+  const menu = (
+    <>
+      {places}
+      <MenuLine />
+      <MenuItem
+        disabled={busy || offline || !instance.takeover(clientId)}
+        onPick={() =>
+          settling ? actions.stop() : actions.turn(on ? "off" : "on")
+        }
+      >
+        {settling ? tr`处理事务` : on ? tr`停用` : tr`启用`}
+      </MenuItem>
+      <MenuItem
+        disabled={busy || offline}
+        onPick={() => actions.mode(auto ? "manual" : "auto")}
+      >
+        {auto ? tr`改为手动` : tr`改为自动`}
+      </MenuItem>
+      <MenuLine />
+      <MenuItem
+        disabled={!freeze || control.busy || draining || offline}
+        onPick={() => setFrozen(!freeze!.frozen)}
+      >
+        {freeze?.frozen ? tr`解冻` : tr`冻结`}
+      </MenuItem>
+      {ready && (
+        <>
+          {(
+            [
+              [30, tr`30 分钟后恢复`],
+              [60, tr`1 小时后恢复`],
+            ] as const
+          ).map(([minutes, text]) => (
+            <MenuItem
+              key={minutes}
+              disabled={control.busy || offline}
+              onPick={() => void resume(Date.now() + minutes * 60_000)}
+            >
+              {text}
+            </MenuItem>
+          ))}
+          <MenuItem disabled={control.busy || offline} onPick={pickTime}>
+            {freeze.resumeAt === null ? tr`定时恢复…` : tr`修改恢复时间…`}
+          </MenuItem>
+        </>
+      )}
+    </>
+  );
   return (
-    <section className="platform-row" data-client={clientId} aria-label={name}>
+    <section
+      className="platform-row"
+      data-client={clientId}
+      aria-label={name}
+      onContextMenu={(e) => openMenu(e, menu)}
+    >
       {title}
       <GatewaySwitches
         state={state}
@@ -377,9 +477,7 @@ export default function Platform({
             aria-label={freeze.resumeAt === null ? tr`定时恢复` : tr`修改时间`}
             title={freeze.resumeAt === null ? tr`定时恢复` : tr`修改恢复时间`}
             disabled={control.busy || offline}
-            onClick={() =>
-              setTime(localSecond(freeze.resumeAt ?? Date.now()))
-            }
+            onClick={pickTime}
           >
             <CalendarClock size={15} />
           </button>
@@ -395,12 +493,7 @@ export default function Platform({
                 ? tr`恢复 ${name} 的请求`
                 : tr`暂存 ${name} 的新请求，等进行中的请求收尾`
           }
-          onClick={() =>
-            void attempt(async () => {
-              await control.setFrozen(!freeze!.frozen, clientId);
-              setTime(null);
-            })
-          }
+          onClick={() => setFrozen(!freeze!.frozen)}
         >
           {freeze?.frozen ? tr`解冻` : tr`冻结`}
         </button>
@@ -420,6 +513,7 @@ export default function Platform({
               setTime={setTime}
               disabled={control.busy || offline}
               attempt={attempt}
+              resume={resume}
             />
           )}
           {held.slice(0, NAMED).map((p) => (

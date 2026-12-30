@@ -1,7 +1,9 @@
 import { tr } from "./i18n";
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useState, type MouseEvent } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
+import { selects } from "./context-menu";
 import { cacheShare, successShare } from "./UsageFigures";
+import { Unpriced } from "./UsageUnpriced";
 import { dollars } from "./usage-format";
 import { metricOf, type Metric } from "./usage-trend";
 import {
@@ -51,6 +53,8 @@ const UsageBreakdown = memo(function UsageBreakdown({
   sort,
   onSort,
   onOpen,
+  onMenu,
+  modelOf,
 }: {
   groups: Group[];
   /** What the rows are. */
@@ -64,6 +68,9 @@ const UsageBreakdown = memo(function UsageBreakdown({
   sort: BreakdownSort | null;
   onSort: (sort: BreakdownSort) => void;
   onOpen: (id: string) => void;
+  onMenu: (event: MouseEvent, group: Group) => void;
+  /** The model a row is of, where it is of one. */
+  modelOf: (id: string) => string | undefined;
 }) {
   const [all, setAll] = useState(false);
   const order = sort ?? { by: metric, asc: false };
@@ -126,12 +133,23 @@ const UsageBreakdown = memo(function UsageBreakdown({
             const tokens = tokenTotal(t.tokens);
             // The rest summed, and what named no model, have no name to be
             // asked for by.
-            const listed = id !== "" && id !== "unknown";
+            const nameless = id === "unknown";
+            const listed = id !== "" && !nameless;
             return (
               <tr
                 key={id}
                 className={listed ? "is-link" : undefined}
-                onClick={listed ? () => onOpen(id) : undefined}
+                onClick={
+                  listed
+                    ? (e) => {
+                        // The end of a drag over its text, to copy it.
+                        if (!selects(e.currentTarget)) onOpen(id);
+                      }
+                    : undefined
+                }
+                onContextMenu={
+                  listed ? (e) => onMenu(e, { id, totals: t }) : undefined
+                }
               >
                 <td title={label}>
                   {tone && (
@@ -172,13 +190,16 @@ const UsageBreakdown = memo(function UsageBreakdown({
                 <td
                   className="is-end"
                   title={
-                    t.unpriced
+                    t.unpriced && !nameless
                       ? tr`$${t.cost}，另有 ${numeric(t.unpriced)} 个请求未定价`
                       : `$${t.cost}`
                   }
                 >
-                  {Number(t.cost) === 0 && t.unpriced > 0 ? (
-                    <span className="muted">{tr`未定价`}</span>
+                  {Number(t.cost) === 0 && nameless ? (
+                    // It lacks a model, not a price.
+                    "—"
+                  ) : Number(t.cost) === 0 && t.unpriced > 0 ? (
+                    <Unpriced model={modelOf(id)} />
                   ) : (
                     dollars(t.cost)
                   )}

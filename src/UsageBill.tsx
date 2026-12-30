@@ -19,17 +19,23 @@ export function billTime(value: string, bound: "start" | "end" = "start") {
   return Number.isFinite(at) && localSecond(at) === normalized ? at : null;
 }
 export default function UsageBill({
+  client,
   start,
   end,
   close,
   saved,
 }: {
+  /** The platform the page is narrowed to, if it is. */
+  client?: string;
   start?: number;
   end?: number;
   close: () => void;
   saved: (result: BillExport) => void;
 }) {
-  const [clients, setClients] = useState("all");
+  const [clients, setClients] = useState(() =>
+    // The others have no bill of their own to export.
+    client && ["claude", "antigravity", "pi"].includes(client) ? client : "all",
+  );
   const [from, setFrom] = useState(localSecond(start ?? 0));
   const [to, setTo] = useState(localSecond(end ?? Date.now()));
   const [clean, setClean] = useState(false);

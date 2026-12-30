@@ -1,5 +1,6 @@
 import { sense, slot, tr, woven } from "./i18n";
 import {
+  useContext,
   useLayoutEffect,
   useRef,
   useState,
@@ -21,7 +22,8 @@ import {
   type Json,
   type Path,
 } from "./claude-settings";
-import { setting } from "./ConfigForm";
+import { setting, WholeFile } from "./ConfigForm";
+import { SourcePlace } from "./config-place";
 
 // The controls the forms of every configuration file are made of.
 
@@ -33,18 +35,42 @@ export type Editing = {
   flush?: () => void;
   /** Values typed as passwords. Structure trees arrive with credentials already hidden. */
   secret: (path: Path) => boolean;
+  /** What is there and is taken away in the source alone; nothing where not said. */
+  kept?: (path: Path) => boolean;
 };
-/** Shown in place of a control for values a form cannot hold. */
-export const sourceOnly = <span className="config-readonly">{tr`在原文中编辑`}</span>;
+/** In place of a control for a value a form cannot hold: goes to where it is. */
+export function SourceOnly({
+  path,
+  children = tr`在原文中编辑`,
+}: {
+  path: Path;
+  children?: ReactNode;
+}) {
+  const { locate } = useContext(SourcePlace);
+  return (
+    <button type="button" className="text-button" onClick={() => locate(path)}>
+      {children}
+    </button>
+  );
+}
 /** Shared read-only masked secret indicator used across visual config editors. */
-export const secretRow = (
+export const SecretRow = ({ path }: { path: Path }) => (
   <>
     <span className="config-readonly">
       {woven(tr`${slot(0)} 已设置`, <code>••••••••</code>)}
     </span>
-    {sourceOnly}
+    <SourceOnly path={path} />
   </>
 );
+/** The same for a value the tree of the whole file has a place for. */
+function TreeOnly({ path }: { path: Path }) {
+  const show = useContext(WholeFile);
+  return (
+    <button type="button" className="text-button" onClick={() => show(path)}>
+      {tr`在“全部设置”中编辑`}
+    </button>
+  );
+}
 /**
  * Secrets that cannot be edited safely in a single-line `<input type="password">`
  * (multi-line custom headers or any secret containing line breaks).
@@ -278,13 +304,13 @@ export function Setting({
   field,
   editing,
   flagUnknown,
-  fixedText,
+  inTree,
 }: {
   field: Field;
   editing: Editing;
   flagUnknown?: boolean;
-  /** Where a value the form cannot hold is edited; the source by default. */
-  fixedText?: string;
+  /** A value the form cannot hold is edited in the tree, not in the source. */
+  inTree?: boolean;
 }) {
   const path =
     field.override && editing.get(field.override) !== undefined
@@ -318,17 +344,20 @@ export function Setting({
           : String(value);
   const initial = field.options?.find(([v]) => v === field.initial)?.[1];
   return (
-    <div className="group-row setting-row" {...setting(field.path)}>
+    <div
+      className="group-row setting-row"
+      {...setting(field.path, { own: true, at: path })}
+    >
       {/* Descriptions are hover text: the page keeps only what needs acting on. */}
       <label htmlFor={path.join(".")} title={field.hint}>
         {field.label}
       </label>
       <div className="setting-value">
         {fixed ? (
-          fixedText ? (
-            <span className="config-readonly">{fixedText}</span>
+          inTree ? (
+            <TreeOnly path={path} />
           ) : (
-            sourceOnly
+            <SourceOnly path={path} />
           )
         ) : field.kind === "select" ? (
           <select
@@ -437,7 +466,9 @@ export function Box({
       <h3 title={hint}>{label}</h3>
       <div className="group">
         {fixed ? (
-          <div className="group-row">{sourceOnly}</div>
+          <div className="group-row">
+            <SourceOnly path={path} />
+          </div>
         ) : (
           <>
             {children}
@@ -542,7 +573,7 @@ export function StringList({
       }
     >
       {entries.map((entry, i) => (
-        <div className="group-row" key={i}>
+        <div className="group-row" key={i} {...setting([...path, i])}>
           <Scalar
             value={entry}
             path={[...path, i]}
@@ -626,11 +657,15 @@ function StringMap({
       }
     >
       {rows.map(([k, v]) => (
-        <div className="group-row setting-row" key={k}>
+        <div
+          className="group-row setting-row"
+          key={k}
+          {...setting([...path, k])}
+        >
           <label title={k}>{k}</label>
           <div className="setting-value">
             {v !== null && typeof v === "object" ? (
-              sourceOnly
+              <SourceOnly path={[...path, k]} />
             ) : (
               <Scalar
                 value={v}

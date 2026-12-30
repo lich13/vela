@@ -1,9 +1,10 @@
-import { said, tr } from "./i18n";
-import "./styles/usage-clients.css";
+import { tr } from "./i18n";
 import { useState } from "react";
 import Speedometer from "./Speedometer";
-import { date, dollars } from "./usage-format";
+import { date } from "./usage-format";
 import { idleRate, speedColors, useUsageSpeed } from "./usage-speed";
+import UsageFold from "./UsageFold";
+import { Cost } from "./UsageUnpriced";
 import {
   formatRemainingPercent,
   quotaTone,
@@ -12,7 +13,6 @@ import {
 } from "./UsageQuotaWindow";
 import {
   compact,
-  formatCostOrUnpriced,
   numeric,
   type AntigravityTrackWindow,
   type AntigravityUsageStats,
@@ -24,6 +24,21 @@ function windowRemainingPercent(w: AntigravityTrackWindow): number | null {
     ? Math.max(0, Math.min(100, value))
     : null;
 }
+
+type Track = AntigravityUsageStats["accounts"][number]["tracks"][number];
+/** What is left of the period with the least of them, where any says. */
+const leastOf = (tracks: Track[]): number | null => {
+  const left = tracks
+    .flatMap((track) => [track.burst5h, track.weekly7d])
+    .map(windowRemainingPercent)
+    .filter((v) => v != null);
+  return left.length ? Math.min(...left) : null;
+};
+const Least = ({ remaining }: { remaining: number }) => (
+  <span className="usage-quota-left" data-tone={quotaTone(remaining)}>
+    {tr`最低剩余 ${formatRemainingPercent(remaining)}`}
+  </span>
+);
 
 function TrackWindowBlock({
   title,
@@ -62,12 +77,11 @@ function TrackWindowBlock({
           </span>
         )}
         <strong title={w.costUsd}>
-          {formatCostOrUnpriced(
-            w.costUsd,
-            w.unpricedRequests,
-            w.requests,
-            dollars,
-          )}
+          <Cost
+            usd={w.costUsd}
+            unpriced={w.unpricedRequests}
+            requests={w.requests}
+          />
         </strong>
       </div>
       {remaining != null && tone && (
@@ -109,8 +123,9 @@ export default function UsageTracks({
   visible: boolean;
 }) {
   // The dials are the tracks': an instance with no account has none.
+  const [open, setOpen] = useState(false);
   const speed = useUsageSpeed(
-    visible && accounts.some((account) => account.tracks.length > 0),
+    visible && open && accounts.some((account) => account.tracks.length > 0),
   )?.accounts;
   const [picked, setPicked] = useState<{ current: string | null; id: string }>({
     current: currentAccountId,
@@ -122,10 +137,27 @@ export default function UsageTracks({
   const account =
     accounts.find((a) => a.id === wanted) ??
     accounts.find((a) => a.id === currentAccountId);
+  const least = account && leastOf(account.tracks);
   return (
-    <section className="usage-quota" aria-label={tr`账号周期用量`}>
-      <header className="group-heading">
-        <h2>{tr`账号用量`}</h2>
+    <UsageFold
+      title={tr`账号用量`}
+      label={tr`账号周期用量`}
+      onOpen={setOpen}
+      // Why the signed-in account was not read. Another account shows what was
+      // last read for it.
+      error={
+        !currentAccountId || account?.id === currentAccountId ? error : null
+      }
+      line={
+        account && (
+          <>
+            <span>{account.name}</span>
+            {least != null && <Least remaining={least} />}
+          </>
+        )
+      }
+    >
+      <div className="usage-claude-head-meta">
         <select
           className="compact"
           aria-label={tr`Antigravity 用量账号`}
@@ -144,21 +176,11 @@ export default function UsageTracks({
             </option>
           ))}
         </select>
-      </header>
-      {/* Why the signed-in account was not read. Another account shows what
-          was last read for it. */}
-      {error && (!currentAccountId || account?.id === currentAccountId) && (
-        <p className="form-error" role="alert">
-          {said(error)}
-        </p>
-      )}
+      </div>
       {account && (
-        <div className="group" role="group" aria-label={account.name}>
+        <div role="group" aria-label={account.name}>
           {account.tracks.map((track) => {
-            const left = [track.burst5h, track.weekly7d]
-              .map(windowRemainingPercent)
-              .filter((v) => v != null);
-            const least = left.length ? Math.min(...left) : null;
+            const least = leastOf([track]);
             return (
               <article
                 key={track.id}
@@ -180,14 +202,7 @@ export default function UsageTracks({
                       color={speedColors.antigravity}
                     />
                   )}
-                  {least != null && (
-                    <span
-                      className="usage-quota-left"
-                      data-tone={quotaTone(least)}
-                    >
-                      {tr`最低剩余 ${formatRemainingPercent(least)}`}
-                    </span>
-                  )}
+                  {least != null && <Least remaining={least} />}
                 </header>
                 <div className="usage-ag-windows">
                   <TrackWindowBlock
@@ -204,6 +219,6 @@ export default function UsageTracks({
           })}
         </div>
       )}
-    </section>
+    </UsageFold>
   );
 }

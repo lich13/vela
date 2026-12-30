@@ -204,7 +204,7 @@ it("shows recorded circuit cause and deadline evidence in the detail drawer", as
   ).toHaveTextContent(expectedTime);
 });
 
-it("marks missing circuit cause and retry evidence unrecorded instead of trusting old waitSeconds", async () => {
+it("leaves out the circuit cause and retry evidence it lacks instead of trusting old waitSeconds", async () => {
   eventRecords = [circuitRecord({ waitSeconds: 5, status: null })];
   const user = userEvent.setup();
   render(<EventLog />);
@@ -212,14 +212,7 @@ it("marks missing circuit cause and retry evidence unrecorded instead of trustin
   await user.click(await screen.findByRole("button", { name: "供应商熔断" }));
   const dialog = await screen.findByRole("dialog", { name: "供应商熔断" });
 
-  expect(
-    within(dialog).getByText("熔断原因").nextElementSibling,
-  ).toHaveTextContent("原因未记录");
-  expect(
-    within(dialog).getByText("发生时等待").nextElementSibling,
-  ).toHaveTextContent("未记录");
-  expect(
-    within(dialog).getByText("预计探测时间").nextElementSibling,
-  ).toHaveTextContent("未记录");
+  for (const label of ["熔断原因", "发生时等待", "预计探测时间"])
+    expect(within(dialog).queryByText(label)).toBeNull();
   expect(dialog).not.toHaveTextContent("5 秒");
 });

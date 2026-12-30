@@ -108,12 +108,6 @@ const CLOCK_FORMAT = new Intl.DateTimeFormat(localeTag(), {
   hourCycle: "h23",
 });
 export const clock = (at: number) => CLOCK_FORMAT.format(at);
-export function stepLabel(step: number) {
-  const minutes = Math.round(step / 60_000);
-  if (minutes < 60) return tr`${minutes} 分钟`;
-  if (minutes < 1440) return tr`${minutes / 60} 小时`;
-  return tr`1 天`;
-}
 
 export type Point = {
   at: number;

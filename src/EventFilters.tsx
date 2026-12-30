@@ -5,6 +5,7 @@ import { useDetailsMenu } from "./DetailsMenu";
 import { categories, levels, statusGroups } from "./event-labels";
 import { reasons } from "./event-text";
 import { GATEWAY_CLIENTS } from "./types";
+import { localSecond } from "./usage-format";
 import { clientName } from "./usage-types";
 
 /** What the log is narrowed to; an empty one leaves nothing out. */
@@ -37,6 +38,14 @@ const watchRoom = (fn: () => void) => {
   return () => roomy.removeEventListener("change", fn);
 };
 
+/** The spans that are asked for time and again: each goes on until now. */
+const spans: [string, () => number][] = [
+  [tr`1 小时`, () => Date.now() - 3_600_000],
+  [tr`今日`, () => new Date().setHours(0, 0, 0, 0)],
+  [tr`24 小时`, () => Date.now() - 86_400_000],
+  [tr`7 天`, () => Date.now() - 7 * 86_400_000],
+];
+
 const brief = (time: string) => time.slice(5).replace("-", "/").replace("T", " ");
 
 /** The log's filters, in one row whatever its width. */
@@ -48,7 +57,7 @@ export default function EventFilters({
   providers,
 }: {
   filters: Filters;
-  change: (key: keyof Filters, value: string) => void;
+  change: (next: Partial<Filters>) => void;
   clear: () => void;
   /** Its events are the gateways', and not another application's. */
   ofGateways: boolean;
@@ -70,7 +79,13 @@ export default function EventFilters({
       className={filters[key] ? "is-narrowed" : undefined}
       value={filters[key]}
       disabled={disabled}
-      onChange={(e) => change(key, e.target.value)}
+      onChange={(e) =>
+        change({
+          [key]: e.target.value,
+          // Another platform's providers are others.
+          ...(key === "clientId" && { providerId: "" }),
+        })
+      }
     >
       <option value="">{any}</option>
       {[...options].map(([id, name]) => (
@@ -108,13 +123,31 @@ export default function EventFilters({
           <ChevronDown size={13} aria-hidden="true" />
         </summary>
         <div className="menu-popover">
+          <div className="event-spans">
+            {spans.map(([text, since]) => (
+              <button
+                key={text}
+                type="button"
+                className="secondary compact"
+                onClick={() => {
+                  change({
+                    from: localSecond(since()).slice(0, 16),
+                    to: "",
+                  });
+                  time.close();
+                }}
+              >
+                {text}
+              </button>
+            ))}
+          </div>
           <label>
             {tr`开始`}
             <input
               type="datetime-local"
               aria-label={tr`开始时间`}
               value={from}
-              onChange={(e) => change("from", e.target.value)}
+              onChange={(e) => change({ from: e.target.value })}
             />
           </label>
           <label>
@@ -123,7 +156,7 @@ export default function EventFilters({
               type="datetime-local"
               aria-label={tr`结束时间`}
               value={to}
-              onChange={(e) => change("to", e.target.value)}
+              onChange={(e) => change({ to: e.target.value })}
             />
           </label>
         </div>

@@ -604,3 +604,25 @@ it("masks what a rule of the editor's own names, comments and all, and nothing m
     host.remove();
   }
 });
+
+it("opens on the setting it is asked for, with the focus there", () => {
+  render(
+    <CodeMirrorSurface
+      mode="toml"
+      ariaLabel="TOML 编辑器"
+      value={'model = "one"\r\n\r\n[features]\r\nfixture = true\r\n'}
+      at={["features", "fixture"]}
+      theme="dark"
+      maskSecrets={false}
+      onSave={() => {}}
+      validateText={async () => {}}
+      onChange={() => {}}
+    />,
+  );
+  const content = screen.getByLabelText("TOML 编辑器");
+  expect(content).toHaveFocus();
+  const { state } = EditorView.findFromDOM(content)!;
+  expect(state.doc.lineAt(state.selection.main.head).text).toBe(
+    "fixture = true",
+  );
+});

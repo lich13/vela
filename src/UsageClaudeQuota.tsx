@@ -1,6 +1,7 @@
 import { said, tr } from "./i18n";
-import "./styles/usage-clients.css";
-import { date, dollars } from "./usage-format";
+import UsageFold from "./UsageFold";
+import { Cost } from "./UsageUnpriced";
+import { date } from "./usage-format";
 import QuotaWindow, {
   formatRemainingPercent,
   quotaTone,
@@ -8,7 +9,6 @@ import QuotaWindow, {
 } from "./UsageQuotaWindow";
 import {
   compact,
-  formatCostOrUnpriced,
   numeric,
   type ClaudeQuotaWindow,
   type ClaudeUsageQuota,
@@ -48,12 +48,11 @@ function ClaudeWindow({
       cost={
         usage && (
           <strong title={usage.costUsd}>
-            {formatCostOrUnpriced(
-              usage.costUsd,
-              usage.unpricedRequests,
-              usage.requests,
-              dollars,
-            )}
+            <Cost
+              usd={usage.costUsd}
+              unpriced={usage.unpricedRequests}
+              requests={usage.requests}
+            />
           </strong>
         )
       }
@@ -138,65 +137,61 @@ export default function UsageClaudeQuota({
   );
   const extra = quota?.extra;
 
+  const line = (
+    <>
+      {accountMeta && <span>{accountMeta}</span>}
+      {lowest && (
+        <span
+          className="usage-quota-left"
+          data-tone={quotaTone(lowest.remaining)}
+          title={
+            tr`各周期中剩余最少的是「${said(lowest.window.label)}」：已用 ${clamp(lowest.window.usedPercent).toFixed(1)}%` +
+            (lowest.window.resetsAt == null
+              ? ""
+              : tr`，${date(lowest.window.resetsAt)} 重置`)
+          }
+        >
+          {tr`最低剩余 ${formatRemainingPercent(lowest.remaining)} · ${said(lowest.window.label)}`}
+        </span>
+      )}
+    </>
+  );
   return (
-    <section className="usage-quota" aria-label={tr`Claude 官方额度`}>
-      <header className="group-heading">
-        <div className="usage-claude-head-title">
-          <h2>{tr`官方额度`}</h2>
-          {lowest && (
-            <span
-              className="usage-quota-left"
-              data-tone={quotaTone(lowest.remaining)}
-              title={
-                tr`各周期中剩余最少的是「${said(lowest.window.label)}」：已用 ${clamp(lowest.window.usedPercent).toFixed(1)}%` +
-                (lowest.window.resetsAt == null
-                  ? ""
-                  : tr`，${date(lowest.window.resetsAt)} 重置`)
-              }
+    <UsageFold
+      title={tr`官方额度`}
+      label={tr`Claude 官方额度`}
+      line={line}
+      error={quota?.error}
+    >
+      {(updated != null || accounts.length > 1) && (
+        <div className="usage-claude-head-meta">
+          {updated != null && (
+            <span className="usage-claude-meta">{tr`更新于 ${date(updated)}`}</span>
+          )}
+          {accounts.length > 1 && (
+            <select
+              className="compact"
+              aria-label={tr`Claude 用量账号`}
+              value={chosen}
+              onChange={(e) => {
+                const next = accounts.find(
+                  (item) => item.key === e.target.value,
+                );
+                // The one signed in is followed, whichever it comes to be.
+                onAccountChange?.(next && !next.current ? next.key : "");
+              }}
             >
-              {tr`最低剩余 ${formatRemainingPercent(lowest.remaining)} · ${said(lowest.window.label)}`}
-            </span>
+              {!current && <option value="">{tr`选择账号`}</option>}
+              {accounts.map((item) => (
+                <option key={item.key} value={item.key}>
+                  {item.current ? tr`${item.name}（当前）` : item.name}
+                </option>
+              ))}
+            </select>
           )}
         </div>
-        {(updated != null || accounts.length > 1 || accountMeta) && (
-          <div className="usage-claude-head-meta">
-            {updated != null && (
-              <span className="usage-claude-meta">{tr`更新于 ${date(updated)}`}</span>
-            )}
-            {accounts.length > 1 ? (
-              <select
-                className="compact"
-                aria-label={tr`Claude 用量账号`}
-                value={chosen}
-                onChange={(e) => {
-                  const next = accounts.find(
-                    (item) => item.key === e.target.value,
-                  );
-                  // The one signed in is followed, whichever it comes to be.
-                  onAccountChange?.(next && !next.current ? next.key : "");
-                }}
-              >
-                {!current && <option value="">{tr`选择账号`}</option>}
-                {accounts.map((item) => (
-                  <option key={item.key} value={item.key}>
-                    {item.current ? tr`${item.name}（当前）` : item.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              accountMeta && (
-                <span className="usage-claude-meta">{accountMeta}</span>
-              )
-            )}
-          </div>
-        )}
-      </header>
-      {!quota && <p className="usage-empty">{tr`正在读取官方额度…`}</p>}
-      {quota?.error && (
-        <p className="form-error" role="alert">
-          {said(quota.error)}
-        </p>
       )}
+      {!quota && <p className="usage-empty">{tr`正在读取官方额度…`}</p>}
       {quota && foreign && windows.length === 0 && (
         <p className="usage-empty">{tr`未获取当前周期 · 切换到此账号后更新`}</p>
       )}
@@ -204,7 +199,7 @@ export default function UsageClaudeQuota({
         <p className="usage-empty">{tr`没有进行中的周期`}</p>
       )}
       {windows.length > 0 && (
-        <div className="group usage-claude-windows">
+        <div className="usage-claude-windows">
           {windows.map((window) => (
             <ClaudeWindow
               key={window.id}
@@ -232,6 +227,6 @@ export default function UsageClaudeQuota({
           </strong>
         </p>
       )}
-    </section>
+    </UsageFold>
   );
 }

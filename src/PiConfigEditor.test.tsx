@@ -400,7 +400,7 @@ it("reads the file again when pi's files change outside, and keeps a draft with 
   changed("pi");
   expect(
     await screen.findByText(
-      "配置文件已被其他操作修改（如网关接管），草稿已保留。请重新读取后合并。",
+      "配置文件已被其他操作修改（如网关接管），草稿已保留。",
     ),
   ).toBeInTheDocument();
   expect(source()).toHaveValue(draft);

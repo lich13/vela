@@ -832,7 +832,7 @@ export function money(cost: string | null | undefined): string {
   })}`;
 }
 /** True when nothing in the bucket could be priced, so its cost says nothing. */
-const allUnpriced = (
+export const allUnpriced = (
   costUsd: string,
   unpricedRequests: number,
   requests: number,
@@ -858,6 +858,9 @@ export const tokenTotal = (t: Tokens) =>
 /** What usage calls a platform's gateway: agy's goes by Antigravity's name there. */
 export const usageClient = (id: ClientId): ProviderPriceMapping["client"] =>
   id === "agy" ? "antigravity" : id;
+/** The platform whose gateway recorded a request, by what usage calls it. */
+export const gatewayClient = (client: string): ClientId =>
+  client === "antigravity" ? "agy" : (client as ClientId);
 // The app and the CLI are one platform here; rows an older version stored
 // under the CLI's own client id show the same name.
 export const clientName = (c: string) =>

@@ -8,15 +8,28 @@ import {
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
+import { SourcePlace } from "./config-place";
+import { askMenu, pickItem, shutMenu } from "./test-context-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import ClaudeSettings from "./ClaudeSettings";
 import { describeClaudePath } from "./config-descriptions";
 
 let draft = "";
-function Host({ initial }: { initial: string }) {
+const locate = vi.fn();
+function Host({
+  initial,
+  guarded = false,
+}: {
+  initial: string;
+  guarded?: boolean;
+}) {
   const [text, setText] = useState(initial);
   draft = text;
-  return <ClaudeSettings text={text} onChange={setText} guarded={false} />;
+  return (
+    <SourcePlace value={{ locate }}>
+      <ClaudeSettings text={text} onChange={setText} guarded={guarded} />
+    </SourcePlace>
+  );
 }
 async function open(initial: object, group: string) {
   const user = userEvent.setup();
@@ -531,4 +544,112 @@ it("搜索结果点开所在分组和分栏，常用设置只列一次", async (
   await user.type(search, "默认模型");
   await user.click(found().getAllByRole("button")[0]);
   expect(screen.getByLabelText("默认模型")).toHaveFocus();
+});
+
+it("搜索设置可用方向键选择结果、回车定位，输入法选词时不触发", async () => {
+  const user = await open({ model: "opus" }, "权限");
+  const search = screen.getByLabelText("搜索设置");
+  await user.type(search, "缓存有效期");
+  const results = () =>
+    within(screen.getByRole("navigation", { name: "搜索结果" }))
+      .getAllByRole("button")
+      .map((one) => one.getAttribute("aria-current") === "true");
+  expect(results()).toEqual([true, false]);
+  await user.keyboard("{ArrowUp}");
+  expect(results()).toEqual([false, true]);
+  await user.keyboard("{ArrowDown}{ArrowDown}");
+  expect(results()).toEqual([false, true]);
+  fireEvent.keyDown(search, { key: "Enter", keyCode: 229 });
+  expect(search).toHaveFocus();
+  await user.keyboard("{Enter}");
+  const found = screen.getByRole("combobox", {
+    name: "提示缓存 子代理缓存有效期",
+  });
+  expect(found).toHaveFocus();
+  expect(found.closest("[data-setting]")).toHaveAttribute("data-found");
+  // Another search begins at the first again.
+  await user.clear(search);
+  await user.type(search, "模型");
+  expect(results().indexOf(true)).toBe(0);
+});
+
+it("设置的右键菜单按该项给出操作，敏感值不给复制", async () => {
+  const user = await open(
+    {
+      env: { FIXTURE: "plain", FIXTURE_TOKEN: "fixture-secret" },
+      language: "中文",
+      permissions: { allow: ["Read", "Bash"] },
+    },
+    "环境变量",
+  );
+  const row = (name: string) =>
+    screen.getByText(name).closest(".group-row")!;
+  expect(askMenu(row("FIXTURE"))).toEqual([
+    "删除",
+    "复制键名",
+    "复制值",
+    "在原文中定位",
+  ]);
+  pickItem("复制值");
+  expect(await navigator.clipboard.readText()).toBe("plain");
+  askMenu(row("FIXTURE"));
+  pickItem("复制键名");
+  expect(await navigator.clipboard.readText()).toBe("FIXTURE");
+  expect(askMenu(row("FIXTURE_TOKEN"))).toEqual([
+    "删除",
+    "复制键名",
+    "在原文中定位",
+  ]);
+  pickItem("在原文中定位");
+  expect(locate).toHaveBeenLastCalledWith(["env", "FIXTURE_TOKEN"]);
+  askMenu(row("FIXTURE_TOKEN"));
+  pickItem("删除");
+  expect(env()).toEqual({ FIXTURE: "plain" });
+
+  // One item of a list, and not the list it is in.
+  await user.click(screen.getByRole("button", { name: "权限" }));
+  const rule = screen.getByDisplayValue("Read").closest(".group-row")!;
+  expect(askMenu(rule)).toEqual(["删除", "复制值", "在原文中定位"]);
+  pickItem("删除");
+  expect(JSON.parse(draft).permissions.allow).toEqual(["Bash"]);
+
+  // A setting of the form goes back to the default, where it is set at all.
+  await user.click(screen.getByRole("button", { name: "偏好" }));
+  expect(askMenu(row("回复语言"))).toEqual([
+    "恢复默认",
+    "复制键名",
+    "复制值",
+    "在原文中定位",
+  ]);
+  pickItem("恢复默认");
+  expect(JSON.parse(draft)).not.toHaveProperty("language");
+  expect(askMenu(row("回复语言"))).toEqual(["复制键名"]);
+  shutMenu();
+});
+
+it("网关接管期间，右键菜单不能删除由网关管理的字段", async () => {
+  const user = userEvent.setup();
+  render(
+    <Host
+      guarded
+      initial={JSON.stringify({
+        env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:43721", FIXTURE: "1" },
+      })}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "环境变量" }));
+  const removal = (name: string) => {
+    askMenu(screen.getByText(name).closest(".group-row")!);
+    return screen.getByRole("button", { name: "删除" });
+  };
+  expect(removal("ANTHROPIC_BASE_URL")).toBeDisabled();
+  shutMenu();
+  expect(removal("FIXTURE")).toBeEnabled();
+  shutMenu();
+});
+
+it("“在原文中编辑”带到该字段", async () => {
+  const user = await open({ env: { FIXTURE: { odd: 1 } } }, "环境变量");
+  await user.click(screen.getByRole("button", { name: "在原文中编辑" }));
+  expect(locate).toHaveBeenLastCalledWith(["env", "FIXTURE"]);
 });

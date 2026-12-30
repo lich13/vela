@@ -1,4 +1,5 @@
-import { memo } from "react";
+import { memo, type MouseEvent } from "react";
+import { selects } from "./context-menu";
 import { localeTag } from "./i18n";
 import type { EventRecord } from "./EventLog";
 import { actionText, client, platform, time, wireStatus } from "./event-labels";
@@ -9,14 +10,19 @@ export default memo(function EventRow({
   record: r,
   providerName,
   onSelect,
+  onMenu,
 }: {
   record: EventRecord;
   providerName: string;
   onSelect: (record: EventRecord) => void;
+  onMenu: (event: MouseEvent, record: EventRecord) => void;
 }) {
   return (
     <tr
+      onContextMenu={(e) => onMenu(e, r)}
       onClick={(e) => {
+        // The end of a drag over its text, to copy it.
+        if (selects(e.currentTarget)) return;
         // Where the focus returns to once the details are closed.
         e.currentTarget.querySelector("button")!.focus({ preventScroll: true });
         onSelect(r);

@@ -1,7 +1,8 @@
 import { tr } from "./i18n";
-import { useState, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import { date, dollars } from "./usage-format";
 import { before, changeOf } from "./usage-trend";
+import { OpenPrices } from "./UsageUnpriced";
 import {
   averageFirstToken,
   compact,
@@ -73,7 +74,6 @@ export default function UsageFigures({
   previous: p,
   span,
   estimated,
-  onUnpriced,
 }: {
   totals?: Totals;
   /** Over as long a time right before; null where nothing is known of it. */
@@ -82,8 +82,8 @@ export default function UsageFigures({
   span: { start?: number; end: number };
   /** An instance that does not price by the list prices alone. */
   estimated: boolean;
-  onUnpriced: () => void;
 }) {
+  const openPrices = useContext(OpenPrices);
   const known = p && p.requests > 0 ? p : null;
   const earlier =
     known && span.start !== undefined
@@ -117,7 +117,7 @@ export default function UsageFigures({
             type="button"
             className="text-button"
             title={tr`打开定价`}
-            onClick={onUnpriced}
+            onClick={() => openPrices?.()}
           >
             {tr`另有 ${numeric(t.unpriced)} 个请求未定价`}
           </button>

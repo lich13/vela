@@ -1,11 +1,13 @@
 import { tr } from "./i18n";
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useMemo, type MouseEvent, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
+import { selects } from "./context-menu";
 import {
   clientName,
   compact,
   money,
   numeric,
+  tokenTotal,
   type UsageRecord,
   type UsageSettings,
 } from "./usage-types";
@@ -31,11 +33,13 @@ import {
   estimatedFirstTokenNote,
   measuredFirstToken,
   onSubscription,
+  priceableModel,
   unpriced,
   unpricedReason,
   type LogColumn,
 } from "./usage-log-columns";
 import { operationName, TOOL_OPERATIONS } from "./usage-operations";
+import { Unpriced } from "./UsageUnpriced";
 
 /**
  * The columns of the table. Two figures that are read together stand one over
@@ -82,6 +86,7 @@ const UsageLogRow = memo(function UsageLogRow({
   today,
   name,
   open,
+  onMenu,
 }: {
   row: UsageRecord;
   columns: typeof COLUMNS;
@@ -90,6 +95,7 @@ const UsageLogRow = memo(function UsageLogRow({
   today: string;
   name: (id: string | null) => string;
   open: (r: UsageRecord) => void;
+  onMenu?: (event: MouseEvent, r: UsageRecord) => void;
 }) {
   const a = r.attempts.at(-1);
   if (!a) return null;
@@ -285,7 +291,13 @@ const UsageLogRow = memo(function UsageLogRow({
   const costCell = () => {
     if (native) return <span title={tr`轮次汇总不估算费用`}>—</span>;
     if (!a.price) {
-      const reason = unpriced(a) ? unpricedReason(a) : tr`没有可计费的用量`;
+      const reason = unpriced(a)
+        ? unpricedReason(a)
+        : tokenTotal(a.tokens)
+          ? tr`没有模型名`
+          : tr`没有可计费的用量`;
+      const model = priceableModel(a);
+      if (model) return <Unpriced model={model} why={reason} />;
       return (
         <span
           className="muted"
@@ -312,7 +324,10 @@ const UsageLogRow = memo(function UsageLogRow({
   return (
     <tr
       tabIndex={0}
+      onContextMenu={(e) => onMenu?.(e, r)}
       onClick={(e) => {
+        // The end of a drag over its text, to copy it.
+        if (selects(e.currentTarget)) return;
         e.currentTarget.focus();
         open(r);
       }}
@@ -376,6 +391,7 @@ export default function UsageLogTable({
   settings,
   name,
   open,
+  onMenu,
 }: {
   rows: UsageRecord[];
   /** The rows are yet to be read: none is then no answer. */
@@ -384,6 +400,7 @@ export default function UsageLogTable({
   settings: UsageSettings | undefined;
   name: (id: string | null) => string;
   open: (r: UsageRecord) => void;
+  onMenu?: (event: MouseEvent, r: UsageRecord) => void;
 }) {
   const columns = useMemo(
     () =>
@@ -425,6 +442,7 @@ export default function UsageLogTable({
               today={dayText(Date.now())}
               name={name}
               open={open}
+              onMenu={onMenu}
             />
           ))}
           {unread &&

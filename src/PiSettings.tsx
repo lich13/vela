@@ -9,7 +9,7 @@ import {
   Sections,
   Setting,
   append,
-  sourceOnly,
+  SourceOnly,
   type Editing,
 } from "./config-controls";
 import { setting } from "./ConfigForm";
@@ -28,7 +28,7 @@ function Choice({ field, editing }: { field: PiField; editing: Editing }) {
   const index = choices.findIndex(([v]) => same(v, value));
   const initial = choices.find(([v]) => same(v, field.initial))?.[1];
   return (
-    <div className="group-row setting-row" {...setting(field.path)}>
+    <div className="group-row setting-row" {...setting(field.path, { own: true })}>
       <label htmlFor={field.path.join(".")} title={field.hint}>
         {field.label}
       </label>
@@ -80,7 +80,7 @@ function Amount({ field, editing }: { field: PiField; editing: Editing }) {
   const initial =
     field.initial === word ? label : (field.initial as number | undefined);
   return (
-    <div className="group-row setting-row" {...setting(field.path)}>
+    <div className="group-row setting-row" {...setting(field.path, { own: true })}>
       <label htmlFor={field.path.join(".")} title={field.hint}>
         {field.label}
       </label>
@@ -152,31 +152,37 @@ function CompactionOverrides({ editing }: { editing: Editing }) {
       }
     >
       {rows.map(([key, entry]) => (
-        <div className="group-row setting-row" key={key}>
+        <div
+          className="group-row setting-row"
+          key={key}
+          {...setting([...path, key])}
+        >
           <span title={key}>{key}</span>
           <div className="setting-value">
-            {entry && typeof entry === "object" && !Array.isArray(entry)
-              ? (
-                  [
-                    ["reserveTokens", tr`预留 token`],
-                    ["keepRecentTokens", tr`保留最近 token`],
-                  ] as const
-                ).map(([token, label]) => (
-                  <Scalar
-                    key={token}
-                    value={entry[token]}
-                    path={[...path, key, token]}
-                    editing={editing}
-                    label={`${key} ${label}`}
-                    field={{
-                      path: [...path, key, token],
-                      label: token,
-                      kind: "number",
-                      min: 0,
-                    }}
-                  />
-                ))
-              : sourceOnly}
+            {entry && typeof entry === "object" && !Array.isArray(entry) ? (
+              (
+                [
+                  ["reserveTokens", tr`预留 token`],
+                  ["keepRecentTokens", tr`保留最近 token`],
+                ] as const
+              ).map(([token, label]) => (
+                <Scalar
+                  key={token}
+                  value={entry[token]}
+                  path={[...path, key, token]}
+                  editing={editing}
+                  label={`${key} ${label}`}
+                  field={{
+                    path: [...path, key, token],
+                    label: token,
+                    kind: "number",
+                    min: 0,
+                  }}
+                />
+              ))
+            ) : (
+              <SourceOnly path={[...path, key]} />
+            )}
             <Remove
               label={tr`删除 ${key} 的压缩设置`}
               onClick={() => editing.change([...path, key], undefined)}
@@ -208,7 +214,7 @@ function Packages({ editing }: { editing: Editing }) {
       }
     >
       {(Array.isArray(value) ? value : []).map((entry, i) => (
-        <div className="group-row" key={i}>
+        <div className="group-row" key={i} {...setting([...path, i])}>
           {typeof entry === "string" ? (
             <Scalar
               value={entry}
@@ -218,19 +224,22 @@ function Packages({ editing }: { editing: Editing }) {
               field={{ path, label: tr`包`, kind: "text" }}
             />
           ) : (
-            <span className="config-readonly">
-              {woven(
-                tr`${slot(0)} 含资源筛选，在原文中编辑`,
-                <code>
-                  {entry &&
-                  typeof entry === "object" &&
-                  !Array.isArray(entry) &&
-                  typeof entry.source === "string"
-                    ? entry.source
-                    : JSON.stringify(entry)}
-                </code>,
-              )}
-            </span>
+            <>
+              <span className="config-readonly">
+                {woven(
+                  tr`${slot(0)} 含资源筛选`,
+                  <code>
+                    {entry &&
+                    typeof entry === "object" &&
+                    !Array.isArray(entry) &&
+                    typeof entry.source === "string"
+                      ? entry.source
+                      : JSON.stringify(entry)}
+                  </code>,
+                )}
+              </span>
+              <SourceOnly path={[...path, i]} />
+            </>
           )}
           <Remove
             label={tr`删除包 ${i + 1}`}

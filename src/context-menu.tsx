@@ -15,7 +15,8 @@ import { MenuClose, useMenuKeys } from "./menu";
 const TYPED =
   "input:not([type=checkbox], [type=radio], [type=button]):not(:disabled), textarea:not(:disabled), [contenteditable]:not([contenteditable=false])";
 
-const selects = (target: Node) => {
+/** Whether what is selected takes in any of it. */
+export const selects = (target: Node) => {
   const selection = getSelection();
   return (
     !!selection &&
