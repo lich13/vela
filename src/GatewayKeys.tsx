@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { useState } from "react";
 import { Copy, Pencil, Plus, Trash2 } from "lucide-react";
 import { command } from "./bridge";
@@ -78,7 +78,7 @@ export default function GatewayKeys({
         {keys.map((key) => (
           <div className="group-row" key={key.id}>
             <span className="row-copy" title={key.name}>
-              {key.name}
+              {key.origin === "pi" ? said(key.name) : key.name}
             </span>
             {key.origin === "pi" ? (
               // pi's link holds it: it changes with the link alone.

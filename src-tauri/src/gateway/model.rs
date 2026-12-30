@@ -1819,7 +1819,7 @@ impl Store {
         let taken =
             |name: &str| name == OWN_KEY_NAME || self.entry_keys.iter().any(|key| key.name == name);
         let name = std::iter::once(PI_LINK_KEY_NAME.to_owned())
-            .chain((2..).map(|n| format!("{PI_LINK_KEY_NAME} {n}")))
+            .chain((2..).map(|n| format!("pi 接入 {n}")))
             .find(|name| !taken(name))
             .expect("an untaken name");
         let key = EntryKey {

@@ -351,6 +351,7 @@
  "pi 刚刚更新了登录，已取消切换，请重试": "pi just updated the sign-in. The switch was canceled. Try again.",
  "pi 当前的该服务商登录无法识别，为避免丢失这份登录未切换": "pi's current sign-in for this provider isn't recognized. The account wasn't switched, so that sign-in isn't lost.",
  "pi 接入": "pi link",
+ "pi 接入 {0}": "pi link {0}",
  "pi 新账号已自动加入切换列表": "The new pi account was added to the list automatically",
  "pi 正在写入 settings.json，请稍后重试": "pi is writing settings.json. Try again later.",
  "pi 正在改写 settings.json，请稍后重试": "pi is writing settings.json. Try again later.",
