@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { useMemo, useState } from "react";
 import UsageSearch from "./UsageSearch";
 import { Spark } from "./UsageCurvePlots";
@@ -97,11 +97,11 @@ export default function UsageCurvesPanel({
   if (!curves || !series)
     return unread ? (
       <div className="usage-empty" role="alert">
-        {tr`曲线没有读到`}
+        {tr`没有读到这段时间的稳定性`}
       </div>
     ) : (
       <div className="usage-empty" aria-busy="true">
-        {tr`正在读取曲线…`}
+        {tr`正在读取…`}
       </div>
     );
   if (!series.length)
@@ -257,7 +257,7 @@ export default function UsageCurvesPanel({
             </header>
             {!recorded && curves.journalError && (
               <p className="curve-note" role="note">
-                {tr`运行日志有异常（${curves.journalError}）`}
+                {tr`运行日志有异常（${said(curves.journalError)}）`}
               </p>
             )}
             {!recorded && unrecorded && (

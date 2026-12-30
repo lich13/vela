@@ -10,6 +10,12 @@ const CLOCK = {
 } as const;
 const DAY_FORMAT = new Intl.DateTimeFormat(localeTag(), DAY);
 const CLOCK_FORMAT = new Intl.DateTimeFormat(localeTag(), CLOCK);
+const MOMENT_FORMAT = new Intl.DateTimeFormat(localeTag(), {
+  ...DAY,
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
 const DATE_FORMAT = new Intl.DateTimeFormat(localeTag(), { ...DAY, ...CLOCK });
 const PRECISE_DATE_FORMAT = new Intl.DateTimeFormat(localeTag(), {
   year: "numeric",
@@ -37,6 +43,8 @@ const wrote = (format: Intl.DateTimeFormat) => (n: number) =>
 export const date = wrote(DATE_FORMAT);
 export const dayText = wrote(DAY_FORMAT);
 export const clockText = wrote(CLOCK_FORMAT);
+/** When something of a while ago was, to the minute. */
+export const momentText = wrote(MOMENT_FORMAT);
 export const preciseDate = wrote(PRECISE_DATE_FORMAT);
 export const seconds = (ms: number, digits: 2 | 3) =>
   `${(ms / 1000).toFixed(digits)}s`;

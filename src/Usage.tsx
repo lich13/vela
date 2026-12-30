@@ -89,9 +89,12 @@ export default function Usage({
   consumed,
 }: {
   onDirtyChange?: (dirty: boolean) => void;
-  /** Whose requests to list, where the page was asked for with a word on it. */
+  /**
+   * Whose requests to list, where the page was asked for with a word on it:
+   * without a platform, what all of them came to today.
+   */
   focus?: {
-    clientId: ClientId;
+    clientId: ClientId | null;
     /** Without one, the platform's. */
     providerId: string | null;
     /** A time, in seconds, on the day to show. */
@@ -116,11 +119,15 @@ export default function Usage({
     setFocused(focus.sequence);
     narrow({
       ...unfiltered,
-      tab: "requests",
-      client: usageClient(focus.clientId),
-      provider: focus.providerId ?? "",
       slots: [],
-      ...(focus.at === undefined ? {} : dayOf(focus.at)),
+      ...(focus.clientId === null
+        ? { tab: "overview", range: "today", live: true }
+        : {
+            tab: "requests",
+            client: usageClient(focus.clientId),
+            provider: focus.providerId ?? "",
+            ...(focus.at === undefined ? {} : dayOf(focus.at)),
+          }),
     });
   }
   useEffect(() => {

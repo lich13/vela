@@ -786,44 +786,137 @@
   margin-top: 10px;
 }
 
-/* --- Prices. */
-.usage-pricing-toolbar {
+/* --- Prices: when they are of, what has none, and what each model costs. */
+.usage-pricing {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.usage-price-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 6px 10px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-price-bar > .switch {
+  min-height: var(--control-sm);
+  margin-left: auto;
+  font-size: var(--text-sm);
+}
+
+.usage-price-bar > .account-menu {
+  margin-right: -6px;
+}
+
+.usage-pricing > .form-error {
+  margin: -6px 0 0;
+}
+
+.usage-pricing h2 {
+  font-size: var(--text-md);
+}
+
+.usage-reprice-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-reprice-status > progress {
+  flex: 1;
+  max-width: 280px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--pressed);
+  appearance: none;
+  overflow: hidden;
+}
+
+.usage-reprice-status > progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.usage-reprice-status > progress::-webkit-progress-value {
+  background: var(--accent-fill);
+}
+
+.usage-unpriced > .group-row {
+  gap: 8px;
+}
+
+.usage-unpriced strong {
+  display: block;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-unpriced-count {
+  margin-right: 8px;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.usage-unpriced-count > small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.usage-prices-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 8px;
 }
 
-.usage-pricing-toolbar > .search {
-  flex: 1 1 160px;
-  max-width: 280px;
-  margin-right: auto;
+.usage-prices-head > h2 {
+  margin: 0 auto 0 2px;
 }
 
-.usage-pricing-toolbar > .muted {
+.usage-prices-head > h2 > small {
+  margin-left: 8px;
+  color: var(--muted);
   font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.usage-prices-head > .search {
+  flex: 0 1 180px;
 }
 
 .usage-price-table td:first-child {
   width: 40%;
-  min-width: 120px;
+  min-width: 150px;
   max-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.usage-price-table td:last-child {
+.usage-price-table td > .tag {
+  margin-left: 6px;
+}
+
+.usage-price-table .usage-price-from {
+  color: var(--muted);
+}
+
+.usage-price-table :is(th, td):last-child {
+  width: 34px;
+  padding: 0 6px 0 0;
   text-align: right;
-}
-
-.usage-price-table td:last-child > button {
-  vertical-align: middle;
-}
-
-.usage-price-table .icon-button {
-  width: 24px;
-  height: 24px;
 }
 
 .usage-model-button {
@@ -833,6 +926,7 @@
   color: var(--ink);
   font-weight: 500;
   text-overflow: ellipsis;
+  vertical-align: middle;
 }
 
 .usage-model-button:hover:not(:disabled) {
@@ -852,15 +946,5 @@
 
 .usage-load-more:hover:not(:disabled) {
   background: var(--accent-soft);
-}
-
-.usage-price-source {
-  margin-top: 12px;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-.usage-price-source > .detail-grid {
-  margin-top: 8px;
 }
 }

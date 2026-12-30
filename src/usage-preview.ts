@@ -898,8 +898,8 @@ export function usagePreview(
   if (name === "compare_model_prices") {
     const model = String(args.model);
     const card = price.models[model];
-    const perMillion = (key: string, factor = 1) =>
-      String(Number((Number(card?.[key] ?? 0) * 1e6 * factor).toFixed(6)));
+    const rate = (key: string, factor = 1) =>
+      String(Number((Number(card?.[key] ?? 0) * factor).toFixed(12)));
     return {
       model,
       context: Number(args.context),
@@ -909,15 +909,15 @@ export function usagePreview(
         ? [
             {
               field: "input",
-              weiShaw: perMillion("input_cost_per_token"),
-              modelsDev: perMillion("input_cost_per_token"),
+              weiShaw: rate("input_cost_per_token"),
+              modelsDev: rate("input_cost_per_token"),
               deviationPercent: "0",
               level: "equal",
             },
             {
               field: "output",
-              weiShaw: perMillion("output_cost_per_token"),
-              modelsDev: perMillion("output_cost_per_token", 1.25),
+              weiShaw: rate("output_cost_per_token"),
+              modelsDev: rate("output_cost_per_token", 1.25),
               deviationPercent: "25",
               level: "deviation",
             },

@@ -13,7 +13,9 @@ import {
   type GatewayState,
 } from "./types";
 import { useTransientError } from "./transient-error";
+import { RATES } from "./usage-price-card";
 import {
+  clientName,
   numeric,
   ownEntryKey,
   type CalculatorModel,
@@ -26,24 +28,18 @@ type FiveTuple = [string, string, string, string, string];
 /** A client by the name its usage is counted under. */
 type Client = ProviderPriceMapping["client"];
 
-const clients: [Client, string][] = [
-  ["claude", "Claude Code"],
-  ["codex", "Codex"],
-  ["grok", "Grok Build"],
-  ["dsh", "DeepSeek Harness"],
-  ["antigravity", "Antigravity"],
-  ["pi", "pi"],
+const clients: Client[] = [
+  "claude",
+  "codex",
+  "grok",
+  "dsh",
+  "antigravity",
+  "pi",
 ];
 /** Usage names the Antigravity gateway `antigravity`; its gateway id is `agy`. */
 const gatewayOf = (client: Client): ClientId =>
   client === "antigravity" ? "agy" : client;
-const quantities = [
-  tr`输入`,
-  tr`输出`,
-  tr`缓存读取`,
-  tr`创建 5 分钟缓存`,
-  tr`创建 1 小时缓存`,
-] as const;
+const quantities = RATES.map(([, label]) => label);
 
 const today = () => new Date().setHours(0, 0, 0, 0);
 
@@ -57,10 +53,10 @@ export default function UsageCostCalculator({
   const { takeover } = useInstance();
   // A server does not run the agy gateway, so it has no usage of it to cost.
   const offered = clients.filter(
-    ([id]) => id !== "antigravity" || takeover("agy"),
+    (id) => id !== "antigravity" || takeover("agy"),
   );
   const [client, setClient] = useState<Client>(
-    () => offered.find(([id]) => id === filter.client)?.[0] ?? "claude",
+    () => offered.find((id) => id === filter.client) ?? "claude",
   );
   const [provider, setProvider] = useState(filter.provider ?? "");
   const [providers, setProviders] = useState<{ id: string; name: string }[]>(
@@ -197,7 +193,7 @@ export default function UsageCostCalculator({
       <input
         value={model}
         list="usage-calculator-models"
-        placeholder={tr`全部模型，可选择已使用模型`}
+        placeholder={tr`全部模型`}
         onChange={(e) => {
           const chosen = e.target.value;
           setModel(chosen);
@@ -229,7 +225,7 @@ export default function UsageCostCalculator({
         <fieldset disabled={busy}>
           <div className="usage-price-fields">
             <label className="usage-field">
-              {tr`客户端`}
+              {tr`平台`}
               <select
                 value={client}
                 onChange={(e) => {
@@ -239,9 +235,9 @@ export default function UsageCostCalculator({
                   setError("");
                 }}
               >
-                {offered.map(([id, label]) => (
+                {offered.map((id) => (
                   <option key={id} value={id}>
-                    {label}
+                    {clientName(id)}
                   </option>
                 ))}
               </select>
@@ -316,10 +312,11 @@ export default function UsageCostCalculator({
               />
             </label>
           </div>
-          <div className="usage-price-fields usage-calculator-triple usage-calculator-section">
+          <h3>{tr`单价（美元 / 百万 Token）`}</h3>
+          <div className="usage-price-fields usage-calculator-triple">
             {quantities.map((label, index) => (
               <label key={label} className="usage-field">
-                {tr`${label}单价 / 美元每百万`}
+                {label}
                 <input
                   required
                   min="0"
@@ -351,16 +348,16 @@ export default function UsageCostCalculator({
         {result && (
           <div className="usage-calculator-result" aria-live="polite">
             <div className="usage-calculator-total">
-              <span>{tr`消耗金额`}</span>
+              <span>{tr`合计`}</span>
               <output>${result.total}</output>
             </div>
-            <table>
+            <table className="usage-charges">
               <thead>
                 <tr>
                   <th>{tr`项目`}</th>
-                  <th>Tokens</th>
-                  <th>{tr`美元 / 百万`}</th>
-                  <th>{tr`费用 / 美元`}</th>
+                  <th>{tr`用量`}</th>
+                  <th>{tr`单价`}</th>
+                  <th>{tr`金额`}</th>
                 </tr>
               </thead>
               <tbody>
@@ -368,8 +365,8 @@ export default function UsageCostCalculator({
                   <tr key={label}>
                     <th>{label}</th>
                     <td>{numeric(Number(result.tokens[i]))}</td>
-                    <td>{result.rates[i]}</td>
-                    <td>{result.costs[i]}</td>
+                    <td>{tr`$${result.rates[i]} / 百万`}</td>
+                    <td>${result.costs[i]}</td>
                   </tr>
                 ))}
               </tbody>

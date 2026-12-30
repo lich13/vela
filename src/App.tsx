@@ -233,7 +233,7 @@ function Shell({
     sequence: number;
   } | null>(null);
   const [focusUsage, setFocusUsage] = useState<{
-    clientId: ClientId;
+    clientId: ClientId | null;
     providerId: string | null;
     at?: number;
     sequence: number;

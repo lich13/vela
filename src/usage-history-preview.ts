@@ -1,3 +1,4 @@
+import { TOOL_OPERATIONS } from "./usage-operations";
 import { densePreview, previewKeys } from "./preview-fixtures";
 import type {
   AntigravityUsageStats,
@@ -525,4 +526,10 @@ export function reprice(config: PricingConfig): number {
   return models.reduce((n, one) => n + one.requests, 0);
 }
 /** The models this history names. */
-export const usedModels = () => [...new Set(flows.map(({ model }) => model))];
+export const usedModels = () => [
+  ...new Set(
+    flows
+      .map(({ model }) => model)
+      .filter((model) => !TOOL_OPERATIONS.has(model)),
+  ),
+];
