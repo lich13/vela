@@ -304,36 +304,47 @@ it("offers a copy to another instance only where there is one", async () => {
     page();
     await screen.findByRole("region", { name: "Anthropic" });
     // This machine alone has nowhere to copy to.
-    expect(items("个人账号")).toEqual(["重命名", "不是同一个账号", "删除"]);
+    expect(items("个人账号")).toEqual([
+      "切换",
+      "重命名",
+      "不是同一个账号",
+      "删除",
+    ]);
     act(() => setInstanceState(shown("m1")));
     await screen.findByRole("region", { name: "Anthropic" });
-    expect(items("工作账号")).toEqual(["重命名", "复制到其他实例", "删除"]);
+    expect(items("工作账号")).toEqual([
+      "重命名",
+      "复制邮箱",
+      "复制到「本机」",
+      "删除",
+    ]);
     act(() => setInstanceState(shown("local")));
     await screen.findByRole("region", { name: "Anthropic" });
     expect(items("个人账号")).toEqual([
+      "切换",
       "重命名",
       "不是同一个账号",
-      "复制到其他实例",
+      "复制到「东京」",
       "删除",
     ]);
 
     await user.click(
       (await menu(user, "个人账号")).getByRole("button", {
-        name: "复制到其他实例",
+        name: "复制到「东京」",
       }),
     );
-    const dialog = within(screen.getByRole("dialog", { name: "复制账号" }));
-    // The login goes on being used here too.
-    expect(dialog.getByRole("note")).toHaveClass("banner", "warning");
-    await user.click(dialog.getByRole("button", { name: "东京" }));
-    expect(calls("copy_account")).toEqual([
-      [
-        "copy_account",
-        { client: "pi", accountId: "fixture-a2", instance: "local", target: "m1" },
-      ],
-    ]);
-    expect(notify).toHaveBeenCalledWith("已复制到「东京」");
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // The login goes on being used here too, which is asked about.
+    const dialog = within(screen.getByRole("dialog", { name: "确认操作" }));
+    await user.click(dialog.getByRole("button", { name: "复制到「东京」" }));
+    await waitFor(() =>
+      expect(calls("copy_account")).toEqual([
+        [
+          "copy_account",
+          { client: "pi", accountId: "fixture-a2", instance: "local", target: "m1" },
+        ],
+      ]),
+    );
+    expect(notify).toHaveBeenLastCalledWith("已复制到「东京」");
   } finally {
     setInstanceState({ ...shown("local"), machines: [] });
   }
@@ -352,10 +363,7 @@ it("renames an account and deletes one that is not signed in", async () => {
   page();
   await screen.findByRole("region", { name: "Anthropic" });
   await user.click((await menu(user, "Fixture Key")).getByRole("button", { name: "重命名" }));
-  const field = screen.getByLabelText("新名称");
-  await user.clear(field);
-  await user.type(field, "主 Key");
-  await user.click(screen.getByRole("button", { name: "保存" }));
+  await user.keyboard("主 Key{Enter}");
   expect(calls("rename_pi_account")).toEqual([
     [
       "rename_pi_account",

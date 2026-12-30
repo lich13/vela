@@ -48,14 +48,13 @@ export default function ClaudeAccounts({
   clients,
   notify,
   setError,
-  onDirtyChange,
 }: AccountPageProps) {
   const { state, busy, readError, refresh, attempt, run, take } =
     useAccountLibrary(logins, notify, setError);
   const quota = useAccountQuota("claude");
   const [search, setSearch] = useState("");
   const accounts = state?.accounts ?? [];
-  const { exportAccounts, items, dialog } = useAccountActions({
+  const { exportAccounts, rename, items, dialog } = useAccountActions({
     client: "claude",
     state,
     accounts,
@@ -64,7 +63,6 @@ export default function ClaudeAccounts({
     attempt,
     notify,
     setError,
-    onDirtyChange,
     deletion: (item) =>
       tr`确定要删除「${item.name}」吗？这份登录只保存在 Vela，删除后需在 Claude Code 里重新 /login 才能再次使用。正在使用中的账号无法直接删除。`,
   });
@@ -86,6 +84,7 @@ export default function ClaudeAccounts({
     <AccountsView
       clients={clients}
       client="Claude"
+      quotaOf="claude"
       busy={busy}
       count={state && accounts.length}
       readError={readError}
@@ -135,6 +134,7 @@ export default function ClaudeAccounts({
           <AccountRow
             key={item.id}
             name={item.name}
+            email={item.email}
             current={item.current}
             currentLabel={tr`当前登录`}
             tags={
@@ -150,6 +150,9 @@ export default function ClaudeAccounts({
             // A login that has run out cannot be used, and one nobody can
             // name would be lost by putting another in its place.
             switchDisabled={busy || item.expired || state!.loginUnidentified}
+            onRename={rename(item)}
+            notify={notify}
+            setError={setError}
             onSwitch={() =>
               void run(
                 () =>

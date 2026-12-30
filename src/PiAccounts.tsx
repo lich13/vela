@@ -44,7 +44,6 @@ export default function PiAccounts({
   clients,
   notify,
   setError,
-  onDirtyChange,
 }: AccountPageProps) {
   const { state, busy, readError, refresh, attempt, run, take } =
     useAccountLibrary(logins, notify, setError);
@@ -68,7 +67,7 @@ export default function PiAccounts({
   const labelOf = (provider: string) =>
     state?.groups.find((g) => g.provider === provider)?.label ?? provider;
 
-  const { exportAccounts, items, dialog } = useAccountActions({
+  const { exportAccounts, rename, items, dialog } = useAccountActions({
     client: "pi",
     state,
     accounts: all,
@@ -77,7 +76,6 @@ export default function PiAccounts({
     attempt,
     notify,
     setError,
-    onDirtyChange,
     detail: (item) =>
       [labelOf(item.provider), item.email].filter(Boolean).join(" · "),
     deletion: (item) =>
@@ -89,6 +87,7 @@ export default function PiAccounts({
     <AccountRow
       key={item.id}
       name={item.name}
+      email={item.email}
       current={item.current}
       currentLabel={tr`当前登录`}
       tags={item.plan && <span className="tag">{item.plan}</span>}
@@ -101,6 +100,9 @@ export default function PiAccounts({
       ]}
       quota={quota.find((q) => q.id === item.id)}
       switchDisabled={busy || !!state?.unreadable}
+      onRename={rename(item)}
+      notify={notify}
+      setError={setError}
       onSwitch={() =>
         void run(
           () =>
@@ -128,6 +130,7 @@ export default function PiAccounts({
     <AccountsView
       clients={clients}
       client="pi"
+      quotaOf="pi"
       busy={busy}
       count={state && all.length}
       readError={readError}

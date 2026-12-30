@@ -2,26 +2,32 @@ import { clauses, tr } from "./i18n";
 import { useState, type ReactNode } from "react";
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Check,
   Copy,
   FileInput,
   FileOutput,
+  Gauge,
   Pencil,
   RefreshCw,
   Search,
   Trash2,
   Users,
 } from "lucide-react";
-import AccountCopy, { useAccountCopies } from "./AccountCopy";
-import AccountQuota from "./AccountQuota";
+import { useAccountCopies } from "./AccountCopy";
+import AccountQuota, {
+  useQuotaRefresh,
+  type QuotaClient,
+} from "./AccountQuota";
 import { command } from "./bridge";
-import { confirmAction } from "./confirmation";
-import { useDirtyReport } from "./draft-report";
+import { openMenu } from "./context-menu";
+import { copyText } from "./copy";
 import { AccountMenu, MenuItem } from "./DetailsMenu";
 import { currentInstance } from "./instance";
 import type { live } from "./live";
 import LoadFailure from "./LoadFailure";
 import Modal, { AppModal } from "./Modal";
+import NameInput, { renamedBy } from "./NameInput";
 import PageBar from "./PageBar";
 import { usePageRefresh } from "./page-refresh";
 import Skeleton from "./Skeleton";
@@ -38,7 +44,6 @@ export type AccountPageProps = {
   clients?: ReactNode;
   notify: (msg: string) => void;
   setError: (msg: string) => void;
-  onDirtyChange?: (dirty: boolean) => void;
 };
 
 /**
@@ -108,6 +113,24 @@ type Run<State> = (
   fail?: (message: string) => void,
 ) => Promise<boolean>;
 
+/**
+ * Gives an account the name typed over its own, and has the field it was
+ * typed in tell why that was refused.
+ */
+export const renamedWith =
+  <State,>(run: Run<State>, rename: (name: string) => Promise<State>) =>
+  async (name: string) => {
+    let refused = "";
+    const renamed = await run(
+      () => rename(name),
+      () => tr`已重命名账号`,
+      (message) => {
+        refused = message;
+      },
+    );
+    if (!renamed) throw new Error(refused);
+  };
+
 /** What an import that also renews the logins already held tells of its result. */
 export function importNotice({
   added,
@@ -135,6 +158,7 @@ export function importNotice({
 export function AccountsView({
   clients,
   client,
+  quotaOf,
   busy = false,
   count,
   readError,
@@ -152,6 +176,8 @@ export function AccountsView({
   clients?: ReactNode;
   /** The client as the labels name it. */
   client: string;
+  /** The client as its official quota is asked for. */
+  quotaOf: QuotaClient;
   busy?: boolean;
   /** How many accounts are saved, or null before they are read. */
   count: number | null;
@@ -170,6 +196,7 @@ export function AccountsView({
   add?: ReactNode;
   children: ReactNode;
 }) {
+  const quota = useQuotaRefresh(quotaOf);
   return (
     <section className="page accounts-page">
       <PageBar
@@ -197,6 +224,17 @@ export function AccountsView({
                 <RefreshCw size={15} />
               </button>
             )}
+            <button
+              type="button"
+              className="secondary"
+              aria-label={tr`刷新 ${client} 额度`}
+              title={tr`向官方查询 ${client} 账号的额度`}
+              disabled={quota.reading || !count}
+              onClick={quota.refresh}
+            >
+              <Gauge size={14} />
+              <span>{quota.reading ? tr`正在查询` : tr`刷新额度`}</span>
+            </button>
             <div
               className="account-exchange"
               role="group"
@@ -236,6 +274,12 @@ export function AccountsView({
           <div className="banner error" role="alert">
             <AlertTriangle size={14} />
             <span>{readError}</span>
+          </div>
+        )}
+        {quota.error && (
+          <div className="banner error" role="alert">
+            <AlertTriangle size={14} />
+            <span>{quota.error}</span>
           </div>
         )}
         {children}
@@ -322,11 +366,13 @@ export function AccountsEmpty({
 
 /**
  * One saved account: its name with `tags` beside it and `details` below, what
- * is left of its quota, the switch or the mark of being in use, and a menu of
- * the items given as children.
+ * is left of its quota, and the switch or the mark of being in use. Its menu,
+ * at its end and under the pointer, has the items given as children after
+ * those every account has.
  */
 export function AccountRow({
   name,
+  email,
   current,
   currentLabel,
   tags,
@@ -334,9 +380,13 @@ export function AccountRow({
   quota,
   switchDisabled,
   onSwitch,
+  onRename,
+  notify,
+  setError,
   children,
 }: {
   name: string;
+  email: string | null;
   current: boolean;
   currentLabel: string;
   tags?: ReactNode;
@@ -345,17 +395,68 @@ export function AccountRow({
   quota: TrayQuotaAccount | undefined;
   switchDisabled: boolean;
   onSwitch: () => void;
+  /** Rejects with why the account keeps its name. */
+  onRename: (name: string) => Promise<void>;
+  notify: (msg: string) => void;
+  setError: (msg: string) => void;
   children: ReactNode;
 }) {
+  const [renaming, setRenaming] = useState(false);
+  const rename = () => setRenaming(true);
   const known = details.filter((text) => !!text) as string[];
+  const items = (
+    <>
+      {!current && (
+        <MenuItem
+          icon={ArrowRightLeft}
+          disabled={switchDisabled}
+          onPick={onSwitch}
+        >
+          {tr`切换`}
+        </MenuItem>
+      )}
+      <MenuItem icon={Pencil} onPick={rename}>
+        {tr`重命名`}
+      </MenuItem>
+      {email && (
+        <MenuItem
+          icon={Copy}
+          onPick={() =>
+            void copyText(email).then(
+              () => notify(tr`已复制邮箱`),
+              (e) => setError(errorOf(e).message),
+            )
+          }
+        >
+          {tr`复制邮箱`}
+        </MenuItem>
+      )}
+      {children}
+    </>
+  );
   return (
-    <div className={"group-row account-row" + (current ? " selected" : "")}>
+    <div
+      className={"group-row account-row" + (current ? " selected" : "")}
+      onContextMenu={(e) => openMenu(e, items)}
+    >
       <span className="account-mark">
         {current && <Check size={14} strokeWidth={2.5} aria-hidden />}
       </span>
       <div className="account-copy">
         <div className="account-title">
-          <strong title={name}>{name}</strong>
+          {renaming ? (
+            <NameInput
+              value={name}
+              label={tr`重命名 ${name}`}
+              maxLength={100}
+              save={onRename}
+              done={() => setRenaming(false)}
+            />
+          ) : (
+            <strong tabIndex={0} title={name} {...renamedBy(rename)}>
+              {name}
+            </strong>
+          )}
           {tags}
         </div>
         {known.length > 0 && (
@@ -383,7 +484,7 @@ export function AccountRow({
             {tr`切换`}
           </button>
         )}
-        <AccountMenu name={name}>{children}</AccountMenu>
+        <AccountMenu name={name}>{items}</AccountMenu>
       </div>
     </div>
   );
@@ -398,8 +499,8 @@ type SavedAccount = {
 
 /**
  * What a page does with its saved accounts besides switching between them:
- * the items of an account's menu, the export of several, and the dialog
- * either opens.
+ * a new name, the other items of an account's menu, the export of several,
+ * and the dialog these open.
  */
 export function useAccountActions<
   State extends { revision: string },
@@ -413,7 +514,6 @@ export function useAccountActions<
   attempt,
   notify,
   setError,
-  onDirtyChange,
   detail = (item) => item.email,
   deletion,
   shared = true,
@@ -426,7 +526,6 @@ export function useAccountActions<
   attempt: ReturnType<typeof useAccountLibrary>["attempt"];
   notify: (msg: string) => void;
   setError: (msg: string) => void;
-  onDirtyChange?: (dirty: boolean) => void;
   /** What an account is told apart by among those to export. */
   detail?: (item: Item) => string | null;
   /** What the question before an account is deleted says. */
@@ -439,10 +538,15 @@ export function useAccountActions<
   shared?: boolean;
 }) {
   const [open, setOpen] = useState<
-    { type: "rename" | "copy" | "delete"; item: Item } | { type: "export" } | null
+    { type: "delete"; item: Item } | { type: "export" } | null
   >(null);
   const close = () => setOpen(null);
-  const copies = useAccountCopies();
+  const copies = useAccountCopies({
+    client,
+    sharedLogin: shared,
+    notify,
+    setError,
+  });
   const change = (item: Item) => ({
     id: item.id,
     expectedRevision: state!.revision,
@@ -452,18 +556,20 @@ export function useAccountActions<
       setError("");
       setOpen({ type: "export" });
     },
-    /** The menu's items for `item`, with what only this page offers after the rename. */
+    rename: (item: Item) =>
+      renamedWith(
+        run,
+        (name) =>
+          command(`rename_${client}_account`, {
+            ...change(item),
+            name,
+          }) as Promise<unknown> as Promise<State>,
+      ),
+    /** The menu's items for `item`, with what only this page offers before them. */
     items: (item: Item, more?: ReactNode) => (
       <>
-        <MenuItem icon={Pencil} onPick={() => setOpen({ type: "rename", item })}>
-          {tr`重命名`}
-        </MenuItem>
         {more}
-        {copies && (
-          <MenuItem icon={Copy} onPick={() => setOpen({ type: "copy", item })}>
-            {tr`复制到其他实例`}
-          </MenuItem>
-        )}
+        {copies(item)}
         <MenuItem
           icon={Trash2}
           danger
@@ -497,28 +603,6 @@ export function useAccountActions<
           })
         }
       />
-    ) : open.type === "copy" ? (
-      <AccountCopy
-        client={client}
-        account={open.item}
-        sharedLogin={shared}
-        notify={notify}
-        close={close}
-      />
-    ) : open.type === "rename" ? (
-      <AccountRename
-        name={open.item.name}
-        busy={busy}
-        close={close}
-        onDirtyChange={onDirtyChange}
-        run={run}
-        rename={(name) =>
-          command(`rename_${client}_account`, {
-            ...change(open.item),
-            name,
-          }) as Promise<unknown> as Promise<State>
-        }
-      />
     ) : (
       <AccountConfirm
         title={tr`删除账号`}
@@ -538,71 +622,6 @@ export function useAccountActions<
       />
     ),
   };
-}
-
-/** The rename form of an account, which asks before a changed name is dropped. */
-function AccountRename<State>({
-  name: saved,
-  busy,
-  run,
-  rename,
-  close,
-  onDirtyChange,
-}: {
-  /** The name the account has. */
-  name: string;
-  busy: boolean;
-  run: Run<State>;
-  /** Gives the account its new name, and answers with the accounts after it. */
-  rename: (name: string) => Promise<State>;
-  close: () => void;
-  onDirtyChange?: (dirty: boolean) => void;
-}) {
-  const [name, setName] = useState(saved);
-  const [error, setError] = useTransientError();
-  const dirty = name !== saved;
-  useDirtyReport(dirty, onDirtyChange);
-  const requestClose = async () => {
-    if (busy) return;
-    if (dirty && !(await confirmAction(tr`放弃未保存的修改？`))) return;
-    close();
-  };
-  return (
-    <AppModal title={tr`重命名账号`} onClose={() => void requestClose()}>
-      <form
-        className="modal-content account-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setError("");
-          void run(() => rename(name), () => tr`已重命名账号`, setError).then(
-            (done) => done && close(),
-          );
-        }}
-      >
-        <label className="field">
-          {tr`新名称`}
-          <input
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-        {error && (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="modal-actions">
-          <button type="button" onClick={() => void requestClose()}>
-            {tr`取消`}
-          </button>
-          <button type="submit" className="primary" disabled={busy}>
-            {tr`保存`}
-          </button>
-        </div>
-      </form>
-    </AppModal>
-  );
 }
 
 /**

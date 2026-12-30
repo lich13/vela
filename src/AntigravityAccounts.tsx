@@ -25,7 +25,6 @@ export default function AntigravityAccounts({
   clients,
   notify,
   setError,
-  onDirtyChange,
 }: AccountPageProps) {
   const { remote } = useInstance();
   const { state, busy, readError, refresh, attempt, run, take } =
@@ -47,7 +46,7 @@ export default function AntigravityAccounts({
       fail,
     );
 
-  const { exportAccounts, items, dialog } = useAccountActions({
+  const { exportAccounts, rename, items, dialog } = useAccountActions({
     client: "antigravity",
     state,
     accounts,
@@ -56,7 +55,6 @@ export default function AntigravityAccounts({
     attempt,
     notify,
     setError,
-    onDirtyChange,
     deletion: (item) =>
       tr`确定要从多账号库中删除「${item.name}」吗？正在使用中的账号无法直接删除。`,
     shared: false,
@@ -72,6 +70,7 @@ export default function AntigravityAccounts({
     <AccountsView
       clients={clients}
       client="Antigravity"
+      quotaOf="antigravity"
       refreshLabel={tr`刷新 Antigravity 认证状态`}
       busy={busy}
       count={state && accounts.length}
@@ -126,11 +125,15 @@ export default function AntigravityAccounts({
           <AccountRow
             key={item.id}
             name={item.name}
+            email={item.email}
             current={item.current && state!.oauthPresent}
             currentLabel={tr`当前生效`}
             details={[item.email ?? item.sourceType]}
             quota={quota.find((q) => q.id === item.id)}
             switchDisabled={busy}
+            onRename={rename(item)}
+            notify={notify}
+            setError={setError}
             onSwitch={() =>
               void change(
                 () =>

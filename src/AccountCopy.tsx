@@ -1,19 +1,11 @@
 import { tr } from "./i18n";
 import { useState } from "react";
-import { AlertTriangle } from "lucide-react";
+import { CopyPlus } from "lucide-react";
 import { command } from "./bridge";
+import { confirmAction } from "./confirmation";
+import { MenuItem } from "./DetailsMenu";
 import { otherInstances, useInstance } from "./instance";
-import Modal from "./Modal";
 import { errorOf } from "./types";
-import { useWindowDialog } from "./window-dialogs";
-
-type Client = "codex" | "claude" | "antigravity" | "pi";
-
-/** Whether there is another instance an account of the one shown can go to. */
-export function useAccountCopies() {
-  const { state } = useInstance();
-  return otherInstances(state, state.active).length > 0;
-}
 
 /** What is told of a copy once the other instance has answered. */
 const TOLD = {
@@ -23,31 +15,38 @@ const TOLD = {
 };
 
 /**
- * Asks which other instance an account goes to, login included, and sends it
- * there once. It stays open while the copy is out, and a failure is told here.
+ * The items of an account's menu that hand it to each of the other instances,
+ * login included. It is sent there once, whatever comes of it.
  */
-export default function AccountCopy({
+export function useAccountCopies({
   client,
-  account,
   sharedLogin = false,
   notify,
-  close,
+  setError,
 }: {
-  client: Client;
-  account: { id: string; name: string };
-  /** The copy is the very login this instance goes on using. */
+  client: "codex" | "claude" | "antigravity" | "pi";
+  /** The copy is the very login this instance goes on using, which is asked about. */
   sharedLogin?: boolean;
   notify: (msg: string) => void;
-  close: () => void;
+  setError: (msg: string) => void;
 }) {
   const { state } = useInstance();
   const [busy, setBusy] = useState(false);
-  // Nothing is sent again by itself, so why a copy failed stays until the next.
-  const [error, setError] = useState("");
-  useWindowDialog(close, busy);
-  const copy = async (target: { id: string; name: string }) => {
+  const copy = async (
+    account: { id: string },
+    target: { id: string; name: string },
+  ) => {
+    if (
+      sharedLogin &&
+      !(await confirmAction(
+        tr`复制过去的登录与这里是同一份：在另一台机器上使用后，先刷新令牌的一方会让另一方的登录失效。请不要在两台机器上同时使用它。`,
+        tr`复制到「${target.name}」`,
+      ))
+    )
+      return;
     setBusy(true);
     setError("");
+    notify(tr`正在复制到「${target.name}」…`);
     try {
       const result = await command("copy_account", {
         client,
@@ -56,46 +55,22 @@ export default function AccountCopy({
         target: target.id,
       });
       notify(TOLD[result](target.name));
-      close();
     } catch (e) {
+      notify("");
       setError(errorOf(e).message);
     } finally {
       setBusy(false);
     }
   };
-  return (
-    <Modal title={tr`复制账号`} close={close} busy={busy} compact>
-      {error && (
-        <div className="inline-error" role="alert">
-          {error}
-        </div>
-      )}
-      <p className="confirmation-message">
-        {tr`把「${account.name}」连同登录凭据复制到：`}
-      </p>
-      {sharedLogin && (
-        <div className="banner warning" role="note">
-          <AlertTriangle size={14} />
-          <span>
-            {
-              tr`复制过去的登录与这里是同一份：在另一台机器上使用后，先刷新令牌的一方会让另一方的登录失效。请不要在两台机器上同时使用它。`
-            }
-          </span>
-        </div>
-      )}
-      <div className="copy-targets">
-        {otherInstances(state, state.active).map((target) => (
-          <button
-            key={target.id}
-            type="button"
-            className="secondary"
-            disabled={busy}
-            onClick={() => void copy(target)}
-          >
-            {target.name}
-          </button>
-        ))}
-      </div>
-    </Modal>
-  );
+  return (account: { id: string }) =>
+    otherInstances(state, state.active).map((target) => (
+      <MenuItem
+        key={target.id}
+        icon={CopyPlus}
+        disabled={busy}
+        onPick={() => void copy(account, target)}
+      >
+        {tr`复制到「${target.name}」`}
+      </MenuItem>
+    ));
 }
