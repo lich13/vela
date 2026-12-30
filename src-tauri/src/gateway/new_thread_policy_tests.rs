@@ -386,7 +386,7 @@ fn json_response(status: u16, body: &str, retry_after: Option<&str>) -> Response
     response.body(replay::full(body.to_owned())).unwrap()
 }
 
-async fn request(gateway: &Gateway, session: &str, body: Vec<u8>) -> Response<Incoming> {
+async fn request(gateway: &Gateway, session: &str, body: Vec<u8>) -> Response<WireBody> {
     let client: Client<_, WireBody> = Client::builder(TokioExecutor::new())
         .build(super::connector::Connector::new(Duration::from_secs(2), 0));
     let (token, port) = {
@@ -401,7 +401,7 @@ async fn request(gateway: &Gateway, session: &str, body: Vec<u8>) -> Response<In
         .header("session_id", session)
         .body(replay::full(body))
         .unwrap();
-    client.request(req).await.unwrap()
+    super::test_support::english(client.request(req).await.unwrap()).await
 }
 
 #[tokio::test]

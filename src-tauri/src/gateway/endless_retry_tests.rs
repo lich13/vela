@@ -75,7 +75,7 @@ async fn waiting(f: &Fixture, hits: &AtomicUsize, count: usize) -> Option<ErrorB
     assert_eq!(health.failures, 0);
     health.cause.and_then(|cause| cause.error_basis)
 }
-async fn completes(response: Response<Incoming>) {
+async fn completes(response: Response<replay::WireBody>) {
     let body = response_bytes(response).await;
     let text = String::from_utf8_lossy(&body);
     assert!(text.contains("complete"), "{text}");
@@ -812,7 +812,7 @@ fn limited() -> Response<WireBody> {
     rejected(429, "rate_limit_error", "rate limit")
 }
 /// The whole response, which holds one message and no more.
-async fn delivered_once(response: Response<Incoming>) {
+async fn delivered_once(response: Response<replay::WireBody>) {
     let body = response_bytes(response).await;
     let text = String::from_utf8_lossy(&body);
     assert!(text.contains("complete"), "{text}");

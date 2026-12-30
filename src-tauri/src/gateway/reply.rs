@@ -1,24 +1,70 @@
 //! What the gateway answers of its own accord: its errors, in the shape and
 //! words each client's protocol reads them in.
-use super::replay::{self, WireBody};
-use crate::errors::code;
+use super::{
+    english::{english, sentence, English},
+    held_stream::{openai_error_code, Call},
+    replay::{self, WireBody},
+};
+use crate::{
+    errors::code,
+    events::{Details, ErrorBasis},
+    storage::AppError,
+};
 use bytes::Bytes;
 use hyper::{header, Response, StatusCode};
-pub(super) fn error(status: StatusCode, error_code: &str, message: &str) -> Response<WireBody> {
+use std::time::Duration;
+pub(super) fn error(status: StatusCode, error_code: &str, message: English) -> Response<WireBody> {
     let mut builder = Response::builder()
         .status(status)
-        .header(header::CONTENT_TYPE, "application/json")
-        .extension(Said {
-            code: error_code.into(),
-            message: message.into(),
-            quota: false,
-        });
+        .header(header::CONTENT_TYPE, "application/json");
     if final_code(error_code) {
         builder = builder.header("x-should-retry", "false");
     }
+    let body = own_body(error_code, message.as_str());
     builder
-        .body(replay::full(own_body(error_code, message)))
+        .extension(Said {
+            code: error_code.into(),
+            message,
+            quota: false,
+        })
+        .body(replay::full(body))
         .unwrap()
+}
+/// An error raised inside the gateway, whose own message is the user's to
+/// read in Vela: the client is told what its code stands for.
+pub(super) fn internal(status: StatusCode, e: &AppError) -> Response<WireBody> {
+    error(status, &e.code, words(&e.code))
+}
+/// What a client is told of an error of the gateway's that has this code.
+pub(super) fn words(error_code: &str) -> English {
+    match error_code {
+        code::ENDPOINT_AFFINITY => english!(
+            "The record of the endpoint this conversation uses is not available; nothing was sent."
+        ),
+        code::ENDPOINT_REMOVED => english!(
+            "The endpoint this conversation used was removed; restore it in Vela or start a new conversation."
+        ),
+        code::PROVIDER => {
+            english!("The provider's settings changed while the request waited; send it again.")
+        }
+        code::RESOURCE_UNAVAILABLE => english!(
+            "No one provider in use keeps every file this request names; upload them again."
+        ),
+        code::STORE => english!("The gateway could not write to this machine's disk."),
+        code::CONVERSATION_OWNERSHIP => english!(
+            "The record of the provider this conversation belongs to changed or is not available; send the request again."
+        ),
+        code::NO_ELIGIBLE_PROVIDER => {
+            english!("No provider in the queue is set to take this conversation now.")
+        }
+        code::MODEL_UNDETERMINED => english!(
+            "The gateway could not tell which model the request is for, and no provider takes every model."
+        ),
+        code::MODEL_NOT_ALLOWED => english!(
+            "The model is not allowed at any provider this request may go to; check the model lists in Vela."
+        ),
+        _ => english!("The gateway could not send this request."),
+    }
 }
 /// Whether the gateway's error is the end of the request, which asking
 /// again would not change.
@@ -39,7 +85,7 @@ fn own_body(error_code: &str, message: &str) -> Vec<u8> {
 #[derive(Clone)]
 pub(super) struct Said {
     code: String,
-    message: String,
+    message: English,
     /// The provider's quota was asked and found spent.
     quota: bool,
 }
@@ -53,12 +99,13 @@ impl Said {
     /// The message as pi is told it: with the word it stops on where asking
     /// again would change nothing.
     pub(super) fn for_pi(&self) -> String {
+        let message = self.message.as_str();
         if final_code(&self.code) {
-            format!("{PI_FINAL}: {}", self.message)
+            format!("{PI_FINAL}: {message}")
         } else if self.quota {
-            format!("{PI_QUOTA}: {}", self.message)
+            format!("{PI_QUOTA}: {message}")
         } else {
-            self.message.clone()
+            message.to_owned()
         }
     }
 }
@@ -68,24 +115,15 @@ impl Said {
 /// gateway's shape, which their SDK reads. What an upstream answered goes
 /// back as it came.
 pub(super) fn told_pi(path: &str, mut response: Response<WireBody>) -> Response<WireBody> {
-    use super::held_stream::Call;
     let Some(said) = response.extensions().get::<Said>().cloned() else {
         return response;
     };
     let message = said.for_pi();
-    let path = path.trim_end_matches('/');
-    let shape = if path == "/v1/messages" || path.starts_with("/v1/messages/") {
-        Some(Call::Messages)
-    } else if super::provider_protocol::Protocol::GeminiNative.accepts_pi(path) {
-        Some(Call::Gemini)
-    } else {
-        None
-    };
-    let body = match shape {
-        Some(call) => {
-            serde_json::to_vec(&call.payload(response.status().as_u16(), None, &message).1).unwrap()
+    let body = match Call::spoken(path) {
+        call @ (Call::Messages | Call::Gemini) => {
+            serde_json::to_vec(&call.answer(response.status().as_u16(), None, &message)).unwrap()
         }
-        None => own_body(&said.code, &message),
+        Call::Responses | Call::Chat => own_body(&said.code, &message),
     };
     response.headers_mut().remove(header::CONTENT_LENGTH);
     *response.body_mut() = replay::full(body);
@@ -108,7 +146,7 @@ pub(super) fn quota_spent() -> Response<WireBody> {
     let mut response = error(
         StatusCode::TOO_MANY_REQUESTS,
         code::HTTP,
-        "本次额度查询确认耗尽，没有可用的替代供应商",
+        english!("The provider's quota was checked and is used up, and no other provider can take the request."),
     );
     if let Some(said) = response.extensions_mut().get_mut::<Said>() {
         said.quota = true;
@@ -143,116 +181,145 @@ pub(super) fn count_tokens_not_found() -> Response<WireBody> {
         )))
         .unwrap()
 }
+/// The status of a refusal that came with none of its own: by its class, else
+/// by its type.
+fn refusal_status(call: Call, basis: Option<ErrorBasis>, kind: Option<&str>) -> u16 {
+    use ErrorBasis::*;
+    let kind = kind.map(str::to_ascii_lowercase);
+    let overloaded = if call == Call::Messages { 529 } else { 503 };
+    match (basis, kind.as_deref()) {
+        (Some(ModelUnavailable), _) | (_, Some("not_found_error" | "not_found")) => 404,
+        (Some(InvalidRequest | RequestTooLarge | SafetyRejection), _) => 400,
+        (Some(Authentication), _) => 401,
+        // OpenAI's status for an account out of funds, by which Codex says so.
+        (Some(Billing), _) if call == Call::Responses => 429,
+        (Some(Billing), _) => 402,
+        (Some(Permission), _) => 403,
+        (Some(Capacity), _) => overloaded,
+        (
+            Some(
+                QuotaExhausted | Rpm | Rps | Tpm | InputTokens | OutputTokens | Concurrency
+                | Acceleration | SpendingRate | UsageLimit | UnknownRateLimit | RiskControl
+                | LimitRetry,
+            ),
+            _,
+        ) => 429,
+        (_, Some("invalid_request_error" | "invalid_request" | "request_too_large")) => 400,
+        (_, Some("authentication_error")) => 401,
+        (_, Some("permission_error")) => 403,
+        (_, Some("rate_limit_error")) => 429,
+        _ => 502,
+    }
+}
+/// The code OpenAI's protocols give a refusal of this class.
+fn refusal_code(status: u16, basis: Option<ErrorBasis>) -> &'static str {
+    match basis {
+        Some(ErrorBasis::QuotaExhausted | ErrorBasis::Billing) => "insufficient_quota",
+        Some(ErrorBasis::Capacity) => "server_is_overloaded",
+        Some(ErrorBasis::SafetyRejection) => "content_policy_violation",
+        Some(ErrorBasis::RequestTooLarge) => "request_too_large",
+        _ => openai_error_code(status),
+    }
+}
+/// A provider's refusal in the protocol's shape: under `status`, or where it
+/// came inside a response sent as a success, under the one a refusal of its
+/// class has, with its type and code; in the provider's words where it gave
+/// some. They leave in English, as every answer does.
+pub(super) fn refused(
+    call: Call,
+    status: Option<u16>,
+    details: &Details,
+    model_unavailable: bool,
+    otherwise: Option<English>,
+    wait: Option<Duration>,
+) -> Response<WireBody> {
+    fn given(text: &Option<String>) -> Option<&str> {
+        text.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+    let basis = if model_unavailable {
+        Some(ErrorBasis::ModelUnavailable)
+    } else {
+        details.error_basis
+    };
+    // "error" is the envelope's own type, not a kind a client knows.
+    let kind = given(&details.upstream_type).filter(|kind| !kind.eq_ignore_ascii_case("error"));
+    let status = status.unwrap_or_else(|| refusal_status(call, basis, kind));
+    let overloaded = call == Call::Messages && basis == Some(ErrorBasis::Capacity);
+    let kind = kind.or(overloaded.then_some("overloaded_error"));
+    let message = given(&details.message)
+        .or(otherwise.as_ref().map(English::as_str))
+        .unwrap_or(sentence(basis));
+    let mut body = call.answer(status, kind, message);
+    let wait = wait.map(|wait| wait.as_secs().max(1));
+    if matches!(call, Call::Responses | Call::Chat) {
+        body["error"]["code"] = given(&details.upstream_code)
+            .unwrap_or(refusal_code(status, basis))
+            .into();
+        // Codex tells its user by this alone when a usage limit is over.
+        if let Some(wait) = wait.filter(|_| basis == Some(ErrorBasis::UsageLimit)) {
+            body["error"]["resets_at"] = (crate::storage::now_secs() + wait).into();
+        }
+    }
+    let mut response = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(wait) = wait {
+        response = response.header(header::RETRY_AFTER, wait);
+    }
+    response.body(replay::full(body.to_string())).unwrap()
+}
 /// The answer to a request the same provider would not serve after all its
-/// retries. Claude Code is told in Anthropic's own terms; the others get the
-/// gateway's error with the status of the failure.
+/// retries, or refused inside a response it sent as a success. Claude Code
+/// is told in Anthropic's own terms and not to ask again; the others get the
+/// gateway's error with the status of a failure that is no refusal.
 pub(super) fn rejection(
     client: super::ClientId,
+    call: Call,
     status: Option<u16>,
     kind: &'static str,
-    details: &crate::events::Details,
+    details: &Details,
     model_unavailable: bool,
+    wait: Option<Duration>,
 ) -> Response<WireBody> {
+    let failed = status.filter(|status| *status >= 400).or(kind
+        .ends_with("TIMEOUT")
+        .then_some(StatusCode::GATEWAY_TIMEOUT.as_u16()));
     if client == super::ClientId::Claude {
-        return claude_rejection_response(status, kind, details, model_unavailable);
-    }
-    if kind == code::UPSTREAM_REJECTED {
-        return error(
-            StatusCode::BAD_GATEWAY,
-            kind,
-            "上游业务请求失败，已结束本次重试",
+        let mut response = refused(
+            Call::Messages,
+            failed,
+            details,
+            model_unavailable,
+            broken(kind),
+            wait,
         );
+        let ended = header::HeaderValue::from_static("false");
+        response.headers_mut().insert("x-should-retry", ended);
+        return response;
     }
-    let mapped = match status.filter(|status| *status >= 400) {
-        Some(status) => StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-        None if kind.ends_with("TIMEOUT") => StatusCode::GATEWAY_TIMEOUT,
-        None => StatusCode::BAD_GATEWAY,
-    };
-    error(mapped, kind, rejection_message(kind))
-}
-/// What the client is told of a failure of this kind that says nothing itself.
-pub(super) fn rejection_message(kind: &str) -> &'static str {
-    match kind {
-        code::FIRST_BYTE_TIMEOUT => "上游首字节超时",
-        code::STREAM_TIMEOUT => "上游流式响应超时",
-        code::STREAM_INTERRUPTED => "上游响应提前中断",
-        code::NETWORK => "连接上游供应商失败",
-        _ => "上游拒绝了请求",
+    if failed.is_none() && kind == code::UPSTREAM_REJECTED {
+        return refused(call, None, details, model_unavailable, None, wait);
     }
+    let status = failed.and_then(|status| StatusCode::from_u16(status).ok());
+    error(
+        status.unwrap_or(StatusCode::BAD_GATEWAY),
+        kind,
+        broken(kind).unwrap_or(english!("The provider refused the request.")),
+    )
 }
-pub(super) fn claude_rejection_response(
-    status: Option<u16>,
-    kind: &'static str,
-    details: &crate::events::Details,
-    model_unavailable: bool,
-) -> Response<WireBody> {
-    use crate::events::ErrorBasis;
-    let upstream_type = details
-        .upstream_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let mapped_status = if let Some(s) = status.filter(|s| *s >= 400) {
-        StatusCode::from_u16(s).unwrap_or(StatusCode::BAD_GATEWAY)
-    } else if matches!(kind, code::FIRST_BYTE_TIMEOUT | code::STREAM_TIMEOUT) {
-        StatusCode::GATEWAY_TIMEOUT
-    } else {
-        let lower = upstream_type.map(str::to_ascii_lowercase);
-        match (details.error_basis, lower.as_deref(), model_unavailable) {
-            (_, _, true)
-            | (Some(ErrorBasis::ModelUnavailable), _, _)
-            | (_, Some("not_found_error" | "not_found"), _) => StatusCode::NOT_FOUND,
-            (
-                Some(
-                    ErrorBasis::InvalidRequest
-                    | ErrorBasis::RequestTooLarge
-                    | ErrorBasis::SafetyRejection,
-                ),
-                _,
-                _,
-            )
-            | (_, Some("invalid_request_error" | "invalid_request" | "request_too_large"), _) => {
-                StatusCode::BAD_REQUEST
-            }
-            (Some(ErrorBasis::Authentication), _, _) | (_, Some("authentication_error"), _) => {
-                StatusCode::UNAUTHORIZED
-            }
-            (Some(ErrorBasis::Permission), _, _) | (_, Some("permission_error"), _) => {
-                StatusCode::FORBIDDEN
-            }
-            (_, Some("rate_limit_error"), _) => StatusCode::TOO_MANY_REQUESTS,
-            _ => StatusCode::BAD_GATEWAY,
+/// What the client is told of a response that did not come, or not whole.
+fn broken(kind: &str) -> Option<English> {
+    Some(match kind {
+        code::FIRST_BYTE_TIMEOUT => {
+            english!("The provider sent no response before the first-byte timeout.")
         }
-    };
-    // "error" is the envelope's own type, not a kind Claude Code understands.
-    let err_type = upstream_type
-        .filter(|kind| !kind.eq_ignore_ascii_case("error"))
-        .unwrap_or_else(|| {
-            if details.error_basis == Some(ErrorBasis::Capacity) {
-                "overloaded_error"
-            } else {
-                super::held_stream::anthropic_error_type(mapped_status.as_u16())
-            }
-        });
-    let err_msg = details
-        .message
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(rejection_message(kind));
-    Response::builder()
-        .status(mapped_status)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header("x-should-retry", "false")
-        .body(replay::full(
-            serde_json::to_vec(&serde_json::json!({
-                "type": "error",
-                "error": {
-                    "type": err_type,
-                    "message": err_msg,
-                }
-            }))
-            .unwrap(),
-        ))
-        .unwrap()
+        code::STREAM_TIMEOUT => {
+            english!("The provider's response stopped and reached the stream timeout.")
+        }
+        code::STREAM_INTERRUPTED => {
+            english!("The provider's response ended before it was complete.")
+        }
+        code::NETWORK => english!("The connection to the provider failed."),
+        _ => return None,
+    })
 }

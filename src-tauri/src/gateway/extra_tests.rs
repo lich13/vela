@@ -108,10 +108,8 @@ async fn send(
     if let Some((content_type, body)) = body {
         request = request.header("content-type", content_type).body(body);
     }
-    tokio::time::timeout(WAIT, request.send())
-        .await
-        .unwrap()
-        .unwrap()
+    let response = tokio::time::timeout(WAIT, request.send()).await;
+    super::test_support::in_english(response.unwrap().unwrap()).await
 }
 
 async fn recorded(service: &crate::usage::Service, count: usize) -> Vec<Record> {
@@ -892,7 +890,7 @@ async fn an_upload_goes_on_at_vela_and_its_file_stays_at_the_provider_and_addres
             .await
         )
         .await,
-        "资源所在供应商不可用，请重新上传"
+        "No one provider in use keeps every file this request names; upload them again."
     );
     refused(
         f.send(reqwest::Method::GET, "/v1beta/files/never-made", &[], None)
@@ -1045,7 +1043,7 @@ async fn a_cached_content_stays_with_its_provider_until_it_expires_and_one_reque
     .await;
     assert_eq!(
         message,
-        "请求引用的资源分属不同供应商，请在同一供应商重新上传"
+        "No one provider in use keeps every file this request names; upload them again."
     );
 
     // Renewed to a time gone by, it is gone; renewed ahead, it lives on.

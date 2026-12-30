@@ -8,6 +8,7 @@
 //! renews or makes one: a login that ended leaves its provider to no request
 //! until the user signs in again where the login is kept.
 use super::dsh::official::{self, ApiKey};
+use super::english::{english, English};
 use super::model::{Provider, ProviderKind};
 use crate::core::SavedLogin;
 use hyper::header::{self, HeaderMap, HeaderValue};
@@ -35,6 +36,26 @@ pub(super) const DEEPSEEK_SIGNED_OUT: &str = "请在 DeepSeek Harness 中重新�
 /// DeepSeek's own.
 pub(super) const FOLLOWED_AWAY: &str =
     "使用 DeepSeek Harness 的 Key 的供应商只能连接 https://api.deepseek.com";
+/// What an agent is told of a login that cannot be sent, by the message the
+/// provider's page shows of it.
+pub(super) fn told(reason: &str) -> English {
+    match reason {
+        CHATGPT_EXPIRED => english!(
+            "The ChatGPT login of this provider has expired; use the account in Codex once or sign in to it again."
+        ),
+        CHATGPT_MISSING => english!(
+            "The ChatGPT account of this provider is no longer in Vela's list; choose another."
+        ),
+        DEEPSEEK_SIGNED_OUT => english!("Sign in again in DeepSeek Harness."),
+        FOLLOWED_AWAY => english!(
+            "A provider that uses DeepSeek Harness's key may only be at https://api.deepseek.com."
+        ),
+        official::NO_KEY => {
+            english!("DeepSeek Harness has no DeepSeek key yet; enter one there.")
+        }
+        _ => english!("This provider's login cannot be used; check it in Vela."),
+    }
+}
 /// How long the DSH version found installed is taken to stand.
 const VERSION_FOR: Duration = Duration::from_secs(10 * 60);
 

@@ -252,6 +252,12 @@ const TOOL_MODELS: [&str; 5] = [
     "deepseek-tts",
 ];
 
+/// The tool model of DeepSeek's a text names.
+pub(super) fn tool_model(text: &str) -> Option<&'static str> {
+    let text = text.to_ascii_lowercase();
+    TOOL_MODELS.into_iter().find(|model| text.contains(model))
+}
+
 /// Whether a provider answered a request for a special endpoint or hosted
 /// tool that it has no such thing, rather than that the request was wrong:
 /// a 404, 405 or 501 that is no JSON (a router's own page); a relay naming
@@ -272,7 +278,7 @@ pub(super) fn unsupported(status: u16, body: &[u8]) -> bool {
             .to_ascii_lowercase()
     };
     let message = text("message");
-    (text("code") == "model_not_found" && TOOL_MODELS.iter().any(|m| message.contains(m)))
+    (text("code") == "model_not_found" && tool_model(&message).is_some())
         || message.contains("only available for openai and composite groups")
         || (text("type") == "not_found_error" && message.contains("tools api"))
 }

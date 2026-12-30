@@ -321,7 +321,7 @@ async fn sse_completed_then_client_disconnect_is_success_and_preoutput_service_e
     start(&g, &t).await;
     for (path, terminal, status, failures) in [
         ("/v1/responses", "response.completed", 200, 0),
-        ("/v1/responses?case=failed", code::UPSTREAM_REJECTED, 502, 0),
+        ("/v1/responses?case=failed", "server_error", 502, 0),
     ] {
         let (mut r, sender, task) =
             super::tests::request_with_reset(&g, path, vec![], vec![]).await;

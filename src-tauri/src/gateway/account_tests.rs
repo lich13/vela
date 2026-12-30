@@ -494,7 +494,7 @@ pub(in crate::gateway) async fn post(
     for (name, value) in extra {
         request = request.header(*name, *value);
     }
-    request.send().await.unwrap()
+    crate::gateway::test_support::in_english(request.send().await.unwrap()).await
 }
 /// The next frame that is not a ping or a pong.
 async fn next_event(socket: &mut yawc::TcpWebSocket) -> yawc::Frame {

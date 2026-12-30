@@ -286,14 +286,19 @@ async fn http_200_sse_output_before_capacity_error_is_forwarded_without_retry() 
 
 #[tokio::test]
 async fn ordinary_http_200_sse_error_is_neutral_and_balance_rejection_cools_without_waiting() {
-    for (event, expected_cooldown) in [
+    // Each is answered as what it is, in the words it came in.
+    for (event, expected_cooldown, status, said) in [
         (
             r#"{"type":"error","error":{"code":"fixture_application_error","message":"fixture application failure"}}"#,
             None,
+            502,
+            ["fixture_application_error", "fixture application failure"],
         ),
         (
             r#"{"type":"error","error":{"code":"insufficient_quota","message":"insufficient balance","status":429}}"#,
             Some("hard_rejection"),
+            429,
+            ["insufficient_quota", "insufficient balance"],
         ),
     ] {
         let hits = Arc::new(AtomicUsize::new(0));
@@ -322,11 +327,11 @@ async fn ordinary_http_200_sse_error_is_neutral_and_balance_rejection_cools_with
         )
         .await
         .expect("non-capacity SSE error entered an unlimited wait");
-        assert_eq!(response.status(), 502);
+        assert_eq!(response.status(), status);
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
-        assert!(std::str::from_utf8(&bytes)
-            .unwrap()
-            .contains(code::UPSTREAM_REJECTED));
+        let told: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(told["error"]["code"], said[0]);
+        assert_eq!(told["error"]["message"], said[1]);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert_eq!(g.view().providers[0].health.failures, 0);
         assert_eq!(

@@ -243,9 +243,10 @@ impl Fixture {
     }
     async fn request(&self, model: &str, stream: bool) -> reqwest::Response {
         let token = self.gateway.0.inner.lock().store.local_token.clone();
-        reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(8)).build().unwrap()
+        let response = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(8)).build().unwrap()
             .post(format!("http://127.0.0.1:{}/v1/chat/completions", self.gateway.listener_view().port))
-            .bearer_auth(token).json(&json!({"model": model, "stream": stream, "messages": [{"role":"user","content":"fixture"}], "future": {"integer": 9007199254740993_u64}})).send().await.unwrap()
+            .bearer_auth(token).json(&json!({"model": model, "stream": stream, "messages": [{"role":"user","content":"fixture"}], "future": {"integer": 9007199254740993_u64}})).send().await.unwrap();
+        crate::gateway::test_support::in_english(response).await
     }
 }
 fn success() -> Response<replay::WireBody> {
@@ -259,7 +260,11 @@ async fn a_profile_attaches_with_no_provider_and_the_last_one_can_go_while_it_ru
     let unanswerable = || async {
         let response = fixture.request(models::FLASH, false).await;
         assert_eq!(response.status(), 503);
-        assert!(response.text().await.unwrap().contains("没有可用供应商"));
+        assert!(response
+            .text()
+            .await
+            .unwrap()
+            .contains("No provider is available"));
     };
     let view = fixture.gateway.view();
     assert!(view.running && view.providers.is_empty());
@@ -1381,3 +1386,17 @@ mod account_tests;
 
 #[path = "apps_tests.rs"]
 mod apps_tests;
+
+#[tokio::test]
+async fn an_upstream_s_chinese_errors_reach_dsh_in_english() {
+    let port = crate::gateway::english_tests::chinese_upstream().await;
+    let fixture = Fixture::new(&[format!("http://127.0.0.1:{port}/v1")], false).await;
+    crate::gateway::english_tests::is_told_in_english(
+        &fixture.gateway,
+        "/v1/chat/completions",
+        |prompt| {
+            json!({"model": models::FLASH, "stream": true, "messages": [{"role": "user", "content": prompt}]})
+        },
+    )
+    .await;
+}

@@ -4,7 +4,9 @@
 use super::{
     admission::{Admission, Budget, CapacitySource, Rejected},
     attempt::{told_seconds, Terms, Trail, Wait},
-    circuit, forward,
+    circuit,
+    english::english,
+    forward,
     model::Settings,
     replay,
     routing::Requirement,
@@ -327,7 +329,7 @@ pub(super) fn accept(
         return forward::error(
             StatusCode::BAD_REQUEST,
             code::WEBSOCKET,
-            "WebSocket 握手必须使用 GET",
+            english!("A WebSocket handshake must be a GET request."),
         );
     }
     let activity = request
@@ -337,6 +339,7 @@ pub(super) fn accept(
         .unwrap_or_default();
     let headers = request.headers().clone();
     let uri = request.uri().clone();
+    let caller = forward::caller(&gateway, request.extensions());
     let entry_key = request
         .extensions()
         .get::<forward::EntryKeyId>()
@@ -346,7 +349,7 @@ pub(super) fn accept(
         return forward::error(
             StatusCode::BAD_REQUEST,
             code::WEBSOCKET,
-            "WebSocket 握手无效",
+            english!("The WebSocket handshake is not valid."),
         );
     };
     let stop = gateway
@@ -365,6 +368,11 @@ pub(super) fn accept(
             activity,
             settings.idle_seconds,
         );
+        client.audience = Some(super::english::Audience::new(
+            caller,
+            uri.path(),
+            settings.custom_failure_rules.as_slice().into(),
+        ));
         let Some(mut stop) = stop else {
             return;
         };

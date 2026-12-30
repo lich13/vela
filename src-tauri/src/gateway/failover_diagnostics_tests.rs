@@ -145,7 +145,7 @@ async fn post_responses(
     gateway: &Gateway,
     thread_id: Option<&str>,
     input: Value,
-) -> Response<Incoming> {
+) -> Response<WireBody> {
     let mut headers = vec![("content-type", "application/json")];
     if let Some(thread_id) = thread_id {
         headers.push(("thread-id", thread_id));
@@ -159,7 +159,7 @@ async fn post_responses(
     .await
 }
 
-async fn assert_network_error_response(response: Response<Incoming>) {
+async fn assert_network_error_response(response: Response<WireBody>) {
     assert_eq!(response.status(), hyper::StatusCode::BAD_GATEWAY);
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let wire_error: Value = serde_json::from_slice(&body)

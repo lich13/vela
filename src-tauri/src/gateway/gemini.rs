@@ -139,6 +139,13 @@ pub fn accepts(pathname: &str) -> bool {
 pub fn request(client: super::ClientId, pathname: &str) -> bool {
     client.speaks_gemini() && accepts(pathname)
 }
+/// Whether a provider is asked of its models: for its list, or of one.
+pub fn asks_models(method: &hyper::Method, pathname: &str) -> bool {
+    *method == hyper::Method::GET
+        && path(pathname)
+            .strip_prefix("/models")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
 /// The model list itself, which the gateway answers for its client.
 pub fn listing(pathname: &str) -> bool {
     path(pathname) == "/models"

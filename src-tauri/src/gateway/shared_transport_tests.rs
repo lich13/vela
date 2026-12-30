@@ -203,7 +203,7 @@ async fn send(
     token: &str,
     body: &[u8],
     accept: Option<&str>,
-) -> Response<Incoming> {
+) -> Response<replay::WireBody> {
     sender.ready().await.unwrap();
     let mut request = Request::builder()
         .method("POST")
@@ -214,17 +214,13 @@ async fn send(
     if let Some(accept) = accept {
         request = request.header("accept", accept);
     }
-    sender
-        .send_request(
-            request
-                .body(replay::full(Bytes::copy_from_slice(body)))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
+    let request = request
+        .body(replay::full(Bytes::copy_from_slice(body)))
+        .unwrap();
+    super::test_support::english(sender.send_request(request).await.unwrap()).await
 }
 
-async fn response_bytes(response: Response<Incoming>) -> Vec<u8> {
+async fn response_bytes(response: Response<replay::WireBody>) -> Vec<u8> {
     response
         .into_body()
         .collect()

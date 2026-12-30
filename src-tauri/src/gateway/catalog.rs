@@ -1,6 +1,7 @@
 //! Read-only model discovery. Shares connection policy, never business admission.
 use super::{
     circuit, connector,
+    english::{self, english},
     quota::{now, Query},
     replay,
 };
@@ -269,7 +270,7 @@ pub(super) fn local_list(
                 return Some(super::forward::error(
                     hyper::StatusCode::BAD_REQUEST,
                     code::MODELS,
-                    "模型分页参数无效",
+                    english!("The paging parameters of the model list are not valid."),
                 ))
             }
         }
@@ -294,6 +295,7 @@ pub(super) fn local_list(
             }
         }
     }
+    english::models(&mut value);
     Some(
         hyper::Response::builder()
             .header(header::CONTENT_TYPE, "application/json")
@@ -419,9 +421,6 @@ pub(super) fn agy_models(gateway: &super::Gateway) -> Vec<serde_json::Value> {
 /// How long Antigravity's list request waits on the providers' own lists. A
 /// query gives up after ten seconds, and `agy` after about fifteen.
 const AGY_LIST_WAIT: Duration = Duration::from_secs(12);
-/// What `agy` is told when no provider failed and still no model is known.
-const AGY_NO_MODELS: &str =
-    "尚无可用模型，请刷新供应商的模型列表，或在白名单、“模型列表”填写模型 ID";
 /// The queued providers whose own list the queue's would take and does not
 /// have: none is saved for the provider as it now is, and no whitelist stands
 /// in its place. `None` when no provider is queued at all.
@@ -446,11 +445,12 @@ fn providers_unlisted(gateway: &super::Gateway) -> Option<Vec<(String, String)>>
     )
 }
 /// Asks each of `providers` for its list, all at once, and keeps the answers
-/// as a refresh by hand does. Gives the first that failed and why.
+/// as a refresh by hand does. Gives the name of the first that failed: why is
+/// told beside its list in Vela.
 async fn list_providers(
     gateway: &super::Gateway,
     providers: &[(String, String)],
-) -> Option<(String, String)> {
+) -> Option<String> {
     let asked = providers
         .iter()
         .map(|(id, _)| tokio::time::timeout(AGY_LIST_WAIT, gateway.list_models(id, true)));
@@ -459,12 +459,8 @@ async fn list_providers(
         .iter()
         .zip(answers)
         .find_map(|((_, name), answer)| {
-            let reason = match answer {
-                Ok(Ok(view)) => view.error?,
-                Ok(Err(error)) => error.message,
-                Err(_) => "模型列表查询超时".into(),
-            };
-            Some((name.clone(), reason))
+            let failed = !matches!(answer, Ok(Ok(view)) if view.error.is_none());
+            failed.then(|| name.clone())
         })
 }
 /// Antigravity asks its gateway which models there are and starts on the
@@ -479,13 +475,6 @@ pub(super) async fn gemini_list(
     if gateway.client_id() != super::ClientId::Agy || !super::gemini::listing(uri.path()) {
         return None;
     }
-    let unavailable = |code: &str, message: &str| {
-        Some(super::forward::error(
-            hyper::StatusCode::SERVICE_UNAVAILABLE,
-            code,
-            message,
-        ))
-    };
     let mut models = agy_models(gateway);
     if models.is_empty() {
         // With no provider queued none has a list the queue's would take,
@@ -494,21 +483,33 @@ pub(super) async fn gemini_list(
         let failed = list_providers(gateway, &providers).await;
         models = agy_models(gateway);
         if models.is_empty() {
-            let message = match failed {
-                Some((name, reason)) => {
-                    format!("尚无可用模型，供应商“{name}”的模型列表未能取得：{reason}")
-                }
-                None => AGY_NO_MODELS.into(),
-            };
-            return unavailable(code::MODELS, &message);
+            return Some(super::forward::error(
+                hyper::StatusCode::SERVICE_UNAVAILABLE,
+                code::MODELS,
+                match failed {
+                    Some(name) => english!(
+                        "No model is available yet: the model list of provider {} could not be read."
+                    )
+                    .with(
+                        &name,
+                        english!(
+                            "No model is available yet: a provider's model list could not be read."
+                        ),
+                    ),
+                    None => english!(
+                        "No model is available yet: refresh the providers' model lists in Vela, or name the models there."
+                    ),
+                },
+            ));
         }
     }
+    let mut value = serde_json::json!({ "models": models });
+    english::models(&mut value);
     Some(
         hyper::Response::builder()
             .header(header::CONTENT_TYPE, "application/json")
             .body(replay::full(
-                serde_json::to_vec(&serde_json::json!({ "models": models }))
-                    .expect("model list JSON"),
+                serde_json::to_vec(&value).expect("model list JSON"),
             ))
             .expect("model list response"),
     )
@@ -605,6 +606,8 @@ fn normalized_codex_query(raw: &str) -> Option<String> {
 /// (openai/codex rust-v0.169.0, models-manager/prompt.md, Apache-2.0).
 const CODEX_PROMPT: &str = include_str!("codex_prompt.md");
 const CODEX_VERSION: &str = "0.169.0";
+/// What Codex is told of a model no catalog describes.
+const OFFERED: &str = "Offered through the Vela gateway";
 /// The current provider answered nothing usable; another try may.
 struct Unavailable;
 
@@ -925,7 +928,7 @@ fn codex_merge(
             let mut entry = template.clone();
             entry["slug"] = id.as_str().into();
             entry["display_name"] = name.unwrap_or_else(|| id.clone()).into();
-            entry["description"] = "Vela 网关提供的模型".into();
+            entry["description"] = OFFERED.into();
             entry["visibility"] = "list".into();
             if let Some(context) = meta.as_ref().and_then(|m| m.context) {
                 entry["context_window"] = context.into();
@@ -943,7 +946,7 @@ fn codex_merge(
             let mut entry = serde_json::json!({
                 "slug": id,
                 "display_name": name.unwrap_or_else(|| id.clone()),
-                "description": "Vela 网关提供的模型",
+                "description": OFFERED,
                 "supported_reasoning_levels": [],
                 "shell_type": "shell_command",
                 "visibility": "list",
@@ -991,7 +994,9 @@ fn codex_merge(
         }
         entries.push(entry);
     }
-    serde_json::json!({ "models": entries })
+    let mut catalog = serde_json::json!({ "models": entries });
+    english::models(&mut catalog);
+    catalog
 }
 /// The models a provider lists that generate, and what its list declared each
 /// model it named serves, where the list is Gemini's own.
@@ -1666,6 +1671,38 @@ mod tests {
         assert_eq!(list[1]["context_window"], 272_000);
         assert_eq!(efforts(&list[1]), ["low", "medium", "high"]);
         assert_eq!(list[1]["default_reasoning_level"], "medium");
+    }
+    /// The agent is told no name or description in another script: a model's
+    /// is its id. The provider's own catalog is left as it is.
+    #[test]
+    fn codex_catalog_names_a_model_by_its_id_where_its_provider_does_in_chinese() {
+        let upstream = [serde_json::json!({
+            "slug": "fixture-a", "display_name": "通用模型", "description": "日常编码",
+            "base_instructions": "fixture",
+            "supported_reasoning_levels": [
+                {"effort": "low", "description": "快速"},
+                {"effort": "high", "description": "fixture high"}]
+        })];
+        let models = ["fixture-a".to_owned(), "fixture-new".to_owned()];
+        let meta = |id: &str| {
+            (id == "fixture-new").then(|| crate::models_dev::Metadata {
+                model: id.into(),
+                name: Some("新模型".into()),
+                ..Default::default()
+            })
+        };
+        for upstream in [&upstream[..], &[]] {
+            let value = codex_merge(&models, upstream, meta, |_| None);
+            for entry in value["models"].as_array().unwrap() {
+                assert_eq!(entry["display_name"], entry["slug"]);
+                let described = entry["description"].as_str().unwrap();
+                assert!(described == OFFERED || entry["slug"] == described);
+                for level in entry["supported_reasoning_levels"].as_array().unwrap() {
+                    let described = level["description"].as_str().unwrap();
+                    assert!(described.is_ascii() && !described.is_empty());
+                }
+            }
+        }
     }
     #[tokio::test]
     async fn union_is_ordered_exact_and_client_isolated_with_paginated_anthropic_lists() {

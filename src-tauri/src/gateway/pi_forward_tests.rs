@@ -4,6 +4,7 @@
 //! alive, and how a Messages provider is sent its key.
 use super::*;
 use crate::gateway::{
+    english::English,
     model::Edit,
     test_support::{digest, loopback::serve, settled},
     ClientId,
@@ -112,10 +113,8 @@ impl Fixture {
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        tokio::time::timeout(Duration::from_secs(10), request.send())
-            .await
-            .unwrap()
-            .unwrap()
+        let response = tokio::time::timeout(Duration::from_secs(10), request.send()).await;
+        crate::gateway::test_support::in_english(response.unwrap().unwrap()).await
     }
     async fn get(&self, path: &str) -> u16 {
         let request = reqwest::Client::builder()
@@ -451,13 +450,14 @@ async fn json_of(response: Response<WireBody>) -> Value {
 async fn the_gateway_s_own_errors_are_told_pi_in_the_shape_and_words_of_its_protocol() {
     const MESSAGES_PATH: &str = "/v1/messages";
     const GEMINI_PATH: &str = "/v1beta/models/fixture-model:streamGenerateContent";
-    const UNAVAILABLE: &str = "没有可用供应商，请检查队列和熔断状态";
+    const UNAVAILABLE: &str = "No provider can take the request.";
+    const SPENT: &str = "The time set for waiting is used up.";
     let told = |path: &str, response: Response<WireBody>| answer(ClientId::Pi, path, response);
     let unavailable = || {
         error(
             StatusCode::SERVICE_UNAVAILABLE,
             code::NO_PROVIDER,
-            UNAVAILABLE,
+            English::new(UNAVAILABLE),
         )
     };
     assert_eq!(
@@ -480,16 +480,25 @@ async fn the_gateway_s_own_errors_are_told_pi_in_the_shape_and_words_of_its_prot
         error(
             StatusCode::GATEWAY_TIMEOUT,
             code::RETRY_BUDGET_EXHAUSTED,
-            "排队与重试等待预算已耗尽",
+            English::new(SPENT),
         )
     };
     type Made = fn() -> Response<WireBody>;
     let finals: [(Made, &str); 3] = [
-        (budget, "out of budget: 排队与重试等待预算已耗尽"),
-        (stopped, "out of budget: 网关已停止"),
         (
-            || error(StatusCode::CONFLICT, code::CANCELLED, "已取消"),
-            "out of budget: 已取消",
+            budget,
+            "out of budget: The time set for waiting is used up.",
+        ),
+        (stopped, "out of budget: The gateway has stopped."),
+        (
+            || {
+                error(
+                    StatusCode::CONFLICT,
+                    code::CANCELLED,
+                    english!("Cancelled."),
+                )
+            },
+            "out of budget: Cancelled.",
         ),
     ];
     for (made, message) in finals {
@@ -507,10 +516,10 @@ async fn the_gateway_s_own_errors_are_told_pi_in_the_shape_and_words_of_its_prot
     }
     assert_eq!(
         json_of(told(GEMINI_PATH, budget())).await,
-        json!({"error": {"code": 504, "message": "out of budget: 排队与重试等待预算已耗尽", "status": "DEADLINE_EXCEEDED"}})
+        json!({"error": {"code": 504, "message": format!("out of budget: {SPENT}"), "status": "DEADLINE_EXCEEDED"}})
     );
     // A quota found spent says so in OpenAI's code, which pi stops on.
-    let quota = "insufficient_quota: 本次额度查询确认耗尽，没有可用的替代供应商";
+    let quota = "insufficient_quota: The provider's quota was checked and is used up, and no other provider can take the request.";
     assert_eq!(
         json_of(told(MESSAGES_PATH, quota_spent())).await,
         json!({"type": "error", "error": {"type": "rate_limit_error", "message": quota}})
@@ -545,11 +554,11 @@ async fn the_gateway_s_own_errors_are_told_pi_in_the_shape_and_words_of_its_prot
         for path in [MESSAGES_PATH, GEMINI_PATH] {
             assert_eq!(
                 json_of(answer(client, path, budget())).await,
-                json!({"error": {"type": "vela_gateway", "code": "RETRY_BUDGET_EXHAUSTED", "message": "排队与重试等待预算已耗尽"}})
+                json!({"error": {"type": "vela_gateway", "code": "RETRY_BUDGET_EXHAUSTED", "message": SPENT}})
             );
             assert_eq!(
                 json_of(answer(client, path, quota_spent())).await["error"]["message"],
-                "本次额度查询确认耗尽，没有可用的替代供应商"
+                "The provider's quota was checked and is used up, and no other provider can take the request."
             );
         }
     }
@@ -805,4 +814,34 @@ async fn a_test_before_pi_has_asked_anything_carries_the_installed_pi_s_agent() 
     assert_eq!(target.headers["x-goog-api-key"], "fixture-key-0");
     assert!(!target.headers.contains_key(header::AUTHORIZATION));
     assert!(!target.headers.contains_key("x-api-key"));
+}
+
+#[tokio::test]
+async fn an_upstream_s_chinese_errors_reach_pi_in_english_in_each_of_its_protocols() {
+    let port = crate::gateway::english_tests::chinese_upstream().await;
+    let message = |name: &'static str| move |prompt: &str| json!({"model": "fixture-model", "stream": true, name: [{"role": "user", "content": prompt}]});
+    for (protocol, base, path) in [
+        ("responses", "/v1", "/v1/responses"),
+        ("chat_completions", "/v1", "/v1/chat/completions"),
+        ("messages", "/v1", "/v1/messages"),
+        (
+            "gemini_native",
+            "",
+            "/v1beta/models/fixture-model:streamGenerateContent?alt=sse",
+        ),
+    ] {
+        let f = fixture().await;
+        f.save(
+            protocol,
+            format!("http://127.0.0.1:{port}{base}"),
+            json!({}),
+        );
+        f.start().await;
+        let name = if protocol == "responses" {
+            "input"
+        } else {
+            "messages"
+        };
+        crate::gateway::english_tests::is_told_in_english(&f.pi, path, message(name)).await;
+    }
 }

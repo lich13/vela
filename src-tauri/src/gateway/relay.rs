@@ -22,6 +22,9 @@ pub(super) struct FrameSender {
     pub(super) tx: tokio::sync::mpsc::Sender<ForwardFrame>,
     pub(super) ack: watch::Receiver<u64>,
     pub(super) seq: u64,
+    /// Puts what the body says of an error into English, where the body is
+    /// one that may say one.
+    pub(super) english: Option<super::english::Filter>,
 }
 impl FrameSender {
     fn is_closed(&self) -> bool {
@@ -73,7 +76,60 @@ pub(super) async fn finish_delivery(
         }
     }
 }
+/// Hands the client a frame of the body, in English where it says an error:
+/// every frame goes this way, the ones that end the body included. What
+/// `FrameSender::english` keeps for the rest of an event is no delivery.
 pub(super) async fn send_frame(
+    sender: &mut FrameSender,
+    frame: Result<hyper::body::Frame<Bytes>, BoxError>,
+    terminal: bool,
+    complete: bool,
+    activity: &super::wire_progress::Activity,
+    seconds: u64,
+) -> Result<(), DownstreamEnd> {
+    use hyper::body::Frame;
+    let Some(english) = &mut sender.english else {
+        return hand_frame(sender, frame, terminal, complete, activity, seconds).await;
+    };
+    let (told, last) = match frame.map(Frame::into_data) {
+        Ok(Ok(data)) => match english.feed(data) {
+            Ok(told) if complete => ([told, english.rest()].concat().into(), None),
+            Ok(told) => (told, None),
+            // It would be no answer to the client either.
+            Err(error) => (Bytes::new(), Some(Err(error.into()))),
+        },
+        Ok(Err(trailers)) => (english.rest(), Some(Ok(trailers))),
+        Err(error) => (english.rest(), Some(Err(error))),
+    };
+    let Some(last) = last else {
+        if told.is_empty() && !terminal && !complete {
+            return Ok(());
+        }
+        let told = Ok(Frame::data(told));
+        return hand_frame(sender, told, terminal, complete, activity, seconds).await;
+    };
+    if !told.is_empty() {
+        let told = Ok(Frame::data(told));
+        hand_frame(sender, told, terminal, false, activity, seconds).await?;
+    }
+    hand_frame(sender, last, terminal, complete, activity, seconds).await
+}
+/// Hands the client what is still kept of the body, which ends here.
+async fn send_rest(
+    sender: &mut FrameSender,
+    protocol: &super::protocol::Protocol,
+    activity: &super::wire_progress::Activity,
+    seconds: u64,
+) -> Result<(), DownstreamEnd> {
+    let rest = sender.english.as_mut().map(super::english::Filter::rest);
+    let Some(rest) = rest.filter(|rest| !rest.is_empty()) else {
+        return Ok(());
+    };
+    let rest = Ok(hyper::body::Frame::data(rest));
+    let terminal = protocol.terminal_observed();
+    hand_frame(sender, rest, terminal, false, activity, seconds).await
+}
+async fn hand_frame(
     sender: &mut FrameSender,
     frame: Result<hyper::body::Frame<Bytes>, BoxError>,
     terminal: bool,
@@ -301,6 +357,7 @@ pub(super) async fn relay(relay: Relay) {
             // the relay have all been sent. Some upstreams keep the
             // connection open long after it; stop reading and release it.
             protocol.finish_at_terminal(Some(status.as_u16()));
+            let _ = send_rest(&mut sender, &protocol, &activity, cfg.idle_seconds).await;
             break;
         }
         if disconnected || sender.is_closed() {
@@ -405,6 +462,13 @@ pub(super) async fn relay(relay: Relay) {
                 );
                 // EOF may finish a JSON value or an SSE event without a
                 // trailing newline. All preceding body frames were acknowledged.
+                if let Err(reason) =
+                    send_rest(&mut sender, &protocol, &activity, cfg.idle_seconds).await
+                {
+                    reason.record(&delivery, &mut protocol);
+                    disconnected = true;
+                    break;
+                }
                 delivery.handed(0, protocol.terminal_observed());
                 protocol.output_handed(protocol.business_observed());
                 break;

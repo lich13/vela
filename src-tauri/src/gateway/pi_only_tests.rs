@@ -110,7 +110,7 @@ impl Fixture {
         gateway.0.inner.lock().store.local_token.clone()
     }
     async fn send(&self, token: &str) -> reqwest::Response {
-        reqwest::Client::builder()
+        let response = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(15))
             .build()
@@ -123,7 +123,8 @@ impl Fixture {
             .json(&json!({"model": "c-one", "input": "fixture"}))
             .send()
             .await
-            .unwrap()
+            .unwrap();
+        super::test_support::in_english(response).await
     }
     /// A Responses WebSocket opened on Codex's gateway with `token`, or
     /// `None` when the gateway does not let it in.
@@ -309,7 +310,10 @@ async fn run_for_pi_alone_the_gateway_serves_the_keys_of_pi_s_links_and_nothing_
         assert_eq!(response.status(), 503);
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["error"]["code"], code::PI_ONLY);
-        assert_eq!(body["error"]["message"], "Codex 网关仅为 pi 开启");
+        assert_eq!(
+            body["error"]["message"],
+            "The Codex gateway is on for pi alone."
+        );
     }
     assert_eq!(*seen.lock(), 0);
     let response = f.send(&key.token).await;

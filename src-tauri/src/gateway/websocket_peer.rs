@@ -117,6 +117,9 @@ pub(super) struct Peer {
     pub(super) response_identifiers: HeaderMap,
     /// Whose login an account provider's connection was opened as.
     pub(super) login: Option<String>,
+    /// Set on the client's own socket: the errors sent on it are told to it
+    /// in English.
+    pub(super) audience: Option<super::english::Audience>,
 }
 impl Peer {
     pub(super) fn new<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
@@ -191,9 +194,28 @@ impl Peer {
             activity,
             response_identifiers: HeaderMap::new(),
             login: None,
+            audience: None,
         }
     }
+    /// The frame as it is sent, of the kind it came as.
+    fn told(&self, frame: Frame) -> Frame {
+        let Some(audience) = &self.audience else {
+            return frame;
+        };
+        match frame.opcode() {
+            OpCode::Text => audience.message(frame.payload()).map(Frame::text),
+            OpCode::Binary => audience.message(frame.payload()).map(Frame::binary),
+            OpCode::Close => frame
+                .close_code()
+                .zip(frame.close_reason().ok().flatten())
+                .and_then(|(code, reason)| Some(Frame::close(code, audience.reason(reason)?))),
+            _ => None,
+        }
+        .unwrap_or(frame)
+    }
+    /// Every frame to the peer goes this way, the ones that close it too.
     pub(super) async fn send(&self, frame: Frame) -> Result<(), Failure> {
+        let frame = self.told(frame);
         let closing = frame.opcode() == OpCode::Close;
         let mut closed = self.closed.clone();
         let sending = async {

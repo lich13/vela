@@ -10,7 +10,7 @@ pub(super) use crate::gateway::test_support::scoped::{server, LoopbackServer};
 use crate::gateway::test_support::{downstream::recorded, UsageFixture as Fixture};
 use crate::usage::model::Record;
 use http_body_util::BodyExt;
-use hyper::{body::Incoming, Request, Response, StatusCode};
+use hyper::{Request, Response, StatusCode};
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use parking_lot::Mutex;
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -220,7 +220,7 @@ fn add_provider(fixture: &Fixture, base_url: String, token: &str, protocol: Prot
     });
 }
 
-async fn gateway_request(gateway: &Gateway, path: &str, body: &[u8]) -> Response<Incoming> {
+async fn gateway_request(gateway: &Gateway, path: &str, body: &[u8]) -> Response<replay::WireBody> {
     let client: HttpClient =
         Client::builder(TokioExecutor::new()).build(Connector::new(Duration::from_secs(2), 0));
     let token = {
@@ -236,13 +236,11 @@ async fn gateway_request(gateway: &Gateway, path: &str, body: &[u8]) -> Response
         .header("content-type", "application/json")
         .body(replay::full(body.to_vec()))
         .unwrap();
-    tokio::time::timeout(WAIT, client.request(request))
-        .await
-        .unwrap()
-        .unwrap()
+    let response = tokio::time::timeout(WAIT, client.request(request)).await;
+    super::test_support::english(response.unwrap().unwrap()).await
 }
 
-async fn response_bytes(response: Response<Incoming>) -> Vec<u8> {
+async fn response_bytes(response: Response<replay::WireBody>) -> Vec<u8> {
     tokio::time::timeout(WAIT, response.into_body().collect())
         .await
         .unwrap()
@@ -765,7 +763,8 @@ async fn clearing_endpoints_of_running_messages_provider_keeps_imported_auth_and
 async fn unanswerable(gateway: &Gateway) {
     let response = gateway_request(gateway, "/v1/responses", RESPONSES_REQUEST).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert!(String::from_utf8_lossy(&response_bytes(response).await).contains("没有可用供应商"));
+    assert!(String::from_utf8_lossy(&response_bytes(response).await)
+        .contains("No provider is available"));
 }
 
 #[tokio::test]
