@@ -137,17 +137,20 @@ struct Title {
     #[serde(skip_serializing_if = "Option::is_none")]
     refreshed_at: Option<String>,
 }
+/// An account's name, or in the language shown what stands for one: pi's come
+/// after the provider they are of.
+pub(crate) fn shown_name(name: &str) -> String {
+    let parts = name.split(" · ").map(|part| match part {
+        part if UNNAMED.contains(&part) => said(part),
+        part => part.into(),
+    });
+    parts.collect::<Vec<_>>().join(" · ")
+}
 impl Title {
     /// The title in the language shown, its plan with the brackets around it.
     fn shown(&self) -> Self {
         Self {
-            name: self.name.as_deref().map(|name| {
-                let parts = name.split(" · ").map(|part| match part {
-                    part if UNNAMED.contains(&part) => said(part),
-                    part => part.into(),
-                });
-                parts.collect::<Vec<_>>().join(" · ")
-            }),
+            name: self.name.as_deref().map(shown_name),
             plan: self.plan.as_ref().map(|plan| tr!("{}（{}）", "", plan)),
             ..self.clone()
         }
