@@ -196,7 +196,6 @@ async fn wait_for_sentinel(
         loop {
             let change = receiver.recv().await.expect("diagnostic writer closed");
             assert!(change.error.is_none(), "diagnostic persistence failed");
-            assert!(!change.notify, "synthetic diagnostics must never notify");
             if change.record.as_ref().is_some_and(|record| record.id == id) {
                 return change;
             }
@@ -213,8 +212,7 @@ async fn settle_diagnostics(
     let marker = sentinel();
     let marker_id = marker.id.clone();
     fixture.events.emit(marker);
-    let change = wait_for_sentinel(receiver, &marker_id).await;
-    assert!(!change.notify, "fixture sentinel must not notify");
+    wait_for_sentinel(receiver, &marker_id).await;
     let page = fixture.events.query(EventFilter::default());
     let jsonl = std::fs::read_to_string(fixture.dir.path().join("events/diagnostics.jsonl"))
         .expect("diagnostic JSONL should be durable");

@@ -171,12 +171,6 @@ fn assert_reason_count(snapshot: &DiagnosticSnapshot, reason: Reason, expected: 
         record_count(&snapshot.reopened, reason),
     ];
     assert_eq!(counts, [expected; 4], "unexpected {reason:?} counts");
-    let notifications = snapshot
-        .changes
-        .iter()
-        .filter(|change| change.notify)
-        .count();
-    assert_eq!(notifications, 0, "synthetic routing diagnostics notified");
 }
 
 fn has_persisted_route(
@@ -350,7 +344,7 @@ async fn ordinary_successful_routing_results_are_silent_after_five_repeats() {
             change.record.as_ref().and_then(|record| {
                 (record.reason == Reason::ThreadRouting).then(|| {
                     format!(
-                        "decision={:?}, evidence={:?}, notify={}",
+                        "decision={:?}, evidence={:?}",
                         record
                             .details
                             .routing
@@ -360,8 +354,7 @@ async fn ordinary_successful_routing_results_are_silent_after_five_repeats() {
                             .details
                             .routing
                             .as_ref()
-                            .map(|routing| &routing.evidence),
-                        change.notify
+                            .map(|routing| &routing.evidence)
                     )
                 })
             })
@@ -377,14 +370,12 @@ async fn ordinary_successful_routing_results_are_silent_after_five_repeats() {
     let reopened = events::Service::new(&events_dir);
     let reopened_count = routing_count_in_memory(&reopened);
 
-    let notification_count = changes.iter().filter(|change| change.notify).count();
     assert!(
-        notification_count == 0
-            && emitted_routing.is_empty()
+        emitted_routing.is_empty()
             && in_memory_count == 0
             && persisted_routing_count == 0
             && reopened_count == 0,
-        "ordinary success must stay silent across the settled queue: notifications={notification_count}, broadcast routing events={}, in-memory={in_memory_count}, persisted={persisted_routing_count}, reopened={reopened_count}; emitted={emitted_routing:?}",
+        "ordinary success must stay silent across the settled queue: broadcast routing events={}, in-memory={in_memory_count}, persisted={persisted_routing_count}, reopened={reopened_count}; emitted={emitted_routing:?}",
         emitted_routing.len()
     );
 }

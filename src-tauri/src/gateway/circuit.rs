@@ -244,6 +244,12 @@ impl Circuit {
     pub fn take_open_event(&self) -> Option<crate::events::Record> {
         self.0.lock().open_event.take()
     }
+    pub(super) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+    pub(super) fn closed(&self) -> bool {
+        self.0.lock().phase == CircuitState::Closed
+    }
     pub fn health(&self) -> Health {
         let mut s = self.0.lock();
         let now = Instant::now();

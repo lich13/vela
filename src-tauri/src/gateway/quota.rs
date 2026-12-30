@@ -130,6 +130,9 @@ impl Service {
     pub fn subscribe(&self) -> broadcast::Receiver<QuotaView> {
         self.0.events.subscribe()
     }
+    pub fn interval(&self) -> u64 {
+        self.0.interval.load(Ordering::Relaxed)
+    }
     pub fn set_interval(&self, seconds: u64) {
         self.0.interval.store(seconds, Ordering::Relaxed);
         for e in self.0.entries.lock().values_mut() {

@@ -60,6 +60,9 @@ pub(crate) enum Event<'a> {
     PiQuota {
         changed: bool,
     },
+    /// Something to notify the user of, for the host itself: no window is
+    /// told, here or at the far end of a channel.
+    Notify(&'a crate::notice::Sent),
 }
 impl Event<'_> {
     pub(crate) const fn name(&self) -> &'static str {
@@ -82,6 +85,7 @@ impl Event<'_> {
             Self::AntigravityQuota { .. } => "antigravity-quota",
             Self::PiAuth(_) => "pi-auth-state",
             Self::PiQuota { .. } => "pi-quota",
+            Self::Notify(_) => crate::wire::NOTICE,
         }
     }
 }
@@ -110,6 +114,7 @@ impl serde::Serialize for Event<'_> {
             Self::AntigravityQuota { changed } | Self::PiQuota { changed } => {
                 serde_json::json!({"changed": changed}).serialize(serializer)
             }
+            Self::Notify(sent) => sent.serialize(serializer),
         }
     }
 }
@@ -318,6 +323,7 @@ impl Runtime {
         for gateway in self.gateways() {
             gateway.report_diagnostics();
         }
+        self.watch_notices();
         {
             let freeze = self.gateway.freeze_gate();
             let mut freeze_events = freeze.subscribe();
@@ -582,12 +588,76 @@ impl Runtime {
                 for gateway in runtime.gateways() {
                     gateway.follow_keys();
                 }
+                // And what is over by now of what the user was notified of.
+                let notices = runtime.diagnostics.notices();
+                if notices.any() {
+                    for gateway in runtime.gateways() {
+                        gateway.report_diagnostics();
+                    }
+                    notices.settle();
+                }
                 runtime.sink.tick();
             }
         });
         Ok(())
     }
 
+    /// Passes on what there is to notify of, and looks for what no request
+    /// tells of: every minute at the clients' files and logins, every ten at
+    /// what is left of the providers' quotas.
+    fn watch_notices(self: &Arc<Self>) {
+        let notices = self.diagnostics.notices().clone();
+        let sink = self.sink.clone();
+        tokio::spawn(async move {
+            let mut told = notices.subscribe();
+            let run = notices.run().to_owned();
+            loop {
+                match told.recv().await {
+                    Ok(notice) => sink.emit(Event::Notify(&crate::notice::Sent {
+                        run: run.clone(),
+                        notice,
+                    })),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            let mut watches = Vec::new();
+            while !runtime.quitting.load(Ordering::Relaxed) {
+                tokio::time::sleep(CLIENT_LOOKS).await;
+                let r = runtime.clone();
+                let looked = tokio::task::spawn_blocking(move || {
+                    r.look_at_clients(&mut watches);
+                    watches
+                });
+                watches = looked.await.unwrap_or_default();
+            }
+        });
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            while !runtime.quitting.load(Ordering::Relaxed) {
+                tokio::time::sleep(QUOTA_LOOKS).await;
+                for gateway in runtime.gateways() {
+                    gateway.read_quotas().await;
+                }
+            }
+        });
+    }
+    fn look_at_clients(&self, watches: &mut Vec<gateway::watched::Taken>) {
+        let gateways = self.gateways();
+        watches.resize_with(gateways.len(), Default::default);
+        for (gateway, before) in gateways.iter().zip(watches) {
+            gateway.watch_client(before);
+        }
+        self.diagnostics.notices().stand(
+            gateway::ClientId::Claude,
+            None,
+            crate::notice::Reason::LoginExpired,
+            claude_auth::login_expired(&self.data),
+        );
+    }
     /// One round of the poll of Antigravity's login. One newly found in use is
     /// taken to have been so since `since`, or since now.
     async fn poll_antigravity(
@@ -665,6 +735,7 @@ impl Runtime {
             };
             if let Err(e) = outcome {
                 let e = AppError::new(&e.code, &format!("{}：{}", client.name(), e.message));
+                self.not_started(client, &e, true);
                 if let Some(record) = events::Record::configuration_failure(client, &e, true) {
                     self.diagnostics.emit(record);
                 }
@@ -674,6 +745,14 @@ impl Runtime {
             }
             self.publish_gateway(self.gateway(client));
         }
+    }
+
+    /// Notifies of `client`'s gateway not starting, or not coming back with
+    /// Vela where `resuming`.
+    pub(crate) fn not_started(&self, client: gateway::ClientId, error: &AppError, resuming: bool) {
+        let port = self.gateway.listener_view().port;
+        let notices = self.diagnostics.notices();
+        notices.not_started(client, error, port, resuming);
     }
 
     /// Passes on what the journal, the provider tests and the usage store
@@ -1158,6 +1237,12 @@ pub(crate) async fn follow_gateway(
     }
 }
 
+/// Between two looks at the clients' files and logins, which are read whether
+/// or not a window is open.
+const CLIENT_LOOKS: std::time::Duration = std::time::Duration::from_secs(60);
+/// Between two looks at what is left of the providers' quotas.
+const QUOTA_LOOKS: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// How long the usage store goes untidied while nothing calls for it. Records
 /// grow old with nothing written: after a week their details are put away,
 /// and after a month they join the totals of their day.
@@ -1610,6 +1695,82 @@ mod poll_tests {
         assert!(!should_poll_editor_configs(false, false));
         assert!(should_poll_editor_configs(true, false));
         assert!(should_poll_editor_configs(false, true));
+    }
+
+    /// Keeps the notices it is handed.
+    #[derive(Default)]
+    struct Told(parking_lot::Mutex<Vec<crate::notice::Sent>>);
+    impl Sink for Told {
+        fn emit(&self, event: Event<'_>) {
+            if let Event::Notify(sent) = event {
+                self.0.lock().push(sent.clone());
+            }
+        }
+        fn attentive(&self) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn notices_are_passed_on_and_looked_for_with_nobody_watching() {
+        use crate::{
+            gateway::{form, free_port, Edit, Settings},
+            notice::Reason,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let codex = home.join(".codex");
+        let config = codex.join("config.toml");
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::write(&config, "model_provider = 'custom'\n[model_providers.custom]\nbase_url = 'https://one.example.invalid'\nexperimental_bearer_token = 'fixture'\n").unwrap();
+        let told = Arc::new(Told::default());
+        let runtime = Runtime::at(told.clone(), home, codex.clone()).unwrap();
+        let gateway = &runtime.gateway;
+        let settings = Settings {
+            port: free_port(),
+            ..gateway.view().settings
+        };
+        for edit in [Edit::Settings { settings }, form(serde_json::json!({}))] {
+            let revision = gateway.view().revision;
+            gateway.edit(edit, &revision, &codex).unwrap();
+        }
+        gateway
+            .start(&gateway.view().revision, &codex)
+            .await
+            .unwrap();
+
+        tokio::time::pause();
+        runtime.watch_notices();
+        tokio::task::yield_now().await;
+        // The looks are made on threads of their own, which no paused clock
+        // waits for.
+        let settled = async || {
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(1));
+                tokio::task::yield_now().await;
+            }
+            std::mem::take(&mut *told.0.lock())
+        };
+        let failed = AppError::new(code::PORT, "fixture");
+        runtime.not_started(gateway::ClientId::Claude, &failed, true);
+        let sent = settled().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].run, runtime.diagnostics.notices().run());
+        assert_eq!(sent[0].notice.reason, Reason::PortInUse);
+        assert_eq!(sent[0].notice.port, Some(gateway.listener_view().port));
+
+        let ours = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, ours.replace("http://127.0.0.1", "https://taken")).unwrap();
+        let mut sent = Vec::new();
+        for _ in 0..50 {
+            tokio::time::advance(CLIENT_LOOKS).await;
+            sent = settled().await;
+            if !sent.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].notice.reason, Reason::ConfigTaken);
     }
 
     /// Has a usage store hold its reading as soon as Antigravity's accounts

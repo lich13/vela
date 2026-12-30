@@ -111,6 +111,26 @@ pub(crate) fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
+/// What notice was given of in the gateway's name, as each stands now.
+pub(crate) fn told(gateway: &Gateway) -> Vec<(crate::notice::Reason, crate::notice::State)> {
+    notices(gateway)
+        .iter()
+        .map(|notice| (notice.reason, notice.state))
+        .collect()
+}
+pub(crate) fn notices(gateway: &Gateway) -> Vec<crate::notice::Notice> {
+    let events = gateway.0.diagnostics.lock().clone().unwrap();
+    let missed = events.notices().missed(&crate::notice::Since {
+        run: Some(String::new()),
+        seq: 0,
+    });
+    missed
+        .notices
+        .into_iter()
+        .map(|notice| serde_json::from_value(notice).unwrap())
+        .collect()
+}
+
 /// Tells a test that the value holding it was released.
 pub(crate) struct NotifyOnDrop(pub std::sync::Arc<tokio::sync::Notify>);
 

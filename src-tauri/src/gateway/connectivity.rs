@@ -183,13 +183,7 @@ pub(super) async fn settle(
                 budget.describe(Some(&route.provider.id), model, "held");
                 pause = Some(budget.execution());
                 if !held.swap(true, Ordering::SeqCst) {
-                    report(
-                        gateway,
-                        route,
-                        Reason::NetworkHold,
-                        Action::Waiting,
-                        "网络不通，请求已暂存，恢复后自动重发",
-                    );
+                    report(gateway, route, Reason::NetworkHold, Action::Waiting);
                 }
             }
             _ => {}
@@ -257,7 +251,6 @@ async fn probe(
                             &route,
                             Reason::NetworkRestored,
                             Action::RetryingSame,
-                            "网络已恢复，已重发暂存请求",
                         );
                     }
                     return;
@@ -324,8 +317,8 @@ async fn reachable(route: &Route) -> bool {
     )
 }
 
-fn report(gateway: &Gateway, route: &Route, reason: Reason, action: Action, text: &str) {
-    let mut record = Record::new(
+fn report(gateway: &Gateway, route: &Route, reason: Reason, action: Action) {
+    let record = Record::new(
         Some(route.client_id),
         Some(&route.provider.id),
         None,
@@ -334,17 +327,6 @@ fn report(gateway: &Gateway, route: &Route, reason: Reason, action: Action, text
         None,
         None,
     );
-    let provider = crate::events::safe_message(&route.provider.name).unwrap_or_else(|| {
-        let short: String = route.provider.id.chars().take(8).collect();
-        format!("供应商 {short}")
-    });
-    record.notification_message = Some(format!(
-        "{} · {provider}：{text}",
-        record
-            .client_id
-            .map(crate::events::JournalClient::name)
-            .unwrap_or("应用")
-    ));
     if let Some(events) = gateway.0.diagnostics.lock().as_ref() {
         events.emit(record);
     }

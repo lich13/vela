@@ -53,7 +53,6 @@ async fn next_change(receiver: &mut tokio::sync::broadcast::Receiver<Change>) ->
 
 async fn next_record(receiver: &mut tokio::sync::broadcast::Receiver<Change>) -> EventRecord {
     let change = next_change(receiver).await;
-    assert!(!change.notify, "request interruptions must never notify");
     change.record.unwrap()
 }
 
@@ -235,20 +234,7 @@ async fn diagnostics_without_subscribers_do_not_block_delivery_or_expected_close
 }
 
 #[tokio::test]
-async fn request_interruption_is_never_notifiable_and_only_same_codes_merge_for_60_seconds() {
-    for action in [
-        Action::TryingNext,
-        Action::Returned,
-        Action::Waiting,
-        Action::Stopped,
-        Action::Routed,
-        Action::Reconnecting,
-        Action::RetryingSame,
-        Action::NotRetried,
-    ] {
-        assert!(!Reason::RequestInterrupted.notifiable(action));
-    }
-
+async fn only_request_interruptions_of_the_same_code_merge_for_60_seconds() {
     let dir = tempfile::tempdir().unwrap();
     let events = EventService::new(dir.path());
     let mut receiver = events.subscribe();
@@ -285,7 +271,6 @@ async fn request_interruption_is_never_notifiable_and_only_same_codes_merge_for_
         record.details.counted_failure = Some(false);
         events.emit(record);
         let change = next_change(&mut receiver).await;
-        assert!(!change.notify);
         assert!(change.record.is_some());
     }
 

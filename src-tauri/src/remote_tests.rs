@@ -818,6 +818,84 @@ async fn of_two_aliases_that_answer_only_the_chosen_one_is_heard() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_connection_for_notices_asks_for_what_was_missed_and_hears_the_rest_until_it_ends() {
+    let (dialer, mut dialed) = pipes(Plan {
+        refused: vec![HOST],
+        said: "fixture: gone",
+    });
+    let target = target(Some(SPARE));
+    let since = Since {
+        run: Some("fixture-run".into()),
+        seq: 7,
+    };
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let (missed, rest) = (heard.clone(), heard.clone());
+    let listening = listen(
+        &target,
+        &dialer,
+        &since,
+        move |answer| missed.lock().push(json!(answer.latest)),
+        move |notice| rest.lock().push(notice),
+    );
+    let serving = async {
+        assert_eq!(dialed.recv().await.unwrap().alias, HOST);
+        let mut far = dialed.recv().await.unwrap();
+        assert_eq!(far.alias, SPARE);
+        // It is the first request, and there is no handshake.
+        let request = far.next().await.unwrap();
+        assert_eq!(request.command, wire::WATCH_NOTICES);
+        assert!(request.internal);
+        assert_eq!(request.args, json!({"run": "fixture-run", "seq": 7}));
+        // What comes ahead of the answer waits for it.
+        for reply in [
+            told("system-notice", json!(9)),
+            told("switch-state", json!("no window is here")),
+        ] {
+            wire::write(&mut far.stream, &reply).await.unwrap();
+        }
+        far.answer(
+            request.id,
+            json!({"run": "fixture-run", "latest": 8, "notices": []}),
+        )
+        .await;
+        let notice = told("system-notice", json!(10));
+        wire::write(&mut far.stream, &notice).await.unwrap();
+        // A minute goes by before it is asked for a sign of life.
+        let quiet = Instant::now();
+        assert_eq!(far.next().await.unwrap().command, PING);
+        assert!(quiet.elapsed() >= NOTICES_QUIET);
+        drop(far);
+    };
+    let (ended, ()) = tokio::join!(listening, serving);
+    assert_eq!(ended.code, SSH);
+    assert!(ended.message.ends_with("fixture: gone"), "{ended:?}");
+    assert_eq!(*heard.lock(), [json!(8), json!(9), json!(10)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_knows_no_notices_says_so_and_its_other_alias_is_not_tried() {
+    let (dialer, mut dialed) = pipes(Plan::default());
+    let target = target(Some(SPARE));
+    let since = Since::default();
+    let listening = listen(&target, &dialer, &since, |_| panic!(), |_| panic!());
+    let serving = async {
+        let mut far = dialed.recv().await.unwrap();
+        let request = far.next().await.unwrap();
+        let refused = wire::Reply::Answer {
+            id: request.id,
+            result: None,
+            error: Some(crate::rpc::unsupported()),
+        };
+        wire::write(&mut far.stream, &refused).await.unwrap();
+        // The connection is ended at once.
+        assert!(far.next().await.is_none());
+    };
+    let (ended, ()) = tokio::join!(listening, serving);
+    assert_eq!(ended.code, code::UNSUPPORTED);
+    assert!(dialed.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_fallback_that_answers_first_is_the_connection_and_the_first_alias_is_dropped() {
     let (dialer, mut dialed) = pipes(Plan::default());
     let heard = Arc::new(Heard::default());

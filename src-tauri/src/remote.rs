@@ -4,6 +4,7 @@
 //! cross it.
 use crate::{
     errors::code,
+    notice::{Missed, Since},
     storage::{AppError, Result},
     wire::{self, Capabilities},
 };
@@ -49,6 +50,9 @@ const HEAD_START: Duration = Duration::from_secs(2);
 /// How long a connection is quiet, with nothing arriving and nothing asked of
 /// it, before it is asked whether it is still there.
 const QUIET: Duration = Duration::from_secs(5);
+/// The same of a connection that only hears of notices: nobody waits on it,
+/// and `ssh` itself finds out sooner that the way there is gone.
+const NOTICES_QUIET: Duration = Duration::from_secs(60);
 /// What a quiet connection is asked. It names no command of any server, so
 /// each answers at once that it does not support it, which is all it is for.
 pub(crate) const PING: &str = "system.ping";
@@ -341,7 +345,13 @@ struct Link {
 }
 
 impl Link {
-    fn start(alias: &str, transport: Transport, listener: Arc<dyn Listener>) -> Arc<Self> {
+    /// A connection quiet for `quiet` is asked whether it is still there.
+    fn start(
+        alias: &str,
+        transport: Transport,
+        listener: Arc<dyn Listener>,
+        quiet: Duration,
+    ) -> Arc<Self> {
         let (requests, queue) = mpsc::unbounded_channel();
         let pulse = Arc::new(Pulse {
             last: Mutex::new(Instant::now()),
@@ -370,7 +380,7 @@ impl Link {
             broken.clone(),
         ));
         let writer = tokio::spawn(transmit(transport.writer, queue, broken));
-        let watch = tokio::spawn(keep_watch(Arc::downgrade(&link), pulse));
+        let watch = tokio::spawn(keep_watch(Arc::downgrade(&link), pulse, quiet));
         *link.tasks.lock() = vec![
             reader.abort_handle(),
             writer.abort_handle(),
@@ -512,6 +522,23 @@ impl Link {
         }
     }
 
+    /// Tells the listener of all there is from here on: what the server told
+    /// since its first answer, then the rest, and the end, exactly once and
+    /// wherever around these lines it falls. The error of one that has ended
+    /// by now.
+    fn go_online(&self) -> Result<()> {
+        self.online.store(true, Ordering::SeqCst);
+        self.release();
+        let ended = match &*self.waiting.lock() {
+            Waiting::Closed(error) => error.clone(),
+            Waiting::Open(_) => return Ok(()),
+        };
+        if self.online.swap(false, Ordering::SeqCst) {
+            self.listener.offline(&ended);
+        }
+        Err(ended)
+    }
+
     /// The error of a connection that ended, with what the transport said.
     fn lost(&self, said: &str) -> AppError {
         let what = if self.online.load(Ordering::SeqCst) {
@@ -616,13 +643,13 @@ async fn transmit(
 /// Ends a connection that has gone silent. Whatever arrives shows it alive,
 /// and a request under way is left to its own patience: the server may work
 /// on it for minutes, and what is written after it waits behind its bytes. So
-/// only a connection with nothing asked of it and nothing heard for `QUIET`
+/// only a connection with nothing asked of it and nothing heard for `quiet`
 /// is asked for a sign of life, and ended when `SILENCE` later there has been
 /// none, with still nothing asked of it.
-async fn keep_watch(link: Weak<Link>, pulse: Arc<Pulse>) {
+async fn keep_watch(link: Weak<Link>, pulse: Arc<Pulse>, quiet: Duration) {
     loop {
         let seen = pulse.last();
-        tokio::time::sleep_until(seen + QUIET).await;
+        tokio::time::sleep_until(seen + quiet).await;
         // Heard of from here on, so that the quiet is counted anew from
         // whatever arrives and not from the end of the wait for it.
         let alive = pulse.beats.notified();
@@ -630,7 +657,7 @@ async fn keep_watch(link: Weak<Link>, pulse: Arc<Pulse>) {
             let Some(link) = link.upgrade() else { return };
             if link.busy() {
                 drop(link);
-                tokio::time::sleep(QUIET).await;
+                tokio::time::sleep(quiet).await;
                 continue;
             }
             if pulse.last() != seen {
@@ -791,76 +818,20 @@ impl Channel {
             }
             *current = Some((link.clone(), capabilities.clone()));
         }
-        // `connected` comes first, so an end that falls anywhere around these
-        // lines is still reported after it, and exactly once.
+        // `connected` comes first: its end is reported after it.
         self.listener.connected(&capabilities, &route);
-        link.online.store(true, Ordering::SeqCst);
-        // What the server told since its handshake follows, then the rest.
-        link.release();
-        let ended = match &*link.waiting.lock() {
-            Waiting::Closed(error) => Some(error.clone()),
-            Waiting::Open(_) => None,
-        };
-        if let Some(error) = ended {
-            if link.online.swap(false, Ordering::SeqCst) {
-                self.listener.offline(&error);
-            }
-            return Err(error);
-        }
+        link.go_online()?;
         Ok((link, capabilities))
     }
 
-    /// Connects by the first alias, and by the fallback beside it once the
-    /// first has gone `HEAD_START` without an answer, or at once when it
-    /// could not be reached. Whichever answers its handshake first is the
-    /// connection, and the other is dropped unheard, which ends its
-    /// transport. A server's own refusal settles it as well: the other alias
-    /// would reach the same server.
     async fn dial(&self) -> Result<Dialed> {
-        check_alias(&self.target.host)?;
-        let Some(fallback) = &self.target.fallback else {
-            return self.handshake(&self.target.host, false).await;
-        };
-        check_alias(fallback)?;
-        let first = self.handshake(&self.target.host, false);
-        tokio::pin!(first);
-        let early = tokio::select! {
-            biased;
-            settled = &mut first => Some(settled),
-            _ = tokio::time::sleep(HEAD_START) => None,
-        };
-        match early {
-            Some(Err(first)) if first.code == SSH => {
-                let second = self.handshake(fallback, true).await;
-                return second.map_err(|second| neither(first, second, true));
-            }
-            Some(settled) => return settled,
-            None => {}
-        }
-        let second = self.handshake(fallback, true);
-        tokio::pin!(second);
-        // The first alias is taken when both have answered by now.
-        let (settled, spare) = tokio::select! {
-            biased;
-            settled = &mut first => (settled, false),
-            settled = &mut second => (settled, true),
-        };
-        match settled {
-            // One could not be reached: the other is all there is.
-            Err(second) if second.code == SSH && spare => {
-                first.await.map_err(|first| neither(first, second, false))
-            }
-            Err(first) if first.code == SSH => {
-                second.await.map_err(|second| neither(first, second, true))
-            }
-            settled => settled,
-        }
+        race(&self.target, |alias, spare| self.handshake(alias, spare)).await
     }
 
     async fn handshake(&self, alias: &str, spare: bool) -> Result<Dialed> {
         let started = Instant::now();
         let transport = (self.dialer)(alias, self.target.runs)?;
-        let link = Link::start(alias, transport, self.listener.clone());
+        let link = Link::start(alias, transport, self.listener.clone(), QUIET);
         let answer = link
             .request(
                 wire::CAPABILITIES,
@@ -893,6 +864,118 @@ impl Channel {
                 Err(error)
             }
         }
+    }
+}
+
+/// Connects by the first alias, and by the fallback beside it once the first
+/// has gone `HEAD_START` without an answer, or at once when it could not be
+/// reached. `greet` starts a connection and asks its first request; whichever
+/// is answered first is the connection, and the other is dropped unheard,
+/// which ends its transport. A server's own refusal settles it as well: the
+/// other alias would reach the same server.
+async fn race<'a, T, F>(target: &'a Target, greet: impl Fn(&'a str, bool) -> F) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
+    check_alias(&target.host)?;
+    let Some(fallback) = &target.fallback else {
+        return greet(&target.host, false).await;
+    };
+    check_alias(fallback)?;
+    let first = greet(&target.host, false);
+    tokio::pin!(first);
+    let early = tokio::select! {
+        biased;
+        settled = &mut first => Some(settled),
+        _ = tokio::time::sleep(HEAD_START) => None,
+    };
+    match early {
+        Some(Err(first)) if first.code == SSH => {
+            let second = greet(fallback, true).await;
+            return second.map_err(|second| neither(first, second, true));
+        }
+        Some(settled) => return settled,
+        None => {}
+    }
+    let second = greet(fallback, true);
+    tokio::pin!(second);
+    // The first alias is taken when both have answered by now.
+    let (settled, spare) = tokio::select! {
+        biased;
+        settled = &mut first => (settled, false),
+        settled = &mut second => (settled, true),
+    };
+    match settled {
+        // One could not be reached: the other is all there is.
+        Err(second) if second.code == SSH && spare => {
+            first.await.map_err(|first| neither(first, second, false))
+        }
+        Err(first) if first.code == SSH => {
+            second.await.map_err(|second| neither(first, second, true))
+        }
+        settled => settled,
+    }
+}
+
+/// Hears the notices of one connection, and its end.
+struct Ear<F> {
+    heard: F,
+    ended: mpsc::UnboundedSender<AppError>,
+}
+impl<F: Fn(Value) + Send + Sync + 'static> Listener for Ear<F> {
+    fn event(&self, event: String, payload: Value) {
+        if event == wire::NOTICE {
+            (self.heard)(payload);
+        }
+    }
+    fn offline(&self, error: &AppError) {
+        let _ = self.ended.send(error.clone());
+    }
+}
+
+/// Listens to the notices of the Vela at `target` over a connection of their
+/// own, for which nobody is taken to watch there. `missed` is told those after
+/// `since` once it is connected, then `heard` each that follows. Answers why
+/// it is over; a Vela that knows no notices refuses with `UNSUPPORTED`.
+/// Dropping this ends the connection.
+pub(crate) async fn listen(
+    target: &Target,
+    dialer: &Dialer,
+    since: &Since,
+    missed: impl FnOnce(Missed),
+    heard: impl Fn(Value) + Send + Sync + 'static,
+) -> AppError {
+    let (ended, mut over) = mpsc::unbounded_channel();
+    let ear = Arc::new(Ear { heard, ended });
+    let greet = async |alias: &str| {
+        let transport = dialer(alias, target.runs)?;
+        let link = Link::start(alias, transport, ear.clone(), NOTICES_QUIET);
+        let since = serde_json::to_value(since).unwrap_or_default();
+        let answer = link
+            .request(wire::WATCH_NOTICES, since, true, HANDSHAKE)
+            .await
+            .map_err(|unanswered| unanswered.error);
+        let missed = answer.and_then(|answer| {
+            serde_json::from_value::<Missed>(answer).map_err(|_| incompatible(None))
+        });
+        match missed {
+            Ok(missed) => Ok((link, missed)),
+            Err(error) => {
+                link.discard();
+                Err(error)
+            }
+        }
+    };
+    let (link, answer) = match race(target, |alias, _| greet(alias)).await {
+        Ok(greeted) => greeted,
+        Err(error) => return error,
+    };
+    missed(answer);
+    // Whether it has ended by now or ends later, the ear is told once.
+    let _ = link.go_online();
+    match over.recv().await {
+        Some(error) => error,
+        None => failure("连接已关闭"),
     }
 }
 

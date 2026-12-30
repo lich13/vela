@@ -10,6 +10,14 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub(crate) const FRAME_LIMIT: usize = 32 * 1024 * 1024;
 /// Answered first on every connection, with [`Capabilities`].
 pub(crate) const CAPABILITIES: &str = "system.capabilities";
+/// Asks to be told the notices alone, with those missed since (`notice::Since`,
+/// answered with `notice::Missed`). As the first request of a connection it
+/// takes the place of the handshake, and the connection is told nothing else.
+/// No window may ask it, and it is not among the `Capabilities`: a server that
+/// does not know it says so.
+pub(crate) const WATCH_NOTICES: &str = "watch_notices";
+/// The event a notice arrives as, a `notice::Sent`.
+pub(crate) const NOTICE: &str = "system-notice";
 /// Raised whenever a message changes shape in a way the other side must know.
 pub(crate) const PROTOCOL: u32 = 1;
 

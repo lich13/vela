@@ -168,8 +168,8 @@ pub struct DirectoryClientView {
 }
 type CachedConfigPair = Result<(String, takeover::Pair)>;
 /// What the file that names a client's address and token tells.
-struct ConnectionFile {
-    connection: CachedConfigPair,
+pub(super) struct ConnectionFile {
+    pub(super) connection: CachedConfigPair,
     /// It names no address of anyone's: the client talks to its own vendor.
     official: bool,
     warning: Option<String>,
@@ -586,7 +586,11 @@ impl Gateway {
     }
     /// The file Codex or Claude Code is told its address and token in, read
     /// again only once it has changed.
-    fn read_connection_file(&self, home: &Path, store: &Store) -> Option<ConnectionFile> {
+    pub(super) fn read_connection_file(
+        &self,
+        home: &Path,
+        store: &Store,
+    ) -> Option<ConnectionFile> {
         let path = self.0.client.config(home);
         let mut cache = self.0.view_config_cache.lock();
         let cache = &mut *cache;

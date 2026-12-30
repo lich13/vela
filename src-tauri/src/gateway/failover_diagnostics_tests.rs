@@ -84,7 +84,6 @@ async fn settle_events(
         loop {
             let change = receiver.recv().await.expect("diagnostic writer closed");
             assert!(change.error.is_none(), "diagnostic persistence failed");
-            assert!(!change.notify, "synthetic fixture events must not notify");
             if change
                 .record
                 .as_ref()

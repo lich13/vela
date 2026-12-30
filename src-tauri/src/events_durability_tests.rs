@@ -246,6 +246,7 @@ fn emit_checked_returns_false_and_reports_a_full_bounded_queue() {
         file_cursors: Default::default(),
         data: Default::default(),
         pi_retries: Default::default(),
+        notices: Default::default(),
     };
 
     let accepted = Record::new(
@@ -275,7 +276,6 @@ fn emit_checked_returns_false_and_reports_a_full_bounded_queue() {
         .expect("queue rejection should immediately publish a diagnostic error");
     assert!(change.record.is_none());
     assert_eq!(change.error.as_deref(), Some(QUEUE_FULL));
-    assert!(!change.notify);
 
     let page = service.query(Filter::default());
     assert_eq!(page.error.as_deref(), Some(QUEUE_FULL));
@@ -286,7 +286,7 @@ fn emit_checked_returns_false_and_reports_a_full_bounded_queue() {
 }
 
 #[tokio::test]
-async fn burst_preserves_each_change_merge_notification_and_clear_barrier() {
+async fn burst_preserves_each_change_merge_and_clear_barrier() {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());
     let mut changes = service.subscribe();
@@ -319,10 +319,6 @@ async fn burst_preserves_each_change_merge_notification_and_clear_barrier() {
             .unwrap();
         service
             .sender
-            .send(super::Job::NotificationAccepted(records[69].id.clone()))
-            .unwrap();
-        service
-            .sender
             .send(super::Job::Clear(Default::default(), tx))
             .unwrap();
         let last = Record::new(
@@ -342,14 +338,10 @@ async fn burst_preserves_each_change_merge_notification_and_clear_barrier() {
     for record in &records {
         let change = changes.recv().await.unwrap();
         assert_eq!(change.record.unwrap().id, record.id);
-        assert!(change.notify);
     }
     let merged = changes.recv().await.unwrap().record.unwrap();
     assert_eq!(merged.id, records[69].id);
     assert_eq!(merged.count, 2);
-    let accepted = changes.recv().await.unwrap();
-    assert!(!accepted.notify);
-    assert!(accepted.record.unwrap().notified_at > 0);
     assert!(changes.recv().await.unwrap().record.is_none());
     done.await.unwrap().unwrap();
     let last = changes.recv().await.unwrap().record.unwrap();
@@ -903,6 +895,7 @@ fn source_import_during_snapshot_write_remains_pending_until_next_write() {
         file_cursors: Default::default(),
         data: Default::default(),
         pi_retries: Default::default(),
+        notices: Default::default(),
     };
     let record = |model| {
         Record::new(
@@ -994,7 +987,7 @@ fn rows(journal: &Journal) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn appended_merges_and_acknowledgments_reload_as_the_rows_in_memory() {
+async fn appended_merges_reload_as_the_rows_in_memory() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("diagnostics.jsonl");
     let service = Service::new(dir.path());
@@ -1012,17 +1005,11 @@ async fn appended_merges_and_acknowledgments_reload_as_the_rows_in_memory() {
         let merged = changes.recv().await.unwrap().record.unwrap();
         assert_eq!(merged.id, records[1].id);
     }
-    service
-        .sender
-        .send(super::Job::NotificationAccepted(records[0].id.clone()))
-        .unwrap();
-    assert!(changes.recv().await.unwrap().record.unwrap().notified_at > 0);
 
     // Every change was added to the end; none replaced the file.
     let lines = file_lines(&path);
-    assert_eq!(lines.len(), 6);
+    assert_eq!(lines.len(), 5);
     assert_eq!(lines[4]["count"], 3);
-    assert_eq!(lines[5]["id"], records[0].id.as_str());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1031,13 +1018,13 @@ async fn appended_merges_and_acknowledgments_reload_as_the_rows_in_memory() {
     }
     let kept = rows(&service.journal.lock());
     let page = serde_json::to_value(service.query(Filter::default()).items).unwrap();
-    assert_eq!(service.journal.lock().superseded, 3);
+    assert_eq!(service.journal.lock().superseded, 2);
     drop(service);
 
     let loaded = super::load(&path);
     assert!(loaded.error.is_none());
     assert!(!loaded.dirty);
-    assert_eq!(loaded.superseded, 3);
+    assert_eq!(loaded.superseded, 2);
     assert_eq!(rows(&loaded), kept);
     let reopened = Service::new(dir.path());
     assert_eq!(
@@ -1045,7 +1032,6 @@ async fn appended_merges_and_acknowledgments_reload_as_the_rows_in_memory() {
         page
     );
     assert_eq!(reopened.detail(&records[1].id).unwrap().count, 3);
-    assert!(reopened.detail(&records[0].id).unwrap().notified_at > 0);
 }
 
 #[tokio::test]

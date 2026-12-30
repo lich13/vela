@@ -1193,6 +1193,19 @@ pub(crate) fn usage_vault(data_dir: &Path) -> Result<(Vec<UsageAccount>, UsageTi
     Ok((accounts, timeline))
 }
 
+/// Whether the login of the account last seen signed in has run out, by the
+/// end kept with it. Nothing is asked of Anthropic.
+pub(crate) fn login_expired(data_dir: &Path) -> bool {
+    let Ok(vault) = load_vault(&data_dir.join(live::VAULT_FILE)) else {
+        return false;
+    };
+    let current = vault.activations.last().map(|span| span.account.as_str());
+    let mut entries = vault.entries.iter();
+    entries
+        .find(|entry| Some(entry.identity().key().as_str()) == current)
+        .is_some_and(|entry| entry.item(true).expired)
+}
+
 pub async fn get_claude_auth_state(r: &Runtime) -> Result<ClaudeAuthState> {
     let paths = r.claude_auth_paths();
     let state = tokio::task::spawn_blocking(move || {
