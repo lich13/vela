@@ -45,7 +45,7 @@ static TURN: Turn = Turn(Mutex::new(None));
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Updating {
     Agent,
-    #[cfg(any(feature = "desktop", test))]
+    #[cfg(feature = "desktop")]
     Vela,
 }
 
@@ -65,11 +65,11 @@ impl Turn {
                 return Ok(Taken(self));
             }
             (Some(Updating::Agent), Updating::Agent) => "另一个 Agent 正在更新，请稍候",
-            #[cfg(any(feature = "desktop", test))]
+            #[cfg(feature = "desktop")]
             (Some(Updating::Agent), Updating::Vela) => "平台 CLI 正在更新，完成后才能更新 Vela",
-            #[cfg(any(feature = "desktop", test))]
+            #[cfg(feature = "desktop")]
             (Some(Updating::Vela), Updating::Agent) => "Vela 正在更新，重新启动后才能更新平台 CLI",
-            #[cfg(any(feature = "desktop", test))]
+            #[cfg(feature = "desktop")]
             (Some(Updating::Vela), Updating::Vela) => "更新正在进行",
         };
         Err(AppError::new(code::BUSY, refusal))
