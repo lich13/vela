@@ -15,6 +15,7 @@ use book::{Book, Loudness, Post};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{
+    future::Future,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -217,12 +218,13 @@ pub(crate) fn hear(app: &tauri::AppHandle, instance: &str, sent: Sent) {
         desk.hear(instance, sent);
     }
 }
-/// There is a newer Vela to update this one to. Each version is told of once.
+/// There is a newer Vela to update this one to. Each version is told of once:
+/// until the system took that, it is told of again whenever it is found.
 pub(crate) fn update_available(app: &tauri::AppHandle, version: &str) {
     let wanted = app
         .try_state::<Arc<Desk>>()
         .is_some_and(|desk| desk.rules.lock().as_ref().is_some_and(|r| r.updates));
-    if !wanted || !app.state::<crate::quick::Panel>().news_of_version(version) {
+    if !wanted || app.state::<crate::quick::Panel>().told_of_version(version) {
         return;
     }
     let notice = Notice {
@@ -303,12 +305,12 @@ pub(crate) fn connect(app: &tauri::AppHandle, preferences: &Preferences) {
             let Some(rules) = rules else { continue };
             let posts = desk.book.lock().take(&rules, Instant::now());
             for post in posts {
-                show(&app, &desk, &post).await;
+                show(&app, &desk, post).await;
             }
         }
     });
 }
-async fn show(app: &tauri::AppHandle, desk: &Desk, post: &Post) {
+async fn show(app: &tauri::AppHandle, desk: &Desk, post: Post) {
     let machines = app
         .state::<Arc<instances::Service>>()
         .state()
@@ -318,33 +320,61 @@ async fn show(app: &tauri::AppHandle, desk: &Desk, post: &Post) {
         let known = machines.iter().find(|machine| machine.id == id);
         known.map(|machine| machine.name.clone())
     };
-    let words = words::words(post, !machines.is_empty(), name);
-    let target = words::target(post).and_then(|target| serde_json::to_string(&target).ok());
-    let target = target.unwrap_or_default();
-    let send = || {
-        submit(
-            app,
-            post.id.clone(),
-            words.clone(),
-            post.loudness,
-            target.clone(),
-        )
+    let quiet = post.loudness == Loudness::Quiet;
+    let hand_over = |post: &Post| {
+        if !quiet {
+            publish_delivery(app, Delivery::Pending, None);
+        }
+        let words = words::words(post, !machines.is_empty(), name);
+        let target = words::target(post).and_then(|target| serde_json::to_string(&target).ok());
+        let target = target.unwrap_or_default();
+        submit(app, post.id.clone(), words, post.loudness, target)
     };
-    if post.loudness == Loudness::Quiet {
-        let _ = send().await;
+    let Some((post, result)) = deliver(desk, post, hand_over).await else {
+        return;
+    };
+    if quiet {
         return;
     }
-    publish_delivery(app, Delivery::Pending, None);
-    let mut result = Ok(());
-    for wait in TRIES {
-        tokio::time::sleep(Duration::from_secs(wait)).await;
-        result = send().await;
-        if !matches!(&result, Err(e) if e.code != code::NOTIFICATION_DENIED) {
-            break;
+    if result.is_ok() {
+        let mut versions = post
+            .listed()
+            .iter()
+            .filter_map(|t| t.notice.version.as_ref());
+        if let Some(version) = versions.next() {
+            app.state::<crate::quick::Panel>().remember_version(version);
         }
-    }
-    if result.is_err() {
-        desk.book.lock().unseen(post);
     }
     delivered(app, &result);
 }
+/// Hands `post` over until the system takes it, each time without what the
+/// user has turned off by then. What was handed over last and how that went,
+/// or `None` where nothing of it was left to be.
+async fn deliver<F: Future<Output = Result<()>>>(
+    desk: &Desk,
+    post: Post,
+    hand_over: impl Fn(&Post) -> F,
+) -> Option<(Post, Result<()>)> {
+    let quiet = post.loudness == Loudness::Quiet;
+    let mut last = None;
+    for wait in &TRIES[..if quiet { 1 } else { TRIES.len() }] {
+        tokio::time::sleep(Duration::from_secs(*wait)).await;
+        let rules = desk.rules.lock().clone();
+        let Some(left) = rules.and_then(|rules| post.still(&rules)) else {
+            break;
+        };
+        let result = hand_over(&left).await;
+        let again = matches!(&result, Err(e) if e.code != code::NOTIFICATION_DENIED);
+        last = Some((left, result));
+        if !again {
+            break;
+        }
+    }
+    if !quiet && !matches!(last, Some((_, Ok(())))) {
+        desk.book.lock().unseen(&post);
+    }
+    last
+}
+
+#[cfg(test)]
+mod tests;

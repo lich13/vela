@@ -297,17 +297,17 @@ impl Panel {
         }
     }
 
-    /// Whether the user was not notified of `version` before, which they are
-    /// taken to be from now on.
-    pub(crate) fn news_of_version(&self, version: &str) -> bool {
+    /// Whether the user was notified of `version`.
+    pub(crate) fn told_of_version(&self, version: &str) -> bool {
+        self.preferences.lock().notified_version.as_deref() == Some(version)
+    }
+
+    /// Keeps that the user was notified of `version`.
+    pub(crate) fn remember_version(&self, version: &str) {
         let mut prefs = self.preferences.lock();
-        if prefs.notified_version.as_deref() == Some(version) {
-            return false;
-        }
         prefs.notified_version = Some(version.to_owned());
         // One that is not kept is told of again after a restart, at worst.
         let _ = self.write(&prefs);
-        true
     }
 
     pub fn is_ready(&self) -> bool {
@@ -784,11 +784,14 @@ mod tests {
     fn a_version_is_news_once_whatever_starts_over_meanwhile() {
         let folder = tempfile::tempdir().unwrap();
         let panel = Panel::new(folder.path()).unwrap();
-        assert!(panel.news_of_version("0.69.0"));
-        assert!(!panel.news_of_version("0.69.0"));
+        // Until it was told of, it is news however often it is asked after.
+        assert!(!panel.told_of_version("0.69.0"));
+        assert!(!Panel::new(folder.path()).unwrap().told_of_version("0.69.0"));
+        panel.remember_version("0.69.0");
+        assert!(panel.told_of_version("0.69.0"));
         let panel = Panel::new(folder.path()).unwrap();
-        assert!(!panel.news_of_version("0.69.0"));
-        assert!(panel.news_of_version("0.69.1"));
+        assert!(panel.told_of_version("0.69.0"));
+        assert!(!panel.told_of_version("0.69.1"));
     }
 
     #[test]

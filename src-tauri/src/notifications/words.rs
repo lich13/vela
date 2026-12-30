@@ -46,7 +46,7 @@ pub(super) fn words(post: &Post, others: bool, name: impl Fn(&str) -> Option<Str
         };
     }
     let mut lines: Vec<_> = post
-        .told
+        .listed()
         .iter()
         .map(|told| {
             if alone || told.notice.category == Category::Instances {
@@ -56,12 +56,13 @@ pub(super) fn words(post: &Post, others: bool, name: impl Fn(&str) -> Option<Str
             }
         })
         .collect();
-    if post.more > 0 {
-        lines.push(tr!("另有 {} 条", post.more));
+    let more = post.told.len() - lines.len();
+    if more > 0 {
+        lines.push(tr!("另有 {} 条", more));
     }
     Words {
-        title: tr!("{} 条新通知", post.told.len() + post.more),
-        machine: (others && alone && post.more == 0 && !named).then(|| machine(&first.instance)),
+        title: tr!("{} 条新通知", post.told.len()),
+        machine: (others && alone && !named).then(|| machine(&first.instance)),
         body: lines.join("\n"),
     }
 }

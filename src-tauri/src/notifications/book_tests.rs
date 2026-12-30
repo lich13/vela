@@ -169,7 +169,7 @@ fn many_at_once_are_one_and_what_counts_on_in_it_stays_silent() {
     let posts = f.take();
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].loudness, Loudness::Sound);
-    assert_eq!((posts[0].told.len(), posts[0].more), (LINES, 2));
+    assert_eq!((posts[0].told.len(), posts[0].listed().len()), (6, LINES));
     // The gravest comes first.
     assert_eq!(posts[0].told[0].notice.reason, Reason::CircuitOpen);
     f.raise(Reason::CircuitOpen, "f", 9);
@@ -187,6 +187,48 @@ fn what_could_not_be_shown_is_tried_again_when_next_met_with() {
     f.book.unseen(&post);
     f.raise(Reason::CircuitOpen, "a", 2);
     assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+}
+
+#[test]
+fn what_ended_before_it_could_be_shown_has_no_end_to_tell_of() {
+    let mut f = Fixture::new();
+    f.raise(Reason::CircuitOpen, "a", 1);
+    let post = f.take().remove(0);
+    f.clear(Reason::CircuitOpen, "a");
+    f.book.unseen(&post);
+    assert!(f.take().is_empty());
+
+    // One that went on meanwhile is told of as it would have been.
+    f.raise(Reason::CircuitOpen, "a", 1);
+    let post = f.take().remove(0);
+    f.raise(Reason::CircuitOpen, "a", 2);
+    f.book.unseen(&post);
+    assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+    f.clear(Reason::CircuitOpen, "a");
+    assert_eq!(f.heard(), [(Loudness::Banner, false)]);
+}
+
+#[test]
+fn a_version_is_news_until_it_was_shown() {
+    let mut f = Fixture::new();
+    let found = |f: &mut Fixture, version: &str| {
+        let sent = Sent {
+            run: String::new(),
+            notice: Notice {
+                version: Some(version.into()),
+                ..Notice::new(Reason::UpdateAvailable, None)
+            },
+        };
+        f.book.hear(LOCAL, sent, &f.rules, f.now)
+    };
+    assert!(found(&mut f, "0.69.0"));
+    let post = f.take().remove(0);
+    assert!(!found(&mut f, "0.69.0"));
+    f.book.unseen(&post);
+    assert!(found(&mut f, "0.69.0"));
+    assert_eq!(f.heard(), [(Loudness::Banner, true)]);
+    assert!(found(&mut f, "0.69.1"));
+    assert_eq!(f.heard(), [(Loudness::Banner, true)]);
 }
 
 #[test]
