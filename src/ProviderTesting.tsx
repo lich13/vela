@@ -1,4 +1,5 @@
-import { listOf, localeTag, said, tr } from "./i18n";
+import { listOf, said, tr } from "./i18n";
+import { dateTime } from "./short-time";
 import { flushTestPrompt, useTestPrompt } from "./provider-test-prompt";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronRight, Copy, RefreshCw } from "lucide-react";
@@ -83,9 +84,7 @@ type Tab = (typeof tabs)[number][0];
 const active = (job: ProviderTestJob) =>
   ["queued", "running"].includes(job.status);
 const date = (at: number | null | undefined) =>
-  at == null
-    ? "—"
-    : new Date(at).toLocaleString(localeTag(), { hourCycle: "h23" });
+  at == null ? "—" : dateTime(at);
 const duration = (job: ProviderTestJob, now: number) =>
   `${((active(job) && job.startedAt ? Math.max(0, now - job.startedAt) : job.elapsedMs) / 1000).toFixed(2)} s`;
 

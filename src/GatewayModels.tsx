@@ -1,4 +1,5 @@
 import { localeTag, said, tr } from "./i18n";
+import { clockTime, dateTime } from "./short-time";
 import { useEffect, useState } from "react";
 import { Plus, RefreshCw, Search, X } from "lucide-react";
 import { command } from "./bridge";
@@ -23,7 +24,7 @@ const priceSource = (source: string) =>
 function indexed({ providers, models, updatedAt }: ModelView["modelsDev"]) {
   const count = models.toLocaleString(localeTag());
   return updatedAt
-    ? tr`models.dev：${providers} 家 / ${count} 条 · ${new Date(updatedAt).toLocaleString(localeTag())}`
+    ? tr`models.dev：${providers} 家 / ${count} 条 · ${dateTime(updatedAt)}`
     : tr`models.dev：${providers} 家 / ${count} 条 · 尚无索引`;
 }
 /** What a million tokens of a model cost, and by which list. */
@@ -549,7 +550,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                     : p.error
                       ? tr`获取失败`
                       : p.checkedAt
-                        ? tr`已获取 ${new Date(p.checkedAt * 1000).toLocaleTimeString(localeTag())}`
+                        ? tr`已获取 ${clockTime(p.checkedAt * 1000)}`
                         : tr`尚未获取`}
                 </span>
               </button>

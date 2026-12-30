@@ -1,4 +1,5 @@
-import { localeTag, tr } from "./i18n";
+import { tr } from "./i18n";
+import { clockTime } from "./short-time";
 import { useEffect, useMemo, useState } from "react";
 import { command } from "./bridge";
 import { errorOf, type ClientId, type GatewayState } from "./types";
@@ -106,12 +107,7 @@ export default function QuickWaits({
                 <span title={r.model ?? undefined}>
                   {r.model ?? tr`未指定模型`}
                 </span>
-                <time>
-                  {new Date(r.startedAt * 1000).toLocaleTimeString(
-                    localeTag(),
-                    { hourCycle: "h23" },
-                  )}
-                </time>
+                <time>{clockTime(r.startedAt * 1000)}</time>
               </div>
               <div className="quick-wait-timing">
                 <span>{phases[r.phase] ?? r.phase}</span>

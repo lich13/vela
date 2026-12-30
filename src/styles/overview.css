@@ -57,18 +57,19 @@
 
   /* --- A platform to a row. The widths hold from row to row: whom it runs
      for, how it picks, where it goes and its freeze stand under each other. */
-  .platform-row {
+  .overview-platforms {
     display: grid;
-    grid-template-columns: minmax(118px, 1fr) 176px 92px minmax(128px, 1.4fr) var(--freeze-width, 46px);
-    align-items: center;
-    gap: 0 12px;
-    min-height: 48px;
-    padding: 5px 12px 5px 6px;
+    grid-template-columns: minmax(118px, 1fr) max-content max-content minmax(128px, 1.4fr) max-content;
+    column-gap: 12px;
   }
 
-  /* The clock beside the freeze of one row leaves the others in line. */
-  .overview-platforms:has(.platform-freeze .icon-button) {
-    --freeze-width: 74px;
+  .platform-row {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+    align-items: center;
+    min-height: 48px;
+    padding: 5px 12px 5px 6px;
   }
 
   .platform-row + .platform-row {
@@ -298,7 +299,7 @@
     font-size: var(--text-sm);
   }
 
-  .quota-periods {
+  .quota-account > .quota-periods {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: 6px 16px;
@@ -424,9 +425,14 @@
       padding: 0 10px;
     }
 
-    .platform-row {
-      grid-template-columns: minmax(112px, 1fr) 176px 92px minmax(108px, 1.2fr) var(--freeze-width, 46px);
-      gap: 0 8px;
+    .overview-platforms {
+      grid-template-columns: minmax(118px, 1fr) max-content max-content minmax(92px, 1.2fr) max-content;
+      column-gap: 8px;
+    }
+
+    /* The words are longer, and say it without the picture. */
+    .platform-row .segmented svg:lang(en) {
+      display: none;
     }
   }
 }

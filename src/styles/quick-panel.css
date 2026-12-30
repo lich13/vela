@@ -275,6 +275,11 @@ body:has(.quick-panel),
   white-space: nowrap;
 }
 
+.quick-wait-says > .quick-wait-timing {
+  display: block;
+  white-space: normal;
+}
+
 .quick-wait-identity {
   gap: 6px;
 }
@@ -434,6 +439,11 @@ body:has(.quick-panel),
   font-weight: 500;
 }
 
+/* One width to every row, for the longest of what it says. */
+.quick-select:lang(en) {
+  width: 78px;
+}
+
 .quick-panel .quick-select[aria-pressed="true"],
 .quick-panel .provider-takeover[aria-pressed="true"] {
   background: var(--accent-soft);
@@ -495,14 +505,13 @@ body:has(.quick-panel),
 
 .quick-provider-settings {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 4px;
   margin: 6px 0 0 50px;
 }
 
 .quick-provider .provider-controls {
   flex: 1;
-  flex-wrap: nowrap;
   justify-content: flex-start;
   gap: 4px;
 }
@@ -549,12 +558,23 @@ body:has(.quick-panel),
 }
 
 .quick-foot > button {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 3px;
   height: var(--control-sm);
   padding: 0 6px;
   border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+
+/* The words are longer: what the lid's switch says has the arrow's room too. */
+.quick-foot > button:lang(en) {
+  padding: 0 4px;
+}
+
+.quick-foot > button svg:lang(en) {
+  display: none;
 }
 
 .quick-foot > button:hover {

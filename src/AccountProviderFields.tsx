@@ -1,4 +1,5 @@
-import { localeTag, said, tr } from "./i18n";
+import { said, tr } from "./i18n";
+import { dateTime } from "./short-time";
 import type {
   ClientId,
   GatewayAccounts,
@@ -48,8 +49,7 @@ export function followedKey(
       };
 }
 
-const expiry = (seconds: number) =>
-  new Date(seconds * 1000).toLocaleString(localeTag(), { hourCycle: "h23" });
+const expiry = (seconds: number) => dateTime(seconds * 1000);
 
 /** The fields of an account provider: the login it sends as, and how that
  *  login stands. It has no address or key of its own. */

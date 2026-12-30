@@ -1,4 +1,5 @@
-import { clauses, localeTag, said, tr } from "./i18n";
+import { clauses, said, tr } from "./i18n";
+import { dateTime } from "./short-time";
 import { ChevronLeft } from "lucide-react";
 import { lazy, Suspense, useState, type RefObject } from "react";
 import { command } from "./bridge";
@@ -155,7 +156,7 @@ function ModelCatalog({
             {state.modelCatalogOfficial && (
               <small>
                 {official
-                  ? tr`${official.models} 个模型 · 版本 ${official.version} · 最近更新 ${new Date(official.updatedAt).toLocaleString(localeTag())}`
+                  ? tr`${official.models} 个模型 · 版本 ${official.version} · 最近更新 ${dateTime(official.updatedAt)}`
                   : tr`尚未下载`}
                 {state.modelCatalogOfficialError &&
                   ` · ${said(state.modelCatalogOfficialError)}`}

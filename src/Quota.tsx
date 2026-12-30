@@ -1,4 +1,5 @@
 import { cjk, localeTag, said, slot, tr, woven } from "./i18n";
+import { dateTime } from "./short-time";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -282,7 +283,7 @@ const isWalletPlaceholderName = (name?: string | null) =>
 const pad2 = (n: number) => String(n).padStart(2, "0");
 const date = (value: string | number) => {
   const d = new Date(value);
-  return Number.isNaN(d.valueOf()) ? "" : d.toLocaleString(localeTag());
+  return Number.isNaN(d.valueOf()) ? "" : dateTime(d);
 };
 const shortDate = (value: string | number) => {
   const d = new Date(value);

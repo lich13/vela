@@ -95,6 +95,10 @@
   border-right: 1px solid var(--line);
 }
 
+.config-side:lang(en) {
+  width: 212px;
+}
+
 .config-side > .search {
   flex: none;
 }

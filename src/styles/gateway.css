@@ -664,6 +664,11 @@
   padding: 5px 12px;
 }
 
+/* Its units are words. */
+.policy-parameter:lang(en) {
+  grid-template-columns: minmax(0, 1fr) 96px 52px;
+}
+
 .policy-parameter input:not([type="checkbox"]) {
   width: 100%;
   text-align: right;
@@ -865,6 +870,19 @@
   font-size: var(--text-sm);
 }
 
+/* Where a use's name is a few words, what it is sent with goes under it. */
+.provider-use:lang(en) {
+  grid-template-columns: 8px minmax(0, 3fr) minmax(0, 2fr);
+}
+
+.provider-use > .provider-use-name:first-child:lang(en) {
+  grid-column: 1 / -1;
+}
+
+.provider-use > .provider-use-name + .provider-use-field:lang(en) {
+  grid-column-start: 2;
+}
+
 /* A key that follows another program's: read alone. */
 .provider-followed {
   display: grid;
@@ -964,6 +982,10 @@
 
 .provider-ability {
   display: contents;
+}
+
+.provider-ability > .segmented {
+  justify-self: start;
 }
 
 .provider-ability > small {

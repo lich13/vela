@@ -18,3 +18,10 @@ export const shortTime = (at: number) =>
     ? today
     : another
   ).format(at);
+
+/** The day and the time to the second, and the time alone: by a day of
+ *  24 hours in every language, as the times beside them are. */
+export const dateTime = (at: Date | number | string) =>
+  new Date(at).toLocaleString(localeTag(), { hourCycle: "h23" });
+export const clockTime = (at: Date | number | string) =>
+  new Date(at).toLocaleTimeString(localeTag(), { hourCycle: "h23" });

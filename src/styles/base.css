@@ -272,6 +272,7 @@ textarea:focus {
   border: 0;
   background: none;
   box-shadow: none;
+  text-overflow: ellipsis;
 }
 
 /* --- One of a few: the choices lie in a trough, the one in effect on top. */
