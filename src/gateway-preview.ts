@@ -238,12 +238,9 @@ function deepseekProvider(
       ? {
           keyFrom: "dsh" as const,
           account: {
-            id: null,
             label: dshKey.masked ?? "",
-            email: null,
             available: dshKey.available,
             message: dshKey.message,
-            expiresAt: null,
           },
         }
       : {}),

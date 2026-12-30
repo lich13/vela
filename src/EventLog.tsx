@@ -130,6 +130,8 @@ export default function EventLog({
     id: string | null;
     clientId: ClientId;
     providerId: string | null;
+    /** A time, in milliseconds: only the minutes around it. */
+    at?: number;
     sequence: number;
   } | null;
   consumed?: () => void;

@@ -10,7 +10,8 @@ import {
 import { X } from "lucide-react";
 
 /**
- * Opens the dialog, keeps Tab inside it, guards Escape against IME composition
+ * Opens the dialog with the field marked `data-autofocus` focused, or its
+ * heading where none is, keeps Tab inside it, guards Escape against IME composition
  * and busy states, and hands focus back to the opener on close.
  */
 export function useDialogFocus({
@@ -33,6 +34,7 @@ export function useDialogFocus({
     const dialog = ref.current;
     dialog?.showModal();
     const target =
+      dialog?.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)") ??
       heading.current ??
       dialog?.querySelector<HTMLElement>('[data-dialog-heading], h2[tabindex="-1"]');
     target?.focus({ preventScroll: true });

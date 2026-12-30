@@ -6,7 +6,7 @@ import Modal from "./Modal";
 import type { FormTab } from "./provider-draft";
 import ProviderForm from "./ProviderForm";
 import Tabs, { type Tab } from "./Tabs";
-import type { ClientId, GatewayAccounts } from "./types";
+import type { ClientId } from "./types";
 import { useWindowDialog } from "./window-dialogs";
 
 // What else is set of a provider needs one that is saved.
@@ -19,7 +19,6 @@ const TABS: Tab<FormTab>[] = [
 export default function GatewayProviderDialog({
   clientId,
   connectionMode,
-  accounts,
   revision,
   close,
   added,
@@ -28,8 +27,6 @@ export default function GatewayProviderDialog({
 }: {
   clientId: ClientId;
   connectionMode: "bearer" | "apiKey";
-  /** What the instance offers to add as an account. */
-  accounts?: GatewayAccounts;
   revision: string;
   close: () => void;
   /** Takes the provider that was added, once all of it is saved. */
@@ -81,7 +78,6 @@ export default function GatewayProviderDialog({
           connectionMode={connectionMode}
           tab={tab}
           onTab={setTab}
-          accounts={accounts}
           revision={revision}
           save={save}
           dialog={{

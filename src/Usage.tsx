@@ -29,6 +29,7 @@ import Sources from "./UsageSources";
 import UsageTimeRange from "./UsageTimeRange";
 import { command } from "./bridge";
 import { confirmAction } from "./confirmation";
+import type { Go } from "./destination";
 import { useInstance } from "./instance";
 import { useKept, useKeptScroll } from "./page-memory";
 import { usePageRefresh } from "./page-refresh";
@@ -88,6 +89,8 @@ export default function Usage({
   focus,
   consumed,
 }: {
+  /** Where a request sends the window: to its provider, to the log. */
+  go?: Go;
   onDirtyChange?: (dirty: boolean) => void;
   /**
    * Whose requests to list, where the page was asked for with a word on it:

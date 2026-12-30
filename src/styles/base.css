@@ -752,6 +752,27 @@ textarea:focus {
   bottom: calc(100% + 4px);
 }
 
+.menu-popover.context-menu {
+  position: fixed;
+  right: auto;
+  z-index: 100;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+
+.menu-popover hr {
+  height: 1px;
+  margin: 5px 8px;
+  border: 0;
+  background: var(--line);
+}
+
+/* A group with nothing in it leaves no line behind. */
+.menu-popover hr:is(:first-child, :last-child),
+.menu-popover hr + hr {
+  display: none;
+}
+
 .menu-popover button {
   display: flex;
   align-items: center;
@@ -772,6 +793,35 @@ textarea:focus {
 
 details > summary {
   cursor: default;
+}
+
+/* A name edited where it stands. */
+.name-input {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 0;
+}
+
+.name-input input {
+  width: 100%;
+  height: var(--control-sm);
+  padding: 0 6px;
+  font: inherit;
+}
+
+.name-input small {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  max-width: 320px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--popover);
+  box-shadow: var(--shadow-md);
+  font-weight: 400;
 }
 
 /* The last of a row: what is rarely needed of it. */

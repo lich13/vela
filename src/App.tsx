@@ -230,6 +230,7 @@ function Shell({
     id: string | null;
     clientId: ClientId;
     providerId: string | null;
+    at?: number;
     sequence: number;
   } | null>(null);
   const [focusProvider, setFocusProvider] = useState<{
@@ -571,12 +572,14 @@ function Shell({
         focusProvider={focusProvider}
         onFocusHandled={() => setFocusProvider(null)}
         notify={notify}
+        go={(to) => void go(to)}
         onDirtyChange={draftChanged.gateway}
         enabledClients={enabled}
       />
     ),
     usage: () => (
       <Usage
+        go={(to) => void go(to)}
         onDirtyChange={draftChanged.usage}
         focus={focusUsage}
         consumed={() => setFocusUsage(null)}

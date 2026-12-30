@@ -6,7 +6,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { MoreHorizontal, type LucideIcon } from "lucide-react";
+import { MoreHorizontal } from "lucide-react";
+import { MenuClose, useMenuKeys } from "./menu";
+
+export { MenuItem, MenuLine } from "./menu";
 
 /**
  * What a `<details>` used as a menu needs to act as one: it shuts on a press
@@ -20,11 +23,20 @@ export function useDetailsMenu() {
   const close = useCallback(() => {
     if (ref.current) ref.current.open = false;
   }, []);
+  const popover = useCallback(
+    () => ref.current?.querySelector<HTMLElement>(".menu-popover"),
+    [],
+  );
+  const dismiss = useCallback(() => {
+    close();
+    ref.current?.querySelector<HTMLElement>("summary")?.focus();
+  }, [close]);
+  useMenuKeys(popover, open ? dismiss : null);
   useLayoutEffect(() => {
     if (!open) return;
-    const popover = ref.current?.querySelector(".menu-popover");
-    if (popover && ref.current) {
-      const { height } = popover.getBoundingClientRect();
+    const menu = popover();
+    if (menu && ref.current) {
+      const { height } = menu.getBoundingClientRect();
       const anchor = ref.current.getBoundingClientRect();
       setUp(
         anchor.bottom + height + 8 > window.innerHeight &&
@@ -34,24 +46,9 @@ export function useDetailsMenu() {
     const outside = (event: PointerEvent) => {
       if (!ref.current?.contains(event.target as Node)) close();
     };
-    // Taken before anything else hears it: a dialog the menu is in stays
-    // open, and so does the quick panel. One above the menu keeps its own.
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      const dialog = document.querySelector("dialog[open]");
-      if (dialog && !dialog.contains(ref.current)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-      ref.current?.querySelector<HTMLElement>("summary")?.focus();
-    };
     document.addEventListener("pointerdown", outside);
-    document.addEventListener("keydown", key, true);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("keydown", key, true);
-    };
-  }, [open, close]);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open, close, popover]);
   return {
     props: {
       ref,
@@ -79,50 +76,14 @@ export default function DetailsMenu({
   summary: ReactNode;
   children: ReactNode;
 }) {
-  const { props, up } = useDetailsMenu();
+  const { props, up, close } = useDetailsMenu();
   return (
     <details className={className} {...props}>
       <summary aria-label={label}>{summary}</summary>
-      <div className={up ? "menu-popover up" : "menu-popover"}>{children}</div>
+      <div className={up ? "menu-popover up" : "menu-popover"}>
+        <MenuClose value={close}>{children}</MenuClose>
+      </div>
     </details>
-  );
-}
-
-/** One item of a menu, which shuts the menu when picked. */
-export function MenuItem({
-  icon: Icon,
-  danger = false,
-  disabled,
-  title,
-  pressed,
-  onPick,
-  children,
-}: {
-  icon?: LucideIcon;
-  danger?: boolean;
-  disabled?: boolean;
-  title?: string;
-  /** For one of a choice: whether it is the one in effect. */
-  pressed?: boolean;
-  onPick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      className={danger ? "danger" : undefined}
-      disabled={disabled}
-      title={title}
-      aria-pressed={pressed}
-      onClick={(e) => {
-        const menu = e.currentTarget.closest("details");
-        if (menu) menu.open = false;
-        onPick();
-      }}
-    >
-      {Icon && <Icon size={14} />}
-      {children}
-    </button>
   );
 }
 

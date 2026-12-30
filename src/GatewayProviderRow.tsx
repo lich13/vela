@@ -1,7 +1,7 @@
 import { tr } from "./i18n";
 import { Check, Plus } from "lucide-react";
 import { memo } from "react";
-import { accountSummary, followedKey } from "./AccountProviderFields";
+import { followedKey } from "./followed-key";
 import type { ProviderAct } from "./GatewayProviderPane";
 import { idleTakeover } from "./gateway-routing";
 import { circuitTripped } from "./provider-status";
@@ -62,9 +62,6 @@ function ProviderRow({
     ...(configured && !chosen ? [tr`配置使用`] : []),
   ].join(" · ");
   const troubles = [
-    ...(p.kind && p.account && !p.account.available
-      ? [accountSummary(p)]
-      : []),
     ...(followed?.failing ? [followed.text] : []),
     idleTakeover(clientId, p, { mode, selected }),
     handoff,

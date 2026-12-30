@@ -11,6 +11,7 @@ import { command } from "./bridge";
 import type { ProviderAction } from "./bridge-contracts";
 import ClientSelection, { quickClientName } from "./ClientSelection";
 import { confirmAction } from "./confirmation";
+import type { Go } from "./destination";
 import { hasDrafts, settleDrafts } from "./drafts";
 import {
   gatewayActions,
@@ -67,6 +68,8 @@ export type GatewayFocus = {
 type GatewayProps = {
   quotaRefreshSeconds?: number;
   notify: (text: string) => void;
+  /** Where a provider sends the window: to its usage, to its log. */
+  go?: Go;
   /** A dialog of the page holds an edit. What its panes hold is in `drafts`. */
   onDirtyChange?: (dirty: boolean) => void;
   onFocusHandled?: () => void;
@@ -536,7 +539,6 @@ function GatewayContent({
               mode={state.mode}
               chosen={!auto && state.selected === provider.id}
               connectionMode={state.connectionMode}
-              accounts={state.accounts}
               revision={state.revision}
               status={gone ? "" : providerRuntimeStatus(provider, state)}
               quota={quota.quotaFor(provider)}

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronRight, Copy, RefreshCw } from "lucide-react";
 import { useDirtyReport } from "./draft-report";
 import { confirmAction } from "./confirmation";
+import { useCopied } from "./copy";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
 import Modal from "./Modal";
@@ -1248,8 +1249,8 @@ export default function ProviderTesting({
 function ErrorDetail({ detail }: { detail: ProviderTestError }) {
   // The text last copied and the one a copy failed on: each stands only
   // while that text is the one shown.
-  const [copied, setCopied] = useState<string | null>(null),
-    [failed, setFailed] = useTransientError<{ text: string } | null>(null);
+  const { copied, copy } = useCopied();
+  const [failed, setFailed] = useTransientError<{ text: string } | null>(null);
   const message = said(detail.message);
   const text = [
     detail.httpStatus != null ? `HTTP ${detail.httpStatus}` : "",
@@ -1274,10 +1275,7 @@ function ErrorDetail({ detail }: { detail: ProviderTestError }) {
           className="text-button"
           onClick={() => {
             setFailed(null);
-            void navigator.clipboard
-              .writeText(text)
-              .then(() => setCopied(text))
-              .catch(() => setFailed({ text }));
+            void copy(text).catch(() => setFailed({ text }));
           }}
         >
           <Copy size={14} />
@@ -1302,7 +1300,7 @@ function ConnectionReply({
   loading?: boolean;
 }) {
   // As in `ErrorDetail`, for this job's reply.
-  const [copied, setCopied] = useState<string | null>(null);
+  const { copied, copy } = useCopied();
   const [failed, setFailed] = useTransientError<{ text: string } | null>(null);
   const job = detail?.job;
   const output = detail?.output;
@@ -1323,10 +1321,7 @@ function ConnectionReply({
           disabled={!text}
           onClick={() => {
             setFailed(null);
-            void navigator.clipboard
-              .writeText(text)
-              .then(() => setCopied(shown))
-              .catch(() => setFailed({ text: shown }));
+            void copy(text, shown).catch(() => setFailed({ text: shown }));
           }}
         >
           <Copy size={14} />

@@ -23,7 +23,6 @@ import ProviderUses from "./ProviderUses";
 import {
   errorOf,
   type ClientId,
-  type GatewayAccounts,
   type Provider,
 } from "./types";
 import { useEdit, type Writing } from "./use-edit";
@@ -47,7 +46,6 @@ export default function ProviderForm({
   item: given,
   tab,
   onTab,
-  accounts,
   revision,
   disabled = false,
   save,
@@ -60,8 +58,6 @@ export default function ProviderForm({
   tab: FormTab;
   /** Shows another of the form's tabs, for what is wrong in it. */
   onTab: (tab: FormTab) => void;
-  /** What the instance offers to add as an account. */
-  accounts?: GatewayAccounts;
   revision: string;
   disabled?: boolean;
   save: SaveProvider;
@@ -210,7 +206,6 @@ export default function ProviderForm({
           key={edit.dropped}
           {...fields}
           connectionMode={connectionMode}
-          accounts={accounts}
           revision={revision}
           fail={setError}
         />

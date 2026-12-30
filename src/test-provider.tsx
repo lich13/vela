@@ -7,7 +7,6 @@ import GatewayProviderDialog from "./GatewayProviderDialog";
 import ProviderPane, { type ProviderTab } from "./GatewayProviderPane";
 import type {
   ClientId,
-  GatewayAccounts,
   GatewayState,
   Provider,
 } from "./types";
@@ -18,7 +17,6 @@ type Shown = {
   item?: Provider;
   tab?: ProviderTab;
   connectionMode?: "bearer" | "apiKey";
-  accounts?: GatewayAccounts;
   revision?: string;
   save?: (edit: GatewayEdit, revision: EditRevision) => unknown;
   notify?: (text: string) => void;
@@ -40,7 +38,6 @@ function Pane({
   item,
   tab: first = "connection",
   connectionMode = "bearer",
-  accounts,
   revision = "fixture-revision",
   update = () => {},
   ...props
@@ -54,7 +51,6 @@ function Pane({
       mode="manual"
       chosen={false}
       connectionMode={connectionMode}
-      accounts={accounts}
       revision={revision}
       status=""
       quota={undefined}
@@ -80,7 +76,6 @@ const shown = ({ item, ...props }: Shown) =>
     <GatewayProviderDialog
       clientId={props.clientId}
       connectionMode={props.connectionMode ?? "bearer"}
-      accounts={props.accounts}
       revision={props.revision ?? "fixture-revision"}
       close={() => {}}
       added={props.added ?? (() => {})}

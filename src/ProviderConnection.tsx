@@ -6,13 +6,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import AccountProviderFields, {
-  ACCOUNT_KIND_NAMES,
-  accountKinds,
-  followedKey,
-} from "./AccountProviderFields";
 import { command } from "./bridge";
 import { clientProtocols, protocolNames } from "./client-protocols";
+import { followedKey } from "./followed-key";
 import { useInstance } from "./instance";
 import {
   offered,
@@ -21,13 +17,7 @@ import {
 } from "./provider-draft";
 import SecretInput from "./SecretInput";
 import { subscriptions } from "./subscriptions";
-import {
-  errorOf,
-  type ClientId,
-  type GatewayAccounts,
-  type Provider,
-  type ProviderKind,
-} from "./types";
+import { errorOf, type ClientId, type Provider } from "./types";
 import {
   parseVertexUrl,
   VERTEX_REGIONS,
@@ -188,7 +178,6 @@ export default function ProviderConnection({
   clientId,
   connectionMode,
   item,
-  accounts,
   revision,
   values,
   change,
@@ -198,8 +187,6 @@ export default function ProviderConnection({
   clientId: ClientId;
   connectionMode: "bearer" | "apiKey";
   item?: Provider;
-  /** What the instance offers to add as an account. */
-  accounts?: GatewayAccounts;
   revision: string;
   values: ProviderValues;
   change: ChangeValues;
@@ -207,10 +194,7 @@ export default function ProviderConnection({
   fail: (message: string) => void;
 }) {
   const { remote } = useInstance();
-  const { kind, protocol, vertex, token, quotaAccessToken, quotaAsked } =
-    values;
-  // What a provider is stays as it was made.
-  const kinds = accountKinds(clientId, accounts);
+  const { protocol, vertex, token, quotaAccessToken, quotaAsked } = values;
   const has = offered(clientId, protocol);
   // Claude and Antigravity providers can be reached through Vertex AI, whose
   // address is built from a region and a project instead of typed.
@@ -287,35 +271,6 @@ export default function ProviderConnection({
           placeholder={item ? undefined : tr`可选`}
         />
       </label>
-      {(kinds.length > 0 || kind) && (
-        <label>
-          {tr`类型`}
-          <select
-            value={kind ?? ""}
-            disabled={busy || !!item}
-            title={item ? tr`供应商类型创建后不能修改` : undefined}
-            onChange={(e) =>
-              change({ kind: (e.target.value || null) as ProviderKind | null })
-            }
-          >
-            <option value="">{tr`普通供应商`}</option>
-            {[...new Set([...kinds, ...(kind ? [kind] : [])])].map((id) => (
-              <option key={id} value={id}>
-                {ACCOUNT_KIND_NAMES[id]}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {kind && (
-        <AccountProviderFields
-          kind={kind}
-          accounts={accounts}
-          account={values.account}
-          onAccountChange={(account) => change({ account })}
-          disabled={busy}
-        />
-      )}
       {has.protocol && (
         <label>
           {tr`API 协议`}
@@ -420,37 +375,35 @@ export default function ProviderConnection({
           </label>
         </>
       )}
-      {!kind && (
-        <label>
-          <span className="field-label-row">
-            <span>{addressLabel(clientId)}</span>
-            {clientId === "dsh" && !item && (
-              <button
-                type="button"
-                className="text-button"
-                onClick={() =>
-                  change(({ name }) => ({
-                    ...(name.trim() ? {} : { name: "DeepSeek Official" }),
-                    baseUrl: "https://api.deepseek.com/v1",
-                  }))
-                }
-              >
-                {tr`填入 DeepSeek 官方地址`}
-              </button>
-            )}
-          </span>
-          <input
-            required
-            type="url"
-            autoFocus={!item}
-            readOnly={!!vertex || !!followed}
-            value={values.baseUrl}
-            disabled={busy}
-            onChange={(e) => change({ baseUrl: e.target.value })}
-            placeholder={ADDRESS_LIKE[clientId] ?? "https://api.example.com/v1"}
-          />
-        </label>
-      )}
+      <label>
+        <span className="field-label-row">
+          <span>{addressLabel(clientId)}</span>
+          {clientId === "dsh" && !item && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() =>
+                change(({ name }) => ({
+                  ...(name.trim() ? {} : { name: "DeepSeek Official" }),
+                  baseUrl: "https://api.deepseek.com/v1",
+                }))
+              }
+            >
+              {tr`填入 DeepSeek 官方地址`}
+            </button>
+          )}
+        </span>
+        <input
+          required
+          type="url"
+          data-autofocus={item ? undefined : ""}
+          readOnly={!!vertex || !!followed}
+          value={values.baseUrl}
+          disabled={busy}
+          onChange={(e) => change({ baseUrl: e.target.value })}
+          placeholder={ADDRESS_LIKE[clientId] ?? "https://api.example.com/v1"}
+        />
+      </label>
       {followed && (
         <div className="provider-followed">
           <span>API Key</span>
@@ -465,7 +418,7 @@ export default function ProviderConnection({
           </small>
         </div>
       )}
-      {!kind && !followed && (
+      {!followed && (
         <SecretField
           label={
             vertex ? "Google API Key" : keyLabel(clientId, connectionMode)
@@ -481,24 +434,22 @@ export default function ProviderConnection({
           onChange={(token) => change({ token })}
         />
       )}
-      {!kind && (
-        <label className="provider-option">
-          <input
-            type="checkbox"
-            checked={quotaAsked}
-            disabled={busy}
-            onChange={(e) => {
-              // The token's field goes with it, and what was read into it.
-              if (!e.target.checked) access.hide();
-              change({ quotaAsked: e.target.checked });
-            }}
-          />
-          <span>{tr`查询额度`}</span>
-        </label>
-      )}
+      <label className="provider-option">
+        <input
+          type="checkbox"
+          checked={quotaAsked}
+          disabled={busy}
+          onChange={(e) => {
+            // The token's field goes with it, and what was read into it.
+            if (!e.target.checked) access.hide();
+            change({ quotaAsked: e.target.checked });
+          }}
+        />
+        <span>{tr`查询额度`}</span>
+      </label>
       {/* While the quota is not asked for, the token for asking is neither
           shown nor sent, and the saved one stays. */}
-      {!kind && !followed && quotaAsked && (
+      {!followed && quotaAsked && (
         <SecretField
           label={tr`账号访问令牌（可选）`}
           names={ACCESS_TOKEN}

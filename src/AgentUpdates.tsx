@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Copy, PackageCheck } from "lucide-react";
 import { command } from "./bridge";
 import { clientName } from "./ClientSelection";
+import { useCopied } from "./copy";
 import { enabledClients, useQuickPreferences } from "./enabled-clients";
 import { useInstance } from "./instance";
 import { useTransientError } from "./transient-error";
@@ -106,8 +107,8 @@ export default function AgentUpdates() {
     [updating, setUpdating] = useState<ClientId | null>(null),
     [results, setResults] = useState<Partial<Record<ClientId, AgentUpdateResult>>>({}),
     [failures, setFailures] = useState<Partial<Record<ClientId, string>>>({}),
-    [copied, setCopied] = useState<string | null>(null),
     [error, setError] = useTransientError();
+  const { copied, copy } = useCopied();
   const prefs = useQuickPreferences((e) => setError(errorOf(e).message));
   // None until the preferences say which: all of them would be wrong.
   const enabled = prefs ? enabledClients(prefs, state.active) : null;
@@ -189,19 +190,10 @@ export default function AgentUpdates() {
     for (const row of (rows ?? []).filter(ready))
       if (!(await update(row.client, started))) return;
   };
-  const copy = (text: string) => {
-    void navigator.clipboard
-      .writeText(text)
-      .then(() => {
-        if (!mounted.current) return;
-        setCopied(text);
-        setTimeout(() => {
-          if (mounted.current) setCopied((now) => (now === text ? null : now));
-        }, 2000);
-      })
-      .catch(() => {
-        if (mounted.current) setError(tr`无法写入剪贴板`);
-      });
+  const copyCommand = (text: string) => {
+    void copy(text).catch((e) => {
+      if (mounted.current) setError(errorOf(e).message);
+    });
   };
   const busy = checking || updating !== null;
   const machine = remote
@@ -288,7 +280,7 @@ export default function AgentUpdates() {
                       className="agent-update-command"
                       title={tr`复制命令`}
                       aria-label={tr`复制命令 ${row.command}`}
-                      onClick={() => copy(row.command!)}
+                      onClick={() => copyCommand(row.command!)}
                     >
                       <code>{row.command}</code>
                       {copied === row.command ? (

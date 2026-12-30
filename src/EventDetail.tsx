@@ -1,6 +1,7 @@
 import { said, tr } from "./i18n";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { command } from "./bridge";
+import { useCopied } from "./copy";
 import type { Go } from "./destination";
 import { Drawer } from "./Drawer";
 import type { EventRecord } from "./EventLog";
@@ -56,18 +57,12 @@ export default function EventDetail({
   // copy goes after a while.
   const [rawError, setRawError] = useState("");
   const [copyError, setCopyError] = useTransientError();
-  const [copiedRaw, setCopiedRaw] = useState(false);
-  const copiedTimer = useRef<number | null>(null);
+  const { copied, copy } = useCopied();
   useEffect(() => {
     let active = true;
     setRaw(null);
     setRawError("");
     setCopyError("");
-    setCopiedRaw(false);
-    if (copiedTimer.current != null) {
-      window.clearTimeout(copiedTimer.current);
-      copiedTimer.current = null;
-    }
     if (r.details?.rawError)
       void command("get_app_event_raw", { id: r.id })
         .then((value) => {
@@ -78,10 +73,6 @@ export default function EventDetail({
         });
     return () => {
       active = false;
-      if (copiedTimer.current != null) {
-        window.clearTimeout(copiedTimer.current);
-        copiedTimer.current = null;
-      }
     };
   }, [r.id, r.details?.rawError]);
   const [addingRule, setAddingRule] = useState(false);
@@ -155,21 +146,13 @@ export default function EventDetail({
                   const headers = raw.headers
                     .map((header) => `${header.name}: ${header.value}`)
                     .join("\n");
-                  void navigator.clipboard
-                    .writeText(`${headers}${headers ? "\n\n" : ""}${raw.body}`)
-                    .then(() => {
-                      setCopiedRaw(true);
-                      if (copiedTimer.current != null)
-                        window.clearTimeout(copiedTimer.current);
-                      copiedTimer.current = window.setTimeout(() => {
-                        copiedTimer.current = null;
-                        setCopiedRaw(false);
-                      }, 2000);
-                    })
-                    .catch((error) => setCopyError(errorOf(error).message));
+                  void copy(
+                    `${headers}${headers ? "\n\n" : ""}${raw.body}`,
+                    r.id,
+                  ).catch((error) => setCopyError(errorOf(error).message));
                 }}
               >
-                {copiedRaw ? tr`已复制` : tr`复制完整错误`}
+                {copied === r.id ? tr`已复制` : tr`复制完整错误`}
               </button>
             </div>
             {raw.incomplete && <p role="alert">{said(raw.incomplete)}</p>}

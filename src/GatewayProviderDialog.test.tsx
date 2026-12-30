@@ -8,9 +8,8 @@ import type { GatewayEdit } from "./bridge-contracts";
 import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
 import { openProvider, touch } from "./test-provider";
 import type {
-  AccountStatus,
   ClientId,
-  GatewayAccounts,
+  FollowedKeyStatus,
   GatewayState,
   Provider,
 } from "./types";
@@ -316,14 +315,12 @@ describe("request takeover", () => {
   const open = (
     clientId: "codex" | "claude" | "grok" | "dsh",
     item?: Partial<Provider>,
-    accounts?: GatewayAccounts,
   ) => {
     const save = vi.fn().mockResolvedValue(undefined);
     openProvider({
       clientId,
       tab: "uses",
       item: item && { ...claudeGatewayDemo.providers[0], ...item },
-      accounts,
       save,
     });
     return save;
@@ -609,35 +606,6 @@ describe("request takeover", () => {
       );
     },
   );
-
-  it("has a new DeepSeek account take DSH's two tools over", async () => {
-    const user = userEvent.setup();
-    const save = open("dsh", undefined, {
-      kinds: ["deepseek_account"],
-      chatgpt: [],
-      deepseek: null,
-    });
-    for (const name of [search, fetch])
-      expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
-    await go(user, "连接");
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "类型" }),
-      "deepseek_account",
-    );
-    await go(user, "用途");
-    for (const name of [search, fetch])
-      expect(screen.getByRole("checkbox", { name })).toBeChecked();
-    await user.click(screen.getByRole("button", { name: "保存" }));
-    expect(save).toHaveBeenCalledWith(
-      expect.objectContaining({
-        op: "saveDshProvider",
-        kind: "deepseek_account",
-        takeWebSearch: true,
-        takeWebFetch: true,
-      }),
-      "fixture-revision",
-    );
-  });
 
   it("stops a new DSH provider's tool following its address once it is set by hand", async () => {
     const user = userEvent.setup();
@@ -977,7 +945,6 @@ describe("ordinary requests and quota queries", () => {
   const open = (
     clientId: ClientId,
     item?: Partial<Provider>,
-    accounts?: GatewayAccounts,
     tab?: ProviderTab,
   ) => {
     const save = vi.fn().mockResolvedValue(undefined);
@@ -985,7 +952,6 @@ describe("ordinary requests and quota queries", () => {
       clientId,
       tab,
       item: item && { ...claudeGatewayDemo.providers[0], ...item },
-      accounts,
       save,
     });
     return save;
@@ -1007,7 +973,6 @@ describe("ordinary requests and quota queries", () => {
       const save = open(
         clientId,
         { protocol: "responses", takeWebSearch: true },
-        undefined,
         "uses",
       );
       expect(box(ordinary)).toBeChecked();
@@ -1034,7 +999,6 @@ describe("ordinary requests and quota queries", () => {
     const save = open(
       "codex",
       { specialOnly: true, takeCompaction: true },
-      undefined,
       "uses",
     );
     expect(box(ordinary)).not.toBeChecked();
@@ -1051,7 +1015,7 @@ describe("ordinary requests and quota queries", () => {
 
   it("refuses a provider that handles no ordinary request and takes nothing over", async () => {
     const user = userEvent.setup();
-    const save = open("dsh", {}, undefined, "uses");
+    const save = open("dsh", {}, "uses");
     await user.click(box(ordinary));
     // Told on the tab it is put right on, wherever the save was asked for.
     await go(user, "可靠性");
@@ -1132,21 +1096,11 @@ describe("ordinary requests and quota queries", () => {
     expect(save.mock.calls[0][0]).not.toHaveProperty("quotaAccessToken");
   });
 
-  it("asks for a new provider's quota, and gives an account no such choice", async () => {
+  it("asks for a new provider's quota until it is told not to", async () => {
     const user = userEvent.setup();
-    const save = open("codex", undefined, {
-      kinds: ["chatgpt_account"],
-      chatgpt: [],
-      deepseek: null,
-    });
+    const save = open("codex");
     expect(box(quota)).toBeChecked();
     expect(screen.getByText(accessToken)).toBeInTheDocument();
-    // An account has no quota of its own to ask for.
-    const kind = screen.getByRole("combobox", { name: "类型" });
-    await user.selectOptions(kind, "chatgpt_account");
-    expect(screen.queryByRole("checkbox", { name: quota })).toBeNull();
-    await user.selectOptions(kind, "");
-
     await user.click(box(quota));
     expect(screen.queryByText(accessToken)).toBeNull();
     await user.type(
@@ -1759,16 +1713,13 @@ describe("one draft over the form's tabs", () => {
 });
 
 describe("a provider that follows DSH's key", () => {
-  const login = (patch: Partial<AccountStatus>): AccountStatus => ({
-    id: null,
+  const login = (patch: Partial<FollowedKeyStatus>): FollowedKeyStatus => ({
     label: "",
-    email: null,
     available: false,
     message: null,
-    expiresAt: null,
     ...patch,
   });
-  const open = (account: AccountStatus) => {
+  const open = (account: FollowedKeyStatus) => {
     const save = vi.fn().mockResolvedValue(undefined);
     openProvider({
       clientId: "claude",

@@ -29,7 +29,6 @@ import type {
   PiWebProvider,
   Preferences,
   ProviderAbility,
-  ProviderKind,
   ProviderQuota,
   StartupState,
   UpdateInfo,
@@ -620,10 +619,6 @@ export type GatewayEdit =
       token: string;
       quotaAccessToken?: string;
       name?: string | null;
-      /** Codex: a ChatGPT account, with no address or token. Fixed once saved. */
-      kind?: ProviderKind;
-      /** The account of the list a ChatGPT account is bound to. */
-      account?: string;
       /** Takes no ordinary request, only what it takes over. Absent keeps it. */
       specialOnly?: boolean;
       /** Its quota is neither asked for nor refreshed. Absent keeps it. */
@@ -669,8 +664,6 @@ export type GatewayEdit =
       quotaAccessToken?: string;
       name?: string | null;
       protocol: GrokProtocol;
-      /** DSH's own DeepSeek login, with no address or token. Fixed once saved. */
-      kind?: ProviderKind;
       specialOnly?: boolean;
       quotaOff?: boolean;
     }

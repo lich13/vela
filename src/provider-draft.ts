@@ -14,7 +14,6 @@ import {
   type GrokProtocol,
   type Provider,
   type ProviderAbility,
-  type ProviderKind,
 } from "./types";
 import { parseVertexUrl, vertexPublisher, type VertexPlace } from "./vertex";
 
@@ -24,9 +23,6 @@ export type FormTab = "connection" | "uses" | "reliability";
 /** Everything the form holds, as its fields show it. */
 export type ProviderValues = {
   name: string;
-  /** An account sends a login kept elsewhere in place of an address and a key. */
-  kind: ProviderKind | null;
-  account: string;
   baseUrl: string;
   /** Where the address was picked by region and project; null where it is typed. */
   vertex: VertexPlace | null;
@@ -122,8 +118,6 @@ export function providerValues(
   const publisher = vertexPublisher(clientId);
   return {
     name: item?.name ?? "",
-    kind: item?.kind ?? null,
-    account: item?.account?.id ?? "",
     // A Claude provider's address is shown as Claude Code itself is given it.
     baseUrl: item?.directBaseUrl ?? item?.baseUrl ?? "",
     vertex: publisher ? parseVertexUrl(publisher, item?.baseUrl ?? "") : null,
@@ -176,16 +170,14 @@ export function providerValues(
 /**
  * Whether the provider serves the searches and the fetches. A new DSH
  * provider's two tools are on where both endpoints are known to be there, at
- * DeepSeek's own address and on a DeepSeek account, and off anywhere else.
+ * DeepSeek's own address, and off anywhere else.
  */
 export function webTools({
-  kind,
   baseUrl,
   takeWebSearch,
   takeWebFetch,
 }: ProviderValues) {
-  const both =
-    kind === "deepseek_account" || (!kind && isDeepSeekOfficial(baseUrl));
+  const both = isDeepSeekOfficial(baseUrl);
   return { search: takeWebSearch ?? both, fetch: takeWebFetch ?? both };
 }
 
@@ -252,8 +244,6 @@ export function formProblem(
   const name = values.name.trim();
   if (item && (!name || /[\u0000-\u001f\u007f]/.test(name)))
     return { tab: "connection", message: tr`名称应为 1–120 个可见字符` };
-  if (values.kind === "chatgpt_account" && !values.account)
-    return { tab: "connection", message: tr`请选择要绑定的 ChatGPT 账号` };
   // A provider kept to what it takes over, and taking nothing over, would
   // be sent no request at all.
   const has = offered(clientId, values.protocol);
@@ -278,7 +268,7 @@ export function formEdit(
   values: ProviderValues,
   item?: Provider,
 ): GatewayEdit {
-  const { kind, protocol, bufferCompleteResponse, endlessMode } = values;
+  const { protocol, bufferCompleteResponse, endlessMode } = values;
   const has = offered(clientId, protocol);
   const saved = providerValues(clientId, item);
   const { search, fetch } = webTools(values);
@@ -286,19 +276,17 @@ export function formEdit(
     assisting = has.takeover && values.takeAuxiliary,
     searching = has.search && search;
   const name = values.name.trim();
-  const quotaOff = !kind && !values.quotaAsked;
+  const quotaOff = !values.quotaAsked;
   const specialOnly = has.special && !values.ordinary;
   const common = {
     id: item?.id ?? null,
-    baseUrl: kind ? "" : values.baseUrl,
-    token: kind ? "" : values.token,
-    ...(values.quotaAccessToken !== undefined && !kind && values.quotaAsked
+    baseUrl: values.baseUrl,
+    token: values.token,
+    ...(values.quotaAccessToken !== undefined && values.quotaAsked
       ? { quotaAccessToken: values.quotaAccessToken }
       : {}),
     ...(quotaOff !== Boolean(item?.quotaOff) ? { quotaOff } : {}),
     ...(!item ? { name: values.name } : name !== item.name ? { name } : {}),
-    ...(kind ? { kind } : {}),
-    ...(kind === "chatgpt_account" ? { account: values.account } : {}),
     ...(item?.abilities ? { abilities: chosenModes(values) } : {}),
   };
   const special =

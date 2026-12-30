@@ -128,7 +128,6 @@ export default function GatewayDialogs({
           <GatewayProviderDialog
             clientId={clientId}
             connectionMode={state.connectionMode}
-            accounts={state.accounts}
             revision={state.revision}
             close={close}
             added={added}

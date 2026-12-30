@@ -231,29 +231,13 @@ export type ProviderAbilityState = {
   /** Unix ms until which an `auto` provider is taken not to serve it, having answered it did not. */
   learnedUnsupportedUntil: number | null;
 };
-/** A provider that is an account the user signed in to elsewhere: Codex's
- *  ChatGPT login of the account list, DSH's own DeepSeek login. */
-export type ProviderKind = "chatgpt_account" | "deepseek_account";
-/** How the login an account provider sends as stands. */
-export type AccountStatus = {
-  /** The account of the list a ChatGPT account is bound to, or may be. */
-  id: string | null;
-  /** Its name, with its address or workspace; empty for DeepSeek's login. */
+/** How the key another program is set up with stands. */
+export type FollowedKeyStatus = {
+  /** Its last characters. */
   label: string;
-  email: string | null;
   available: boolean;
-  /** Why it is not, and what the user can do. */
+  /** Why there is none, and what the user can do. */
   message: string | null;
-  /** When the access token ends, in Unix seconds. */
-  expiresAt: number | null;
-};
-/** What a client's providers may be added as besides an address and a key. */
-export type GatewayAccounts = {
-  kinds: ProviderKind[];
-  /** The ChatGPT logins of the account list one may be bound to. */
-  chatgpt: AccountStatus[];
-  /** DeepSeek Harness's own login. */
-  deepseek: AccountStatus | null;
 };
 export type Provider = {
   protocol?: GrokProtocol | null;
@@ -328,10 +312,8 @@ export type Provider = {
   messagesAuth: "apiKey" | "bearer" | null;
   /** Every ability and how the provider stands toward it. */
   abilities?: Partial<Record<ProviderAbility, ProviderAbilityState>>;
-  /** An account rather than an address and a key; absent for any other provider. */
-  kind?: ProviderKind;
-  /** How the login of an account provider stands, or the key one with `keyFrom` sends, its last characters as `label`. */
-  account?: AccountStatus;
+  /** How the key stands that one with `keyFrom` sends. */
+  account?: FollowedKeyStatus;
   /** Sends the key this program is set up with at the time, and has none of its own. */
   keyFrom?: "dsh";
   /** Takes no ordinary request, only what it takes over. */
@@ -507,8 +489,6 @@ export type GatewayState = {
   running: boolean;
   /** The gateway runs for pi alone. */
   piOnly?: boolean;
-  /** Codex and DSH: what may be added as an account provider. */
-  accounts?: GatewayAccounts;
   /** Claude only: Claude Code is left signed in to Anthropic wherever the gateway does not hold it. */
   officialLogin?: boolean;
   /** DSH only: where each profile sends a new conversation. */

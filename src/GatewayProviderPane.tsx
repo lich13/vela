@@ -10,16 +10,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { memo, useId, type RefObject } from "react";
-import {
-  ACCOUNT_KIND_NAMES,
-  accountSummary,
-  followedKey,
-} from "./AccountProviderFields";
 import ClaudeModelMapping from "./ClaudeModelMapping";
 import ConnectionTestIcon from "./ConnectionTestIcon";
 import DetailsMenu, { MenuItem } from "./DetailsMenu";
 import DshModelMapping from "./DshModelMapping";
 import { settleDrafts } from "./drafts";
+import { followedKey } from "./followed-key";
 import type { SaveProvider } from "./gateway-edit";
 import { providerUses } from "./gateway-routing";
 import type { FormTab } from "./provider-draft";
@@ -30,7 +26,6 @@ import ProviderSettings from "./ProviderSettings";
 import Tabs, { type Tab } from "./Tabs";
 import type {
   ClientId,
-  GatewayAccounts,
   GatewayState,
   Provider,
   ProviderQuota,
@@ -58,25 +53,19 @@ export type ProviderAct =
   | "delete"
   | "refreshQuota";
 
-/**
- * The tabs a provider has. DSH maps its fixed model slots in place of a
- * whitelist, and an account has no address of its own nor, at DSH, models.
- */
-const tabsOf = (
-  clientId: ClientId,
-  { kind }: Provider,
-): Tab<ProviderTab>[] => [
+/** The tabs a provider has. DSH maps its fixed model slots in place of a whitelist. */
+const tabsOf = (clientId: ClientId): Tab<ProviderTab>[] => [
   ["overview", tr`概况`],
   ["connection", tr`连接`],
   ["uses", tr`用途`],
   ...(clientId === "dsh"
     ? []
     : ([["whitelist", tr`白名单`]] satisfies Tab<ProviderTab>[])),
-  ...(!kind && (clientId === "dsh" || clientId === "claude")
+  ...(clientId === "dsh" || clientId === "claude"
     ? ([["modelMap", tr`模型映射`]] satisfies Tab<ProviderTab>[])
     : []),
   ["reliability", tr`可靠性`],
-  ...(kind ? [] : ([["endpoints", tr`端点`]] satisfies Tab<ProviderTab>[])),
+  ["endpoints", tr`端点`],
 ];
 
 const host = (raw: string) => {
@@ -94,7 +83,6 @@ function ProviderPane({
   mode,
   chosen,
   connectionMode,
-  accounts,
   revision,
   status,
   quota,
@@ -116,7 +104,6 @@ function ProviderPane({
   /** The one manual mode sends to. */
   chosen: boolean;
   connectionMode: GatewayState["connectionMode"];
-  accounts: GatewayAccounts | undefined;
   revision: string;
   status: string;
   quota: ProviderQuota | undefined;
@@ -137,7 +124,7 @@ function ProviderPane({
   openLog: (id: string, eventId?: string) => void;
 }) {
   const ids = useId();
-  const tabs = tabsOf(clientId, p);
+  const tabs = tabsOf(clientId);
   // One provider's tabs are not another's.
   const tab = tabs.some(([id]) => id === wanted) ? wanted : "overview";
   const pick = async (next: ProviderTab) => {
@@ -173,7 +160,6 @@ function ProviderPane({
         <h2 ref={heading} tabIndex={-1} title={p.name}>
           {p.name}
         </h2>
-        {p.kind && <span className="tag">{ACCOUNT_KIND_NAMES[p.kind]}</span>}
         {p.specialOnly && (
           <span className="tag" title={tr`仅承接特殊请求，不处理普通对话`}>
             {tr`仅特殊请求`}
@@ -244,9 +230,7 @@ function ProviderPane({
           </DetailsMenu>
         </div>
         <p className="provider-line muted">
-          <span title={p.kind ? accountSummary(p) : p.baseUrl}>
-            {p.kind ? accountSummary(p) : host(p.baseUrl)}
-          </span>
+          <span title={p.baseUrl}>{host(p.baseUrl)}</span>
           {followed && (
             <span className={followed.failing ? "warning" : undefined}>
               {followed.text}
@@ -301,7 +285,6 @@ function ProviderPane({
             item={p}
             tab={tab}
             onTab={onTab}
-            accounts={accounts}
             revision={revision}
             disabled={off}
             save={save}

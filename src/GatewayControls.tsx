@@ -63,11 +63,10 @@ export default function GatewayControls({
     run(async () => {
       if (enabled === !!state.officialLogin) return;
       // The provider a gateway that is off writes to the file: the one
-      // chosen, or in auto mode one of the ordinary queue. An account's or
-      // DSH's key is never written there, and there may be none at all.
+      // chosen, or in auto mode one of the ordinary queue. DSH's key is
+      // never written there, and there may be none at all.
       const direct = state.providers.some(
         (p) =>
-          !p.kind &&
           !p.keyFrom &&
           (state.mode === "manual"
             ? p.id === state.selected

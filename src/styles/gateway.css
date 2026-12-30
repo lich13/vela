@@ -999,12 +999,6 @@
   font-size: var(--text-sm);
 }
 
-/* How an account provider's login stands, under the field that names it. */
-.gateway-form .account-provider-status {
-  margin: 0;
-  font-size: var(--text-sm);
-}
-
 .provider-dialog {
   width: 580px;
 }

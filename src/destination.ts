@@ -32,11 +32,15 @@ export type Destination =
     }
   | {
       page: "logs";
-      /** Without an `id`, what the log holds of the platform or its provider. */
+      /**
+       * Without an `id`, what the log holds of the platform or its provider;
+       * with `at`, in milliseconds, of the minutes around that time.
+       */
       event: {
         id: string | null;
         clientId: ClientId;
         providerId: string | null;
+        at?: number;
       };
     };
 export type Go = (to: Destination) => void;
