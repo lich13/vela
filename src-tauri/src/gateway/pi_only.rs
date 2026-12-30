@@ -3,12 +3,14 @@
 //! takes nothing of the client over: no file of the client's is written, and
 //! no request is served but those that come in with the key of a link of
 //! pi's. Turning it on links pi to the gateway, as pi's page does.
+use super::english::{english, English};
 use super::*;
 
 /// What a request with any other credential is told while the gateway runs
 /// for pi alone.
-pub(super) fn refused(client: ClientId) -> String {
-    format!("{} 网关仅为 pi 开启", client.name())
+pub(super) fn refused(client: ClientId) -> English {
+    english!("The {} gateway is on for pi alone.")
+        .with(client.name(), english!("This gateway is on for pi alone."))
 }
 
 impl Gateway {

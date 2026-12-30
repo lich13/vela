@@ -309,7 +309,10 @@ async fn run_for_pi_alone_the_gateway_serves_the_keys_of_pi_s_links_and_nothing_
         assert_eq!(response.status(), 503);
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["error"]["code"], code::PI_ONLY);
-        assert_eq!(body["error"]["message"], "Codex 网关仅为 pi 开启");
+        assert_eq!(
+            body["error"]["message"],
+            "The Codex gateway is on for pi alone."
+        );
     }
     assert_eq!(*seen.lock(), 0);
     let response = f.send(&key.token).await;

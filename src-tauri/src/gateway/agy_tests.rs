@@ -737,7 +737,7 @@ async fn with_no_model_to_be_had_the_list_is_refused_with_the_reason() {
     assert_eq!(error["code"], "MODELS");
     assert_eq!(
         error["message"],
-        "尚无可用模型，供应商“Fixture”的模型列表未能取得：模型列表认证失败（HTTP 401）"
+        "No model is available yet: the model list of provider Fixture could not be read."
     );
     // The provider was asked for its list and never sent `agy`'s own request.
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -751,7 +751,7 @@ async fn with_no_model_to_be_had_the_list_is_refused_with_the_reason() {
     assert_eq!(error["code"], "MODELS");
     assert_eq!(
         error["message"],
-        "尚无可用模型，请刷新供应商的模型列表，或在白名单、“模型列表”填写模型 ID"
+        "No model is available yet: refresh the providers' model lists in Vela, or name the models there."
     );
     // With no provider in the queue the answer is that of any other request.
     f.edit(Edit::QueueProvider { id, queued: false });
@@ -759,7 +759,7 @@ async fn with_no_model_to_be_had_the_list_is_refused_with_the_reason() {
     assert!(error["message"]
         .as_str()
         .unwrap()
-        .contains("没有可用供应商"));
+        .contains("No provider is available"));
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
@@ -1019,7 +1019,11 @@ async fn it_runs_with_no_provider_and_answers_that_there_is_none() {
         .expect("a request no provider can take is answered at once")
         .unwrap();
         assert_eq!(response.status(), 503);
-        assert!(response.text().await.unwrap().contains("没有可用供应商"));
+        assert!(response
+            .text()
+            .await
+            .unwrap()
+            .contains("No provider is available"));
         f.agy.stop_for_exit().await.unwrap();
         assert!(!f.environment().exists());
         f.agy.resume(&f.home).await.unwrap();

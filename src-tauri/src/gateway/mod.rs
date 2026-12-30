@@ -80,6 +80,9 @@ mod diagnostic_test_support;
 #[cfg(test)]
 mod downstream_delivery_tests;
 mod endpoints;
+mod english;
+#[cfg(test)]
+mod english_tests;
 #[cfg(test)]
 mod error_corpus_tests;
 #[cfg(test)]

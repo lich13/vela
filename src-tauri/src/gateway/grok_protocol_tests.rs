@@ -765,7 +765,8 @@ async fn clearing_endpoints_of_running_messages_provider_keeps_imported_auth_and
 async fn unanswerable(gateway: &Gateway) {
     let response = gateway_request(gateway, "/v1/responses", RESPONSES_REQUEST).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert!(String::from_utf8_lossy(&response_bytes(response).await).contains("没有可用供应商"));
+    assert!(String::from_utf8_lossy(&response_bytes(response).await)
+        .contains("No provider is available"));
 }
 
 #[tokio::test]

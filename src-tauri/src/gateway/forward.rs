@@ -3,6 +3,7 @@ use super::{
     attempt::{follows, Selection, Trail},
     circuit,
     connector::{self, BoxError},
+    english::english,
     health_settlement::observe_protocol,
     model::{Delegated, RetryClass, Settings},
     plan::{admission_budget, plan, Plan},
@@ -12,8 +13,8 @@ use super::{
     },
     replay::{self, Replay, WireBody},
     reply::{
-        answer, count_tokens_not_found, is_count_tokens_path, is_messages_path, quota_spent,
-        rejection,
+        answer, count_tokens_not_found, internal, is_count_tokens_path, is_messages_path,
+        quota_spent, rejection, words,
     },
     routing::{self, Requirement},
     upstream::{upstream_request, Unbuilt},
@@ -118,12 +119,12 @@ pub async fn serve(
                                 let mut client_stop = stop_signal(&g);
                                 answer(client, &path, tokio::select! {
                                     biased;
-                                    _ = stopping(&mut client_stop) => error(StatusCode::SERVICE_UNAVAILABLE, code::GATEWAY_STOPPED, "客户端网关已停止"),
+                                    _ = stopping(&mut client_stop) => error(StatusCode::SERVICE_UNAVAILABLE, code::GATEWAY_STOPPED, english!("This client's gateway has stopped.")),
                                     response = forward(g,request) => response,
                                 })
                             },
-                            Err(super::listener::RouteError::NotFound) => error(StatusCode::NOT_FOUND, code::CLIENT, "客户端网关路径不存在"),
-                            Err(super::listener::RouteError::Unauthorized) => error(StatusCode::UNAUTHORIZED, code::LOCAL_AUTH, "客户端网关凭据不匹配"),
+                            Err(super::listener::RouteError::NotFound) => error(StatusCode::NOT_FOUND, code::CLIENT, english!("No client gateway answers at this path.")),
+                            Err(super::listener::RouteError::Unauthorized) => error(StatusCode::UNAUTHORIZED, code::LOCAL_AUTH, english!("The credential sent is not one of the local gateway's.")),
                         })}
                     });
                     let connection=hyper::server::conn::http1::Builder::new().preserve_header_case(true).half_close(true)
@@ -173,7 +174,11 @@ struct Ordinary {
     routes: std::collections::HashMap<String, Route>,
 }
 fn stopped() -> Response<WireBody> {
-    error(StatusCode::SERVICE_UNAVAILABLE, code::STOPPED, "网关已停止")
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        code::STOPPED,
+        english!("The gateway has stopped."),
+    )
 }
 /// How an attempt ends when it has no response to relay.
 enum End {
@@ -836,7 +841,7 @@ impl Exchange<'_> {
                 self.last = Some(error(
                     StatusCode::CONFLICT,
                     code::CONFLICT,
-                    "响应上下文所属供应商已移出队列或非当前所选供应商",
+                    english!("The provider that holds this response's context is no longer in the queue, or is not the one selected."),
                 ));
             }
             return false;
@@ -1297,7 +1302,7 @@ impl Exchange<'_> {
                     return Err(End::reply(error(
                         StatusCode::TOO_MANY_REQUESTS,
                         code::CAPACITY,
-                        "等待队列已满",
+                        english!("The gateway's waiting queue is full."),
                     )))
                 }
             }
@@ -1384,7 +1389,7 @@ impl Exchange<'_> {
                 let mut response = error(
                     StatusCode::TOO_MANY_REQUESTS,
                     code::CAPACITY,
-                    "供应商并发已满，等待队列已满或等待超时",
+                    english!("Every provider is busy, and the waiting queue is full or the wait was too long."),
                 );
                 response
                     .headers_mut()
@@ -1398,7 +1403,7 @@ impl Exchange<'_> {
                 let mut response = error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     code::PROVIDERS_COOLING_DOWN,
-                    "供应商正在冷却或恢复探测，请稍后重试",
+                    english!("Every provider is cooling down or being checked after a failure; try again later."),
                 );
                 response
                     .headers_mut()
@@ -1414,7 +1419,9 @@ impl Exchange<'_> {
                 let mut response = error(
                     StatusCode::TOO_MANY_REQUESTS,
                     code::RPM_LIMIT,
-                    "供应商已达到 RPM 上限，等待后重试",
+                    english!(
+                        "The provider has reached the RPM limit set for it in Vela; try again later."
+                    ),
                 );
                 response
                     .headers_mut()
@@ -1432,9 +1439,9 @@ impl Exchange<'_> {
                     StatusCode::BAD_REQUEST,
                     self.plan.requirement.code(),
                     if self.gateway.client_id() == super::ClientId::Dsh {
-                        "没有供应商配置此 DSH 模型映射，请编辑 Flash / Pro 映射"
+                        english!("No provider maps this DeepSeek Harness model; set its Flash and Pro models in Vela.")
                     } else {
-                        self.plan.requirement.message()
+                        words(self.plan.requirement.code())
                     },
                 )));
             }
@@ -1478,7 +1485,7 @@ impl Exchange<'_> {
         End::reply(error(
             StatusCode::SERVICE_UNAVAILABLE,
             code::NO_ELIGIBLE_PROVIDER,
-            "没有符合线程接管策略的供应商",
+            english!("No provider in the queue is set to take this conversation now."),
         ))
     }
     /// A provider edited while an endless request waited for it is picked up
@@ -1535,7 +1542,7 @@ impl Exchange<'_> {
                     .failover
                     .finish(super::failover::Exit::AdmissionRejected);
                 admission.permits.neutral(self.settings);
-                return Err(End::reply(error(status, &reason.code, &reason.message)));
+                return Err(End::reply(internal(status, &reason)));
             }
         };
         let owner_admitted = self.plan.ownership.as_ref().map_or(Ok(true), |lease| {
@@ -1555,11 +1562,7 @@ impl Exchange<'_> {
                 if self.release(&route.provider.id) {
                     return Err(End::Again);
                 }
-                return Err(End::reply(error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    &e.code,
-                    &e.message,
-                )));
+                return Err(End::reply(internal(StatusCode::SERVICE_UNAVAILABLE, &e)));
             }
         };
         if !owner_admitted {
@@ -1568,7 +1571,9 @@ impl Exchange<'_> {
                 return Err(End::reply(error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     code::CONVERSATION_OWNERSHIP,
-                    "线程归属记录暂不可用",
+                    english!(
+                        "The record of the provider this conversation belongs to is not available."
+                    ),
                 )));
             }
             return Err(End::Again);
@@ -1804,7 +1809,7 @@ impl Exchange<'_> {
             return End::Final(Box::new(error(
                 StatusCode::BAD_GATEWAY,
                 code::NETWORK,
-                "上游连接中断，请求可能已开始处理，未自动重放",
+                english!("The connection to the provider broke after the request may have reached it, so it was not sent again."),
             )));
         }
         if connection && (retry_delay.is_some() || stranded) {
@@ -1965,7 +1970,7 @@ impl Exchange<'_> {
         End::reply(error(
             StatusCode::GATEWAY_TIMEOUT,
             code::FIRST_BYTE_TIMEOUT,
-            "上游首字节超时，请求可能已开始处理，未自动重放",
+            english!("The provider sent no response before the first-byte timeout, and may have the request already, so it was not sent again."),
         ))
     }
     /// The provider accepted a WebSocket upgrade: joins the two sockets.
@@ -2099,7 +2104,7 @@ impl Exchange<'_> {
         self.last = Some(error(
             StatusCode::SERVICE_UNAVAILABLE,
             code::NO_PROVIDER,
-            "没有供应商支持此接口",
+            english!("No provider in the queue serves this endpoint."),
         ));
         self.last_category = code::NO_PROVIDER;
         if self.ordinary.is_some() {
@@ -2342,7 +2347,11 @@ impl Exchange<'_> {
         if !moved && !request_fault && route.endless() {
             let reply = match captured {
                 Ok(body) => Response::from_parts(response_parts, body.body()),
-                Err(_) => error(status, code::UPSTREAM_BODY, "上游错误响应未完整接收"),
+                Err(_) => error(
+                    status,
+                    code::UPSTREAM_BODY,
+                    english!("The provider's error response broke off before it was complete."),
+                ),
             };
             let code = status.as_u16();
             let transient = !policy.hard
@@ -2488,7 +2497,7 @@ impl Exchange<'_> {
                 error(
                     StatusCode::BAD_GATEWAY,
                     code::UPSTREAM_BODY,
-                    "上游错误响应读取失败",
+                    english!("The provider's error response could not be read."),
                 )
             });
             if request_fault {
@@ -2923,7 +2932,7 @@ impl Exchange<'_> {
         End::reply(error(
             StatusCode::INTERNAL_SERVER_ERROR,
             code::STORE,
-            UNKEPT_RESPONSE,
+            english!("This machine could not keep the response: check its free disk space and the permissions of Vela's data folder."),
         ))
     }
     /// The response broke off before any output, where a replay is still safe.
@@ -3020,9 +3029,9 @@ impl Exchange<'_> {
                 },
                 failure_kind,
                 if failure_kind.ends_with("TIMEOUT") {
-                    "上游响应超时"
+                    english!("The provider's response stopped and reached its timeout.")
                 } else {
-                    "上游响应流中断"
+                    english!("The provider's response broke off.")
                 },
             ));
         }
@@ -3246,7 +3255,7 @@ impl Exchange<'_> {
             self.last = Some(error(
                 StatusCode::BAD_GATEWAY,
                 code::UPSTREAM_REJECTED,
-                "上游业务请求失败，已结束本次重试",
+                english!("The provider refused the request."),
             ));
             if !policy.retryable && !initial_compact_error {
                 self.trail
@@ -3599,7 +3608,9 @@ impl Exchange<'_> {
                 let mut response = error(
                     StatusCode::TOO_MANY_REQUESTS,
                     code::RPM_LIMIT,
-                    "供应商已达到 RPM 上限，等待后重试",
+                    english!(
+                        "The provider has reached the RPM limit set for it in Vela; try again later."
+                    ),
                 );
                 response.headers_mut().insert(
                     header::RETRY_AFTER,
@@ -3614,7 +3625,7 @@ impl Exchange<'_> {
                 error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     code::NO_PROVIDER,
-                    "没有供应商支持此接口",
+                    english!("No provider in the queue serves this endpoint."),
                 )
             } else {
                 error(
@@ -3625,9 +3636,9 @@ impl Exchange<'_> {
                     },
                     self.last_category,
                     if self.total_attempted == 0 {
-                        "没有可用供应商，请检查队列和熔断状态"
+                        english!("No provider is available; check the queue and the circuit breakers in Vela.")
                     } else {
-                        "所有可用供应商均请求失败"
+                        english!("The request failed at every provider available.")
                     },
                 )
             }
@@ -3729,7 +3740,7 @@ async fn forward_inner(
         return error(
             StatusCode::UNAUTHORIZED,
             code::LOCAL_AUTH,
-            "本地网关认证失败",
+            english!("The credential sent is not one of the local gateway's."),
         );
     };
     if pi_only && origin != Some(super::ClientId::Pi) {
@@ -3739,7 +3750,7 @@ async fn forward_inner(
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             code::PI_ONLY,
-            &super::pi_only::refused(gateway.client_id()),
+            super::pi_only::refused(gateway.client_id()),
         );
     }
     if gateway.client_id() == super::ClientId::Pi && request.headers().contains_key(header::UPGRADE)
@@ -3749,7 +3760,7 @@ async fn forward_inner(
         return error(
             StatusCode::BAD_REQUEST,
             code::WS_UNSUPPORTED,
-            "pi 网关不支持协议升级",
+            english!("pi's gateway serves no protocol upgrade."),
         );
     }
     let websocket = request
@@ -3806,7 +3817,7 @@ async fn forward_inner(
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             code::NO_PROVIDER,
-            "没有可用供应商，请检查队列和熔断状态",
+            english!("No provider is available; check the queue and the circuit breakers in Vela."),
         );
     }
     let active = Active::new(gateway.clone());
@@ -3838,14 +3849,16 @@ async fn forward_inner(
             return error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 code::STORE,
-                "本机无法暂存请求内容，请检查磁盘空间和 Vela 数据目录的权限",
+                english!("This machine could not keep the request: check its free disk space and the permissions of Vela's data folder."),
             );
         }
         Err(_) => {
             return error(
                 StatusCode::BAD_REQUEST,
                 code::BODY,
-                "请求未完整接收、超过 1 GiB 或已取消",
+                english!(
+                    "The request did not arrive whole, is larger than 1 GiB or was cancelled."
+                ),
             );
         }
     };
@@ -3982,7 +3995,7 @@ async fn forward_inner(
     tokio::select! {
         biased;
         _ = stopping(&mut shutdown) => stopped(),
-        _ = request_budget.wait() => error(StatusCode::GATEWAY_TIMEOUT, code::RETRY_BUDGET_EXHAUSTED, "排队与重试等待预算已耗尽"),
+        _ = request_budget.wait() => error(StatusCode::GATEWAY_TIMEOUT, code::RETRY_BUDGET_EXHAUSTED, english!("The time set for waiting and retrying is used up.")),
         response = forwarding => response,
     }
 }

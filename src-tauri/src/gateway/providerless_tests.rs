@@ -23,7 +23,7 @@ async fn unanswerable(g: &Gateway, path: &str, body: &[u8], headers: Vec<(&str, 
     assert_eq!(response.status(), 503, "{path}");
     let body = response.into_body().collect().await.unwrap().to_bytes();
     assert!(
-        String::from_utf8_lossy(&body).contains("没有可用供应商"),
+        String::from_utf8_lossy(&body).contains("No provider is available"),
         "{path}"
     );
 }
@@ -255,7 +255,11 @@ async fn claude_without_a_provider_puts_the_settings_back_as_they_were() {
     assert_eq!(live["env"][super::super::claude_config::HINT_HEADERS], "1");
     let response = claude_request(&claude).await;
     assert_eq!(response.status(), 503);
-    assert!(response.text().await.unwrap().contains("没有可用供应商"));
+    assert!(response
+        .text()
+        .await
+        .unwrap()
+        .contains("No provider is available"));
     claude.stop().await.unwrap();
     assert_eq!(settings(&home), before);
     assert!(!journal(&claude.0.data));

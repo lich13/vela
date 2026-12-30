@@ -259,7 +259,7 @@ async fn dispatched_request_with_no_headers_is_not_replayed_on_owner_or_backup()
     let r = request(&gateway, "fixture-owner-network", FOLLOWUP.to_vec()).await;
     assert_eq!(r.status(), 504);
     let body = r.into_body().collect().await.unwrap().to_bytes();
-    assert!(String::from_utf8_lossy(&body).contains("未自动重放"));
+    assert!(String::from_utf8_lossy(&body).contains("so it was not sent again"));
     assert_eq!(backup.load(Ordering::SeqCst), 0);
     assert_eq!(gateway.view().providers[0].rpm_used, 2);
     silent.abort();

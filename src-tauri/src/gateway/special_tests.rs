@@ -27,7 +27,7 @@ const SEARCH: &str = "/v1/alpha/search";
 const SEARCH_REQUEST: &str = r#"{"model":"fixture-search-model","query":"fixture"}"#;
 const SEARCH_RESPONSE: &str = r#"{"model":"fixture-search-model","results":[]}"#;
 const NOT_FOUND: &str = "404 page not found";
-const UNSUPPORTED: &str = "没有供应商支持此接口";
+const UNSUPPORTED: &str = "No provider in the queue serves this endpoint.";
 
 /// An upstream that counts what it is sent and answers each with `answer`.
 async fn upstream(

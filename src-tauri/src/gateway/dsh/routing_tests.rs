@@ -259,7 +259,11 @@ async fn a_profile_attaches_with_no_provider_and_the_last_one_can_go_while_it_ru
     let unanswerable = || async {
         let response = fixture.request(models::FLASH, false).await;
         assert_eq!(response.status(), 503);
-        assert!(response.text().await.unwrap().contains("没有可用供应商"));
+        assert!(response
+            .text()
+            .await
+            .unwrap()
+            .contains("No provider is available"));
     };
     let view = fixture.gateway.view();
     assert!(view.running && view.providers.is_empty());

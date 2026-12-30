@@ -718,7 +718,11 @@ async fn only_a_post_to_one_of_the_two_addresses_is_a_tool() {
         let response = fixture.send(method.clone(), path, b"{}").await;
         assert_eq!(response.status(), 503, "{method} {path}");
         assert!(
-            response.text().await.unwrap().contains("没有可用供应商"),
+            response
+                .text()
+                .await
+                .unwrap()
+                .contains("No provider is available"),
             "{method} {path}"
         );
     }

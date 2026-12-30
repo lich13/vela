@@ -14,11 +14,12 @@
 //! conversations that name it go to the one provider.
 use super::{
     ability::Needs,
-    forward::{error, EntryKeyId},
+    forward::EntryKeyId,
     gemini,
     model::Ability,
     provider_protocol::Protocol,
     replay::{self, Replay, WireBody},
+    reply::internal,
     resources::{self, Kind, Owner},
     ClientId, Gateway, Route,
 };
@@ -151,7 +152,7 @@ pub(super) fn resume(gateway: &Gateway, parts: &mut request::Parts) -> Option<Re
     None
 }
 fn refused(e: AppError) -> Response<WireBody> {
-    error(StatusCode::BAD_REQUEST, &e.code, &e.message)
+    internal(StatusCode::BAD_REQUEST, &e)
 }
 
 /// What a Gemini request does with what its provider keeps for the client.

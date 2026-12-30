@@ -1,6 +1,7 @@
 //! Read-only model discovery. Shares connection policy, never business admission.
 use super::{
     circuit, connector,
+    english::english,
     quota::{now, Query},
     replay,
 };
@@ -269,7 +270,7 @@ pub(super) fn local_list(
                 return Some(super::forward::error(
                     hyper::StatusCode::BAD_REQUEST,
                     code::MODELS,
-                    "模型分页参数无效",
+                    english!("The paging parameters of the model list are not valid."),
                 ))
             }
         }
@@ -419,9 +420,6 @@ pub(super) fn agy_models(gateway: &super::Gateway) -> Vec<serde_json::Value> {
 /// How long Antigravity's list request waits on the providers' own lists. A
 /// query gives up after ten seconds, and `agy` after about fifteen.
 const AGY_LIST_WAIT: Duration = Duration::from_secs(12);
-/// What `agy` is told when no provider failed and still no model is known.
-const AGY_NO_MODELS: &str =
-    "尚无可用模型，请刷新供应商的模型列表，或在白名单、“模型列表”填写模型 ID";
 /// The queued providers whose own list the queue's would take and does not
 /// have: none is saved for the provider as it now is, and no whitelist stands
 /// in its place. `None` when no provider is queued at all.
@@ -446,11 +444,12 @@ fn providers_unlisted(gateway: &super::Gateway) -> Option<Vec<(String, String)>>
     )
 }
 /// Asks each of `providers` for its list, all at once, and keeps the answers
-/// as a refresh by hand does. Gives the first that failed and why.
+/// as a refresh by hand does. Gives the name of the first that failed: why is
+/// told beside its list in Vela.
 async fn list_providers(
     gateway: &super::Gateway,
     providers: &[(String, String)],
-) -> Option<(String, String)> {
+) -> Option<String> {
     let asked = providers
         .iter()
         .map(|(id, _)| tokio::time::timeout(AGY_LIST_WAIT, gateway.list_models(id, true)));
@@ -459,12 +458,8 @@ async fn list_providers(
         .iter()
         .zip(answers)
         .find_map(|((_, name), answer)| {
-            let reason = match answer {
-                Ok(Ok(view)) => view.error?,
-                Ok(Err(error)) => error.message,
-                Err(_) => "模型列表查询超时".into(),
-            };
-            Some((name.clone(), reason))
+            let failed = !matches!(answer, Ok(Ok(view)) if view.error.is_none());
+            failed.then(|| name.clone())
         })
 }
 /// Antigravity asks its gateway which models there are and starts on the
@@ -479,13 +474,6 @@ pub(super) async fn gemini_list(
     if gateway.client_id() != super::ClientId::Agy || !super::gemini::listing(uri.path()) {
         return None;
     }
-    let unavailable = |code: &str, message: &str| {
-        Some(super::forward::error(
-            hyper::StatusCode::SERVICE_UNAVAILABLE,
-            code,
-            message,
-        ))
-    };
     let mut models = agy_models(gateway);
     if models.is_empty() {
         // With no provider queued none has a list the queue's would take,
@@ -494,13 +482,24 @@ pub(super) async fn gemini_list(
         let failed = list_providers(gateway, &providers).await;
         models = agy_models(gateway);
         if models.is_empty() {
-            let message = match failed {
-                Some((name, reason)) => {
-                    format!("尚无可用模型，供应商“{name}”的模型列表未能取得：{reason}")
-                }
-                None => AGY_NO_MODELS.into(),
-            };
-            return unavailable(code::MODELS, &message);
+            return Some(super::forward::error(
+                hyper::StatusCode::SERVICE_UNAVAILABLE,
+                code::MODELS,
+                match failed {
+                    Some(name) => english!(
+                        "No model is available yet: the model list of provider {} could not be read."
+                    )
+                    .with(
+                        &name,
+                        english!(
+                            "No model is available yet: a provider's model list could not be read."
+                        ),
+                    ),
+                    None => english!(
+                        "No model is available yet: refresh the providers' model lists in Vela, or name the models there."
+                    ),
+                },
+            ));
         }
     }
     Some(

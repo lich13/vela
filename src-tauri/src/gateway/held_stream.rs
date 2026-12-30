@@ -444,7 +444,7 @@ mod tests {
 
     #[tokio::test]
     async fn pi_is_told_inside_its_stream_what_it_decides_by() {
-        use super::super::forward::error;
+        use super::super::{english::english, forward::error};
         use hyper::StatusCode;
         let upstream = || {
             hyper::Response::builder()
@@ -458,7 +458,7 @@ mod tests {
             error(
                 StatusCode::GATEWAY_TIMEOUT,
                 crate::errors::code::RETRY_BUDGET_EXHAUSTED,
-                "排队与重试等待预算已耗尽",
+                english!("The time set for waiting is used up."),
             )
         };
         // Chat's error reaches pi as its message alone: the status is in it.
@@ -476,7 +476,7 @@ mod tests {
         // The gateway's own end, in pi's words for it.
         let chat = told(Call::Chat, budget(), super::ClientId::Pi).await;
         assert!(
-            chat.contains(r#""message":"504 out of budget: 排队与重试等待预算已耗尽""#),
+            chat.contains(r#""message":"504 out of budget: The time set for waiting is used up.""#),
             "{chat}"
         );
         let messages = told(Call::Messages, budget(), super::ClientId::Pi).await;
@@ -492,7 +492,7 @@ mod tests {
             assert!(chat.contains(r#""message":"fixture slow down""#), "{chat}");
             let chat = told(Call::Chat, budget(), client).await;
             assert!(
-                chat.contains(r#""message":"排队与重试等待预算已耗尽""#),
+                chat.contains(r#""message":"The time set for waiting is used up.""#),
                 "{chat}"
             );
         }

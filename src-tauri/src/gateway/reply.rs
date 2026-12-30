@@ -1,24 +1,64 @@
 //! What the gateway answers of its own accord: its errors, in the shape and
 //! words each client's protocol reads them in.
-use super::replay::{self, WireBody};
-use crate::errors::code;
+use super::{
+    english::{english, English},
+    replay::{self, WireBody},
+};
+use crate::{errors::code, storage::AppError};
 use bytes::Bytes;
 use hyper::{header, Response, StatusCode};
-pub(super) fn error(status: StatusCode, error_code: &str, message: &str) -> Response<WireBody> {
+pub(super) fn error(status: StatusCode, error_code: &str, message: English) -> Response<WireBody> {
     let mut builder = Response::builder()
         .status(status)
-        .header(header::CONTENT_TYPE, "application/json")
-        .extension(Said {
-            code: error_code.into(),
-            message: message.into(),
-            quota: false,
-        });
+        .header(header::CONTENT_TYPE, "application/json");
     if final_code(error_code) {
         builder = builder.header("x-should-retry", "false");
     }
+    let body = own_body(error_code, message.as_str());
     builder
-        .body(replay::full(own_body(error_code, message)))
+        .extension(Said {
+            code: error_code.into(),
+            message,
+            quota: false,
+        })
+        .body(replay::full(body))
         .unwrap()
+}
+/// An error raised inside the gateway, whose own message is the user's to
+/// read in Vela: the client is told what its code stands for.
+pub(super) fn internal(status: StatusCode, e: &AppError) -> Response<WireBody> {
+    error(status, &e.code, words(&e.code))
+}
+/// What a client is told of an error of the gateway's that has this code.
+pub(super) fn words(error_code: &str) -> English {
+    match error_code {
+        code::ENDPOINT_AFFINITY => english!(
+            "The record of the endpoint this conversation uses is not available; nothing was sent."
+        ),
+        code::ENDPOINT_REMOVED => english!(
+            "The endpoint this conversation used was removed; restore it in Vela or start a new conversation."
+        ),
+        code::PROVIDER => {
+            english!("The provider's settings changed while the request waited; send it again.")
+        }
+        code::RESOURCE_UNAVAILABLE => english!(
+            "No one provider in use keeps every file this request names; upload them again."
+        ),
+        code::STORE => english!("The gateway could not write to this machine's disk."),
+        code::CONVERSATION_OWNERSHIP => english!(
+            "The record of the provider this conversation belongs to changed or is not available; send the request again."
+        ),
+        code::NO_ELIGIBLE_PROVIDER => {
+            english!("No provider in the queue is set to take this conversation now.")
+        }
+        code::MODEL_UNDETERMINED => english!(
+            "The gateway could not tell which model the request is for, and no provider takes every model."
+        ),
+        code::MODEL_NOT_ALLOWED => english!(
+            "The model is not allowed at any provider this request may go to; check the model lists in Vela."
+        ),
+        _ => english!("The gateway could not send this request."),
+    }
 }
 /// Whether the gateway's error is the end of the request, which asking
 /// again would not change.
@@ -39,7 +79,7 @@ fn own_body(error_code: &str, message: &str) -> Vec<u8> {
 #[derive(Clone)]
 pub(super) struct Said {
     code: String,
-    message: String,
+    message: English,
     /// The provider's quota was asked and found spent.
     quota: bool,
 }
@@ -53,12 +93,13 @@ impl Said {
     /// The message as pi is told it: with the word it stops on where asking
     /// again would change nothing.
     pub(super) fn for_pi(&self) -> String {
+        let message = self.message.as_str();
         if final_code(&self.code) {
-            format!("{PI_FINAL}: {}", self.message)
+            format!("{PI_FINAL}: {message}")
         } else if self.quota {
-            format!("{PI_QUOTA}: {}", self.message)
+            format!("{PI_QUOTA}: {message}")
         } else {
-            self.message.clone()
+            message.to_owned()
         }
     }
 }
@@ -108,7 +149,7 @@ pub(super) fn quota_spent() -> Response<WireBody> {
     let mut response = error(
         StatusCode::TOO_MANY_REQUESTS,
         code::HTTP,
-        "本次额度查询确认耗尽，没有可用的替代供应商",
+        english!("The provider's quota was checked and is used up, and no other provider can take the request."),
     );
     if let Some(said) = response.extensions_mut().get_mut::<Said>() {
         said.quota = true;
@@ -157,11 +198,7 @@ pub(super) fn rejection(
         return claude_rejection_response(status, kind, details, model_unavailable);
     }
     if kind == code::UPSTREAM_REJECTED {
-        return error(
-            StatusCode::BAD_GATEWAY,
-            kind,
-            "上游业务请求失败，已结束本次重试",
-        );
+        return error(StatusCode::BAD_GATEWAY, kind, rejection_message(kind));
     }
     let mapped = match status.filter(|status| *status >= 400) {
         Some(status) => StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
@@ -171,13 +208,19 @@ pub(super) fn rejection(
     error(mapped, kind, rejection_message(kind))
 }
 /// What the client is told of a failure of this kind that says nothing itself.
-pub(super) fn rejection_message(kind: &str) -> &'static str {
+pub(super) fn rejection_message(kind: &str) -> English {
     match kind {
-        code::FIRST_BYTE_TIMEOUT => "上游首字节超时",
-        code::STREAM_TIMEOUT => "上游流式响应超时",
-        code::STREAM_INTERRUPTED => "上游响应提前中断",
-        code::NETWORK => "连接上游供应商失败",
-        _ => "上游拒绝了请求",
+        code::FIRST_BYTE_TIMEOUT => {
+            english!("The provider sent no response before the first-byte timeout.")
+        }
+        code::STREAM_TIMEOUT => {
+            english!("The provider's response stopped and reached the stream timeout.")
+        }
+        code::STREAM_INTERRUPTED => {
+            english!("The provider's response ended before it was complete.")
+        }
+        code::NETWORK => english!("The connection to the provider failed."),
+        _ => english!("The provider refused the request."),
     }
 }
 pub(super) fn claude_rejection_response(
@@ -234,12 +277,13 @@ pub(super) fn claude_rejection_response(
                 super::held_stream::anthropic_error_type(mapped_status.as_u16())
             }
         });
+    let refused = rejection_message(kind);
     let err_msg = details
         .message
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(rejection_message(kind));
+        .unwrap_or(refused.as_str());
     Response::builder()
         .status(mapped_status)
         .header(header::CONTENT_TYPE, "application/json")

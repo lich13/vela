@@ -2,6 +2,7 @@
 //! body as it is replayed or rewritten there.
 use super::{
     connector::BoxError,
+    english::{english, English},
     relay::content_encoding,
     replay::{self, Replay, WireBody},
     reply::{error, is_chat_path, is_messages_path, is_responses_path},
@@ -205,7 +206,7 @@ pub(super) async fn upstream_request(
             return Err(Unbuilt::Reject(Box::new(error(
                 StatusCode::BAD_REQUEST,
                 code::CONFIG,
-                "Vertex AI 只接受带有效模型 ID 的 Messages 请求",
+                english!("Vertex AI takes only a Messages request that names a model."),
             ))));
         };
         uri = address;
@@ -220,7 +221,9 @@ pub(super) async fn upstream_request(
                 return Err(Unbuilt::Reject(Box::new(error(
                     StatusCode::BAD_REQUEST,
                     code::CONFIG,
-                    "改写模型或思考强度需要有效的 JSON 请求",
+                    english!(
+                        "The request must be JSON for its model or reasoning effort to be changed."
+                    ),
                 ))))
             }
         }
@@ -262,17 +265,19 @@ pub(super) async fn upstream_request(
     // An account sends the login it stands signed in as now, and nothing
     // else of a provider's.
     if let Some(login) = route.login() {
-        let refused = |message: &str| {
+        let refused = |message: English| {
             Unbuilt::Reject(Box::new(error(
                 StatusCode::UNAUTHORIZED,
                 code::ACCOUNT,
                 message,
             )))
         };
-        let login = login.map_err(refused)?;
-        login
-            .authenticate(upstream.headers_mut())
-            .map_err(|()| refused("账号凭据格式无效"))?;
+        let login = login.map_err(|reason| refused(super::account::told(reason)))?;
+        login.authenticate(upstream.headers_mut()).map_err(|()| {
+            refused(english!(
+                "The account's credential is not one that can be sent."
+            ))
+        })?;
         if let Some(account) = &mut route.account {
             account.sent(&login);
         }
@@ -294,7 +299,7 @@ pub(super) async fn upstream_request(
             return Err(Unbuilt::Reject(Box::new(error(
                 StatusCode::BAD_GATEWAY,
                 code::GROK_AUTH,
-                "供应商认证配置无效",
+                english!("The provider's authentication settings are not valid."),
             ))));
         }
     }

@@ -4,11 +4,12 @@ use super::{
     admission::Budget,
     attempt::Terms,
     connector::BoxError,
+    english::english,
     forward::{caller, EntryKeyId},
     model::{Delegated, Settings},
     relay::content_encoding,
     replay::{self, Replay, WireBody},
-    reply::{error, is_messages_path, is_responses_path},
+    reply::{error, internal, is_messages_path, is_responses_path, words},
     routing::{self, Requirement},
     Gateway, Route,
 };
@@ -187,7 +188,7 @@ pub(super) async fn plan(
                     return Err(Box::new(error(
                         StatusCode::CONFLICT,
                         code::CONFLICT,
-                        "响应上下文所属供应商已移出队列或非当前所选供应商",
+                        english!("The provider that holds this response's context is no longer in the queue, or is not the one selected."),
                     )));
                 }
                 cursor_pinned = Some(owner.clone());
@@ -220,13 +221,7 @@ pub(super) async fn plan(
     };
     let keeping = match super::extra::keeping(gateway, parts, replay).await {
         Ok(keeping) => keeping,
-        Err(e) => {
-            return Err(Box::new(error(
-                StatusCode::BAD_REQUEST,
-                &e.code,
-                &e.message,
-            )))
-        }
+        Err(e) => return Err(Box::new(internal(StatusCode::BAD_REQUEST, &e))),
     };
     let requested = super::extra::needs(
         gateway.client_id(),
@@ -256,7 +251,7 @@ pub(super) async fn plan(
             return Err(Box::new(error(
                 StatusCode::BAD_REQUEST,
                 code::RESOURCE_UNAVAILABLE,
-                super::resources::UNAVAILABLE,
+                words(code::RESOURCE_UNAVAILABLE),
             )));
         }
         pinned = Some(owner.provider.clone());
@@ -394,13 +389,7 @@ pub(super) async fn plan(
                     .as_ref()
                     .is_some_and(|owner| eligible_ids.contains(owner))
             }),
-            Err(e) => {
-                return Err(Box::new(error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    &e.code,
-                    &e.message,
-                )))
-            }
+            Err(e) => return Err(Box::new(internal(StatusCode::SERVICE_UNAVAILABLE, &e))),
         }
     } else if mode == "auto"
         && ((codex && responses) || claude_threads || pi_threads)
@@ -429,7 +418,9 @@ pub(super) async fn plan(
                 return Err(Box::new(error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     code::CONVERSATION_OWNERSHIP,
-                    "线程归属记录暂不可用，请检查网关状态",
+                    english!(
+                        "The record of the provider this conversation belongs to is not available."
+                    ),
                 )));
             }
             lease
