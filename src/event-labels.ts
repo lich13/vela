@@ -1,6 +1,6 @@
 import { tr } from "./i18n";
 import type { EventOrigin, EventRecord, ExternalClient } from "./EventLog";
-import { reasons } from "./event-text";
+import { messageOf, reasons } from "./event-text";
 import type { Tab } from "./Tabs";
 import type { ClientId } from "./types";
 import { date } from "./usage-format";
@@ -73,7 +73,7 @@ export function displayName(name: string, id: string) {
       name,
     )
     ? name
-    : tr`供应商 ` + id.slice(0, 8);
+    : tr`供应商 ${id.slice(0, 8)}`;
 }
 
 export const phases: Record<string, string> = {
@@ -106,7 +106,7 @@ export function circuitCause(r: EventRecord) {
       r.status != null ? String(r.status) : null,
       r.details?.upstreamCode ?? r.details?.localCode,
       r.details?.upstreamReason,
-      r.details?.message ||
+      messageOf(r) ||
         (r.details?.circuit?.causeReason
           ? reasons[r.details.circuit.causeReason]
           : null),
@@ -125,11 +125,23 @@ export function actionText(r: EventRecord) {
     return r.details?.circuit?.retryAt != null && r.details.waitSeconds != null
       ? tr`等待 ${r.details.waitSeconds} 秒后可探测`
       : tr`等待时间未记录`;
-  const prefix = r.details?.countedFailure === false ? tr`未计入熔断，` : "";
+  const done = actionTaken(r);
+  return r.details?.countedFailure === false ? tr`未计入熔断，${done}` : done;
+}
+function actionTaken(r: EventRecord) {
   const wait = r.details?.waitSeconds;
-  if (wait && ["trying_next", "returned", "stopped"].includes(r.action))
-    return tr`${prefix}${actions[r.action]} · 当前${r.details?.healthScope === "model" ? tr`模型` : tr`供应商`}冷却 ${wait} 秒`;
-  return `${prefix}${wait ? tr`${r.action === "retrying_same" ? tr`原供应商` : ""}等待 ${wait} 秒${r.action === "reconnecting" ? tr`重连` : tr`重试`}` : actions[r.action]}`;
+  if (!wait) return actions[r.action];
+  if (["trying_next", "returned", "stopped"].includes(r.action))
+    return `${actions[r.action]} · ${
+      r.details?.healthScope === "model"
+        ? tr`当前模型冷却 ${wait} 秒`
+        : tr`当前供应商冷却 ${wait} 秒`
+    }`;
+  return r.action === "reconnecting"
+    ? tr`等待 ${wait} 秒重连`
+    : r.action === "retrying_same"
+      ? tr`原供应商等待 ${wait} 秒重试`
+      : tr`等待 ${wait} 秒重试`;
 }
 export function piRoute(pi: NonNullable<NonNullable<EventRecord["details"]>["pi"]>) {
   if (!pi.throughVela) return tr`直连`;

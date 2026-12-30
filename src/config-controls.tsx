@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { slot, tr, woven } from "./i18n";
 import {
   useLayoutEffect,
   useRef,
@@ -40,7 +40,7 @@ export const sourceOnly = <span className="config-readonly">{tr`在原文中编�
 export const secretRow = (
   <>
     <span className="config-readonly">
-      <code>••••••••</code>{tr`已设置`}
+      {woven(tr`${slot(0)} 已设置`, <code>••••••••</code>)}
     </span>
     {sourceOnly}
   </>
@@ -238,7 +238,9 @@ export function Scalar({
         <button
           type="button"
           className="icon-button"
-          aria-label={tr`${label} 改为${asSwitch ? tr`输入框` : tr`开关`}`}
+          aria-label={
+            asSwitch ? tr`${label} 改为输入框` : tr`${label} 改为开关`
+          }
           title={asSwitch ? tr`改为输入框` : tr`改为开关`}
           onClick={() => setTurned(!asSwitch)}
         >

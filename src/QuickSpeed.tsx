@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { slot, tr, woven } from "./i18n";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { quickClientName } from "./ClientSelection";
 import { enabledClients, useQuickPreferences } from "./enabled-clients";
@@ -56,7 +56,10 @@ export default function QuickSpeed() {
   if (!dials)
     return (
       <section className="quick-speed-line" aria-label={tr`实时速率`} style={hidden}>
-        {tr`总速率`} <span title={`$${last.costPerHour}/h`}>{speedLabel(last)}</span>
+        {woven(
+          tr`总速率 ${slot(0)}`,
+          <span title={`$${last.costPerHour}/h`}>{speedLabel(last)}</span>,
+        )}
       </section>
     );
   return (

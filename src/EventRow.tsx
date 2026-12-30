@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { localeTag } from "./i18n";
 import type { EventRecord } from "./EventLog";
 import { actionText, client, platform, time, wireStatus } from "./event-labels";
 import { primaryCode, reasonText, summary, summaryMessage } from "./event-text";
@@ -49,7 +50,7 @@ export default memo(function EventRow({
         >
           <code>{primaryCode(r)}</code>
           <span>{summaryMessage(r)}</span>
-          {r.count > 1 && <small>×{r.count.toLocaleString()}</small>}
+          {r.count > 1 && <small>×{r.count.toLocaleString(localeTag())}</small>}
         </button>
       </td>
       <td title={actionText(r)}>{actionText(r)}</td>

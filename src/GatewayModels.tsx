@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { localeTag, said, tr } from "./i18n";
 import { useEffect, useState } from "react";
 import { Plus, RefreshCw, Search, X } from "lucide-react";
 import { command } from "./bridge";
@@ -18,6 +18,26 @@ const priceSource = (source: string) =>
   ({ fixed: tr`固定价格`, sub2api: "Wei-Shaw", models_dev: "models.dev" })[
     source
   ] ?? source;
+
+/** How many the index holds and as of when. */
+function indexed({ providers, models, updatedAt }: ModelView["modelsDev"]) {
+  const count = models.toLocaleString(localeTag());
+  return updatedAt
+    ? tr`models.dev：${providers} 家 / ${count} 条 · ${new Date(updatedAt).toLocaleString(localeTag())}`
+    : tr`models.dev：${providers} 家 / ${count} 条 · 尚无索引`;
+}
+/** What a million tokens of a model cost, and by which list. */
+function priced(p: NonNullable<ModelView["models"][number]["price"]>) {
+  const [input, output, read] = [
+    p.inputPerM,
+    p.outputPerM,
+    p.cacheReadPerM,
+  ].map((value) => `$${price(value)}`);
+  const source = priceSource(p.source);
+  return p.deviation
+    ? tr`每百万 Token：输入 ${input}，输出 ${output}，缓存读 ${read}（${source}，偏差≥25%）`
+    : tr`每百万 Token：输入 ${input}，输出 ${output}，缓存读 ${read}（${source}）`;
+}
 
 export default function GatewayModels({ clientId }: { clientId: ClientId }) {
   const [view, setView] = useState<ModelView | null>(null);
@@ -277,7 +297,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
       </label>
       {hits?.error && (
         <p role="alert" className="form-error">
-          {hits.error}
+          {said(hits.error)}
         </p>
       )}
       {searching ? (
@@ -370,16 +390,14 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
       </div>
       {(error || readError || view?.error) && (
         <p className="banner error" role="alert">
-          {error || readError || view?.error}
+          {error || readError || said(view?.error)}
         </p>
       )}
       {view && (
         <>
           <p className="model-index muted">
-            {tr`models.dev：${view.modelsDev.providers} 家 / ${view.modelsDev.models.toLocaleString()} 条${view.modelsDev.updatedAt
-              ? ` · ${new Date(view.modelsDev.updatedAt).toLocaleString()}`
-              : tr` · 尚无索引`}`}
-            {view.modelsDev.error && ` · ${view.modelsDev.error}`}
+            {indexed(view.modelsDev)}
+            {view.modelsDev.error && ` · ${said(view.modelsDev.error)}`}
           </p>
           {adding && searcher}
           {view.models.length ? (
@@ -407,8 +425,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                               model.price.deviation ? "warning" : undefined
                             }
                           >
-                            {tr`每百万 Token：输入 $${price(model.price.inputPerM)}，输出 $${price(model.price.outputPerM)}，缓存读 $${price(model.price.cacheReadPerM)}（${priceSource(model.price.source)}`}
-                            {model.price.deviation && tr`，偏差≥25%`}{tr`）`}
+                            {priced(model.price)}
                           </span>
                         )}
                       </span>
@@ -513,7 +530,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
               <button
                 key={p.id}
                 disabled={busy}
-                title={p.error ?? tr`刷新此供应商`}
+                title={said(p.error) ?? tr`刷新此供应商`}
                 onClick={() =>
                   void run(() =>
                     command("refresh_gateway_models", {
@@ -532,7 +549,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                     : p.error
                       ? tr`获取失败`
                       : p.checkedAt
-                        ? tr`已获取 ${new Date(p.checkedAt * 1000).toLocaleTimeString()}`
+                        ? tr`已获取 ${new Date(p.checkedAt * 1000).toLocaleTimeString(localeTag())}`
                         : tr`尚未获取`}
                 </span>
               </button>

@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { slot, tr, woven } from "./i18n";
 import { useState } from "react";
 import { useTransientError } from "./transient-error";
 import type { Json, Path } from "./claude-settings";
@@ -450,9 +450,7 @@ function Managed({ provider }: { provider: { [key: string]: Json } }) {
                 // Rust keeps the key: there is nothing here to show.
                 tr`已设置，不在页面显示`
               ) : (
-                <>
-                  <code>••••••••</code>{tr`已设置`}
-                </>
+                woven(tr`${slot(0)} 已设置`, <code>••••••••</code>)
               )}
             </span>
           </div>
@@ -584,13 +582,13 @@ export default function PiModels({
   return (
     <ConfigForm
       label="provider"
-      groups={ids}
+      groups={ids.map((id) => [id, id] as const)}
       entries={() =>
         ids.filter((id) => !managed(id)).flatMap((id) =>
-          Object.entries(settings).map(([key, said]) => ({
+          Object.entries(settings).map(([key, names]) => ({
             group: id,
             path: ["providers", id, key],
-            ...said,
+            ...names,
           })),
         )
       }

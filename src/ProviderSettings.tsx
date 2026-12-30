@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { localeTag, tr } from "./i18n";
 import { useMemo, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import EditBar from "./EditBar";
@@ -168,10 +168,10 @@ export default function ProviderSettings({
                 ? [
                     meta.name,
                     meta.context
-                      ? tr`上下文 ${meta.context.toLocaleString()}`
+                      ? tr`上下文 ${meta.context.toLocaleString(localeTag())}`
                       : null,
                     meta.output
-                      ? tr`输出上限 ${meta.output.toLocaleString()}`
+                      ? tr`输出上限 ${meta.output.toLocaleString(localeTag())}`
                       : null,
                     meta.reasoningEfforts
                       ? tr`推理档位 ${sortEfforts(Object.keys(meta.reasoningEfforts)).join(" / ")}`

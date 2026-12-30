@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { listOf, said, tr } from "./i18n";
 import { RefreshCw } from "lucide-react";
 import { command } from "./bridge";
 import type { OfficialQuota } from "./bridge-contracts";
@@ -51,7 +51,7 @@ function Account({
   const periods = account.tracks.flatMap((track) =>
     track.periods.map((period) => ({
       period,
-      label: track.name ? `${track.name} ${period.label}` : period.label,
+      label: [track.name, period.label].map(said).filter(Boolean).join(" "),
     })),
   );
   return (
@@ -62,7 +62,9 @@ function Account({
         {several && account.current && <small>{tr`当前`}</small>}
       </div>
       {account.note && (
-        <p className={account.expired ? "form-error" : "muted"}>{account.note}</p>
+        <p className={account.expired ? "form-error" : "muted"}>
+          {said(account.note)}
+        </p>
       )}
       {periods.length > 0 ? (
         <div className="quota-periods">
@@ -95,10 +97,13 @@ export default function OverviewQuota({ offline }: { offline: boolean }) {
   };
   // What went wrong for all alike is said once, and that the instance does not
   // answer over the page.
-  const said = new Map<string, Client[]>();
+  const failures = new Map<string, Client[]>();
   for (const client of clients)
     if (client.error && !offline)
-      said.set(client.error, [...(said.get(client.error) ?? []), client]);
+      failures.set(client.error, [
+        ...(failures.get(client.error) ?? []),
+        client,
+      ]);
   const listed = clients.filter((c) => c.accounts.length > 0);
   const asked = clients.some((c) => c.asked);
   const read = Math.max(
@@ -134,11 +139,11 @@ export default function OverviewQuota({ offline }: { offline: boolean }) {
             <span className="skeleton" style={{ width: "40%" }} />
           </div>
         )}
-        {[...said].map(([text, of]) => (
+        {[...failures].map(([text, of]) => (
           <p key={text} className="form-error" role="alert">
-            {of.length < clients.length &&
-              tr`${of.map((c) => clientName(c.client)).join(tr`、`)}：`}
-            {text}
+            {of.length < clients.length
+              ? tr`${listOf(of.map((c) => clientName(c.client)))}：${said(text)}`
+              : said(text)}
           </p>
         ))}
         {listed.map(({ client, accounts }) => (
@@ -161,7 +166,7 @@ export default function OverviewQuota({ offline }: { offline: boolean }) {
             ))}
           </section>
         ))}
-        {value && !listed.length && !said.size && (
+        {value && !listed.length && !failures.size && (
           <div className="empty">
             {asked ? (
               <p>{tr`各客户端都没有已登录的官方账号`}</p>

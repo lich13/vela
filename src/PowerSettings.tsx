@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { subscriptions } from "./subscriptions";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
@@ -44,7 +44,7 @@ export default function PowerSettings() {
     // Rust sends null after a power change succeeds, which also answers an
     // earlier failure.
     events.watch("clamshell-error", (next) => {
-      setAlert(next?.message ?? "");
+      setAlert(said(next?.message) ?? "");
       if (!next) setError("");
     });
     return () => {

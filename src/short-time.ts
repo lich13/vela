@@ -1,10 +1,12 @@
+import { localeTag } from "./i18n";
+
 const TIME: Intl.DateTimeFormatOptions = {
   hour: "2-digit",
   minute: "2-digit",
-  hour12: false,
+  hourCycle: "h23",
 };
-const today = new Intl.DateTimeFormat("zh-CN", TIME);
-const another = new Intl.DateTimeFormat("zh-CN", {
+const today = new Intl.DateTimeFormat(localeTag(), TIME);
+const another = new Intl.DateTimeFormat(localeTag(), {
   month: "2-digit",
   day: "2-digit",
   ...TIME,

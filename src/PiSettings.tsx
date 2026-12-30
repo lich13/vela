@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { slot, tr, woven } from "./i18n";
 import type { Json } from "./claude-settings";
 import {
   AddRow,
@@ -219,15 +219,17 @@ function Packages({ editing }: { editing: Editing }) {
             />
           ) : (
             <span className="config-readonly">
-              <code>
-                {entry &&
-                typeof entry === "object" &&
-                !Array.isArray(entry) &&
-                typeof entry.source === "string"
-                  ? entry.source
-                  : JSON.stringify(entry)}
-              </code>
-              {tr`含资源筛选，在原文中编辑`}
+              {woven(
+                tr`${slot(0)} 含资源筛选，在原文中编辑`,
+                <code>
+                  {entry &&
+                  typeof entry === "object" &&
+                  !Array.isArray(entry) &&
+                  typeof entry.source === "string"
+                    ? entry.source
+                    : JSON.stringify(entry)}
+                </code>,
+              )}
             </span>
           )}
           <Remove
@@ -264,8 +266,8 @@ export default function PiSettings({
       label={tr`pi 设置分组`}
       fields={piFields}
       others={() => [
-        { group: tr`会话与压缩`, ...overrides },
-        { group: tr`资源`, ...packages },
+        { group: "compaction", ...overrides },
+        { group: "resources", ...packages },
       ]}
       hidden={(key, value) => covered([key], value)}
       text={text}
@@ -287,8 +289,8 @@ export default function PiSettings({
               );
             }}
           </Sections>
-          {group === tr`会话与压缩` && <CompactionOverrides editing={editing} />}
-          {group === tr`资源` && <Packages editing={editing} />}
+          {group === "compaction" && <CompactionOverrides editing={editing} />}
+          {group === "resources" && <Packages editing={editing} />}
         </>
       )}
     </JsonSettings>

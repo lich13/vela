@@ -38,7 +38,7 @@ const rules: Omit<Parameters<typeof Rules>[0], "editing" | "tools"> = {
     ],
   ],
 };
-const environment = tr`环境变量`;
+const environment = "environment";
 const forms: Record<string, Field[]> = { ...fields, [environment]: [] };
 function Environment({ editing }: { editing: Editing }) {
   const [name, setName] = useState("");
@@ -197,7 +197,7 @@ export default function ClaudeSettings({
       label={tr`Claude 配置分组`}
       fields={forms}
       others={({ env }) => [
-        ...ruleEntries(tr`权限`, rules),
+        ...ruleEntries("permissions", rules),
         ...(env && typeof env === "object" && !Array.isArray(env)
           ? Object.keys(env).map((key) => ({
               group: environment,
@@ -223,7 +223,7 @@ export default function ClaudeSettings({
             ))}
           </datalist>
           <Settings fields={forms[group]} editing={editing} />
-          {group === tr`模型` && (
+          {group === "model" && (
             <button
               type="button"
               className="text-button"
@@ -234,7 +234,7 @@ export default function ClaudeSettings({
               {tr`读取模型`}
             </button>
           )}
-          {group === tr`权限` && (
+          {group === "permissions" && (
             <Rules
               editing={editing}
               tools={[

@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { useState } from "react";
 import { Download, ExternalLink, RotateCw } from "lucide-react";
 import { downloadAndRestart, restartToInstall } from "./app-update";
@@ -27,7 +27,7 @@ export default function AppUpdate({
     install?.phase === "downloaded" && install.version === version;
   const failure =
     install?.phase === "failed" && install.version === version
-      ? install.error
+      ? said(install.error)
       : "";
   const act = (action: (version: string) => Promise<void>) => {
     setError("");

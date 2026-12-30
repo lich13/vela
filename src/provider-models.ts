@@ -1,3 +1,4 @@
+import { said } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import { errorOf, type ClientId, type ModelCatalog } from "./types";
@@ -48,7 +49,7 @@ export function useProviderModels(
     models: catalog?.models ?? [],
     loading,
     /** The failed read, or what the list itself reports. */
-    error: failure || (catalog?.error ?? ""),
+    error: failure || (said(catalog?.error) ?? ""),
     load,
   };
 }

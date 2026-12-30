@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { clauses, said, tr } from "./i18n";
 import { subscriptions } from "./subscriptions";
 import { useEffect, useRef, useState } from "react";
 import { Loader2, MoreHorizontal, SquarePower, TriangleAlert } from "lucide-react";
@@ -46,7 +46,7 @@ export default function QuickControls({
     // Rust sends null after a power change succeeds, which also answers an
     // earlier failure.
     events.watch("clamshell-error", (next) => {
-      setPowerAlert(next?.message ?? "");
+      setPowerAlert(said(next?.message) ?? "");
       if (!next) setToggleError("");
     });
     return events.dispose;
@@ -98,7 +98,13 @@ export default function QuickControls({
     try {
       const r = await command("force_quit_agent_clients", { target });
       notify(
-        tr`已退出 ${r.terminated} 个进程${r.failed ? tr`，${r.failed} 个未能退出` : ""}${r.terminalCleanupFailed ? tr`；部分终端未能安全恢复，请重新打开对应终端` : ""}`,
+        clauses([
+          r.failed
+            ? tr`已退出 ${r.terminated} 个进程，${r.failed} 个未能退出`
+            : tr`已退出 ${r.terminated} 个进程`,
+          !!r.terminalCleanupFailed &&
+            tr`部分终端未能安全恢复，请重新打开对应终端`,
+        ]),
       );
     } catch (e) {
       error(errorOf(e).message);

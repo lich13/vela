@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { listOf, tr } from "./i18n";
 import {
   BadgeCheck,
   Ellipsis,
@@ -17,7 +17,7 @@ import DetailsMenu, { MenuItem } from "./DetailsMenu";
 import type { gatewayActions, GatewayDialog } from "./gateway-actions";
 import GatewaySwitches from "./GatewaySwitches";
 import { useInstance } from "./instance";
-import { piModifiedNodes, piReloadHint, piWebModified } from "./pi-gateway";
+import { piModifiedNodes, piWebModified } from "./pi-gateway";
 import type { ClientId, GatewayState } from "./types";
 
 /**
@@ -95,13 +95,17 @@ export default function GatewayControls({
   /** Writes pi's nodes and web-search.json again, changed outside since. */
   const rewrite = async () => {
     if (!pi) return;
-    const nodes = changed.join(tr`、`);
+    const nodes = listOf(changed);
     const question = !changed.length
       ? tr`用网关当前的设置覆盖 web-search.json 中被修改的搜索配置？`
-      : tr`用网关当前的模型覆盖 models.json 中被修改的 ${nodes} 节点${web ? tr`，并重新写入 web-search.json` : ""}？`;
+      : web
+        ? tr`用网关当前的模型覆盖 models.json 中被修改的 ${nodes} 节点，并重新写入 web-search.json？`
+        : tr`用网关当前的模型覆盖 models.json 中被修改的 ${nodes} 节点？`;
     const done = !changed.length
-      ? tr`已重新写入 web-search.json，${piReloadHint}`
-      : tr`已重新写入 ${nodes} 节点${web ? tr`和 web-search.json，${piReloadHint}` : ""}`;
+      ? tr`已重新写入 web-search.json，重新加载 pi 后生效`
+      : web
+        ? tr`已重新写入 ${nodes} 节点和 web-search.json，重新加载 pi 后生效`
+        : tr`已重新写入 ${nodes} 节点`;
     if (await confirmAction(question, tr`重新写入`))
       run(async () => {
         // What was confirmed, with the files as read: another change since

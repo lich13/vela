@@ -223,8 +223,7 @@ function ProviderControls({
           );
         }}
       >
-        {tr`并发 ${provider.activeRequests}/`}
-        {provider.maxConcurrency || "∞"}
+        {tr`并发 ${provider.activeRequests}/${provider.maxConcurrency || "∞"}`}
       </button>
       <button
         ref={rpmRef}

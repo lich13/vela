@@ -19,7 +19,7 @@ import {
   type Editing,
 } from "./config-controls";
 import type { PathDescriber } from "./config-descriptions";
-import ConfigForm, { setting, type Entry } from "./ConfigForm";
+import ConfigForm, { curatedGroup, setting, type Entry } from "./ConfigForm";
 import { useTransientError } from "./transient-error";
 import { errorOf } from "./types";
 
@@ -317,7 +317,7 @@ export function jsonEditing(
   };
 }
 /** The last group of every JSON file has the document as it is. */
-const advanced = tr`高级`;
+const advanced = "advanced";
 /** What the search finds of curated fields, group by group. */
 export const fieldEntries = (fields: Record<string, readonly Field[]>) =>
   Object.entries(fields).flatMap(([group, list]): Entry[] =>
@@ -380,7 +380,9 @@ export function JsonSettings({
   return (
     <ConfigForm
       label={label}
-      groups={[...new Set([...Object.keys(fields), advanced])]}
+      groups={[...new Set([...Object.keys(fields), advanced])].map(
+        curatedGroup,
+      )}
       entries={() => [
         ...fieldEntries(fields),
         ...(others?.(value) ?? []),

@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { clauses, tr } from "./i18n";
 import { useMemo } from "react";
 import { useDshCatalog } from "./dsh-catalog";
 import EditBar from "./EditBar";
@@ -148,7 +148,7 @@ export default function DshModelMapping({
       </div>
       {(catalog.error || listError) && (
         <p className="form-error" role="alert">
-          {[catalog.error, listError].filter(Boolean).join(tr`；`)}
+          {clauses([catalog.error, listError])}
         </p>
       )}
       <EditBar edit={edit} disabled={disabled} />

@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import type {
@@ -135,7 +135,7 @@ export default function PiImport({
   };
   const name = (id: string) =>
     items.find((item) => item.id === id)?.name ?? id;
-  const failure = error || previewError || preview?.error;
+  const failure = error || previewError || said(preview?.error);
   return (
     <Modal title={tr`导入供应商`} close={close} busy={busy}>
       {results ? (
@@ -147,7 +147,7 @@ export default function PiImport({
                 className={r.status === "failed" ? "pi-import-failed" : "muted"}
               >
                 {outcomes[r.status]}
-                {r.error && ` · ${r.error}`}
+                {r.error && ` · ${said(r.error)}`}
               </span>
             </li>
           ))}
@@ -185,7 +185,9 @@ export default function PiImport({
                 aria-label={group.label}
               >
                 <h3>{group.label}</h3>
-                {group.note && <p className="pi-import-note">{group.note}</p>}
+                {group.note && (
+                  <p className="pi-import-note">{said(group.note)}</p>
+                )}
                 {group.items.map((item) => (
                   <Row
                     key={item.id}
@@ -282,7 +284,7 @@ function Row({
           <strong title={item.name}>{item.name}</strong>
           <span title={detail}>{detail}</span>
           {item.reason && item.status !== "ready" && (
-            <span className="exchange-error">{item.reason}</span>
+            <span className="exchange-error">{said(item.reason)}</span>
           )}
         </span>
       </label>

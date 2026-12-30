@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { clauses, localeTag, said, tr } from "./i18n";
 import { ChevronLeft } from "lucide-react";
 import { lazy, Suspense, useState, type RefObject } from "react";
 import { command } from "./bridge";
@@ -9,7 +9,7 @@ import Advanced from "./GatewayAdvanced";
 import type { EditRevision } from "./gateway-edit";
 import GatewayKeys from "./GatewayKeys";
 import { useInstance } from "./instance";
-import { piDefaultNotice, piReloadHint, piWebNotice } from "./pi-gateway";
+import { piDefaultNotice, piWebNotice } from "./pi-gateway";
 import PiLinks, { type PiDefault, type PiWebModels } from "./PiLinks";
 import QuotaRefreshSettings from "./QuotaRefreshSettings";
 import Switch from "./Switch";
@@ -67,7 +67,9 @@ function PiSettings({
         : next.running
           ? tr`已接入 ${name}，在 pi 的 /model 选择 vela-${target} 模型`
           : tr`已接入 ${name}，pi 网关启用后写入节点`;
-      notify(searched ? tr`${done}；网络搜索设置${piReloadHint}` : done);
+      notify(
+        clauses([done, searched && tr`网络搜索设置重新加载 pi 后生效`]),
+      );
     });
   // pi's web search sent through the linked gateways, or back.
   const search = (enabled: boolean, models: PiWebModels, model = false) =>
@@ -124,7 +126,7 @@ function ModelCatalog({
           {tr`接管模型列表`}
           {state.modelCatalog && state.modelCatalogError && (
             <small className="error" role="alert">
-              {state.modelCatalogError}
+              {said(state.modelCatalogError)}
             </small>
           )}
         </span>
@@ -153,10 +155,10 @@ function ModelCatalog({
             {state.modelCatalogOfficial && (
               <small>
                 {official
-                  ? tr`${official.models} 个模型 · 版本 ${official.version} · 最近更新 ${new Date(official.updatedAt).toLocaleString()}`
+                  ? tr`${official.models} 个模型 · 版本 ${official.version} · 最近更新 ${new Date(official.updatedAt).toLocaleString(localeTag())}`
                   : tr`尚未下载`}
                 {state.modelCatalogOfficialError &&
-                  ` · ${state.modelCatalogOfficialError}`}
+                  ` · ${said(state.modelCatalogOfficialError)}`}
               </small>
             )}
           </span>

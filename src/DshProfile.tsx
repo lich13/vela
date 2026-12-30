@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { clauses, said, tr } from "./i18n";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import type { DshDeepSeekKey, DshPreview } from "./bridge-contracts";
@@ -49,9 +49,11 @@ export async function connectDsh(
   const failed = result.results.filter((item) => item.status !== "success");
   if (failed.length)
     throw new Error(
-      failed
-        .map((item) => tr`${item.profile}：${item.error || tr`未执行`}`)
-        .join(tr`；`),
+      clauses(
+        failed.map(
+          (item) => tr`${item.profile}：${said(item.error) || tr`未执行`}`,
+        ),
+      ),
     );
   if (!state.running && result.state.mode !== "auto") {
     result.state = await command("update_gateway", {
@@ -225,7 +227,9 @@ export default function DshProfile({
               .map((p) => (
                 <li key={`${p.profile}:${p.name}`}>
                   <strong>{p.name}</strong>
-                  {p.error && <span className="form-error">{p.error}</span>}
+                  {p.error && (
+                    <span className="form-error">{said(p.error)}</span>
+                  )}
                 </li>
               ))}
           </ul>
@@ -249,7 +253,7 @@ export default function DshProfile({
           key &&
           alone && (
             <p className="muted confirmation-message">
-              {tr`${key.message ?? tr`DSH 当前没有可用的 Key`}。没有可导入的供应商，接入后需先添加一个才能对话。`}
+              {tr`${said(key.message) ?? tr`DSH 当前没有可用的 Key`}。没有可导入的供应商，接入后需先添加一个才能对话。`}
             </p>
           )
         )}

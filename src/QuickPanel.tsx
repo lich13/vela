@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Loader2, Pin, TriangleAlert, X } from "lucide-react";
 import { command, preview } from "./bridge";
@@ -110,7 +110,7 @@ function QuickShell({
       receivedVisibility = true;
       setVisible(value);
     });
-    watch("switch-notice", setNotice);
+    watch("switch-notice", (text) => setNotice(said(text)));
     watch("switch-error", (e) => setShellError(errorOf(e).message));
     void Promise.all([command("get_state"), command("get_quick")])
       .then(([a, p]) => {
@@ -125,7 +125,7 @@ function QuickShell({
       });
     void command("get_startup_error")
       .then((e) => {
-        if (e && !disposed) setShellError(e.message);
+        if (e && !disposed) setShellError(errorOf(e).message);
       })
       .catch(() => {});
     const media = matchMedia("(prefers-color-scheme: dark)");
@@ -258,7 +258,7 @@ function QuickShell({
         visible={visible}
         shellError={shellError}
         clearShellError={clearShellError}
-        standingError={accounts ? accounts.error : loadError}
+        standingError={accounts ? said(accounts.error) : loadError}
         onBusy={setBusy}
         open={open}
         notify={setNotice}
@@ -372,7 +372,7 @@ function QuickContent({
   // own tab while that is shown, once and for a while. Its page in the main
   // window keeps it.
   const [resumeNotice, setResumeNotice] = useTransientError();
-  const resumeError = gateway ? (gateway.resumeError ?? "") : null;
+  const resumeError = gateway ? (said(gateway.resumeError) ?? "") : null;
   const resumeTab = `${instance.state.active}:${clientId}`;
   // One thing is said at a time, and a failure of the panel's own or of the
   // whole app goes before this. It counts as said, and its time runs, only
@@ -512,12 +512,13 @@ function QuickContent({
       );
     });
 
+  const lost = said(instance.state.connection.error);
   const note: Note | null = connecting
     ? { title: tr`连接中…`, busy: true }
     : status === "offline"
       ? {
           title: tr`离线`,
-          detail: instance.state.connection.error,
+          detail: lost,
           next: [tr`重试`, () => void select(instance.state.active)],
         }
       : !clientVisible
@@ -551,8 +552,7 @@ function QuickContent({
   }, [settled, ready]);
 
   const failure = error || shellError || (clientVisible && resumeNotice);
-  const lost = instance.state.connection.error;
-  const standing = away ? "" : state?.error || standingError;
+  const standing = away ? "" : said(state?.error) || standingError;
   const alone = !!note && !state?.providers.length;
   let rowsAndNote: ReactNode = note && <QuickNote {...note} />;
   if (state?.providers.length)

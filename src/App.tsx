@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import {
   Suspense,
   lazy,
@@ -174,7 +174,9 @@ function Shell({
     if (!state?.error) setDismissedStateError(null);
   }, [state?.error]);
   const visibleStateError =
-    state?.error && state.error !== dismissedStateError ? state.error : "";
+    state?.error && state.error !== dismissedStateError
+      ? said(state.error)
+      : "";
   const bannerError = error || visibleStateError;
   const pageRef = useRef(page);
   pageRef.current = page;
@@ -379,7 +381,7 @@ function Shell({
     const events = subscriptions(failed);
     const readyWatches = Promise.all([
       events.watch("switch-state", setState),
-      events.watch("switch-notice", setMessage),
+      events.watch("switch-notice", (text) => setMessage(said(text))),
       events.watch("switch-error", failed),
       events.watch("navigate", (p) =>
         p === "settings"
@@ -389,7 +391,11 @@ function Shell({
       events.watch("provider-settings", async (p) => {
         if (
           !(await leave(
-            tr`${p.action === "testing" ? tr`打开连接测试` : p.action === "edit" ? tr`打开编辑 API` : tr`打开白名单`}会丢弃未保存的草稿。`,
+            p.action === "testing"
+              ? tr`打开连接测试会丢弃未保存的草稿。`
+              : p.action === "edit"
+                ? tr`打开编辑 API 会丢弃未保存的草稿。`
+                : tr`打开白名单会丢弃未保存的草稿。`,
           ))
         )
           return;
@@ -450,7 +456,7 @@ function Shell({
         void command("frontend_ready").catch(failed);
         void command("get_startup_error")
           .then((error) => {
-            if (!disposed && error) setError(error.message);
+            if (!disposed && error) failed(error);
           })
           .catch((e) => {
             if (!disposed) failed(e);
@@ -473,7 +479,7 @@ function Shell({
         if (disposed) return;
         if (update && !receivedAppUpdate) setAppUpdate(update);
         if (install && !receivedAppInstall) setAppInstall(install);
-        if (relaunch?.error) setError(relaunch.error);
+        if (relaunch?.error) setError(said(relaunch.error));
         else if (relaunch) setMessage(tr`已更新到 v${relaunch.version}`);
       })
       .catch(() => {});
@@ -587,6 +593,7 @@ function Shell({
       ),
   };
   const offline = instance.connection.status === "offline";
+  const server = instance.machines.find((m) => m.id === instance.active)?.name;
   return (
     <div className="app-shell">
       <aside className="sidebar" data-tauri-drag-region="deep">
@@ -647,8 +654,9 @@ function Shell({
           <div className="banner error global-error" role="alert">
             <CloudOff size={15} />
             <span>
-              {tr`「${instance.machines.find((m) => m.id === instance.active)?.name}」已离线`}
-              {instance.connection.error && tr`：${instance.connection.error}`}
+              {instance.connection.error
+                ? tr`「${server}」已离线：${said(instance.connection.error)}`
+                : tr`「${server}」已离线`}
             </span>
           </div>
         )}

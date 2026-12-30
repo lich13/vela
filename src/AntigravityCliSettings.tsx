@@ -29,7 +29,7 @@ const script = (key: "statusLine" | "title", section: string): Field[] => [
  * read from this file, so they are not offered.
  */
 const antigravityCliFields: Record<string, Field[]> = {
-  [tr`外观与交互`]: [
+  look: [
     {
       path: ["colorScheme"],
       label: tr`配色方案`,
@@ -189,7 +189,7 @@ const antigravityCliFields: Record<string, Field[]> = {
       hint: tr`-1 保留全部`,
     },
   ],
-  [tr`执行与安全`]: [
+  execution: [
     {
       path: ["agentMode"],
       label: tr`启动时的执行模式`,
@@ -250,7 +250,7 @@ const antigravityCliFields: Record<string, Field[]> = {
       hint: tr`-p 模式下以 / 开头的提示原样发给模型`,
     },
   ],
-  [tr`模型`]: [
+  model: [
     {
       path: ["model"],
       label: tr`模型`,
@@ -276,7 +276,7 @@ const antigravityCliFields: Record<string, Field[]> = {
       hint: tr`订阅周期额度用完后自动消耗 Google AI 点数继续使用`,
     },
   ],
-  [tr`状态栏与标题`]: [
+  status: [
     ...script("statusLine", tr`状态栏`),
     {
       path: ["statusLine", "padding"],
@@ -321,7 +321,7 @@ export default function AntigravityCliSettings({
     <JsonSettings
       label={tr`Antigravity CLI 配置分组`}
       fields={antigravityCliFields}
-      others={() => ruleEntries(tr`执行与安全`, rules)}
+      others={() => ruleEntries("execution", rules)}
       hidden={(key) => key === "enableTelemetry" || key === "hooks"}
       text={text}
       onChange={onChange}
@@ -330,7 +330,7 @@ export default function AntigravityCliSettings({
       {({ group, editing }) => (
         <>
           <Settings fields={antigravityCliFields[group]} editing={editing} />
-          {group === tr`执行与安全` && (
+          {group === "execution" && (
             <Rules
               editing={editing}
               tools={[

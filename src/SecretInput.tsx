@@ -1,4 +1,3 @@
-import { tr } from "./i18n";
 import type { ComponentProps, ReactNode } from "react";
 import { Eye, EyeOff, LoaderCircle } from "lucide-react";
 
@@ -7,7 +6,7 @@ import { Eye, EyeOff, LoaderCircle } from "lucide-react";
  * it is shown is the caller's, which may have to read the saved one first.
  */
 export default function SecretInput({
-  name,
+  names,
   shown,
   toggle,
   busy = false,
@@ -15,8 +14,8 @@ export default function SecretInput({
   children,
   ...input
 }: Omit<ComponentProps<"input">, "type" | "autoComplete" | "spellCheck"> & {
-  /** What the button calls it, as ` Key`. */
-  name: string;
+  /** What the button says it does. */
+  names: { show: string; hide: string };
   shown: boolean;
   toggle: () => void;
   /** The saved one is being read. */
@@ -38,7 +37,7 @@ export default function SecretInput({
       <button
         type="button"
         className="icon-button"
-        aria-label={`${shown ? tr`隐藏` : tr`显示`}${name}`}
+        aria-label={shown ? names.hide : names.show}
         aria-pressed={shown}
         aria-busy={busy}
         disabled={!!locked}

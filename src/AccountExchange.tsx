@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import Modal from "./Modal";
 import TemplateChoice, { type PreparedTemplate } from "./TemplateChoice";
@@ -69,9 +69,10 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
         if (value) void command("cancel_account_exchange", { token: value }).catch((e) => { if (mounted.current) setError(errorOf(e).message); });
     };
   }, []);
-  const rows = mode === "import" ? (preview?.rows ?? []).map(r => ({ ...r, id: String(r.id), description:
-    r.error ?? `${formatName(r.format)} · ${r.identityHint}${r.duplicate ? tr` · 勾选将更新已存在账号` : ""}` }))
-    : (exportPreview?.rows ?? []).map(r => ({ ...r, duplicate: false, description: r.error ?? "ChatGPT / Codex" }));
+  // One that could not be read is named by where it stands.
+  const rows = mode === "import" ? (preview?.rows ?? []).map(r => ({ ...r, id: String(r.id), name: r.error ? said(r.name) : r.name,
+    description: said(r.error) ?? [formatName(r.format), r.identityHint, r.duplicate && tr`勾选将更新已存在账号`].filter(Boolean).join(" · ") }))
+    : (exportPreview?.rows ?? []).map(r => ({ ...r, duplicate: false, description: said(r.error) ?? "ChatGPT / Codex" }));
   const available = rows.filter(r => !r.error && !r.duplicate).map(r => r.id);
   const prepare = async (replaceTemplate = false) => {
     const next = await command("prepare_account_template", { instance: currentInstance(), ids: selected, replaceTemplate });

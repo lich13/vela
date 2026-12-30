@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { clauses, tr } from "./i18n";
 import { useState } from "react";
 import { AlertTriangle, Info } from "lucide-react";
 import {
@@ -158,10 +158,11 @@ export default function ClaudeAccounts({
                     expectedRevision: state!.revision,
                   }),
                 (next) =>
-                  tr`已切换到 ${item.name}；运行中的 Claude Code 需重新打开后生效` +
-                  (next.profilePending
-                    ? tr`；账号资料会在稍后或 Claude Code 下次启动时更新`
-                    : ""),
+                  clauses([
+                    tr`已切换到 ${item.name}；运行中的 Claude Code 需重新打开后生效`,
+                    next.profilePending &&
+                      tr`账号资料会在稍后或 Claude Code 下次启动时更新`,
+                  ]),
               )
             }
           >

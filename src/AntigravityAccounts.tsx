@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { clauses, tr } from "./i18n";
 import { useState } from "react";
 import { Info } from "lucide-react";
 import {
@@ -39,10 +39,11 @@ export default function AntigravityAccounts({
     run(
       fn,
       (next) =>
-        notice(next) +
-        (next.relaunchFailed
-          ? tr`；自动重启 Antigravity 失败，请手动打开应用`
-          : ""),
+        clauses([
+          notice(next),
+          next.relaunchFailed &&
+            tr`自动重启 Antigravity 失败，请手动打开应用`,
+        ]),
       fail,
     );
 
@@ -85,12 +86,14 @@ export default function AntigravityAccounts({
               instance: currentInstance(),
               expectedRevision: state!.revision,
             }),
-          ({ added, skipped }) => {
-            const kept = skipped ? tr`${skipped} 个账号已存在` : "";
-            return added
-              ? tr`已导入 ${added} 个账号` + (kept && tr`，${kept}，未改动`)
-              : tr`没有新账号可导入${kept && tr`，${kept}`}`;
-          },
+          ({ added, skipped }) =>
+            added
+              ? skipped
+                ? tr`已导入 ${added} 个账号，${skipped} 个账号已存在，未改动`
+                : tr`已导入 ${added} 个账号`
+              : skipped
+                ? tr`没有新账号可导入，${skipped} 个账号已存在`
+                : tr`没有新账号可导入`,
         )
       }
       onExport={exportAccounts}
@@ -136,14 +139,14 @@ export default function AntigravityAccounts({
                     expectedRevision: state!.revision,
                   }),
                 (next) =>
-                  (next.appRestarted
-                    ? tr`已切换到 ${item.name} 并自动重启 Antigravity`
-                    : tr`已切换到 ${item.name}`) +
-                  (next.cliClosed
-                    ? tr`；已关闭 ${next.cliClosed} 个 agy 会话`
-                    : remote
-                      ? tr`；运行中的 agy 需重新启动后生效`
-                      : ""),
+                  clauses([
+                    next.appRestarted
+                      ? tr`已切换到 ${item.name} 并自动重启 Antigravity`
+                      : tr`已切换到 ${item.name}`,
+                    next.cliClosed
+                      ? tr`已关闭 ${next.cliClosed} 个 agy 会话`
+                      : remote && tr`运行中的 agy 需重新启动后生效`,
+                  ]),
               )
             }
           >

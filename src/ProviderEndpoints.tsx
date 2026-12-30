@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { localeTag, tr } from "./i18n";
 import { useState } from "react";
 import { ArrowUpDown, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { command } from "./bridge";
@@ -120,7 +120,7 @@ export default function ProviderEndpoints({
     return (
       <span
         className="endpoint-result"
-        title={`${row.status ? `HTTP ${row.status}` : (row.error ?? "")} · ${new Date(row.checkedAt).toLocaleTimeString()}`}
+        title={`${row.status ? `HTTP ${row.status}` : (row.error ?? "")} · ${new Date(row.checkedAt).toLocaleTimeString(localeTag())}`}
       >
         {row.latencyMs === null
           ? (errors[row.error ?? ""] ?? tr`测速失败`)

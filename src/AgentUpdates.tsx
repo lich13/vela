@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { clauses, said, tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, PackageCheck } from "lucide-react";
 import { command } from "./bridge";
@@ -62,7 +62,7 @@ function resultLabel(result: AgentUpdateResult): string {
       return tr`更新后版本降低（v${result.before} → v${result.after}）`;
     case "unverified":
       return result.error
-        ? tr`更新命令已完成，但无法核对版本：${result.error}`
+        ? tr`更新命令已完成，但无法核对版本：${said(result.error)}`
         : tr`更新命令已完成，但无法核对版本`;
     case "timedOut":
       return tr`更新超时，已停止`;
@@ -301,7 +301,7 @@ export default function AgentUpdates() {
                 </span>
                 {(row.note || row.error) && (
                   <span className="agent-update-note">
-                    {[row.note, row.error].filter(Boolean).join(tr`；`)}
+                    {clauses([said(row.note), said(row.error)])}
                   </span>
                 )}
                 {result && (
@@ -313,7 +313,10 @@ export default function AgentUpdates() {
                   </span>
                 )}
                 {result?.output && (
-                  <pre className="agent-update-output">{result.output}</pre>
+                  <pre className="agent-update-output">
+                    {/* Where nothing ran, it says so itself. */}
+                    {result.code === null ? said(result.output) : result.output}
+                  </pre>
                 )}
                 {failure && (
                   <span className="agent-update-result failed" role="alert">

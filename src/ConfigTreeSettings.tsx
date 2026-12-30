@@ -19,15 +19,24 @@ import {
   type NamedTables,
 } from "./config-fields";
 import type { PathDescriber } from "./config-descriptions";
-import ConfigForm, { setting, type Entry } from "./ConfigForm";
+import ConfigForm, {
+  curatedGroup,
+  setting,
+  type Entry,
+  type Group,
+} from "./ConfigForm";
 import { fieldEntries } from "./ConfigJson";
 import { leaf, nodeAt, type ConfigTreeNode, type Leaf } from "./config-tree";
 import { useTreePatches } from "./config-tree-patches";
 import Skeleton from "./Skeleton";
 
-const everything = tr`全部设置`;
+/** The groups of a file that are none of its keys. */
+const everything = ":all";
+const plainKeys = ":plain";
 /** A table where a form expects a value is edited in the structure tree. */
-const inTree = tr`在“${everything}”中编辑`;
+const inTree = tr`在“全部设置”中编辑`;
+
+const tableGroup = (spec: NamedTables) => spec.path.join(".");
 
 /** The label column of a tree row, then whatever stands for its value. */
 function Row({
@@ -499,10 +508,9 @@ function Tables({
   // A table that was removed is not among them.
   const current = named.find(([name]) => name === picked) ?? named[0];
   const others = entries.filter(([, node]) => node.kind !== "table");
-  const called = /^\w/.test(spec.label) ? ` ${spec.label}` : spec.label;
   return (
     <>
-      {entries.length === 0 && <p className="muted">{tr`还没有${called}`}</p>}
+      {entries.length === 0 && <p className="muted">{spec.none}</p>}
       {current && (
         <SubTabs
           label={spec.label}
@@ -535,7 +543,7 @@ function Tables({
         />
       )}
       <section>
-        <h3>{tr`添加${called}`}</h3>
+        <h3>{spec.add}</h3>
         <AddTable
           spec={spec}
           taken={entries.map(([name]) => name)}
@@ -554,7 +562,6 @@ const nested = (tree: ConfigTreeNode) =>
         .filter(([, node]) => node.kind === "table" || node.kind === "array")
         .map(([key]) => key)
     : [];
-const plainKeys = tr`顶层字段`;
 
 /** One of the file's tables or lists, or with none named its plain keys. */
 function Top({
@@ -597,8 +604,8 @@ function Everything({
     <>
       {keys.length > 0 && (
         <SubTabs
-          label={tr`${everything}分栏`}
-          tabs={[plainKeys, ...keys]}
+          label={tr`全部设置分栏`}
+          tabs={[tr`顶层字段`, ...keys]}
           titles={[undefined, ...keys.map((key) => rest.describe?.([key]))]}
           shown={shown === undefined ? 0 : keys.indexOf(shown) + 1}
           onPick={(i) => setPicked(keys[i - 1])}
@@ -633,7 +640,7 @@ export default function ConfigTreeSettings({
   describe,
   ...draft
 }: Parameters<typeof useTreePatches>[0] & {
-  /** Curated settings: group name → fields. */
+  /** Curated settings: group → fields. */
   fields?: Record<string, Field[]>;
   /** Groups that list the named sub-tables of one table. */
   tables?: NamedTables[];
@@ -641,13 +648,16 @@ export default function ConfigTreeSettings({
   describe?: PathDescriber;
 }) {
   const { tree: live, editing, unreadable, error } = useTreePatches(draft);
-  const curated = [...Object.keys(fields), ...tables.map(({ label }) => label)];
+  const curated: Group[] = [
+    ...Object.keys(fields).map(curatedGroup),
+    ...tables.map((spec): Group => [tableGroup(spec), spec.label]),
+  ];
   const keys = live ? nested(live) : [];
   // A file nothing is curated of has its own tables for groups.
-  const groups = curated.length
-    ? [...curated, everything]
+  const groups: Group[] = curated.length
+    ? [...curated, [everything, tr`全部设置`]]
     : live?.kind === "table"
-      ? [plainKeys, ...keys]
+      ? [[plainKeys, tr`顶层字段`], ...keys.map((key): Group => [key, key])]
       : [];
   const top = (path: Path) => {
     const key = String(path[0]);
@@ -677,7 +687,7 @@ export default function ConfigTreeSettings({
                               hint,
                             })),
                           ].map(({ label, path, hint }) => ({
-                            group: spec.label,
+                            group: tableGroup(spec),
                             tab: name,
                             path: [...spec.path, name, ...path],
                             label,
@@ -697,7 +707,7 @@ export default function ConfigTreeSettings({
       }
     >
       {({ group, tab }) => {
-        const spec = tables.find(({ label }) => label === group);
+        const spec = tables.find((spec) => tableGroup(spec) === group);
         const rest = { editing, describe };
         return (
           <>
