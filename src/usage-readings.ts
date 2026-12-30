@@ -41,14 +41,11 @@ export function useReading<T>({
   scope,
   shown,
   read,
-  begin,
 }: {
   name: string;
   scope: string;
   shown: boolean;
   read: () => Promise<T>;
-  /** What to do in place of `load` as the scope changes or comes into view. */
-  begin?: () => void;
 }): Reading<T> {
   const key = `reading:${name}`;
   const [state, setState] = useState(() => ({
@@ -57,8 +54,8 @@ export function useReading<T>({
     lost: null as string | null,
     busy: false,
   }));
-  const asked = useRef({ scope, read, begin });
-  asked.current = { scope, read, begin };
+  const asked = useRef({ scope, read });
+  asked.current = { scope, read };
   const kept = useRef(state.kept);
   const turn = useRef(0);
   const under = useRef(false);
@@ -99,8 +96,7 @@ export function useReading<T>({
   );
   useEffect(() => {
     if (!shown) return;
-    if (asked.current.begin) asked.current.begin();
-    else void load();
+    void load();
     return () => {
       // Nothing waits for the answer any more.
       turn.current++;
@@ -139,14 +135,15 @@ function askQuota() {
 }
 
 /**
- * Antigravity's history and saved periods, and the question for its quota
- * that follows each reading of them.
+ * Antigravity's history and the periods last saved of its accounts. Their
+ * service is asked for the quota only as `ask` is called: what it answers is
+ * saved, and the instance tells of the periods that changed.
  */
 export function useAntigravityReading<T>({
   chosen,
   ...reading
 }: {
-  /** Antigravity's tab is the one chosen, whether or not the page is in view. */
+  /** The page is of Antigravity, whether or not it is in view. */
   chosen: boolean;
   scope: string;
   shown: boolean;
@@ -154,40 +151,22 @@ export function useAntigravityReading<T>({
 }) {
   const [quotaError, setQuotaError] = useState<string | null>(null);
   const round = useRef(0);
-  const stats = useReading({
-    ...reading,
-    name: "antigravity",
-    begin: () => void load(),
-  });
-  async function load(inTurn = false) {
-    // The round that reads them goes on to ask for the quota.
-    if (inTurn && stats.under.current) return;
-    // A question under way now may be answered before the statistics are
-    // read, so its answer is the one waited for.
-    const under = quotaAsked.get(currentInstance());
-    const mine = ++round.current;
-    if (!(await stats.load(inTurn)) || mine !== round.current) return;
-    // The history is on the page. The quota takes its time to be answered,
-    // so it is asked after.
-    const answer = await (under ?? askQuota());
-    // Periods it changed are read again where the instance tells of them.
-    if (mine === round.current) setQuotaError(answer.error);
-  }
-  useEffect(
-    () => () => {
-      round.current++;
-    },
-    [reading.scope, reading.shown],
-  );
-  useEffect(() => () => setQuotaError(null), [chosen]);
+  const stats = useReading({ ...reading, name: "antigravity" });
+  const forgetError = useCallback(() => {
+    round.current++;
+    setQuotaError(null);
+  }, []);
+  useEffect(() => forgetError, [chosen, forgetError]);
   return {
     ...stats,
     quotaError,
     /** What went wrong was about the account signed in until now. */
-    forgetError: () => setQuotaError(null),
-    /** Reads the history and the saved periods, and asks for nothing. */
-    readAgain: stats.load,
-    load,
+    forgetError,
+    async ask() {
+      const mine = ++round.current;
+      const { error } = await askQuota();
+      if (mine === round.current) setQuotaError(error);
+    },
   };
 }
 

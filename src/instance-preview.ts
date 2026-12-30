@@ -6,9 +6,13 @@ const local = (): InstanceState["connection"] => ({
   error: null,
   unsupported: [],
 });
-/** `?instance=connecting|connected|offline` opens on a server standing so. */
+const asked = new URLSearchParams(location.search);
+/**
+ * `?instance=connecting|connected|offline` opens on a server standing so, and
+ * `&lacks=` names the commands, apart by commas, that it is too old to answer.
+ */
 const standing = (["connecting", "connected", "offline"] as const).find(
-  (status) => status === new URLSearchParams(location.search).get("instance"),
+  (status) => status === asked.get("instance"),
 );
 const server: Machine = {
   id: "tokyo",
@@ -25,6 +29,7 @@ let state: InstanceState = {
   connection: standing
     ? {
         ...local(),
+        unsupported: asked.get("lacks")?.split(",") ?? [],
         status: standing,
         version: standing === "connected" ? "0.66.0" : null,
         error:

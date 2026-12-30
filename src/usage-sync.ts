@@ -1,9 +1,10 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import type { UsageState } from "./usage-types";
 
+/** What keeps the records of `client` from being whole; nothing where they are. */
 export function syncStatus(state: UsageState | null, client: string) {
   if (!state) return "";
-  if (state.maintenance) return state.maintenance;
+  if (state.maintenance) return said(state.maintenance);
   const reports = client
     ? [state.reports[client]].filter(Boolean)
     : Object.values(state.reports);
@@ -14,15 +15,13 @@ export function syncStatus(state: UsageState | null, client: string) {
     (!client && state.syncing)
   )
     return tr`同步中…`;
-  if (!reports.length) return "";
-  if (reports.every((r) => r.phase === "failed")) return tr`同步失败`;
-  if (
-    reports.some(
-      (r) => r.phase === "failed" || r.phase === "partial" || r.errors > 0,
-    )
+  if (reports.length && reports.every((r) => r.phase === "failed"))
+    return tr`同步失败`;
+  return reports.some(
+    (r) => r.phase === "failed" || r.phase === "partial" || r.errors > 0,
   )
-    return tr`部分未同步`;
-  return reports.every((r) => r.completedAt != null) ? tr`已同步` : "";
+    ? tr`部分未同步`
+    : "";
 }
 /** Why the shown sources are not fully synced, for the status tooltip. */
 export function syncReason(state: UsageState | null, client: string) {
@@ -30,5 +29,6 @@ export function syncReason(state: UsageState | null, client: string) {
   const reports = client
     ? [state.reports[client]].filter(Boolean)
     : Object.values(state.reports);
-  return reports.find((r) => r.lastError)?.lastError ?? undefined;
+  const reason = reports.find((r) => r.lastError)?.lastError;
+  return reason ? said(reason) : undefined;
 }

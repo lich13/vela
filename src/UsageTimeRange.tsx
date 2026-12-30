@@ -1,10 +1,11 @@
 import { tr } from "./i18n";
-import { useEffect, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CalendarDays, ChevronDown } from "lucide-react";
 import { useDialogFocus } from "./Modal";
 import { useTransientError } from "./transient-error";
 import {
   currentCycle,
+  cycleBrief,
   cycleDays,
   cycleExact,
   cycleSpan,
@@ -12,7 +13,7 @@ import {
   type ClaudeCycles,
 } from "./usage-cycles";
 
-export const ranges = [
+const ranges = [
   ["today", tr`今日`],
   ["1", tr`最近 24 小时`],
   ["7", tr`7 天`],
@@ -22,33 +23,71 @@ export const ranges = [
   ["custom", tr`自定义`],
 ];
 
+type Chosen = { range: string; from: string; to: string; live: boolean };
+
+/** When the page is of: a button that says so, and the menu under it. */
 export default function UsageTimeRange({
+  picked,
+  onPick,
+  ...of
+}: Chosen & {
+  cycles?: ClaudeCycles;
+  /** The cycle of Claude's in force, if one is. */
+  picked: ClaudeCycle | null;
+  onPick: (next: Chosen) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        className="secondary usage-time-button"
+        aria-label={tr`时间范围`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        title={picked ? cycleExact(picked) : undefined}
+        onClick={() => setOpen(true)}
+      >
+        <CalendarDays size={14} aria-hidden="true" />
+        <span>
+          {picked
+            ? cycleBrief(picked)
+            : ranges.find(([id]) => id === of.range)?.[1]}
+        </span>
+        <ChevronDown size={13} aria-hidden="true" />
+      </button>
+      {open && (
+        <Menu
+          {...of}
+          anchor={button.current}
+          close={() => setOpen(false)}
+          apply={(next) => {
+            onPick(next);
+            setOpen(false);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function Menu({
   range,
   from,
   to,
   live,
   cycles,
-  chosen,
   anchor,
   close,
   apply,
-}: {
-  range: string;
-  from: string;
-  to: string;
-  live: boolean;
-  /** Claude Code's cycles, on its own page. */
+}: Chosen & {
+  /** Claude Code's, where the page is of it alone. */
   cycles?: ClaudeCycles;
-  /** The cycle in force, the one a page that offers none still lists. */
-  chosen?: ClaudeCycle | null;
   anchor: HTMLButtonElement | null;
   close: () => void;
-  apply: (value: {
-    range: string;
-    from: string;
-    to: string;
-    live: boolean;
-  }) => void;
+  apply: (next: Chosen) => void;
 }) {
   const [draft, setDraft] = useState({ range, from, to, live }),
     // The months before this one open on the one in force.
@@ -57,7 +96,7 @@ export default function UsageTimeRange({
   const { ref, dialog, backdrop } = useDialogFocus({ onClose: close });
   const customExpanded = draft.range === "custom";
   // A cycle is listed with its bounds beside its name.
-  const wide = customExpanded || cycles != null || chosen != null;
+  const wide = customExpanded || cycles != null;
   const listed = pastOpen ? (cycles?.past.length ?? 0) : 0;
   useEffect(() => {
     const placed = ref.current;
@@ -143,7 +182,7 @@ export default function UsageTimeRange({
     >
       <div className="usage-range-menu" role="group" aria-label={tr`时间范围选项`}>
         {ranges.filter(([v]) => v !== "custom").map(preset)}
-        {cycles ? (
+        {cycles && (
           <div
             className="usage-range-cycles"
             role="group"
@@ -185,15 +224,6 @@ export default function UsageTimeRange({
               </div>
             )}
           </div>
-        ) : (
-          // Only Claude Code's own page offers its cycles; one chosen there
-          // stays a choice wherever it is in force.
-          chosen &&
-          cycleOption(
-            chosen.label,
-            chosen,
-            chosen.live ? cycleSpan(chosen) : null,
-          )
         )}
         {ranges.filter(([v]) => v === "custom").map(preset)}
       </div>

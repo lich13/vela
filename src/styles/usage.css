@@ -1,117 +1,216 @@
 @layer pages {
-/* The bar, what the page is narrowed to and its tabs stay; what they are of
-   scrolls under them. The page is measured by its own width: the window's
-   sidebar comes and goes with other settings. */
+/* The bar and what the page is narrowed to stay; what it is of scrolls under
+   them. The page is measured by its own width: the window's sidebar comes and
+   goes with other settings. */
 .usage-page {
   container-type: inline-size;
 }
 
-.usage-page .page-bar select.compact {
-  color: var(--ink);
+.usage-page > .page-bar .tabs {
+  min-width: 0;
 }
 
-.usage-sync-status {
-  color: var(--muted);
-  font-size: var(--text-sm);
+.usage-page .account-menu > .menu-popover {
+  min-width: 190px;
+}
+
+/* A setting among the items of a menu. */
+.usage-menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 30px;
+  margin-bottom: 5px;
+  padding: 0 3px 5px 8px;
+  border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
 
-/* --- One strip: whose requests, and what they come to. */
-.usage-strip {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 12px;
-  min-height: 50px;
-  margin: 0 var(--page);
-  padding: 7px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-}
-
-.usage-filters {
-  display: flex;
-  flex: 1 1 auto;
-  gap: 6px;
+.usage-sync-status {
   min-width: 0;
-}
-
-.usage-filters > :is(select, .usage-time-button) {
-  flex: 1 1 0;
-  min-width: 0;
-  max-width: 156px;
+  overflow: hidden;
+  color: var(--muted);
   font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* A month gone by is named by its days. */
-.usage-filters.cycle-wide > .usage-time-button {
-  flex-grow: 1.7;
-  max-width: 220px;
+.usage-sync-status:hover {
+  color: var(--ink);
 }
 
 .usage-time-button {
+  gap: 6px;
+  padding: 0 8px;
+  font-weight: 400;
+}
+
+.usage-time-button > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+/* --- What the page is narrowed to: quiet until something is chosen. */
+.usage-filters {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  height: var(--control);
-  padding: 0 8px;
-  border: 1px solid var(--line-strong);
+  padding: 0 var(--page) 10px;
+}
+
+.usage-filters select,
+:root:not([data-theme="light"]) .usage-filters select {
+  max-width: 150px;
+  padding: 0 6px;
+  border-color: transparent;
+  background-color: var(--hover);
+}
+
+.usage-filters select:hover {
+  background-color: var(--pressed);
+}
+
+.usage-filters select:focus {
+  border-color: var(--accent);
+}
+
+.usage-filters select.is-set,
+:root:not([data-theme="light"]) .usage-filters select.is-set {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+@container (max-width: 760px) {
+  .usage-filters > select {
+    flex: 1 1 92px;
+  }
+}
+
+/* A list in the system's own menu keeps the system's own look. */
+.usage-filters option {
+  background: var(--popover);
+  color: var(--ink);
+}
+
+/* The stretch of time picked on the chart. */
+.usage-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--control-sm);
+  padding: 0 7px 0 9px;
   border-radius: var(--radius-sm);
-  text-align: left;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-.usage-time-button:hover {
-  background: var(--hover);
+.usage-slot:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
-.usage-time-button > span {
-  flex: 1;
+.usage-told {
+  flex: none;
+  margin: 0 var(--page) 8px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.usage-told.form-error {
+  color: var(--error);
+}
+
+/* --- What scrolls. */
+.usage-body {
+  padding-top: 0;
+}
+
+/* What was read for other filters, until what is asked for is read. */
+.usage-body[data-stale] > * {
+  opacity: 0.55;
+  transition: opacity 120ms ease 120ms;
+}
+
+.usage-empty {
+  margin: 0;
+  padding: 28px 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.usage-note {
+  margin: 8px 2px 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+/* --- What it comes to: the cost first and largest, each over what it was. */
+.usage-figures {
+  display: grid;
+  grid-template-columns: 1.4fr 1.25fr repeat(3, minmax(0, 1fr));
+  gap: 0 12px;
+  padding: 13px 16px 12px;
+}
+
+.usage-figure {
+  position: relative;
+  display: grid;
+  grid-template-rows: 15px 27px;
+  align-content: start;
+  justify-items: start;
   min-width: 0;
+}
+
+.usage-figure > span:first-child {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 15px;
+}
+
+.usage-figure > span:first-child {
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.usage-time-button > svg {
-  color: var(--muted);
-}
-
-.usage-metrics {
-  display: flex;
-  flex: none;
-}
-
-.usage-metric {
-  position: relative;
-  display: grid;
-  gap: 1px;
-  min-width: 82px;
-  padding: 0 12px;
-  border-left: 1px solid var(--line);
-  line-height: 1.3;
-}
-
-.usage-metric:last-child {
-  padding-right: 4px;
-}
-
-.usage-metric > span:first-child {
-  color: var(--muted);
-  font-size: var(--text-xs);
-  white-space: nowrap;
-}
-
-.usage-metric strong {
+.usage-figure > strong {
+  align-self: end;
+  border-radius: 3px;
   font-size: var(--text-lg);
   font-weight: 600;
+  line-height: 22px;
   white-space: nowrap;
+}
+
+.usage-figure:first-child > strong {
+  font-size: var(--text-xl);
+  line-height: 26px;
+}
+
+.usage-figure > small {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+
+.usage-figure > .text-button {
+  margin: 1px 0 0 -4px;
+  padding: 1px 4px;
+  font-size: var(--text-xs);
 }
 
 .usage-exact-value {
   position: absolute;
   top: calc(100% + 4px);
-  right: 0;
+  left: 0;
   z-index: 5;
   padding: 4px 8px;
   border: 1px solid var(--line-strong);
@@ -123,163 +222,262 @@
   white-space: nowrap;
 }
 
-/* Too narrow for one row, the figures go under what they are narrowed by,
-   each on one line. */
-@container (max-width: 820px) {
-  .usage-strip {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 7px;
-    min-height: 0;
-  }
-
-  .usage-filters > :is(select, .usage-time-button) {
-    max-width: none;
-  }
-
-  .usage-metrics {
-    padding: 6px 2px 0;
-    border-top: 1px solid var(--line);
-  }
-
-  .usage-metric {
-    display: flex;
-    flex: 1 1 auto;
-    align-items: baseline;
-    gap: 6px;
-    min-width: 0;
-    padding: 0 8px;
-  }
-
-  .usage-metric:first-child {
-    padding-left: 0;
-    border-left: 0;
-  }
-
-  .usage-metric strong {
-    font-size: var(--text-md);
-  }
+/* --- When it was used, and by whom. */
+.usage-board > section {
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--line);
 }
 
-.usage-told {
-  flex: none;
-  margin: 8px var(--page) 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-.usage-told.form-error {
-  color: var(--error);
-}
-
-/* --- The tabs, and what is set of the one shown. */
-.usage-navigation {
+.usage-board-head {
   display: flex;
-  flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin: 0 var(--page);
-  padding: 8px 0;
-}
-
-.usage-navigation > .tabs {
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.usage-navigation > .tabs::-webkit-scrollbar {
-  display: none;
-}
-
-.usage-navigation > .tabs button {
-  padding: 0 9px;
-}
-
-.usage-log-settings {
-  position: relative;
-}
-
-.usage-log-settings > summary {
-  list-style: none;
-}
-
-.usage-log-settings > summary::-webkit-details-marker {
-  display: none;
-}
-
-.usage-log-settings > summary > svg {
-  color: var(--muted);
-}
-
-/* Something is left out of the list by what is set in here. */
-.usage-log-settings > summary.is-narrowed {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.usage-log-settings > summary.is-narrowed > svg {
-  color: inherit;
-}
-
-.usage-log-settings > summary > b {
-  font-weight: 600;
-}
-
-.usage-log-settings > .menu-popover {
-  width: 252px;
-  padding: 10px 12px;
-}
-
-.usage-list-setting {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   margin-bottom: 8px;
 }
 
-.usage-list-setting select {
-  width: 148px;
+.usage-board-head > .icon-button {
+  margin-left: auto;
+  margin-right: -6px;
 }
 
-.usage-column-options {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 2px 8px;
-  padding: 8px 0;
-  border-block: 1px solid var(--line);
+.usage-chart {
+  position: relative;
+  border-radius: var(--radius-sm);
 }
 
-.usage-column-options label {
+.usage-chart:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.usage-chart > svg {
+  display: block;
+}
+
+.usage-grid {
+  stroke: var(--line);
+  shape-rendering: crispEdges;
+}
+
+.usage-grid.is-base {
+  stroke: var(--line-strong);
+}
+
+.usage-axis {
+  fill: var(--muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-chart .is-back {
+  opacity: 0.32;
+}
+
+.usage-chart-band {
+  fill: var(--hover);
+}
+
+.usage-chart-reading {
+  position: absolute;
+  top: 0;
+  z-index: 5;
+  min-width: 172px;
+  max-width: 260px;
+  padding: 7px 10px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--popover);
+  box-shadow: var(--shadow-md);
+  font-size: var(--text-sm);
+  line-height: 19px;
+  pointer-events: none;
+}
+
+.usage-chart-reading > :is(p, div) {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 24px;
-  font-size: var(--text-sm);
-}
-
-.menu-popover > .usage-list-reset {
-  justify-content: center;
-  margin-top: 6px;
-}
-
-/* --- What scrolls. */
-.usage-body {
-  padding-top: 0;
-}
-
-/* What was read for other filters, until what is asked for is read. */
-.usage-body[data-stale] > :is(table, .usage-ag-panel) {
-  opacity: 0.5;
-}
-
-.usage-empty {
+  gap: 7px;
   margin: 0;
-  padding: 28px 12px;
+  line-height: inherit;
+}
+
+.usage-chart-reading > p {
+  margin-bottom: 3px;
+  white-space: nowrap;
+}
+
+.usage-chart-reading span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   color: var(--muted);
-  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-chart-reading b {
+  padding-left: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-chart-reading > p > :is(span, b) {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* What a colour stands for, wherever it is said. */
+:is(.usage-legend, .usage-chart-reading, .usage-trend-table) i,
+.usage-swatch {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.usage-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 14px;
+  margin: 6px 0 0;
+  padding: 0 0 0 44px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  list-style: none;
+}
+
+.usage-legend > li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.usage-legend span {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* As tall as the chart and its legend, so that changing over moves nothing. */
+.usage-trend-table {
+  height: 217px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.usage-trend-table > table {
+  width: 100%;
+  border-spacing: 0;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.usage-trend-table :is(th, td) {
+  height: 26px;
+  padding: 0 10px;
+  font-weight: 400;
+  text-align: right;
+}
+
+.usage-trend-table :is(th, td):first-child {
+  text-align: left;
+}
+
+.usage-trend-table thead th {
+  position: sticky;
+  top: 0;
+  max-width: 130px;
+  overflow: hidden;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+
+.usage-trend-table thead i {
+  margin-right: 5px;
+}
+
+.usage-trend-table tbody :is(th, td) {
+  border-top: 1px solid var(--line);
+}
+
+.usage-trend-table tbody td:nth-child(2) {
+  font-weight: 500;
+}
+
+/* --- The same one by one, in the chart's colours. */
+.usage-of {
+  margin-top: 14px;
+}
+
+.usage-breakdown td:first-child {
+  width: 34%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.usage-breakdown td:first-child > button {
+  font-weight: 500;
+  text-align: left;
+}
+
+.usage-breakdown .is-link:hover td:first-child > button {
+  color: var(--accent);
+}
+
+.usage-swatch {
+  margin-right: 8px;
+}
+
+.usage-breakdown :is(th, td).is-share {
+  width: 20%;
+  min-width: 100px;
+}
+
+.usage-share {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.usage-share > i {
+  flex: 1;
+  max-width: 120px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--hover);
+  overflow: hidden;
+}
+
+.usage-share b {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+}
+
+@container (max-width: 760px) {
+  .usage-breakdown :is(th, td).is-share {
+    width: auto;
+    min-width: 0;
+    text-align: right;
+  }
+
+  .usage-share {
+    justify-content: flex-end;
+  }
+
+  .usage-share > i {
+    display: none;
+  }
 }
 
 /* --- A list: words to the left, figures to the right in even digits. */
@@ -454,40 +652,6 @@
 
 .usage-metric-value.is-empty {
   color: var(--muted);
-}
-
-/* --- A ranking: each one's share of the first under its name. */
-.usage-ranking td:first-child {
-  width: 46%;
-  max-width: 0;
-}
-
-.usage-rank-cell {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 28%;
-  align-items: center;
-  gap: 14px;
-}
-
-.usage-rank-cell > span {
-  overflow: hidden;
-  font-weight: 500;
-  text-overflow: ellipsis;
-}
-
-.usage-rank-bar {
-  display: block;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--hover);
-  overflow: hidden;
-}
-
-.usage-rank-bar > b {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--accent);
 }
 
 /* --- The pages of a list. */

@@ -1,16 +1,6 @@
 @layer pages {
-/* The pages of Claude Code, Antigravity and pi: their quotas, what their
-   tokens were and whom they went to. */
-.usage-ag-panel {
-  display: grid;
-  gap: 14px;
-}
-
-.usage-ag-panel > section,
-.usage-ag-accounts {
-  min-width: 0;
-}
-
+/* What Claude Code, Antigravity and pi have of their own, over what the page
+   says of every platform: their quotas, and what their tokens were. */
 .usage-quota {
   margin-bottom: 14px;
 }
@@ -67,47 +57,42 @@
   color: var(--error);
 }
 
-/* --- What the tokens were. */
+/* --- What the tokens were: what went in in shades of one colour, what came
+   out in shades of another. */
 .usage-mix {
-  padding: 10px 14px 9px;
+  margin-bottom: 14px;
+  padding: 9px 14px 11px;
 }
 
-.usage-ag-kpis {
+.usage-mix > header {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 28px;
-}
-
-.usage-ag-kpis > div {
-  display: grid;
-  line-height: 1.35;
-}
-
-.usage-ag-kpis span {
+  align-items: baseline;
+  gap: 2px 16px;
   color: var(--muted);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
-.usage-ag-kpis strong {
-  font-size: var(--text-lg);
-  font-weight: 600;
+.usage-mix > header > h2 {
+  margin-right: auto;
+  color: var(--ink);
 }
 
-.usage-ag-mix-bar {
+.usage-mix-bar {
   display: flex;
   gap: 2px;
   height: 8px;
-  margin: 10px 0 8px;
+  margin: 8px 0;
   border-radius: 4px;
   overflow: hidden;
 }
 
 /* None of any kind: the bar stands empty. */
-.usage-ag-mix-bar:empty {
+.usage-mix-bar:empty {
   background: var(--hover);
 }
 
-.usage-ag-mix-bar > span {
+.usage-mix-bar > span {
   flex: 1 1 0;
   min-width: 2px;
 }
@@ -117,78 +102,123 @@
 }
 
 .usage-mix [data-segment="input"] {
-  --segment-colour: var(--teal);
-}
-
-.usage-mix [data-segment="cacheRead"] {
-  --segment-colour: var(--yellow);
+  --segment-colour: color-mix(in oklab, var(--series-1) 62%, var(--ink));
 }
 
 .usage-mix [data-segment="cacheWrite"] {
-  --segment-colour: var(--pink);
+  --segment-colour: var(--series-1);
+}
+
+.usage-mix [data-segment="cacheRead"] {
+  --segment-colour: color-mix(in oklab, var(--series-1) 55%, var(--surface));
 }
 
 .usage-mix [data-segment="visibleOutput"] {
-  --segment-colour: var(--blue);
+  --segment-colour: var(--series-2);
 }
 
 .usage-mix [data-segment="reasoning"] {
-  --segment-colour: var(--orange);
+  --segment-colour: color-mix(in oklab, var(--series-2) 60%, var(--surface));
 }
 
-.usage-ag-mix-legend {
+.usage-mix-legend {
   display: flex;
   flex-wrap: wrap;
   gap: 3px 18px;
+  margin: 0;
+  padding: 0;
   color: var(--muted);
   font-size: var(--text-sm);
+  list-style: none;
 }
 
-.usage-ag-mix-legend > span {
+.usage-mix-legend > li {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.usage-ag-mix-legend b {
+.usage-mix-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.usage-mix-legend b {
   color: var(--ink);
   font-weight: 500;
 }
 
+/* How the client itself groups what it used. */
+.usage-parts {
+  width: calc(100% + 28px);
+  margin: 10px -14px -11px;
+  border-top: 1px solid var(--line);
+  border-spacing: 0;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-parts :is(th, td) {
+  height: 28px;
+  padding: 0 0 0 14px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.usage-parts :is(th, td):last-child {
+  padding-right: 14px;
+}
+
+.usage-parts tr + tr > :is(th, td) {
+  border-top: 1px solid var(--line);
+}
+
+.usage-parts th {
+  width: 40%;
+  max-width: 0;
+  overflow: hidden;
+  font-weight: 400;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.usage-parts td:not(:last-child) {
+  color: var(--muted);
+}
+
 /* --- The periods of a quota, beside one another as they fit. */
-.usage-ag-accounts > .group-heading {
-  font-weight: 600;
+.usage-ag-track + .usage-ag-track {
+  border-top: 1px solid var(--line);
 }
 
-.usage-ag-tracks {
-  display: grid;
-  gap: 10px;
+.usage-ag-track {
+  overflow: hidden;
 }
 
-.usage-ag-track-head {
+.usage-ag-track > header {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 40px;
-  padding: 4px 14px;
-  border-bottom: 1px solid var(--line);
+  min-height: 30px;
+  padding: 6px 14px 0;
 }
 
-.usage-ag-track-head > .usage-quota-left {
+.usage-ag-track > header > .usage-quota-left {
   margin-left: auto;
 }
 
 /* The dial and its reading in one line, as the row is no higher. */
-.usage-ag-track-head .speedometer {
+.usage-ag-track .speedometer {
   flex-direction: row;
   gap: 7px;
 }
 
-.usage-ag-track-head .speedometer-dial {
-  width: 34px;
+.usage-ag-track .speedometer-dial {
+  width: 28px;
 }
 
-.usage-ag-track-head .speedometer-reading {
+.usage-ag-track .speedometer-reading {
   margin-top: 0;
   font-size: var(--text-sm);
 }
@@ -201,7 +231,7 @@
   overflow: hidden;
 }
 
-:is(.usage-ag-track-card, .usage-pi-quota-group) {
+.usage-pi-quota-group {
   overflow: hidden;
 }
 
@@ -364,69 +394,5 @@
 
 .usage-pi-quota-account > :is(.usage-claude-windows, .usage-ag-window) {
   border-top: 1px solid var(--line);
-}
-
-/* --- Whom they went to and which models answered: each its own line, their
-   figures under one another. */
-.usage-ag-families {
-  display: grid;
-  grid-template-columns: minmax(110px, 1fr) minmax(60px, 22%) repeat(6, auto);
-  column-gap: 18px;
-}
-
-/* None of them can be filtered by. */
-.usage-ag-families:not(:has(button)) {
-  grid-template-columns: minmax(110px, 1fr) minmax(60px, 22%) repeat(5, auto);
-}
-
-.usage-ag-family-item {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-  align-items: center;
-  min-height: 34px;
-  padding: 0 14px;
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-ag-family-item + .usage-ag-family-item {
-  border-top: 1px solid var(--line);
-}
-
-.usage-ag-family-item > strong {
-  overflow: hidden;
-  font-size: var(--text-md);
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.usage-ag-family-item > :is(span, b) {
-  text-align: right;
-  white-space: nowrap;
-}
-
-.usage-ag-family-item > span:nth-of-type(n + 2) {
-  color: var(--muted);
-}
-
-.usage-ag-family-item > b {
-  font-weight: 500;
-}
-
-@container (max-width: 760px) {
-  .usage-ag-families {
-    grid-template-columns: minmax(96px, 1fr) repeat(6, auto);
-    column-gap: 12px;
-  }
-
-  .usage-ag-families:not(:has(button)) {
-    grid-template-columns: minmax(96px, 1fr) repeat(5, auto);
-  }
-
-  .usage-ag-family-item > .usage-meter {
-    display: none;
-  }
 }
 }
