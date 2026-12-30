@@ -1073,6 +1073,11 @@ fn metered_model(error: &Value) -> bool {
                 && d.pointer("/metadata/model").is_some()
         })
 }
+/// Whether the type of an object, or the event it came under, says that it is
+/// an error.
+pub(super) fn names_error(kind: &str) -> bool {
+    kind == "error" || kind == "response.failed" || kind.ends_with("_error")
+}
 // Explicit wrappers only: never recurse into arbitrary user content.
 pub(super) fn has_error(value: &Value) -> bool {
     envelope(value, false, 0).is_some()
@@ -1094,9 +1099,7 @@ pub(super) fn envelope(v: &Value, http_error: bool, depth: usize) -> Option<&Val
         return envelope(error, true, depth + 1).or(Some(error));
     }
     let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
-    let explicit = kind == "error"
-        || kind == "response.failed"
-        || kind.ends_with("_error")
+    let explicit = names_error(kind)
         || v.get("success") == Some(&Value::Bool(false))
         || v.get("status").is_some_and(|s| s == "failed");
     for key in ["response", "data", "result"] {

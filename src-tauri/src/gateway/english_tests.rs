@@ -506,6 +506,59 @@ fn an_error_within_a_stream_is_told_in_english_and_the_rest_goes_as_it_came() {
     }
 }
 
+/// The class the gateway's own reading of a stream has its error of.
+fn heard(stream: &str) -> Option<ErrorBasis> {
+    let mut protocol = super::protocol::Protocol::new(true);
+    protocol.response(200, true, "identity");
+    protocol.feed(stream.as_bytes());
+    protocol.finish(Some(200), crate::errors::code::OK);
+    protocol.observation.error.error_basis
+}
+/// An event may say by its name alone that what it holds is an error, which
+/// is how the gateway reads it itself.
+#[test]
+fn an_error_that_only_its_event_names_is_told_in_english() {
+    let billing = sentence(Some(ErrorBasis::Billing));
+    let fault = sentence(Some(ErrorBasis::ServiceError));
+    let busy = sentence(Some(ErrorBasis::Capacity));
+    let message = |words: &str| json!({ "message": words }).to_string();
+    let within = |words: &str| {
+        json!({"response": {"id": "fixture", "instructions": "说中文", "message": words}})
+            .to_string()
+    };
+    for (name, said, told) in [
+        ("error", message("余额不足"), message(billing)),
+        (" error ", message("余额不足"), message(billing)),
+        ("response.failed", message("余额不足"), message(billing)),
+        ("response.failed", within("余额不足"), within(billing)),
+        ("overloaded_error", message("出错了"), message(busy)),
+        ("error", "出错了".into(), fault.into()),
+        ("response.failed", "余额不足".into(), billing.into()),
+        ("error", "\"余额不足\"".into(), format!("\"{billing}\"")),
+    ] {
+        let event = |data: &str| format!("event: {name}\nid: 9\ndata: {data}\n\n");
+        let (was, expected) = (event(&said), event(&told));
+        for size in [1, 7, 1 << 20] {
+            let said = streamed(ClientId::Codex, "/v1/responses", "", was.as_bytes(), size);
+            assert_eq!(said, expected);
+        }
+        assert_eq!(heard(&was), heard(&expected), "{was}");
+    }
+    let long = "event: error\ndata: {\"message\":\"上下文长度超限\"}\n\n";
+    let said = streamed(ClientId::Claude, "/v1/messages", "", long.as_bytes(), 16);
+    assert!(said.contains("prompt is too long"), "{said}");
+    for event in [
+        "event: message\ndata: {\"message\":\"你好\"}\n\n",
+        "event: response.output_text.delta\ndata: {\"delta\":\"event: error 余额不足\"}\n\n",
+        "event: response.completed\ndata: 你好\n\n",
+        "event: error\ndata: {\"message\":\"insufficient balance\"}\n\n",
+        "event: error\ndata: insufficient balance:\ndata: prompt is too long\n\n",
+    ] {
+        let said = streamed(ClientId::Codex, "/v1/responses", "", event.as_bytes(), 16);
+        assert_eq!(said, event);
+    }
+}
+
 #[test]
 fn what_a_stream_ends_in_is_told_or_left_out_where_it_was_cut() {
     let told = |body: &str, size| {

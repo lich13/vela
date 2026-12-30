@@ -279,10 +279,11 @@ const SAID: [&str; 11] = [
     "description",
 ];
 /// Where an event, or an answer sent as a success, says an error, as JSON
-/// pointers. What the model wrote, a tool gave or the request asked, which
-/// the same object may repeat, is at none of them.
-fn places(value: &Value) -> Vec<String> {
-    fn find(value: &Value, at: &str, depth: usize, found: &mut Vec<String>) {
+/// pointers: at `error`, which the classification found, and wherever else.
+/// What the model wrote, a tool gave or the request asked, which the same
+/// object may repeat, is at none of them.
+fn places(value: &Value, error: &str) -> Vec<String> {
+    fn find(value: &Value, at: &str, error: &str, depth: usize, found: &mut Vec<String>) {
         if depth > 5 {
             return;
         }
@@ -293,8 +294,8 @@ fn places(value: &Value) -> Vec<String> {
             found.push(format!("{at}/error"));
         }
         let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
-        if kind == "error"
-            || kind.ends_with("_error")
+        if at == error
+            || failure_policy::names_error(kind)
             || value.get("success") == Some(&Value::Bool(false))
             || value.get("status").is_some_and(|status| status == "failed")
             || failure_policy::envelope(value, false, 0)
@@ -308,12 +309,12 @@ fn places(value: &Value) -> Vec<String> {
         }
         for name in ["response", "data", "result"] {
             if let Some(inner) = value.get(name).filter(|inner| inner.is_object()) {
-                find(inner, &format!("{at}/{name}"), depth + 1, found);
+                find(inner, &format!("{at}/{name}"), error, depth + 1, found);
             }
         }
     }
     let mut found = Vec::new();
-    find(value, "", 0, &mut found);
+    find(value, "", error, 0, &mut found);
     found
 }
 /// Where the error `failure_policy::envelope` finds in `value` stands.
@@ -503,27 +504,53 @@ impl Audience {
         told
     }
     /// The data of an event, or an answer sent as a success, with the error
-    /// it says in English, or `None` where it can go as it came.
-    pub(super) fn event(&self, data: &[u8]) -> Option<Vec<u8>> {
-        let value = serde_json::from_slice::<Value>(data).ok()?;
-        let at = error_place(&value)?;
+    /// it says in English, or `None` where it can go as it came. `name` is
+    /// the event's, which stands for a type the data does not give and has a
+    /// text for the error's own, as in the gateway's reading of the stream.
+    fn event(&self, name: &str, data: &[u8]) -> Option<Vec<u8>> {
+        let mut value = serde_json::from_slice::<Value>(data).ok();
+        if failure_policy::names_error(name) && !value.as_ref().is_some_and(Value::is_object) {
+            let text = std::str::from_utf8(data)
+                .ok()
+                .filter(|text| foreign(text))?;
+            let json = value.is_some();
+            let error = json!({"type": "error", "message": value.unwrap_or(text.into())});
+            return Some(match self.value(&error)?["message"].take() {
+                Value::String(text) if !json => text.into(),
+                told => told.to_string().into(),
+            });
+        }
+        let value = value.as_mut()?;
+        let named = !name.is_empty() && value.get("type").is_none();
+        if let Some(object) = value.as_object_mut().filter(|_| named) {
+            object.insert("type".into(), name.into());
+        }
+        let mut told = self.value(value)?;
+        if named && told["type"] == name {
+            told.as_object_mut()?.remove("type");
+        }
+        Some(told.to_string().into())
+    }
+    /// `event`, of what the data is.
+    fn value(&self, value: &Value) -> Option<Value> {
+        let at = error_place(value)?;
         let headers = HeaderMap::new();
         let heard = Heard {
             status: None,
             headers: &headers,
         };
-        let places = places(&value);
+        let places = places(value, &at);
         let foreign = places
             .iter()
             .any(|at| any_text(value.pointer(at).unwrap_or(&Value::Null), &foreign));
-        let error = value.pointer(&at).unwrap_or(&value);
-        let overflow = overflowed(heard.class(&value, &self.rules), error)
+        let error = value.pointer(&at).unwrap_or(value);
+        let overflow = overflowed(heard.class(value, &self.rules), error)
             && (foreign || !self.knows(None, error));
         if !foreign && !overflow {
             return None;
         }
         let message = self.overflow_words(error);
-        let mut told = self.reworded(heard, &value, &places);
+        let mut told = self.reworded(heard, value, &places);
         if overflow {
             let error = told.pointer_mut(&at)?;
             if !error.is_object() {
@@ -539,29 +566,14 @@ impl Audience {
                 }
             }
         }
-        Some(told.to_string().into())
-    }
-    /// A text sent where an event should be, in English.
-    fn text(&self, text: &str) -> Option<String> {
-        let headers = HeaderMap::new();
-        let heard = Heard {
-            status: Some(400),
-            headers: &headers,
-        };
-        foreign(text).then(|| {
-            word(
-                text,
-                heard.class(&Value::String(text.into()), &self.rules),
-                true,
-            )
-        })
+        Some(told)
     }
     /// A message of a WebSocket's that says an error, in English. A provider
     /// that refused the handshake is quoted in one: its answer is no event,
     /// and all of it is the error.
     pub(super) fn message(&self, data: &[u8]) -> Option<Vec<u8>> {
         if marked(data) {
-            if let Some(told) = self.event(data) {
+            if let Some(told) = self.event("", data) {
                 return Some(told);
             }
         }
@@ -576,28 +588,36 @@ impl Audience {
     }
     /// Why a WebSocket is closed, in English.
     pub(super) fn reason(&self, reason: &str) -> Option<String> {
-        self.text(reason)
+        let headers = HeaderMap::new();
+        let heard = Heard {
+            status: Some(400),
+            headers: &headers,
+        };
+        foreign(reason).then(|| {
+            word(
+                reason,
+                heard.class(&Value::String(reason.into()), &self.rules),
+                true,
+            )
+        })
     }
 }
 
-/// A cheap look at whether `bytes` may say an error: a member, a type or an
-/// event of that name, the state of a failed response, or a code beside no
-/// more than a message. Most of what a model streams has none of them, and
-/// is never parsed.
+/// A cheap look at whether `bytes` may say an error: a member or a type of
+/// that name, an event named for one, the state of a failed response, or a
+/// code beside no more than a message. Most of what a model streams has none
+/// of them, and is never parsed.
 fn marked(bytes: &[u8]) -> bool {
-    memmem::find_iter(bytes, b"error").any(|at| {
-        let (before, after) = (&bytes[..at], &bytes[at + 5..]);
-        match after.first() {
-            Some(b'"') => {
-                let unset = after[1..]
-                    .trim_ascii_start()
-                    .strip_prefix(b":")
-                    .map(<[u8]>::trim_ascii_start)
-                    .is_some_and(|held| held.starts_with(b"null") || held.starts_with(b"false"));
-                !(before.ends_with(b"\"") && unset)
-            }
-            _ => before.trim_ascii_end().ends_with(b"event:"),
-        }
+    memmem::find_iter(bytes, b"error\"").any(|at| {
+        let unset = bytes[at + 6..]
+            .trim_ascii_start()
+            .strip_prefix(b":")
+            .map(<[u8]>::trim_ascii_start)
+            .is_some_and(|held| held.starts_with(b"null") || held.starts_with(b"false"));
+        !(bytes[..at].ends_with(b"\"") && unset)
+    }) || memmem::find_iter(bytes, b"event:").any(|at| {
+        let line = lines(&bytes[at + 6..]).next().unwrap_or_default();
+        failure_policy::names_error(event_name(line))
     }) || [&b"failed\""[..], b"\"success\"", b"\"code\""]
         .iter()
         .any(|mark| memmem::find(bytes, mark).is_some())
@@ -789,7 +809,7 @@ impl Filter {
         let held = Bytes::from(std::mem::take(&mut self.held));
         match self.body {
             Body::Events => {}
-            Body::Failure => return self.audience.event(&held).map_or(held, Bytes::from),
+            Body::Failure => return self.audience.event("", &held).map_or(held, Bytes::from),
             Body::Models => {
                 let Ok(value) = serde_json::from_slice::<Value>(&held) else {
                     return held;
@@ -838,12 +858,7 @@ impl Filter {
     /// that has to be: its other lines are kept, and its data is one line.
     fn one(&self, event: &[u8]) -> Option<Vec<u8>> {
         let (name, data) = said(event);
-        let told = self.audience.event(&data).or_else(|| {
-            let text = std::str::from_utf8(&data).ok()?;
-            let error = name == b"error" && serde_json::from_str::<Value>(text).is_err();
-            Some(self.audience.text(text).filter(|_| error)?.into())
-        })?;
-        let mut told = Some(told);
+        let mut told = Some(self.audience.event(name, &data)?);
         let mut out = Vec::with_capacity(event.len());
         for line in lines(event) {
             let Some((b"data", _)) = field(line) else {
@@ -863,8 +878,8 @@ impl Filter {
     }
 }
 /// The name of an event and its data.
-fn said(event: &[u8]) -> (&[u8], Vec<u8>) {
-    let (mut name, mut data) = (&b""[..], Vec::new());
+fn said(event: &[u8]) -> (&str, Vec<u8>) {
+    let (mut name, mut data) = ("", Vec::new());
     for line in lines(event) {
         match field(line) {
             Some((b"data", value)) => {
@@ -873,11 +888,15 @@ fn said(event: &[u8]) -> (&[u8], Vec<u8>) {
                 }
                 data.extend_from_slice(value);
             }
-            Some((b"event", value)) => name = value,
+            Some((b"event", value)) => name = event_name(value),
             _ => {}
         }
     }
     (name, data)
+}
+/// What the line that names an event calls it.
+fn event_name(value: &[u8]) -> &str {
+    std::str::from_utf8(value).unwrap_or_default().trim()
 }
 /// The lines of an event, each with what ends it.
 fn lines(event: &[u8]) -> impl Iterator<Item = &[u8]> {
