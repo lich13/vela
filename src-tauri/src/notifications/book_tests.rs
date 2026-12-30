@@ -294,6 +294,36 @@ fn a_vela_that_starts_over_tells_its_faults_anew_and_no_quota_twice() {
 }
 
 #[test]
+fn a_refusal_for_want_of_quota_ends_with_the_run_that_met_with_it() {
+    let mut f = Fixture::new();
+    f.read(Some(80.), None);
+    f.raise(Reason::QuotaExhausted, "fixture", 1);
+    f.raise(Reason::QuotaExhausted, "unread", 1);
+    assert_eq!(f.take().len(), 2);
+    let rules = f.rules.clone();
+    let mut seq = 0;
+    let mut again = |f: &mut Fixture, reason, provider: &str, percent| {
+        seq += 1;
+        let notice = Notice {
+            seq,
+            percent,
+            ..f.notice(reason, provider)
+        };
+        let run = "another-run".into();
+        f.book.hear(LOCAL, Sent { run, notice }, &rules, f.now)
+    };
+    // It was filled up before that Vela started over: requests are answered,
+    // and nothing says that they were not before.
+    again(&mut f, Reason::QuotaReading, "fixture", Some(80.));
+    assert_eq!(f.heard(), [(Loudness::Banner, false)]);
+    again(&mut f, Reason::QuotaReading, "fixture", Some(10.));
+    assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+    // One nothing is read of has no other end to go by.
+    again(&mut f, Reason::QuotaExhausted, "unread", None);
+    assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+}
+
+#[test]
 fn what_the_user_turned_off_is_neither_shown_nor_waits_to_be() {
     let mut f = Fixture::new();
     assert!(!f.raise(Reason::ThreadHandedOver, "a", 1));

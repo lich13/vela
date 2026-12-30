@@ -175,11 +175,16 @@ impl Book {
             self.entries.remove(&key);
             return false;
         }
-        // That Vela started over and tells of nothing that was before. A
-        // quota is the provider's all the same.
+        // That Vela started over and tells of nothing that was before, nor
+        // of the end of a refusal. What was read of a quota is the
+        // provider's all the same.
         if notice.seq > 0 && self.runs.get(instance) != Some(&run) {
             self.entries.retain(|key, entry| {
-                key.instance != instance || entry.seq == 0 || key.about == Reason::QuotaReading
+                if key.instance != instance || entry.seq == 0 {
+                    return true;
+                }
+                entry.refused = false;
+                entry.read.is_some()
             });
             self.runs.insert(instance.into(), run.clone());
         }
