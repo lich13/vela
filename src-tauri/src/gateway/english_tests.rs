@@ -1053,6 +1053,36 @@ fn a_model_is_listed_by_its_id_where_it_is_named_in_chinese() {
     );
 }
 
+/// An id is what the model is asked for by, in whatever script: it stays, and
+/// a name in another script gives way to it even so.
+#[test]
+fn a_model_whose_id_is_chinese_keeps_it_and_is_shown_by_it() {
+    let mut listed = json!({
+        "data": [
+            {"id": "中文模型", "display_name": "中文模型", "details": {"name": "通用系列"}},
+            {"id": "fixture-a", "details": {"name": "通用系列"}},
+        ],
+        "models": [
+            {"slug": "中文模型", "display_name": "通用模型", "description": "支持图片"},
+            {"name": "models/中文模型", "displayName": "通用模型"},
+        ],
+    });
+    english::models(&mut listed);
+    assert_eq!(
+        listed,
+        json!({
+            "data": [
+                {"id": "中文模型", "display_name": "中文模型", "details": {"name": "中文模型"}},
+                {"id": "fixture-a", "details": {"name": "fixture-a"}},
+            ],
+            "models": [
+                {"slug": "中文模型", "display_name": "中文模型", "description": "中文模型"},
+                {"name": "models/中文模型", "displayName": "中文模型"},
+            ],
+        })
+    );
+}
+
 /// With no list of its own the gateway passes a provider's on.
 #[tokio::test]
 async fn a_provider_s_own_list_of_models_is_passed_on_with_ids_for_chinese_names() {

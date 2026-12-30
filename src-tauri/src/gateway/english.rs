@@ -237,24 +237,27 @@ fn any_text(value: &Value, test: &dyn Fn(&str) -> bool) -> bool {
 }
 /// A list of models, or one of them, as an agent is given it: a name or a
 /// description in another script gives way to the id, which it is asked for
-/// by.
+/// by and which stays in whatever script it is.
 pub(super) fn models(listed: &mut Value) {
     fn named(item: &mut Value, of: &str) {
         match item {
             Value::Array(items) => items.iter_mut().for_each(|item| named(item, of)),
             Value::Object(object) => {
-                let id = ["slug", "effort", "id", "name"]
-                    .iter()
-                    .find_map(|name| object.get(*name)?.as_str())
-                    .filter(|id| !foreign(id))
-                    .unwrap_or(of);
+                let text = |name| object.get(name).and_then(Value::as_str);
+                let id = ["slug", "effort", "id"].into_iter().find_map(text);
+                // Where nothing else names a model it is asked for by its
+                // name, as in Gemini's list.
+                let by_name = id.is_none() && of.is_empty();
+                let name = text("name").filter(|name| by_name || !foreign(name));
+                let id = id.or(name).unwrap_or(of);
                 let id = id.strip_prefix("models/").unwrap_or(id).to_owned();
                 for (name, held) in object {
                     let says = matches!(
                         name.as_str(),
                         "name" | "display_name" | "displayName" | "description"
                     );
-                    if says && held.as_str().is_some_and(foreign) {
+                    let asked_for = by_name && name == "name";
+                    if says && !asked_for && held.as_str().is_some_and(foreign) {
                         *held = id.as_str().into();
                     }
                     named(held, &id);
