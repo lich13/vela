@@ -443,9 +443,6 @@ impl Pricing {
     pub(crate) fn config_wake(&self) -> Arc<tokio::sync::Notify> {
         self.config_wake.clone()
     }
-    pub(super) fn content_version(&self) -> String {
-        self.state.read().cache.catalog_hash.clone()
-    }
     /// Tells one state of the prices from another: both sources, what comes
     /// with Vela and the user's settings.
     pub(super) fn stamp(&self) -> String {

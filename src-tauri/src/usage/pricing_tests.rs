@@ -548,7 +548,7 @@ async fn equivalent_catalog_formatting_does_not_write_cache_or_change_content_ve
     replies.extend(download_replies(&formatted));
     let source = SourceFixture::new(replies);
     let before = refresh(&prices, &source, true).await.unwrap();
-    let version = prices.content_version();
+    let version = prices.stamp();
     let path = dir.path().join("price-cache.json");
     let bytes = fs::read(&path).unwrap();
     let modified = fs::metadata(&path).unwrap().modified().unwrap();
@@ -556,10 +556,10 @@ async fn equivalent_catalog_formatting_does_not_write_cache_or_change_content_ve
     assert_eq!(after.models, before.models);
     assert_eq!(after.updated_at, before.updated_at);
     assert_ne!(after.version, before.version);
-    assert_eq!(prices.content_version(), version);
+    assert_eq!(prices.stamp(), version);
     assert_eq!(fs::read(&path).unwrap(), bytes);
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
-    assert_eq!(Pricing::new(dir.path()).unwrap().content_version(), version);
+    assert_eq!(Pricing::new(dir.path()).unwrap().stamp(), version);
 }
 
 #[tokio::test]

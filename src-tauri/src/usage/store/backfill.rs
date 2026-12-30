@@ -50,11 +50,7 @@ impl Job<'_> {
         let mut new = a.clone();
         let declined = new.price_again(self.pricing, client, self.preference);
         if let Some(models) = self.scope.and_then(|scope| scope.models.as_ref()) {
-            let named = |a: &Attempt| {
-                a.price
-                    .as_ref()
-                    .is_some_and(|p| models.iter().any(|m| *m == p.model))
-            };
+            let named = |a: &Attempt| a.price.as_ref().is_some_and(|p| models.contains(&p.model));
             let filed = a.grouping_model().unwrap_or(UNKNOWN_MODEL);
             if !models.iter().any(|m| m == filed) && !named(a) && !named(&new) {
                 return None;

@@ -103,8 +103,10 @@ fn reprice(service: &Service, token: &str) -> Result<()> {
 fn stale(result: Result<()>) {
     assert!(result.unwrap_err().message.contains("请重新试算"));
 }
+/// A model with its requests, and what they cost before and after.
+type Shown<'a> = (&'a str, u64, &'a str, &'a str);
 /// What is shown of a preview, with its models.
-fn shown(p: &Preview) -> (u64, &str, &str, Vec<(&str, u64, &str, &str)>) {
+fn shown(p: &Preview) -> (u64, &str, &str, Vec<Shown<'_>>) {
     let models = p.models.iter();
     let models = models.map(|m| (&*m.model, m.requests, &*m.before, &*m.after));
     (p.requests, &p.before, &p.after, models.collect())
