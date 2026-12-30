@@ -13,6 +13,7 @@ private struct TrayRow: Decodable {
     let client: String?
     /// Whose account a title is of, or the track heading when `kind == "track"`.
     let name: String?
+    /// With the brackets around it.
     let plan: String?
     let current: Bool?
     let refreshedAt: String?
@@ -104,7 +105,7 @@ private struct TrayLayout {
         for t in titles {
             var leftW = trayWidth(t.client ?? "", bold)
             if let name = t.name { leftW += trayWidth(" · " + name, font) }
-            if let plan = t.plan { leftW += trayWidth("（" + plan + "）", font) }
+            if let plan = t.plan { leftW += trayWidth(plan, font) }
             if t.current == true { leftW += trayWidth(" ✓", font) }
             if let refreshed = t.refreshedAt {
                 let refW = trayWidth(refreshed, smallDigits)
@@ -163,7 +164,7 @@ private struct TrayLayout {
             add(" · " + name, font, .labelColor)
         }
         if let plan = row.plan {
-            add("（" + plan + "）", font, .secondaryLabelColor)
+            add(plan, font, .secondaryLabelColor)
         }
         if row.current == true {
             add(" ✓", font, .labelColor)

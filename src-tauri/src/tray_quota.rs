@@ -11,6 +11,7 @@
 use crate::{
     errors::code,
     gateway::ClientId,
+    i18n::{said, tr},
     instances,
     main_window::main_visible_window,
     remote::Target,
@@ -55,6 +56,9 @@ const DRAWN: usize = 12;
 const READING: &str = "读取中…";
 const NOBODY: &str = "没有已登录的官方账号";
 const OFFLINE_TRAY_QUOTA: &str = "实例未连接，打开菜单时重连";
+/// What an account goes by that no name is known of: said in the language
+/// shown, as a name is not.
+const UNNAMED: [&str; 4] = ["ChatGPT 账号", "OAuth 账号", "Claude 账号", "当前登录"];
 const TRAY_QUOTA_CMD: &str = "get_tray_quota";
 /// What a named track heading starts with in plain text.
 const TRACK_INDENT: &str = "  ";
@@ -125,7 +129,7 @@ struct Account {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Title {
-    client: &'static str,
+    client: String,
     name: Option<String>,
     plan: Option<String>,
     /// The account the client is signed in to, where it lists more than one.
@@ -134,16 +138,30 @@ struct Title {
     refreshed_at: Option<String>,
 }
 impl Title {
-    /// `client · name（plan）`, with a mark on the account signed in to and
-    /// when its quota was last refreshed.
+    /// The title in the language shown, its plan with the brackets around it.
+    fn shown(&self) -> Self {
+        Self {
+            name: self.name.as_deref().map(|name| {
+                let parts = name.split(" · ").map(|part| match part {
+                    part if UNNAMED.contains(&part) => said(part),
+                    part => part.into(),
+                });
+                parts.collect::<Vec<_>>().join(" · ")
+            }),
+            plan: self.plan.as_ref().map(|plan| tr!("{}（{}）", "", plan)),
+            ..self.clone()
+        }
+    }
+    /// `client · name（plan）` of what `shown` made, with a mark on the account
+    /// signed in to and when its quota was last refreshed.
     fn text(&self) -> String {
-        let mut text = self.client.to_owned();
+        let mut text = self.client.clone();
         if let Some(name) = &self.name {
             text.push_str(" · ");
             text.push_str(name);
         }
         if let Some(plan) = &self.plan {
-            text.push_str(&format!("（{plan}）"));
+            text.push_str(plan);
         }
         if self.current {
             text.push_str(" ✓");
@@ -353,7 +371,7 @@ fn format_refreshed_at(at_ms: i64, current_ms: i64) -> Option<String> {
     }
     let at = Local.timestamp_millis_opt(at_ms).single()?;
     let cur = Local.timestamp_millis_opt(current_ms).single()?;
-    Some(format!("刷新 {}", at.format(pattern(&at, &cur))))
+    Some(tr!("刷新 {}", at.format(pattern(&at, &cur))))
 }
 fn format_bounds(bounds: TrayQuotaBounds, current_ms: i64) -> Option<String> {
     match bounds {
@@ -363,7 +381,7 @@ fn format_bounds(bounds: TrayQuotaBounds, current_ms: i64) -> Option<String> {
             }
             let end = Local.timestamp_millis_opt(end_ms).single()?;
             let cur = Local.timestamp_millis_opt(current_ms).single()?;
-            Some(format!("至 {}", end.format(pattern(&end, &cur))))
+            Some(tr!("至 {}", end.format(pattern(&end, &cur))))
         }
         TrayQuotaBounds::Range {
             start: start_ms,
@@ -390,7 +408,7 @@ fn build_gauges(track: &TrayQuotaTrack, current_ms: i64) -> Vec<Gauge> {
         .periods
         .iter()
         .map(|item| Gauge {
-            label: item.label.clone(),
+            label: said(&item.label).into_owned(),
             period: item.bounds.and_then(|b| format_bounds(b, current_ms)),
             left: item.remaining.map(Left::from_decimal),
         })
@@ -419,7 +437,7 @@ fn format_detail_text(gauge: &Gauge, label_width: usize, percent_width: usize) -
 fn entries_at(accounts: &[Account], current_ms: i64) -> Vec<Entry> {
     if accounts.is_empty() {
         return vec![Entry::Row(Row {
-            text: NOBODY.into(),
+            text: said(NOBODY).into_owned(),
             enabled: false,
             style: Style::Plain,
         })];
@@ -452,7 +470,7 @@ fn entries_at(accounts: &[Account], current_ms: i64) -> Vec<Entry> {
         if idx > 0 {
             entries.push(Entry::Separator);
         }
-        let mut row_title = account.title.clone();
+        let mut row_title = account.title.shown();
         if row_title.refreshed_at.is_none() {
             row_title.refreshed_at = account
                 .refreshed_at
@@ -487,7 +505,7 @@ fn entries_at(accounts: &[Account], current_ms: i64) -> Vec<Entry> {
         if let Some(note) = &account.note {
             has_body = true;
             entries.push(Entry::Row(Row {
-                text: format!("{INDENT}{note}"),
+                text: format!("{INDENT}{}", said(note)),
                 enabled: true,
                 style: Style::Plain,
             }));
@@ -510,7 +528,7 @@ fn entries(accounts: &[Account]) -> Vec<Entry> {
 /// to where the client lists more than one.
 fn title(client: ClientId, name: Option<&str>, plan: Option<&str>, current: bool) -> Title {
     Title {
-        client: client.name(),
+        client: client.name().into(),
         name: name.map(str::to_owned),
         plan: plan.map(str::to_owned),
         current,
@@ -602,7 +620,7 @@ fn push_failures(rows: &mut Vec<Entry>, failed: &[(Client, &str)]) {
     rows.push(Entry::Separator);
     let mut seen = HashSet::new();
     for (client, err) in failed {
-        let line = format!("{} · {}", client_label(*client), err);
+        let line = format!("{} · {}", client_label(*client), said(err));
         if seen.insert(line.clone()) {
             rows.push(Entry::Row(Row {
                 text: line,
@@ -887,16 +905,16 @@ impl TrayState {
     }
 
     fn entries_at(&self, current_ms: i64) -> Vec<Entry> {
-        let plain = |text: String| {
+        let plain = |text: &str| {
             vec![Entry::Row(Row {
-                text,
+                text: said(text).into_owned(),
                 enabled: false,
                 style: Style::Plain,
             })]
         };
         match &self.target {
-            ActiveTarget::Loading => plain(READING.into()),
-            ActiveTarget::Invalid(error) => plain(error.clone()),
+            ActiveTarget::Loading => plain(READING),
+            ActiveTarget::Invalid(error) => plain(error),
             ActiveTarget::Local => {
                 let cache = self.caches.get(instances::LOCAL);
                 let accounts = cache
@@ -905,9 +923,9 @@ impl TrayState {
                 let failed = failures(cache);
                 let loaded = cache.is_some_and(|cache| cache.loaded);
                 if accounts.is_empty() && !loaded && self.any_reading() {
-                    plain(READING.into())
+                    plain(READING)
                 } else if let (true, Some((_, error))) = (accounts.is_empty(), failed.first()) {
-                    plain((*error).to_owned())
+                    plain(error)
                 } else {
                     let mut rows = entries_at(&accounts, current_ms);
                     push_failures(&mut rows, &failed);
@@ -922,7 +940,7 @@ impl TrayState {
                 ..
             } => {
                 let header_title = Title {
-                    client: "实例",
+                    client: tr!("实例"),
                     name: Some(name.clone()),
                     plan: None,
                     current: false,
@@ -944,21 +962,17 @@ impl TrayState {
                 if accounts.is_empty() {
                     let message = if self.any_reading() || *status == instances::Status::Connecting
                     {
-                        READING.to_owned()
+                        READING
                     } else if let Some((_, err)) = client_errors.first() {
-                        (*err).to_owned()
+                        err
                     } else if let Some(err) = conn_error.as_ref() {
-                        err.clone()
+                        err
                     } else if *status == instances::Status::Offline {
-                        OFFLINE_TRAY_QUOTA.to_owned()
+                        OFFLINE_TRAY_QUOTA
                     } else {
-                        NOBODY.to_owned()
+                        NOBODY
                     };
-                    rows.push(Entry::Row(Row {
-                        text: message,
-                        enabled: false,
-                        style: Style::Plain,
-                    }));
+                    rows.extend(plain(message));
                     return rows;
                 }
                 rows.extend(entries_at(&accounts, current_ms));
@@ -967,11 +981,7 @@ impl TrayState {
                 } else if *status == instances::Status::Offline {
                     if let Some(err) = conn_error.as_ref() {
                         rows.push(Entry::Separator);
-                        rows.push(Entry::Row(Row {
-                            text: err.clone(),
-                            enabled: false,
-                            style: Style::Plain,
-                        }));
+                        rows.extend(plain(err));
                     }
                 }
                 rows
@@ -1205,6 +1215,7 @@ pub(crate) struct Tray {
     runtime: Arc<Runtime>,
     instances: Arc<instances::Service>,
     menu: Menu<Wry>,
+    quit: MenuItem<Wry>,
     state: Mutex<TrayState>,
     /// The entries as the menu has them, above its Quit separator. They are
     /// touched on the main thread alone.
@@ -1226,18 +1237,14 @@ impl Tray {
     ) -> tauri::Result<Arc<Self>> {
         let menu = Menu::new(app)?;
         menu.append(&PredefinedMenuItem::separator(app)?)?;
-        menu.append(&MenuItem::with_id(
-            app,
-            QUIT,
-            crate::i18n::tr!("退出 Vela"),
-            true,
-            None::<&str>,
-        )?)?;
+        let quit = MenuItem::with_id(app, QUIT, tr!("退出 Vela"), true, None::<&str>)?;
+        menu.append(&quit)?;
         let tray = Arc::new(Self {
             app: app.clone(),
             runtime,
             instances,
             menu,
+            quit,
             state: Mutex::default(),
             shown: Mutex::default(),
             next_id: AtomicU64::new(0),
@@ -1481,6 +1488,13 @@ impl Tray {
             ShownItem::Separator(sep) => self.menu.remove(sep),
             ShownItem::Row { item, .. } => self.menu.remove(item),
         }
+    }
+
+    /// Says all of the menu again, in the language shown now. Called on the
+    /// main thread.
+    pub(crate) fn speak(&self) -> tauri::Result<()> {
+        self.quit.set_text(tr!("退出 Vela"))?;
+        self.draw()
     }
 
     /// Makes the menu's rows what the active instance's accounts are now. An
