@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { sense, tr } from "./i18n";
 import "./styles/usage-forms.css";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
@@ -225,7 +225,7 @@ export default function UsageCostCalculator({
         <fieldset disabled={busy}>
           <div className="usage-price-fields">
             <label className="usage-field">
-              {tr`平台`}
+              {tr`平台${sense}`}
               <select
                 value={client}
                 onChange={(e) => {

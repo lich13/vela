@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { sense, tr } from "./i18n";
 import { useEffect, useMemo, useRef } from "react";
 import { ChartColumnStacked, Table2 } from "lucide-react";
 import UsageBreakdown from "./UsageBreakdown";
@@ -34,7 +34,7 @@ const metrics: [Metric, string][] = [
 const kinds: Record<TrendSplit, string> = {
   model: tr`模型`,
   provider: tr`供应商`,
-  client: tr`平台`,
+  client: tr`平台${sense}`,
   entryKey: "Key",
 };
 

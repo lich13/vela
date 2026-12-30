@@ -1689,6 +1689,7 @@
  "总速率 {0}": "Total speed {0}",
  "恢复": "Restore",
  "恢复 {0} 的请求": "Resume requests for {0}",
+ "恢复{0}": "Recovery{0}",
  "恢复上一版": "Restore previous version",
  "恢复上一版会替换当前文件和未保存草稿，是否继续？": "Restoring the previous version replaces the current file and the unsaved draft. Continue?",
  "恢复上次配置": "Restore previous config",

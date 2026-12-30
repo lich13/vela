@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { sense, tr } from "./i18n";
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import { OPERATION_LABELS } from "./usage-operations";
@@ -83,7 +83,7 @@ export default function UsageFilters({
         </button>
       )}
       <Filter
-        label={tr`平台`}
+        label={tr`平台${sense}`}
         all={tr`全部平台`}
         value={client}
         onPick={(client) =>

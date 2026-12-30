@@ -1,4 +1,4 @@
-import { LOCALE_NAMES, said, tr } from "./i18n";
+import { LOCALE_NAMES, said, sense, tr } from "./i18n";
 import {
   Fragment,
   useEffect,
@@ -330,7 +330,7 @@ const NOTICES = [
     tr`额度与登录`,
     tr`额度或余额低于下面的数值、已经用尽，或登录过期时；每个实例每 10 分钟查询一次接收请求的供应商。`,
   ],
-  ["recovery", tr`恢复`, tr`提醒过的故障已经恢复时，不出声。`],
+  ["recovery", tr`恢复${sense}`, tr`提醒过的故障已经恢复时，不出声。`],
   ["instances", tr`实例连接`, tr`服务器连不上满 5 分钟，或不再自动重连时。`],
   ["updates", tr`版本更新`, tr`自动检查到新版本时，每个版本提醒一次，不出声。`],
   [

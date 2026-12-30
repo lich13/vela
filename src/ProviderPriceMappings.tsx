@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { sense, tr } from "./i18n";
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { readGatewayDirectory } from "./gateway-directory";
@@ -98,7 +98,7 @@ export default function ProviderPriceMappings({
         </div>
         <div className="usage-price-fields">
           <label className="usage-field">
-            {tr`平台`}
+            {tr`平台${sense}`}
             <select
               value={rule.client}
               onChange={(e) =>
