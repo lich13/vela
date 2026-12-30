@@ -283,11 +283,14 @@ fn search_pages_cover_builtin_names_aliases_remote_and_models_dev() {
     assert_eq!(first.total, all.total);
     assert_eq!(first.rows[0].model, all.rows[0].model);
     assert_eq!(second.rows[0].model, all.rows[2].model);
-    let argon = prices.search("gemini-4-argon-f", None, 0, 50);
-    assert!(argon
-        .rows
-        .iter()
-        .any(|r| r.model == "gemini-4-argon" && r.source == "sub2api_builtin"));
+    for (query, model, source) in [
+        ("gemini-4-argon-f", "gemini-4-argon", "sub2api"),
+        ("grok-4.7-fast", "grok-4.7-fast", "sub2api_builtin"),
+    ] {
+        let found = prices.search(query, None, 0, 50);
+        let mut rows = found.rows.iter();
+        assert!(rows.any(|r| r.model == model && r.source == source));
+    }
     let named = prices.search("Search Display", None, 0, 50);
     assert_eq!(named.total, 1);
     assert_eq!(named.rows[0].source, "models.dev");

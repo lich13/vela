@@ -194,7 +194,9 @@ fn set(v: &mut Value, key: &str, amount: Decimal) {
 /// the tier it is served in, which is told as well. None where it ends with
 /// none of them.
 pub fn shorter(id: &str) -> Option<(&str, Option<&'static str>)> {
-    if separate(id.rsplit('/').next()?) {
+    let bare = id.rsplit('/').next()?.to_ascii_lowercase();
+    // xAI's `-fast` is a model, and a cheaper one, not a tier.
+    if separate(&bare) || bare.starts_with("grok-") && bare.ends_with("-fast") {
         return None;
     }
     let cut = |at: usize| {

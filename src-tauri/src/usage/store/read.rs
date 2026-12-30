@@ -113,6 +113,14 @@ impl Store {
             ))
         })?;
         let page = f.page.clamp(1, (total.div_ceil(20) as u32).max(1));
+        // Of a long list the latest few are soon come upon going back in time.
+        // `+` keeps SQLite from another index, by which it would have to look
+        // at every row and sort them all.
+        let where_sql = if total > 2_000 {
+            where_sql.replacen("r.effective IN (1,2)", "+r.effective IN (1,2)", 1)
+        } else {
+            where_sql
+        };
         let rids: Vec<i64> = if total == 0 {
             Vec::new()
         } else {

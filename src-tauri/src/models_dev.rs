@@ -1408,7 +1408,7 @@ mod tests {
             let mut request = [0; 4096];
             let _ = socket.read(&mut request).await.unwrap();
             let body =
-                json!({"google":{"models":{"gemini-4-neon":{"cost":{"input":3,"output":15}}}}})
+                json!({"google":{"models":{"gemini-4-xenon":{"cost":{"input":3,"output":15}}}}})
                     .to_string();
             socket
                 .write_all(
@@ -1443,8 +1443,8 @@ mod tests {
             started_at: at,
             completed: true,
             attempts: vec![
-                attempt("fixture-effort", "gemini-4-neon-xhigh"),
-                attempt("fixture-tiered", "gemini-4-neon-tiered-high"),
+                attempt("fixture-effort", "gemini-4-xenon-xhigh"),
+                attempt("fixture-tiered", "gemini-4-xenon-tiered-high"),
             ],
             ..Default::default()
         };

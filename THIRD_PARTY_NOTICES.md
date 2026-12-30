@@ -116,7 +116,7 @@ The pricing adapter independently follows the source selection in Wei-Shaw/sub2a
 https://github.com/Wei-Shaw/sub2api/blob/6db4171cfb7592ee6f81c29a82e9fcba0077155e/backend/internal/config/config.go
 https://github.com/Wei-Shaw/model-price-repo
 
-Seed fetched 2026-10-08; SHA-256: `cbecf56c1cd81f32928bbb623c65ab473eae8cb00136399c071c85090549e452`.
+Seed fetched 2026-12-30; SHA-256: `297cebd199d6c8d27e8dddda9341a6940857d30975ac4980bf47dae7f8bc234e`.
 
 The v0.26.10 Token tariff cards, explicit aliases, cache TTL, context, service-tier and DeepSeek request-time rules are independently implemented with behavioral reference to Wei-Shaw/sub2api at `a3298b46ebe239fb0720b068a1eb3383955bdac2` (LGPL-3.0). The bundled numerical tariff data is in `src-tauri/resources/usage-builtin-prices.json`; Go implementation and tests are not copied. Unknown model family guessing and quantity/duration-based media billing are excluded.
 

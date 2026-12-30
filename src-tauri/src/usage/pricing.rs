@@ -389,7 +389,7 @@ impl Pricing {
                     hash: include_str!("../../resources/usage-prices.sha256")
                         .trim()
                         .into(),
-                    updated_at: chrono::DateTime::parse_from_rfc3339("2026-10-08T00:00:00Z")
+                    updated_at: chrono::DateTime::parse_from_rfc3339("2026-12-30T00:00:00Z")
                         .ok()
                         .map(|d| d.timestamp_millis()),
                     ..Cache::default()
@@ -1497,7 +1497,7 @@ mod tests {
     fn gemini_effort_suffixes_take_the_models_dev_price_of_their_base_name() {
         let dir = tempfile::tempdir().unwrap();
         let public = json!({"schema":1,"updated_at":1,"providers":{"google":{"name":"Google","models":{
-            "gemini-4-neon":{"cost":{"input":3,"output":15}},
+            "gemini-4-xenon":{"cost":{"input":3,"output":15}},
             "gemini-4-argon":{"cost":{"input":9,"output":9}},
             "gemini-4-argon-f":{"cost":{"input":9,"output":9}}
         }}}});
@@ -1513,13 +1513,13 @@ mod tests {
             (quote.model, quote.source)
         };
         for model in [
-            "gemini-4-neon-xhigh",
-            "gemini-4-neon-tiered-high",
-            "google/gemini-4-neon-high",
+            "gemini-4-xenon-xhigh",
+            "gemini-4-xenon-tiered-high",
+            "google/gemini-4-xenon-high",
         ] {
             assert_eq!(
                 source(model),
-                ("gemini-4-neon".into(), "models.dev".into()),
+                ("gemini-4-xenon".into(), "models.dev".into()),
                 "{model}"
             );
             assert_eq!(
@@ -1530,34 +1530,34 @@ mod tests {
         }
         // A base name without any price source stays unpriced, as do other families.
         for model in [
-            "gemini-4-xenon-xhigh",
-            "gemini-4-xenon-tiered-high",
-            "fixture-neon-high",
+            "gemini-4-krypton-xhigh",
+            "gemini-4-krypton-tiered-high",
+            "fixture-xenon-high",
         ] {
             assert!(p.quote(Some(model)).data.is_none(), "{model}");
         }
-        // Bundled tariffs, the synced cache and fixed prices keep their order.
+        // The table, bundled or synced, and fixed prices keep their order.
         for model in ["gemini-4-argon-high", "gemini-4-argon-f-high"] {
             assert_eq!(
                 source(model),
-                ("gemini-4-argon".into(), "sub2api_builtin".into()),
+                ("gemini-4-argon".into(), "sub2api".into()),
                 "{model}"
             );
         }
         let card = json!({"input_cost_per_token":"0.1","output_cost_per_token":"0.2"});
         Arc::make_mut(&mut Arc::make_mut(&mut p.state.write()).cache.catalog)
-            .insert("gemini-4-neon".into(), card.clone());
+            .insert("gemini-4-xenon".into(), card.clone());
         assert_eq!(
-            source("gemini-4-neon-xhigh"),
-            ("gemini-4-neon".into(), "sub2api".into())
+            source("gemini-4-xenon-xhigh"),
+            ("gemini-4-xenon".into(), "sub2api".into())
         );
         Arc::make_mut(&mut p.state.write())
             .config
             .fixed
-            .insert("gemini-4-neon".into(), card);
+            .insert("gemini-4-xenon".into(), card);
         assert_eq!(
-            source("gemini-4-neon-tiered-high"),
-            ("gemini-4-neon".into(), "fixed".into())
+            source("gemini-4-xenon-tiered-high"),
+            ("gemini-4-xenon".into(), "fixed".into())
         );
     }
 }
