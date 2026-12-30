@@ -1,7 +1,7 @@
 import { tr } from "./i18n";
 import "./styles/usage-forms.css";
-import { Drawer } from "./Drawer";
-import UsageAttempt, { Facts, type Fact } from "./UsageAttempt";
+import { Drawer, Facts, type Fact, type Steps } from "./Drawer";
+import UsageAttempt from "./UsageAttempt";
 import { promptTokens } from "./usage-format";
 import { interruption, unpriced } from "./usage-log-columns";
 import {
@@ -13,6 +13,7 @@ import {
   type Attempt,
   type UsageRecord,
 } from "./usage-types";
+import type { Places } from "./usage-menu";
 
 const outcomes: Record<string, string> = {
   success: tr`已完成`,
@@ -65,16 +66,15 @@ const failoverLabels: Record<string, string> = {
 function technicalOf(r: UsageRecord, a: Attempt): Fact[] {
   const moved = r.failoverEvidence;
   const label = (key: string | null | undefined) =>
-    (key && failoverLabels[key]) || tr`未记录`;
+    key && failoverLabels[key];
   return [
     ...(moved
       ? ([
           [tr`故障转移阶段`, label(moved.stage)],
           [
             tr`失败分类`,
-            moved.failure
-              ? (failoverLabels[moved.failure] ?? tr`故障原因未确认`)
-              : tr`未记录`,
+            moved.failure &&
+              (failoverLabels[moved.failure] ?? tr`故障原因未确认`),
           ],
           [tr`候选观察`, tr`${moved.eligibleCandidates} 个可用候选`],
           ...Object.entries(moved.exclusions).map(([reason, count]) => [
@@ -85,7 +85,9 @@ function technicalOf(r: UsageRecord, a: Attempt): Fact[] {
             ? [
                 [
                   tr`等待依据`,
-                  tr`${label(moved.wait.kind)} · ${moved.wait.seconds} 秒`,
+                  [label(moved.wait.kind), tr`${moved.wait.seconds} 秒`]
+                    .filter(Boolean)
+                    .join(" · "),
                 ],
               ]
             : []),
@@ -126,12 +128,17 @@ export default function Detail({
   record: r,
   name,
   keyName = deletedKeyName,
+  places,
+  steps,
   onClose,
 }: {
   record: UsageRecord;
   name: (id: string | null) => string;
   /** What a handed-out gateway key is called, by its id. */
   keyName?: (id: string) => string;
+  /** Where it leads, for a page that has somewhere to go. */
+  places?: Places;
+  steps?: Steps;
   onClose: () => void;
 }) {
   const last = r.attempts.at(-1);
@@ -159,16 +166,38 @@ export default function Detail({
   return (
     <Drawer
       title={turn ? tr`Grok 轮次详情` : tr`请求详情`}
+      steps={steps}
       onClose={onClose}
     >
+      {places && (places.logs || places.provider || places.price) && (
+        <div className="drawer-actions">
+          {(
+            [
+              [places.logs, tr`对应日志`],
+              [places.provider, tr`打开供应商`],
+              [places.price, tr`给此模型定价`],
+            ] as const
+          ).map(
+            ([go, text]) =>
+              go && (
+                <button
+                  key={text}
+                  type="button"
+                  className="secondary compact"
+                  onClick={go}
+                >
+                  {text}
+                </button>
+              ),
+          )}
+        </div>
+      )}
       <div className="usage-detail-status">
-        <b>
-          {a.status == null
-            ? r.source === "proxy"
-              ? "—"
-              : tr`会话`
-            : `HTTP ${a.status}`}
-        </b>
+        {a.status != null ? (
+          <b>HTTP {a.status}</b>
+        ) : (
+          r.source !== "proxy" && <b>{tr`会话`}</b>
+        )}
         <span>{outcomes[a.outcome] ?? tr`结果未确认`}</span>
         <span>{clientName(r.client)}</span>
         {r.detailArchived && <span>{tr`细节已归档`}</span>}

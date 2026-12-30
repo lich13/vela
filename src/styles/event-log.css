@@ -332,13 +332,6 @@
 }
 
 /* --- An event's details. */
-.event-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
 .event-raw {
   margin-bottom: 14px;
 }

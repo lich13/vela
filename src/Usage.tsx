@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent,
 } from "react";
 import {
   Columns3,
@@ -29,7 +30,9 @@ import Sources from "./UsageSources";
 import UsageTimeRange from "./UsageTimeRange";
 import { command } from "./bridge";
 import { confirmAction } from "./confirmation";
+import { openMenu } from "./context-menu";
 import type { Go } from "./destination";
+import { stepsOf } from "./Drawer";
 import { useInstance } from "./instance";
 import { useKept, useKeptScroll } from "./page-memory";
 import { usePageRefresh } from "./page-refresh";
@@ -38,6 +41,7 @@ import { useTransientError } from "./transient-error";
 import { errorOf, type ClientId } from "./types";
 import { claudeCycles, findCycle, isCycle } from "./usage-cycles";
 import { endOf } from "./usage-format";
+import { groupItems, placesOf, requestItems, type Leads } from "./usage-menu";
 import { useUsageNames } from "./usage-names";
 import {
   claudeQuota,
@@ -49,6 +53,7 @@ import {
 import { changeUsageSettings } from "./usage-settings";
 import { syncReason, syncStatus } from "./usage-sync";
 import { outerSlot } from "./usage-trend";
+import { OpenPrices } from "./UsageUnpriced";
 import {
   clientName,
   deletedKeyName,
@@ -57,6 +62,8 @@ import {
   usageClient,
   type ClaudeUsageQuota,
   type Dashboard,
+  type Totals,
+  type TrendSplit,
   type UsageFilter,
   type UsageRecord,
 } from "./usage-types";
@@ -85,6 +92,7 @@ const unsplit: string[] = [];
 const noRows: UsageRecord[] = [];
 
 export default function Usage({
+  go,
   onDirtyChange,
   focus,
   consumed,
@@ -110,12 +118,19 @@ export default function Usage({
   /** An instance before v0.68.0 has sums alone: no trend and nothing before. */
   const charted = supports("get_usage_trend");
   const [sheet, setSheet] = useState<"sources" | "bill" | "list" | null>(null);
+  /** What the prices were asked for: those that are missing, or one of them. */
+  const [wanted, setWanted] = useState<{ model?: string }>();
   const [told, setTold] = useState("");
   const [view, setView] = useKept("usage", initialView);
-  const change = (next: Partial<UsageView>) =>
-    setView((now) => ({ ...now, ...next }));
+  const change = useCallback(
+    (next: Partial<UsageView>) => setView((now) => ({ ...now, ...next })),
+    [setView],
+  );
   /** Changes what the page is narrowed to, and with it goes to the first page. */
-  const narrow = (next: Partial<UsageView>) => change({ ...next, page: 1 });
+  const narrow = useCallback(
+    (next: Partial<UsageView>) => change({ ...next, page: 1 }),
+    [change],
+  );
   // Before anything is read for what the page was narrowed to until now.
   const [focused, setFocused] = useState(0);
   if (focus && focus.sequence !== focused) {
@@ -139,12 +154,14 @@ export default function Usage({
   const { tab, client, provider, model, operation, status, page } = view;
   const { range, from, to, live } = view;
   const [selected, setSelected] = useState<UsageRecord | null>(null);
+  /** The one last asked for, which may yet have to be read. */
+  const [asked, setAsked] = useState<string>();
   const [error, setError] = useTransientError();
   const visible = useVisible("app-visibility", (message) => setError(message));
   const state = usageState.use(undefined, visible);
   const settings = state.value?.settings;
   const names = useUsageNames(visible);
-  const { keys, name } = names;
+  const { keys, name, gatewayOf } = names;
 
   // --- When the page is of.
 
@@ -443,7 +460,7 @@ export default function Usage({
   // --- What is done on it.
 
   const pricingDirty = useRef(false);
-  const open = sheet === "sources" || sheet === "bill";
+  const open = sheet === "bill";
   useEffect(() => {
     onDirtyChange?.(open || pricingDirty.current);
     return () => onDirtyChange?.(false);
@@ -462,6 +479,7 @@ export default function Usage({
       !(await confirmAction(tr`离开定价会丢弃未保存的修改。`))
     )
       return;
+    setWanted(undefined);
     change({ tab: next });
   };
   const detailSequence = useRef(0);
@@ -474,6 +492,7 @@ export default function Usage({
   const openRecord = useCallback(
     (r: UsageRecord) => {
       const id = ++detailSequence.current;
+      setAsked(r.id);
       void command("get_usage_detail", { id: r.id })
         .then((detail) => {
           if (id === detailSequence.current) setSelected(detail);
@@ -484,6 +503,66 @@ export default function Usage({
     },
     [setError],
   );
+  const closeRecord = useCallback(() => {
+    detailSequence.current++;
+    setSelected(null);
+  }, []);
+  const openPrices = useCallback(
+    (model?: string) => {
+      closeRecord();
+      setWanted({ model });
+      change({ tab: "pricing" });
+    },
+    [closeRecord, change],
+  );
+  const failed = useCallback(
+    (e: unknown) => setError(errorOf(e).message),
+    [setError],
+  );
+  const leads = useMemo<Leads>(
+    () => ({ go, gatewayOf, price: openPrices }),
+    [go, gatewayOf, openPrices],
+  );
+  const recordMenu = useCallback(
+    (e: MouseEvent, r: UsageRecord) =>
+      openMenu(
+        e,
+        requestItems({
+          record: r,
+          places: placesOf(r, leads),
+          open: () => openRecord(r),
+          narrow,
+          failed,
+        }),
+      ),
+    [leads, openRecord, narrow, failed],
+  );
+  const groupMenu = (
+    e: MouseEvent,
+    split: TrendSplit,
+    { id, totals }: { id: string; totals?: Totals },
+  ) =>
+    openMenu(
+      e,
+      groupItems({
+        split,
+        id,
+        totals,
+        client,
+        leads,
+        open: () => list(split, id),
+        narrow,
+        failed,
+      }),
+    );
+  /** Lists the requests of what the page's figures are split by. */
+  const list = (split: TrendSplit, id: string) =>
+    narrow({
+      tab: "requests",
+      status: "",
+      [split]: id,
+      ...(split === "provider" && { curvePick: "" }),
+    });
   /** Resolves to whether the instance has kept the change. */
   const changeSettings = (change: Parameters<typeof changeUsageSettings>[0]) =>
     changeUsageSettings(change).then(
@@ -534,302 +613,311 @@ export default function Usage({
   );
   const syncing = syncStatus(state.value ?? null, client);
   return (
-    <section className="page usage-page">
-      <PageBar
-        title={tr`用量`}
-        end={
-          tab !== "pricing" && (
-            <>
-              {syncing && (
+    <OpenPrices value={openPrices}>
+      <section className="page usage-page">
+        <PageBar
+          title={tr`用量`}
+          end={
+            tab !== "pricing" && (
+              <>
+                {syncing && (
+                  <button
+                    type="button"
+                    className="usage-sync-status"
+                    aria-live="polite"
+                    title={syncReason(state.value ?? null, client)}
+                    onClick={() => setSheet("sources")}
+                  >
+                    {syncing}
+                  </button>
+                )}
+                <UsageTimeRange
+                  range={activeRange}
+                  from={from}
+                  to={to}
+                  live={live}
+                  cycles={
+                    client === "claude" && cycles.supported ? cycles : undefined
+                  }
+                  picked={cycle}
+                  onPick={(next) => narrow({ ...next, slots: [] })}
+                />
                 <button
-                  type="button"
-                  className="usage-sync-status"
-                  aria-live="polite"
-                  title={syncReason(state.value ?? null, client)}
-                  onClick={() => setSheet("sources")}
+                  className="icon-button"
+                  title={tr`刷新用量`}
+                  aria-label={tr`刷新用量`}
+                  disabled={readings[0]?.busy}
+                  onClick={refresh}
                 >
-                  {syncing}
+                  <RefreshCw size={16} />
                 </button>
-              )}
-              <UsageTimeRange
-                range={activeRange}
-                from={from}
-                to={to}
-                live={live}
-                cycles={
-                  client === "claude" && cycles.supported ? cycles : undefined
-                }
-                picked={cycle}
-                onPick={(next) => narrow({ ...next, slots: [] })}
-              />
-              <button
-                className="icon-button"
-                title={tr`刷新用量`}
-                aria-label={tr`刷新用量`}
-                disabled={readings[0]?.busy}
-                onClick={refresh}
-              >
-                <RefreshCw size={16} />
-              </button>
-              <DetailsMenu
-                label={tr`更多操作`}
-                summary={<MoreHorizontal size={18} />}
-              >
-                <label className="usage-menu-row">
-                  {tr`自动刷新`}
-                  <select
-                    className="compact"
-                    value={refreshSeconds ?? 30}
-                    disabled={!settings}
-                    onChange={(e) => {
-                      const refreshSeconds = Number(e.target.value);
-                      void changeSettings(() => ({ refreshSeconds }));
+                <DetailsMenu
+                  label={tr`更多操作`}
+                  summary={<MoreHorizontal size={18} />}
+                >
+                  <label className="usage-menu-row">
+                    {tr`自动刷新`}
+                    <select
+                      className="compact"
+                      value={refreshSeconds ?? 30}
+                      disabled={!settings}
+                      onChange={(e) => {
+                        const refreshSeconds = Number(e.target.value);
+                        void changeSettings(() => ({ refreshSeconds }));
+                      }}
+                    >
+                      {[0, 5, 10, 30, 60].map((n) => (
+                        <option key={n} value={n}>
+                          {n ? tr`${n} 秒` : tr`关闭`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {tab === "requests" && settings && (
+                    <MenuItem icon={Columns3} onPick={() => setSheet("list")}>
+                      {tr`列表设置…`}
+                    </MenuItem>
+                  )}
+                  <MenuItem
+                    icon={Database}
+                    onPick={() => {
+                      setSheet("sources");
+                      void sums.load();
                     }}
                   >
-                    {[0, 5, 10, 30, 60].map((n) => (
-                      <option key={n} value={n}>
-                        {n ? tr`${n} 秒` : tr`关闭`}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {tab === "requests" && settings && (
-                  <MenuItem icon={Columns3} onPick={() => setSheet("list")}>
-                    {tr`列表设置…`}
+                    {tr`数据来源…`}
                   </MenuItem>
+                  <MenuItem
+                    icon={Download}
+                    disabled={state.value?.syncing || remote}
+                    title={
+                      remote ? tr`账单导出到本机文件，仅本机实例可用` : undefined
+                    }
+                    onPick={() => {
+                      setTold("");
+                      setSheet("bill");
+                    }}
+                  >
+                    {tr`导出账单…`}
+                  </MenuItem>
+                </DetailsMenu>
+              </>
+            )
+          }
+        >
+          <Tabs
+            label={tr`用量`}
+            tabs={[
+              ["overview", tr`概览`],
+              ["requests", tr`请求`],
+              ["stability", tr`稳定性`],
+              ["pricing", tr`定价`],
+            ]}
+            shown={tab}
+            onPick={(id) => void selectTab(id)}
+          />
+        </PageBar>
+        {tab !== "pricing" && (
+          <UsageFilters
+            view={view}
+            narrow={narrow}
+            providers={providerOptions}
+            providerName={name}
+            models={modelOptions}
+            keyed={keyed}
+            entryKey={entryKey}
+            keyOptions={keyOptions}
+            keyLabel={keyLabel}
+          />
+        )}
+        {told && (
+          <p role="status" className="usage-told">
+            {told}
+          </p>
+        )}
+        {problem && (
+          <p role="alert" className="usage-told form-error">
+            {problem}
+          </p>
+        )}
+        <div
+          ref={body}
+          className="page-body usage-body"
+          // What was read for other filters stays up, dimmed, until what was
+          // asked for is.
+          data-stale={
+            readings.some((reading) => reading.stale && !reading.lost) ||
+            undefined
+          }
+        >
+          <Suspense fallback={null}>
+            {onBoard && (
+              <>
+                {!main.lost && (
+                  <UsageBoard
+                    view={view}
+                    split={split}
+                    of={(charted && trend.value?.split) || split}
+                    splits={splits}
+                    change={change}
+                    trend={charted ? trend.value : undefined}
+                    within={
+                      hour && charted
+                        ? {
+                            slot: hour,
+                            trend:
+                              within.stale ||
+                              within.value?.split !== trend.value?.split
+                                ? undefined
+                                : within.value,
+                          }
+                        : null
+                    }
+                    sums={sums.value}
+                    span={span()}
+                    charted={charted}
+                    providerName={name}
+                    keyLabel={keyLabel}
+                    onOpen={list}
+                    onMenu={groupMenu}
+                  />
                 )}
-                <MenuItem
-                  icon={Database}
-                  onPick={() => {
-                    setSheet("sources");
-                    void sums.load();
-                  }}
-                >
-                  {tr`数据来源…`}
-                </MenuItem>
-                <MenuItem
-                  icon={Download}
-                  disabled={state.value?.syncing || remote}
-                  title={
-                    remote ? tr`账单导出到本机文件，仅本机实例可用` : undefined
-                  }
-                  onPick={() => {
-                    setTold("");
-                    setSheet("bill");
-                  }}
-                >
-                  {tr`导出账单…`}
-                </MenuItem>
-              </DetailsMenu>
-            </>
-          )
-        }
-      >
-        <Tabs
-          label={tr`用量`}
-          tabs={[
-            ["overview", tr`概览`],
-            ["requests", tr`请求`],
-            ["stability", tr`稳定性`],
-            ["pricing", tr`定价`],
-          ]}
-          shown={tab}
-          onPick={(id) => void selectTab(id)}
-        />
-      </PageBar>
-      {tab !== "pricing" && (
-        <UsageFilters
-          view={view}
-          narrow={narrow}
-          providers={providerOptions}
-          providerName={name}
-          models={modelOptions}
-          keyed={keyed}
-          entryKey={entryKey}
-          keyOptions={keyOptions}
-          keyLabel={keyLabel}
-        />
-      )}
-      {told && (
-        <p role="status" className="usage-told">
-          {told}
-        </p>
-      )}
-      {problem && (
-        <p role="alert" className="usage-told form-error">
-          {problem}
-        </p>
-      )}
-      <div
-        ref={body}
-        className="page-body usage-body"
-        // What was read for other filters stays up, dimmed, until what was
-        // asked for is.
-        data-stale={
-          readings.some((reading) => reading.stale && !reading.lost) ||
-          undefined
-        }
-      >
-        <Suspense fallback={null}>
-          {onBoard && (
-            <>
-              {client === "claude" && (
-                <UsageClaudeQuota
-                  quota={quota}
-                  account={view.claudeAccount}
-                  onAccountChange={(claudeAccount) => change({ claudeAccount })}
-                />
-              )}
-              {client === "pi" && <UsagePiQuota quota={pi.value ?? null} />}
-              {client === "antigravity" && antigravity.value && (
-                <UsageTracks
-                  accounts={antigravity.value.accounts}
-                  error={antigravity.quotaError}
-                  currentAccountId={
-                    names.accounts.value?.accounts.find((a) => a.current)?.id ??
-                    null
-                  }
-                  visible={visible}
-                />
-              )}
-              {mixed && stats?.value && !stats.lost && stats.value.requests > 0 && (
-                <UsageTokenMix client={client} stats={stats.value} />
-              )}
-              {!main.lost && (
-                <UsageBoard
-                  view={view}
-                  split={split}
-                  of={(charted && trend.value?.split) || split}
-                  splits={splits}
-                  change={change}
-                  trend={charted ? trend.value : undefined}
-                  within={
-                    hour && charted
-                      ? {
-                          slot: hour,
-                          trend:
-                            within.stale ||
-                            within.value?.split !== trend.value?.split
-                              ? undefined
-                              : within.value,
-                        }
-                      : null
-                  }
-                  sums={sums.value}
-                  span={span()}
-                  charted={charted}
-                  providerName={name}
-                  keyLabel={keyLabel}
-                  onOpen={(split, id) =>
-                    narrow({
-                      tab: "requests",
-                      status: "",
-                      [split]: id,
-                      ...(split === "provider" && { curvePick: "" }),
-                    })
-                  }
-                  onPrices={() => void selectTab("pricing")}
-                />
-              )}
-            </>
-          )}
-          {tab === "requests" && (
-            <UsageLogTable
-              rows={(!rows.lost && rows.value?.rows) || noRows}
-              unread={rows.lost || !rows.value}
-              busy={rows.busy}
-              settings={settings}
-              name={name}
-              open={openRecord}
-            />
-          )}
-          {tab === "pricing" && (
-            <Pricing
-              onDirtyChange={priceDirty}
-              filter={{ ...query(), client: client || keyOwner }}
-            />
-          )}
-          {tab === "stability" && (
-            <UsageCurvesPanel
-              curves={(!curves.lost && curves.value) || null}
-              stale={curves.stale && !curves.lost}
-              unread={curves.lost}
-              unrecorded={settings?.recording === false}
-              selected={provider}
-              picked={view.curvePick}
-              split={settings?.curveSplit ?? unsplit}
-              name={(id) => name(id === "session" ? null : id)}
-              onSelect={(id, filter) =>
-                narrow({ curvePick: id, provider: filter })
-              }
-              onPart={(host, apart, id, filter) => {
-                // The rows change once the instance has kept the choice, and
-                // the row to go to is among them only then.
-                void changeSettings(({ curveSplit = [] }) => {
-                  const rest = curveSplit.filter((other) => other !== host);
-                  return { curveSplit: apart ? [...rest, host].sort() : rest };
-                }).then((kept) => {
-                  if (kept) narrow({ curvePick: id, provider: filter });
-                });
+                {client === "claude" && (
+                  <UsageClaudeQuota
+                    quota={quota}
+                    account={view.claudeAccount}
+                    onAccountChange={(claudeAccount) => change({ claudeAccount })}
+                  />
+                )}
+                {client === "pi" && <UsagePiQuota quota={pi.value ?? null} />}
+                {client === "antigravity" && antigravity.value && (
+                  <UsageTracks
+                    accounts={antigravity.value.accounts}
+                    error={antigravity.quotaError}
+                    currentAccountId={
+                      names.accounts.value?.accounts.find((a) => a.current)?.id ??
+                      null
+                    }
+                    visible={visible}
+                  />
+                )}
+                {mixed && stats?.value && !stats.lost && stats.value.requests > 0 && (
+                  <UsageTokenMix client={client} stats={stats.value} />
+                )}
+              </>
+            )}
+            {tab === "requests" && (
+              <UsageLogTable
+                rows={(!rows.lost && rows.value?.rows) || noRows}
+                unread={rows.lost || !rows.value}
+                busy={rows.busy}
+                settings={settings}
+                name={name}
+                open={openRecord}
+                onMenu={recordMenu}
+              />
+            )}
+            {tab === "pricing" && (
+              <Pricing
+                onDirtyChange={priceDirty}
+                filter={{ ...query(), client: client || keyOwner }}
+                wanted={wanted}
+                // The prices are those of all there ever was.
+                onRequests={(model) =>
+                  narrow({
+                    ...unfiltered,
+                    tab: "requests",
+                    range: "all",
+                    live: true,
+                    slots: [],
+                    model,
+                  })
+                }
+              />
+            )}
+            {tab === "stability" && (
+              <UsageCurvesPanel
+                curves={(!curves.lost && curves.value) || null}
+                stale={curves.stale && !curves.lost}
+                unread={curves.lost}
+                unrecorded={settings?.recording === false}
+                selected={provider}
+                picked={view.curvePick}
+                split={settings?.curveSplit ?? unsplit}
+                name={(id) => name(id === "session" ? null : id)}
+                onSelect={(id, filter) =>
+                  narrow({ curvePick: id, provider: filter })
+                }
+                onMenu={(e, id) => groupMenu(e, "provider", { id })}
+                onPart={(host, apart, id, filter) => {
+                  // The rows change once the instance has kept the choice, and
+                  // the row to go to is among them only then.
+                  void changeSettings(({ curveSplit = [] }) => {
+                    const rest = curveSplit.filter((other) => other !== host);
+                    return { curveSplit: apart ? [...rest, host].sort() : rest };
+                  }).then((kept) => {
+                    if (kept) narrow({ curvePick: id, provider: filter });
+                  });
+                }}
+              />
+            )}
+          </Suspense>
+        </div>
+        {tab === "requests" && rows.value && (
+          <UsagePagination
+            page={rows.value.page}
+            total={rows.value.total}
+            onChange={(page) => change({ page })}
+          />
+        )}
+        {selected && (
+          <Detail
+            record={selected}
+            name={name}
+            keyName={keyName}
+            places={placesOf(selected, leads)}
+            steps={stepsOf(rows.value?.rows ?? noRows, asked, openRecord)}
+            onClose={closeRecord}
+          />
+        )}
+        {sheet === "list" && settings && (
+          <UsageListSettings
+            settings={settings}
+            change={(change) => void changeSettings(change)}
+            close={() => setSheet(null)}
+          />
+        )}
+        {sheet === "bill" && (
+          <Suspense fallback={null}>
+            <UsageBill
+              client={client}
+              start={query().start ?? (sums.value?.detailSince || undefined)}
+              end={query().end}
+              close={() => setSheet(null)}
+              saved={(result) => {
+                setSheet(null);
+                setTold(
+                  result.cleaned || result.retained || result.cleanupError
+                    ? tr`已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试，清理 ${numeric(result.cleaned)} 条已导出记录与对应统计${result.retained ? tr`，保留 ${numeric(result.retained)} 条更新记录` : ""}。${result.cleanupError ? said(result.cleanupError) : ""}`
+                    : tr`已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试。`,
+                );
+                load();
               }}
             />
-          )}
-        </Suspense>
-      </div>
-      {tab === "requests" && rows.value && (
-        <UsagePagination
-          page={rows.value.page}
-          total={rows.value.total}
-          onChange={(page) => change({ page })}
-        />
-      )}
-      {selected && (
-        <Detail
-          record={selected}
-          name={name}
-          keyName={keyName}
-          onClose={() => {
-            detailSequence.current++;
-            setSelected(null);
-          }}
-        />
-      )}
-      {sheet === "list" && settings && (
-        <UsageListSettings
-          settings={settings}
-          change={(change) => void changeSettings(change)}
-          close={() => setSheet(null)}
-        />
-      )}
-      {sheet === "bill" && (
-        <Suspense fallback={null}>
-          <UsageBill
-            start={query().start ?? (sums.value?.detailSince || undefined)}
-            end={query().end}
-            close={() => setSheet(null)}
-            saved={(result) => {
-              setSheet(null);
-              setTold(
-                result.cleaned || result.retained || result.cleanupError
-                  ? tr`已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试，清理 ${numeric(result.cleaned)} 条已导出记录与对应统计${result.retained ? tr`，保留 ${numeric(result.retained)} 条更新记录` : ""}。${result.cleanupError ? said(result.cleanupError) : ""}`
-                  : tr`已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试。`,
-              );
+          </Suspense>
+        )}
+        {sheet === "sources" && state.value && (
+          <Sources
+            state={state.value}
+            counts={sums.value?.sources ?? {}}
+            onClose={() => setSheet(null)}
+            onChange={(s) => {
+              state.set(s);
               load();
             }}
           />
-        </Suspense>
-      )}
-      {sheet === "sources" && state.value && (
-        <Sources
-          state={state.value}
-          counts={sums.value?.sources ?? {}}
-          onClose={() => setSheet(null)}
-          onChange={(s) => {
-            state.set(s);
-            load();
-          }}
-        />
-      )}
-    </section>
+        )}
+      </section>
+    </OpenPrices>
   );
 }

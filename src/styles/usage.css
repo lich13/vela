@@ -144,12 +144,6 @@
   text-align: center;
 }
 
-.usage-note {
-  margin: 8px 2px 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
 /* --- What it comes to: the cost first and largest, each over what it was. */
 .usage-figures {
   display: grid;
@@ -825,7 +819,7 @@
   margin-top: 10px;
 }
 
-/* --- Prices: when they are of, what has none, and what each model costs. */
+/* --- Prices: when they are of, and what each model costs. */
 .usage-pricing {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -885,32 +879,6 @@
 
 .usage-reprice-status > progress::-webkit-progress-value {
   background: var(--accent-fill);
-}
-
-.usage-unpriced > .group-row {
-  gap: 8px;
-}
-
-.usage-unpriced strong {
-  display: block;
-  overflow: hidden;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.usage-unpriced-count {
-  margin-right: 8px;
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  white-space: nowrap;
-}
-
-.usage-unpriced-count > small {
-  display: block;
-  color: var(--muted);
-  font-size: var(--text-sm);
 }
 
 .usage-prices-head {

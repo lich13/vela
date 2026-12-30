@@ -1,16 +1,32 @@
-import { tr } from "./i18n";
-import { useEffect, useRef, useState } from "react";
-import { Ban, MoreHorizontal, Pencil, Plus, RotateCcw } from "lucide-react";
-import DetailsMenu, { MenuItem } from "./DetailsMenu";
+import { sense, tr } from "./i18n";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Ban,
+  Copy,
+  Equal,
+  ListFilter,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  RotateCcw,
+} from "lucide-react";
+import { openMenu } from "./context-menu";
+import { copyText } from "./copy";
+import DetailsMenu, { MenuItem, MenuLine } from "./DetailsMenu";
 import { useInstance } from "./instance";
 import { useCommand } from "./pinned";
 import { errorOf } from "./types";
 import type { PriceEdit } from "./UsagePriceEditor";
 import { extrasOf, perMillion, RATES } from "./usage-price-card";
+import { momentText } from "./usage-format";
 import {
+  clientName,
+  compact,
   numeric,
+  tokenTotal,
   type PricingSearchPage,
   type PricingView,
+  type UnpricedModel,
 } from "./usage-types";
 import UsageSearch from "./UsageSearch";
 
@@ -29,28 +45,50 @@ const sources: Record<string, string> = {
   sub2api_builtin: tr`内置`,
 };
 
-/** What each model costs: those that were used, or all there are prices of. */
+type List = "used" | "all" | "unpriced";
+
+/**
+ * What each model costs: those that were used, or all there are prices of; and
+ * those that were used with none.
+ */
 export default function UsagePriceTable({
   view,
   busy,
+  unpriced,
+  first,
   onEdit,
+  onPrice,
   onRestore,
   onExclude,
+  onRequests,
   onError,
 }: {
   view: PricingView | null;
   busy: boolean;
+  /** The models used with no price; null until they are read. */
+  unpriced: UnpricedModel[] | null;
+  /** The list it opens on, other than those that were used. */
+  first?: List;
   onEdit: (edit: PriceEdit) => void;
+  /** Gives a model that has none a price, of its own or `as` another. */
+  onPrice: (model: string, as?: string) => void;
   /** Goes back to the price the sources have for a model. */
   onRestore: (model: string) => void;
   onExclude: (model: string) => void;
+  onRequests?: (model: string) => void;
   onError: (message: string) => void;
 }) {
   const { supports } = useInstance();
   const command = useCommand();
   // An older instance does not tell which were used.
   const told = supports("get_unpriced_usage");
-  const [all, setAll] = useState(!told);
+  const [picked, setPicked] = useState<List>(first ?? "used");
+  const list = !told
+    ? "all"
+    : // The last of them was priced.
+      picked === "unpriced" && unpriced?.length === 0
+      ? "used"
+      : picked;
   const [query, setQuery] = useState("");
   const [page, setPage] = useState<PricingSearchPage | null>(null);
   const [loading, setLoading] = useState(false);
@@ -63,7 +101,7 @@ export default function UsagePriceTable({
         query,
         offset,
         limit,
-        ...(all ? {} : { used: true }),
+        ...(list === "all" ? {} : { used: true }),
       });
       if (id !== asked.current) return;
       setPage((now) => ({
@@ -84,7 +122,7 @@ export default function UsagePriceTable({
   ].join();
   const searched = useRef(query);
   useEffect(() => {
-    if (!prices) return;
+    if (!prices || list === "unpriced") return;
     // Typing is waited for; nothing else is.
     const wait = searched.current === query ? 0 : 200;
     searched.current = query;
@@ -93,42 +131,132 @@ export default function UsagePriceTable({
       clearTimeout(timer);
       asked.current++;
     };
-  }, [query, all, prices, command]);
+  }, [query, list, prices, command]);
 
+  const copy = (text: string) =>
+    void copyText(text).catch((e) => onError(errorOf(e).message));
+  /** What can be done with a model, whether it has a price or not. */
+  const actions = (
+    model: string,
+    {
+      edit,
+      other,
+      own = false,
+    }: { edit: () => void; other?: () => void; own?: boolean },
+  ) => (
+    <>
+      <MenuItem icon={Pencil} disabled={busy || !view} onPick={edit}>
+        {tr`编辑价格…`}
+      </MenuItem>
+      {other && (
+        <MenuItem icon={Equal} disabled={busy || !view} onPick={other}>
+          {tr`按另一个模型计价…`}
+        </MenuItem>
+      )}
+      {own && (
+        <MenuItem
+          icon={RotateCcw}
+          disabled={busy}
+          onPick={() => onRestore(model)}
+        >
+          {tr`恢复自动价格`}
+        </MenuItem>
+      )}
+      <MenuItem
+        icon={Ban}
+        disabled={busy || !view}
+        onPick={() => onExclude(model)}
+      >
+        {tr`不计价`}
+      </MenuItem>
+      <MenuLine />
+      {onRequests && (
+        <MenuItem icon={ListFilter} onPick={() => onRequests(model)}>
+          {tr`查看该模型的请求`}
+        </MenuItem>
+      )}
+      <MenuItem icon={Copy} onPick={() => copy(model)}>
+        {tr`复制模型 ID`}
+      </MenuItem>
+    </>
+  );
+  /** A model's row: its name, or two presses anywhere on it, open its price. */
+  const line = (
+    model: string,
+    title: string,
+    edit: () => void,
+    items: ReactNode,
+    beside: ReactNode,
+    cells: ReactNode,
+  ) => (
+    <tr
+      key={model}
+      onContextMenu={(e) => openMenu(e, items)}
+      onDoubleClick={(e) => {
+        if (busy || !view || (e.target as Element).closest("button, details"))
+          return;
+        // The two presses selected the word under them.
+        getSelection()?.removeAllRanges();
+        edit();
+      }}
+    >
+      <td title={title}>
+        <button
+          type="button"
+          className="usage-model-button"
+          disabled={busy || !view}
+          onClick={(e) => {
+            e.currentTarget.focus();
+            edit();
+          }}
+        >
+          {model}
+        </button>
+        {beside}
+      </td>
+      {cells}
+      <td>
+        <DetailsMenu
+          label={tr`${model} 的操作`}
+          summary={<MoreHorizontal size={16} />}
+        >
+          {items}
+        </DetailsMenu>
+      </td>
+    </tr>
+  );
   const row = (row: Row) => {
     const { model, data } = row;
     const as = view?.config.aliases[model];
     const other = row.matchedBy === "user_alias" ? row.matchedModel : null;
     const { long, fast } = extrasOf(data);
-    const own = row.source === "fixed" || as !== undefined;
     const edit = () =>
       onEdit({ model, card: data, as: other ? as : undefined });
-    return (
-      <tr key={model}>
-        <td title={row.name ? `${row.name} · ${model}` : model}>
-          <button
-            type="button"
-            className="usage-model-button"
-            disabled={busy || !view}
-            onClick={(e) => {
-              e.currentTarget.focus();
-              edit();
-            }}
-          >
-            {model}
-          </button>
-          {other && <span className="tag">{tr`按 ${other} 计价`}</span>}
-          {long && (
-            <span className="tag" title={long} aria-label={long}>
-              {tr`长上下文`}
-            </span>
-          )}
-          {fast && (
-            <span className="tag" title={fast} aria-label={fast}>
-              fast
-            </span>
-          )}
-        </td>
+    return line(
+      model,
+      row.name ? `${row.name} · ${model}` : model,
+      edit,
+      actions(model, {
+        edit,
+        other: other
+          ? undefined
+          : () => onEdit({ model, card: data, as: "" }),
+        own: row.source === "fixed" || as !== undefined,
+      }),
+      <>
+        {other && <span className="tag">{tr`按 ${other} 计价`}</span>}
+        {long && (
+          <span className="tag" title={long} aria-label={long}>
+            {tr`长上下文`}
+          </span>
+        )}
+        {fast && (
+          <span className="tag" title={fast} aria-label={fast}>
+            fast
+          </span>
+        )}
+      </>,
+      <>
         {RATES.map(([rate]) => (
           <td key={rate} className="is-end">
             {perMillion(data[rate])}
@@ -144,36 +272,48 @@ export default function UsagePriceTable({
         >
           {sources[row.source] ?? row.source}
         </td>
-        <td>
-          <DetailsMenu
-            label={tr`${model} 的操作`}
-            summary={<MoreHorizontal size={16} />}
-          >
-            <MenuItem icon={Pencil} disabled={busy} onPick={edit}>
-              {tr`编辑价格…`}
-            </MenuItem>
-            {own && (
-              <MenuItem
-                icon={RotateCcw}
-                disabled={busy}
-                onPick={() => onRestore(model)}
-              >
-                {tr`恢复自动价格`}
-              </MenuItem>
-            )}
-            <MenuItem
-              icon={Ban}
-              disabled={busy}
-              onPick={() => onExclude(model)}
-            >
-              {tr`不计价`}
-            </MenuItem>
-          </DetailsMenu>
-        </td>
-      </tr>
+      </>,
     );
   };
-  const rest = page ? page.total - page.rows.length : 0;
+  const unpricedRow = ({
+    model,
+    clients,
+    requests,
+    tokens,
+    lastAt,
+  }: UnpricedModel) => {
+    const edit = () => onPrice(model);
+    return line(
+      model,
+      model,
+      edit,
+      actions(model, { edit, other: () => onPrice(model, "") }),
+      null,
+      <>
+        <td>{clients.map(clientName).join(tr`、`)}</td>
+        <td className="is-end">{numeric(requests)}</td>
+        <td className="is-end" title={numeric(tokenTotal(tokens))}>
+          {compact(tokenTotal(tokens))}
+        </td>
+        <td className="is-end usage-price-from">{momentText(lastAt)}</td>
+      </>,
+    );
+  };
+  const wanted = query.trim().toLowerCase();
+  const rows = list === "unpriced"
+    ? unpriced
+        ?.filter(({ model }) => model.toLowerCase().includes(wanted))
+        .map(unpricedRow)
+    : page?.rows.map(row);
+  const columns = list === "unpriced"
+    ? [
+        [tr`平台${sense}`],
+        [tr`请求`, "is-end"],
+        [tr`Token`, "is-end"],
+        [tr`最近使用`, "is-end"],
+      ]
+    : [...RATES.map(([rate]) => [heads[rate], "is-end"]), [tr`来源`]];
+  const rest = page && list !== "unpriced" ? page.total - page.rows.length : 0;
   return (
     <section className="usage-prices" aria-label={tr`价格`}>
       <div className="usage-prices-head">
@@ -183,20 +323,25 @@ export default function UsagePriceTable({
         </h2>
         {told && (
           <div className="segmented" role="group" aria-label={tr`列出的模型`}>
-            <button
-              type="button"
-              aria-pressed={!all}
-              onClick={() => setAll(false)}
-            >
-              {tr`用过的`}
-            </button>
-            <button
-              type="button"
-              aria-pressed={all}
-              onClick={() => setAll(true)}
-            >
-              {tr`全部`}
-            </button>
+            {(
+              [
+                ["used", tr`用过的`],
+                ["all", tr`全部`],
+                // Not one of them is no choice to offer.
+                ...(unpriced?.length
+                  ? [["unpriced", tr`未定价 ${numeric(unpriced.length)}`]]
+                  : []),
+              ] as [List, string][]
+            ).map(([id, text]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={list === id}
+                onClick={() => setPicked(id)}
+              >
+                {text}
+              </button>
+            ))}
           </div>
         )}
         <UsageSearch
@@ -217,38 +362,39 @@ export default function UsagePriceTable({
           {tr`添加价格`}
         </button>
       </div>
-      <table className="usage-table usage-price-table" aria-busy={loading}>
+      <table
+        className="usage-table usage-price-table"
+        aria-busy={list === "unpriced" ? !unpriced : loading}
+      >
         <thead>
           <tr>
             <th>{tr`模型`}</th>
-            {RATES.map(([rate]) => (
-              <th key={rate} className="is-end">
-                {heads[rate]}
+            {columns.map(([name, side]) => (
+              <th key={name} className={side}>
+                {name}
               </th>
             ))}
-            <th>{tr`来源`}</th>
             <th aria-label={tr`操作`} />
           </tr>
         </thead>
         <tbody>
-          {page
-            ? page.rows.map(row)
-            : Array.from({ length: 8 }, (_, i) => (
-                <tr key={i} aria-hidden="true">
-                  {Array.from({ length: 8 }, (_, i) => (
-                    <td key={i}>
-                      <span className="skeleton" />
-                    </td>
-                  ))}
-                </tr>
-              ))}
+          {rows ??
+            Array.from({ length: 8 }, (_, i) => (
+              <tr key={i} aria-hidden="true">
+                {Array.from({ length: columns.length + 2 }, (_, i) => (
+                  <td key={i}>
+                    <span className="skeleton" />
+                  </td>
+                ))}
+              </tr>
+            ))}
         </tbody>
       </table>
-      {page?.total === 0 && (
+      {rows?.length === 0 && (
         <p className="usage-empty">
           {query
             ? tr`没有名称含“${query}”的模型`
-            : all
+            : list === "all"
               ? tr`没有价格，请先更新`
               : tr`用过的模型都没有价格`}
         </p>

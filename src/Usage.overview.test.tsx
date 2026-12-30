@@ -372,16 +372,6 @@ it("narrows the page to a day picked on the chart, and to an hour of it, a step 
   );
 });
 
-it("says that some of what it counts is in no list any more", async () => {
-  trend.archived = 1200;
-  render(<Usage />);
-  expect(
-    await screen.findByText(
-      "其中 1,200 个请求已归档为每日汇总，请求列表中没有它们的明细。",
-    ),
-  ).toBeInTheDocument();
-});
-
 it("says there is nothing where nothing was asked", async () => {
   sums = usageDashboard(0);
   render(<Usage />);

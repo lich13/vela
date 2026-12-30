@@ -138,7 +138,7 @@ beforeEach(() => {
     detailSince: 0,
     sources: { proxy: 1 },
   };
-  state = usageState;
+  state = structuredClone(usageState);
   pricing = pricingView(automaticPrices);
   pricing.config.aliases = { "fixture-alias": "gpt-alpha" };
   // Without its cycles: no more than this is told.
@@ -793,7 +793,7 @@ describe("usage records", () => {
     ]);
   });
 
-  it("shows request speed only when complete and retains first-token timing", async () => {
+  it("lists neither a speed nor a first token that was not measured", async () => {
     records = [
       record({
         id: "fixture-session",
@@ -820,13 +820,9 @@ describe("usage records", () => {
     expect(
       within(dialog).queryByText("速度", { selector: "dt" }),
     ).not.toBeInTheDocument();
-    const firstTokenLabels = within(dialog).getAllByText("首字", {
-      selector: "dt",
-    });
-    expect(firstTokenLabels).toHaveLength(1);
-    for (const label of firstTokenLabels) {
-      expect(label.nextElementSibling).toHaveTextContent("—");
-    }
+    expect(
+      within(dialog).queryByText("首字", { selector: "dt" }),
+    ).not.toBeInTheDocument();
   });
 
   it("jumps only to valid pages and resets the page when filters change", async () => {
@@ -959,78 +955,55 @@ describe("usage records", () => {
     view.unmount();
   });
 
-  it("saves recording and automatic session sync as independent switches", async () => {
+  it("saves recording and automatic session sync as each is switched, beside what was changed elsewhere", async () => {
     const user = userEvent.setup();
-    await renderUsage();
-    await choose("数据来源…");
-    const dialog = screen.getByRole("dialog");
-    const recording = within(dialog).getByRole("checkbox", {
-      name: "记录网关用量",
-    });
-    const autoSync = within(dialog).getByRole("checkbox", {
-      name: "自动同步会话",
-    });
-    expect(recording).toBeChecked();
-    expect(autoSync).toBeChecked();
-    await user.click(recording);
-    expect(autoSync).toBeChecked();
-    expect(calls("set_usage_settings")).toHaveLength(0);
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    await waitFor(() =>
-      expect(state.settings).toMatchObject({
-        recording: false,
-        autoSync: true,
-      }),
-    );
-
-    await user.click(autoSync);
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    await waitFor(() =>
-      expect(state.settings).toMatchObject({
-        recording: false,
-        autoSync: false,
-      }),
-    );
-    await user.click(recording);
-    expect(autoSync).not.toBeChecked();
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    await waitFor(() =>
-      expect(state.settings).toMatchObject({
-        recording: true,
-        autoSync: false,
-      }),
-    );
-    expect(calls("sync_usage")).toHaveLength(0);
-    expect(calls("configure_pricing")).toHaveLength(0);
-  });
-
-  it("keeps source settings drafts while a background refresh updates sync status", async () => {
-    vi.useFakeTimers();
-    state.settings.refreshSeconds = 5;
     const onDirtyChange = vi.fn();
     render(<Usage onDirtyChange={onDirtyChange} />);
-    await flush();
-    fireEvent.click(screen.getByRole("button", { name: "数据来源…" }));
+    await screen.findByLabelText("更多操作");
+    await choose("数据来源…");
     const dialog = screen.getByRole("dialog");
-    const recording = within(dialog).getByRole("checkbox", {
+    const recording = within(dialog).getByRole("switch", {
       name: "记录网关用量",
     });
-    const autoSync = within(dialog).getByRole("checkbox", {
+    const autoSync = within(dialog).getByRole("switch", {
       name: "自动同步会话",
     });
-    expect(
-      within(dialog).queryByRole("spinbutton", { name: "成本倍率" }),
-    ).not.toBeInTheDocument();
-    expect(
-      within(dialog).queryByRole("combobox", { name: "计价模型" }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(recording);
-    fireEvent.click(autoSync);
-    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
-
+    await waitFor(() => expect(recording).toBeChecked());
+    expect(autoSync).toBeChecked();
     state = {
       ...state,
       settings: { ...state.settings, multiplier: "9", pricingModel: "request" },
+    };
+    await user.click(recording);
+    await waitFor(() => expect(recording).not.toBeChecked());
+    expect(autoSync).toBeChecked();
+    await user.click(autoSync);
+    await waitFor(() => expect(autoSync).not.toBeChecked());
+    expect(state.settings).toEqual({
+      recording: false,
+      autoSync: false,
+      refreshSeconds: 0,
+      multiplier: "9",
+      pricingModel: "request",
+    });
+    expect(calls("set_usage_settings")).toHaveLength(2);
+    expect(calls("sync_usage")).toHaveLength(0);
+    expect(calls("configure_pricing")).toHaveLength(0);
+    // There is nothing left to save, and so nothing to lose by leaving.
+    expect(onDirtyChange).not.toHaveBeenCalledWith(true);
+  });
+
+  it("tells in data sources what a later synchronization could not read", async () => {
+    vi.useFakeTimers();
+    state = {
+      ...state,
+      settings: { ...state.settings, refreshSeconds: 5 },
+    };
+    render(<Usage />);
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "数据来源…" }));
+    state = {
+      ...state,
       reports: {
         codex: {
           files: 4,
@@ -1044,24 +1017,10 @@ describe("usage records", () => {
     };
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(
-      within(dialog).getByText("2 项未同步：Antigravity 用量关联步骤不完整"),
+      within(screen.getByRole("dialog")).getByText(
+        "2 项未同步：Antigravity 用量关联步骤不完整",
+      ),
     ).toBeInTheDocument();
-    expect(recording).not.toBeChecked();
-    expect(autoSync).not.toBeChecked();
-    expect(calls("set_usage_settings")).toHaveLength(0);
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
-    await flush();
-    expect(calls("set_usage_settings")).toHaveLength(1);
-    expect(state.settings).toEqual({
-      recording: false,
-      autoSync: false,
-      refreshSeconds: 5,
-      multiplier: "9",
-      pricingModel: "request",
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
-    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
   });
 
   it("keeps a price draft when tab navigation is cancelled and releases it after confirmation", async () => {

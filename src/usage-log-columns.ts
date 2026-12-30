@@ -174,16 +174,29 @@ export const onSubscription = (a: Attempt) =>
       a.price?.basis?.subscription ||
       a.price?.source === "subscription",
   );
+/** The model an attempt is priced as, or would be; none where none was named. */
+export const modelName = (a: Attempt) =>
+  a.pricingModel ?? a.responseModel ?? a.upstreamModel ?? a.requestedModel;
 /**
  * Something was used that no price is known for. One that failed before it
- * used anything, or never told, lacks no price; nor does a turn of Grok
- * Build's, whose requests are charged for one by one.
+ * used anything, or never told, lacks no price; nor does one that named no
+ * model, which no price could be for, nor a turn of Grok Build's, whose
+ * requests are charged for one by one.
  */
 export const unpriced = (a: Attempt) =>
   !a.price &&
   a.transport !== "session_prompt" &&
-  ((tokenTotal(a.tokens) ?? 0) > 0 ||
+  (((tokenTotal(a.tokens) ?? 0) > 0 && Boolean(modelName(a))) ||
     (a.outcome === "success" && TOOL_OPERATIONS.has(a.operation ?? "model")));
+
+/** What an attempt is counted under: its model, or the tool that was run. */
+export const modelOf = (a: Attempt) =>
+  TOOL_OPERATIONS.has(a.operation ?? "model") ? a.operation : a.pricingModel;
+/** The model whose missing price would give an attempt its cost, if one would. */
+export const priceableModel = (a: Attempt) =>
+  unpriced(a) && !TOOL_OPERATIONS.has(a.operation ?? "model")
+    ? modelName(a)
+    : null;
 
 // What a metered tool's answer lacked, when it succeeded unpriced.
 const uncounted: Record<ToolUnit, string> = {

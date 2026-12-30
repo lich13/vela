@@ -97,7 +97,7 @@ export default function EventDetail({
     <>
       <Drawer title={reasonText(r)} steps={steps} onClose={onClose}>
         {clientId && (
-          <div className="event-actions">
+          <div className="drawer-actions">
             {go && r.providerId && !gone && (
               <button
                 className="secondary compact"

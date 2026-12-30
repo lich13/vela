@@ -49,12 +49,25 @@ export function useUsageNames(visible: boolean) {
       id ? providers[id] || tr`供应商 ${id.slice(0, 8)}` : tr`本机会话`,
     [providers],
   );
+  const gatewayOf = useCallback(
+    (provider: string | null, client?: string) => {
+      const having = (gateways ?? []).filter((one) =>
+        one.providers.some(({ id }) => id === provider),
+      );
+      return (
+        having.find((one) => usageClient(one.clientId) === client) ?? having[0]
+      )?.clientId;
+    },
+    [gateways],
+  );
   return {
     providers,
     claude,
     antigravity,
     keys,
     name,
+    /** The platform whose gateway has a provider, `client`'s own first. */
+    gatewayOf,
     /** Antigravity's accounts as read since the page came into view. */
     accounts,
     /** Reads the names again: another window may have changed them since. */

@@ -221,10 +221,7 @@ describe("request log columns", () => {
       "（输出 − 思考）÷ 生成耗时",
     );
     expect(field("总耗时")).toHaveTextContent(/^1\.500s$/);
-    expect(field("输出速度").firstElementChild).toHaveAttribute(
-      "title",
-      "输出不足 200 Token 或耗时不足 1 秒，不计算速度",
-    );
+    expect(screen.queryByText("输出速度")).not.toBeInTheDocument();
   });
   it("infers a first token only where none was measured", () => {
     const session = {
@@ -305,8 +302,7 @@ describe("request log columns", () => {
     expect(field("输出速度")).toHaveTextContent(/^51\.2 tok\/s$/);
     detail.unmount();
     render(<Detail record={plain} name={() => "Fixture"} onClose={() => {}} />);
-    expect(field("首字")).toHaveTextContent(/^—$/);
-    expect(field("首字").firstElementChild).toHaveAttribute("title", "不适用");
+    expect(screen.queryByText("首字")).not.toBeInTheDocument();
     expect(field("输出速度")).toHaveTextContent(/^51\.2 tok\/s$/);
   });
   it("distinguishes unknown, zero, compact boundaries and exact costs", () => {

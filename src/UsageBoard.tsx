@@ -1,5 +1,5 @@
 import { sense, tr } from "./i18n";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type MouseEvent } from "react";
 import { ChartColumnStacked, Table2 } from "lucide-react";
 import UsageBreakdown from "./UsageBreakdown";
 import UsageFigures from "./UsageFigures";
@@ -18,7 +18,6 @@ import {
 } from "./usage-trend";
 import {
   clientName,
-  numeric,
   tokenTotal,
   type Dashboard,
   type Group,
@@ -85,7 +84,7 @@ export default function UsageBoard({
   providerName,
   keyLabel,
   onOpen,
-  onPrices,
+  onMenu,
 }: {
   view: UsageView;
   split: TrendSplit;
@@ -103,7 +102,7 @@ export default function UsageBoard({
   providerName: (id: string | null) => string;
   keyLabel: (id: string) => string;
   onOpen: (split: TrendSplit, id: string) => void;
-  onPrices: () => void;
+  onMenu: (event: MouseEvent, split: TrendSplit, group: Group) => void;
 }) {
   const { metric } = view;
   const nameOf = (id: string) =>
@@ -200,7 +199,6 @@ export default function UsageBoard({
       previous={shown?.previous}
       span={{ start: span.start, end: span.end ?? Date.now() }}
       estimated={!charted}
-      onUnpriced={onPrices}
     />
   );
   if (!read)
@@ -309,12 +307,13 @@ export default function UsageBoard({
             sort={view.sort}
             onSort={(sort) => change({ sort })}
             onOpen={(id) => onOpen(made, id)}
+            onMenu={(event, group) => onMenu(event, made, group)}
+            modelOf={(id) =>
+              made === "model" && id !== "unknown" && !TOOL_OPERATIONS.has(id)
+                ? id || undefined
+                : undefined
+            }
           />
-          {shown && shown.archived > 0 && (
-            <p className="usage-note">
-              {tr`其中 ${numeric(shown.archived)} 个请求已归档为每日汇总，请求列表中没有它们的明细。`}
-            </p>
-          )}
         </section>
       )}
     </>

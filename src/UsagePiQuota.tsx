@@ -1,14 +1,24 @@
 import { said, tr } from "./i18n";
-import { date, dollars } from "./usage-format";
-import QuotaWindow, { WindowStats } from "./UsageQuotaWindow";
+import { date } from "./usage-format";
+import UsageFold from "./UsageFold";
+import { Cost } from "./UsageUnpriced";
+import QuotaWindow, {
+  formatRemainingPercent,
+  quotaTone,
+  WindowStats,
+} from "./UsageQuotaWindow";
 import {
-  formatCostOrUnpriced,
   type PiQuotaAccount,
   type PiUsageQuota,
   type SessionUsage,
 } from "./usage-types";
 
 type Period = PiQuotaAccount["tracks"][number]["periods"][number];
+
+function remainingOf({ remaining }: Period): number | null {
+  const told = remaining == null ? NaN : Number(remaining);
+  return Number.isFinite(told) ? Math.max(0, Math.min(100, told)) : null;
+}
 
 /** Requests, tokens and their cost, of pi's sessions on this machine. */
 function UsageStats({ usage, title }: { usage: SessionUsage; title: string }) {
@@ -17,12 +27,11 @@ function UsageStats({ usage, title }: { usage: SessionUsage; title: string }) {
       <div>
         <dt>{tr`费用`}</dt>
         <dd title={usage.costUsd}>
-          {formatCostOrUnpriced(
-            usage.costUsd,
-            usage.unpricedRequests,
-            usage.requests,
-            dollars,
-          )}
+          <Cost
+            usd={usage.costUsd}
+            unpriced={usage.unpricedRequests}
+            requests={usage.requests}
+          />
         </dd>
       </div>
     </WindowStats>
@@ -65,10 +74,7 @@ function QuotaPeriod({
   /** What pi's sessions sent the provider directly within the period. */
   usage?: SessionUsage | null;
 }) {
-  const told = period.remaining == null ? NaN : Number(period.remaining);
-  const remaining = Number.isFinite(told)
-    ? Math.max(0, Math.min(100, told))
-    : null;
+  const remaining = remainingOf(period);
   const bounds = period.bounds;
   return (
     <QuotaWindow
@@ -107,24 +113,46 @@ export default function UsagePiQuota({
         accounts: [account],
       });
   }
+  // The period with the least left, of whichever login.
+  const [lowest] = (quota?.accounts ?? [])
+    .flatMap((account) =>
+      account.tracks.flatMap((track) =>
+        track.periods.flatMap((period) => {
+          const remaining = remainingOf(period);
+          return remaining == null
+            ? []
+            : [{ remaining, of: account.name ?? account.providerLabel, period }];
+        }),
+      ),
+    )
+    .sort((a, b) => a.remaining - b.remaining);
   return (
-    <section className="usage-quota" aria-label={tr`pi 官方额度`}>
-      <header className="group-heading">
-        <h2>{tr`官方额度`}</h2>
-      </header>
+    <UsageFold
+      title={tr`官方额度`}
+      label={tr`pi 官方额度`}
+      error={quota?.error}
+      line={
+        lowest && (
+          <>
+            <span>{lowest.of}</span>
+            <span
+              className="usage-quota-left"
+              data-tone={quotaTone(lowest.remaining)}
+            >
+              {tr`最低剩余 ${formatRemainingPercent(lowest.remaining)} · ${said(lowest.period.label)}`}
+            </span>
+          </>
+        )
+      }
+    >
       {!quota && <p className="usage-empty">{tr`正在读取官方额度…`}</p>}
-      {quota?.error && (
-        <p className="form-error" role="alert">
-          {said(quota.error)}
-        </p>
-      )}
       {quota && !quota.error && groups.length === 0 && (
         <p className="usage-empty">{tr`pi 当前没有登录`}</p>
       )}
       {groups.map((group) => (
         <section
           key={group.provider}
-          className="group usage-pi-quota-group"
+          className="usage-pi-quota-group"
           aria-label={group.label}
         >
           <h3>{group.label}</h3>
@@ -178,6 +206,6 @@ export default function UsagePiQuota({
           })}
         </section>
       ))}
-    </section>
+    </UsageFold>
   );
 }

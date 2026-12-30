@@ -1,5 +1,5 @@
 import { said, tr } from "./i18n";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type MouseEvent } from "react";
 import UsageSearch from "./UsageSearch";
 import { Spark } from "./UsageCurvePlots";
 import Stage from "./UsageCurveStage";
@@ -7,14 +7,12 @@ import {
   byTrouble,
   clock,
   date,
-  day,
   failedOf,
   kinds,
   labelOf,
   percent,
   pointsOf,
   seriesOf,
-  stepLabel,
   type Series,
 } from "./usage-curve-math";
 import {
@@ -36,6 +34,7 @@ export default function UsageCurvesPanel({
   name,
   onSelect,
   onPart,
+  onMenu,
 }: {
   curves: UsageCurves | null;
   /** What is shown is of another time or client than the one being read. */
@@ -55,6 +54,8 @@ export default function UsageCurvesPanel({
   onSelect: (id: string, filter: string) => void;
   /** A host whose providers are from now on shown `apart`, or together again, and the row to go to. */
   onPart: (host: string, apart: boolean, id: string, filter: string) => void;
+  /** Of a row that is one provider the page can be narrowed to. */
+  onMenu?: (event: MouseEvent, filter: string) => void;
 }) {
   const [find, setFind] = useState("");
   const [table, setTable] = useState(false);
@@ -123,8 +124,6 @@ export default function UsageCurvesPanel({
       );
   const failed = chosen ? failedOf(chosen.failures) : 0;
   const attempts = chosen ? chosen.ok + failed : 0;
-  const daily = curves.step >= day;
-  const edge = (at: number) => (daily ? date(at) : `${date(at)} ${clock(at)}`);
   // What did not pass through a gateway has its failures in the usage
   // records, beside its successes: all of the range is known, and nothing the
   // journal lacks or the gateway did not record takes from it.
@@ -162,6 +161,9 @@ export default function UsageCurvesPanel({
                     className="curve-pick"
                     aria-pressed={row.id === chosen?.id}
                     onClick={() => onSelect(row.id, row.filter)}
+                    onContextMenu={
+                      row.filter ? (e) => onMenu?.(e, row.filter) : undefined
+                    }
                   >
                     <span className="curve-pick-name" title={hint(row)}>
                       {label(row)}
@@ -234,9 +236,6 @@ export default function UsageCurvesPanel({
                     </button>
                   )}
                 </div>
-                <p>
-                  {tr`${edge(curves.start)} 至 ${edge(curves.end)}，每格 ${stepLabel(curves.step)}`}
-                </p>
               </div>
               <div className="segmented" role="group" aria-label={tr`显示方式`}>
                 <button

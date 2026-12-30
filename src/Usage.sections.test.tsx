@@ -354,7 +354,7 @@ describe("request details and sources", () => {
       stream: true,
       operation: "model" as const,
       firstTokenMs: null,
-      expected: "—",
+      expected: null,
     },
     {
       label: "session duration",
@@ -362,7 +362,7 @@ describe("request details and sources", () => {
       stream: true,
       operation: "model" as const,
       firstTokenMs: 1250,
-      expected: "—",
+      expected: null,
     },
     {
       label: "non-streaming duration",
@@ -370,7 +370,7 @@ describe("request details and sources", () => {
       stream: false,
       operation: "model" as const,
       firstTokenMs: 1250,
-      expected: "—",
+      expected: null,
     },
     {
       label: "web search duration",
@@ -378,7 +378,7 @@ describe("request details and sources", () => {
       stream: true,
       operation: "web_search" as const,
       firstTokenMs: 1250,
-      expected: "—",
+      expected: null,
     },
     {
       label: "web fetch duration",
@@ -386,7 +386,7 @@ describe("request details and sources", () => {
       stream: true,
       operation: "web_fetch" as const,
       firstTokenMs: 1250,
-      expected: "—",
+      expected: null,
     },
   ])(
     "groups detail fields and treats $label correctly",
@@ -407,7 +407,12 @@ describe("request details and sources", () => {
           ),
         ].map((heading) => heading.textContent),
       ).toEqual(["费用按 fixture-priced 计价", "时间与路由", "技术细节"]);
-      expect(detailValue(detail, "首字")).toHaveTextContent(expected);
+      // What was not measured is not listed.
+      if (expected) expect(detailValue(detail, "首字")).toHaveTextContent(expected);
+      else
+        expect(
+          within(detail).queryByText("首字", { selector: "dt" }),
+        ).not.toBeInTheDocument();
       expect(detailValue(detail, "来源")).toHaveTextContent(
         source === "proxy" ? "网关" : "Codex 会话",
       );
@@ -508,13 +513,11 @@ describe("request details and sources", () => {
     await user.click(screen.getByLabelText("更多操作"));
     await user.click(screen.getByRole("button", { name: "数据来源…" }));
     const sources = screen.getByRole("dialog", { name: "数据来源" });
-    expect(within(sources).getAllByRole("checkbox")).toHaveLength(2);
     expect(
-      within(sources).getByRole("checkbox", { name: "记录网关用量" }),
-    ).toBeChecked();
-    expect(
-      within(sources).getByRole("checkbox", { name: "自动同步会话" }),
-    ).toBeChecked();
+      within(sources)
+        .getAllByRole("switch")
+        .map((one) => one.getAttribute("aria-label")),
+    ).toEqual(["记录网关用量", "自动同步会话"]);
     await user.click(within(sources).getByRole("button", { name: "同步会话" }));
     await waitFor(() =>
       expect(mock.command).toHaveBeenCalledWith("sync_usage", {}),

@@ -79,6 +79,14 @@
   margin: 10px 0 8px;
 }
 
+/* Where it leads. */
+.drawer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
 /* What is known of it, by name. */
 .detail-grid {
   display: grid;

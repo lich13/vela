@@ -1,5 +1,6 @@
 import { tr } from "./i18n";
 import type { ReactNode } from "react";
+import { Facts, type Fact } from "./Drawer";
 import UsageCharges from "./UsageCharges";
 import {
   routingBoundary,
@@ -10,7 +11,7 @@ import {
   routingRestriction,
 } from "./routing-labels";
 import { rateText } from "./usage-charges";
-import { missingReason, modelRelation, preciseDate, seconds } from "./usage-format";
+import { modelRelation, preciseDate, seconds } from "./usage-format";
 import {
   estimatedFirstToken,
   estimatedFirstTokenNote,
@@ -24,26 +25,10 @@ import {
 import { operationName } from "./usage-operations";
 import { numeric, type Attempt } from "./usage-types";
 
-/** A name, what it is, and a word on it for whoever points at it. */
-export type Fact = [string, ReactNode, string?];
-
 const facts = (...rows: (Fact | false | "" | null | undefined)[]): Fact[] =>
   rows.filter((row): row is Fact => Boolean(row));
-
-export function Facts({ items }: { items: Fact[] }) {
-  return (
-    <dl className="detail-grid">
-      {items.map(([label, value, hint]) => (
-        <div key={label} className="detail-pair">
-          <dt title={hint}>{label}</dt>
-          <dd>{value ?? "—"}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-/** A figure and why it is missing, or how it was come by. */
-const noted = (text: string, note: string | null | undefined) => (
+/** A figure and how it was come by. */
+const noted = (text: string, note?: string | null) => (
   <span tabIndex={0} title={note ?? undefined}>
     {text}
   </span>
@@ -152,35 +137,31 @@ function routeOf(
   return facts(
     [
       tr`开始时间`,
-      a.availability?.attempt_start === "upstream_unreported"
-        ? "—"
-        : preciseDate(a.startedAt),
+      a.availability?.attempt_start !== "upstream_unreported" &&
+        preciseDate(a.startedAt),
     ],
     [
       tr`首字`,
       first != null
         ? seconds(first, 3)
-        : guessed != null
-          ? noted(`≈${seconds(guessed, 3)}`, estimatedFirstTokenNote)
-          : noted("—", missingReason(a, "first_token", source)),
+        : guessed != null &&
+          noted(`≈${seconds(guessed, 3)}`, estimatedFirstTokenNote),
     ],
     [
       tr`总耗时`,
-      elapsed == null
-        ? noted("—", missingReason(a, "duration", source))
-        : noted(
-            `${about}${seconds(elapsed, 3)}`,
-            timing.estimated ? estimatedTimeNote : null,
-          ),
+      elapsed != null &&
+        noted(
+          `${about}${seconds(elapsed, 3)}`,
+          timing.estimated ? estimatedTimeNote : null,
+        ),
     ],
     [
       tr`输出速度`,
-      speed == null
-        ? noted("—", rated ? timing.speedNote : null)
-        : noted(
-            `${about}${speed.toFixed(1)} tok/s`,
-            timing.estimated ? estimatedTimeNote : null,
-          ),
+      speed != null &&
+        noted(
+          `${about}${speed.toFixed(1)} tok/s`,
+          timing.estimated ? estimatedTimeNote : null,
+        ),
     ],
     source === "antigravity" &&
       a.generationMs != null && [
@@ -370,7 +351,7 @@ const fieldNames: Record<string, string> = {
 /** How it went between the client, Vela and the provider. */
 function transferOf(a: Attempt, t: NonNullable<Attempt["transfer"]>): Fact[] {
   const at = (time: number | null | undefined) =>
-    time == null ? "—" : preciseDate(time);
+    time == null ? null : preciseDate(time);
   return facts(
     [tr`请求进入`, at(t.receivedAt)],
     [tr`上游发送`, at(t.sentAt)],
@@ -404,7 +385,7 @@ function transferOf(a: Attempt, t: NonNullable<Attempt["transfer"]>): Fact[] {
       tr`连接事件顺序`,
       t.connection.events
         .map((e) => `${e.sequence}. ${e.kind} · ${preciseDate(e.at)}`)
-        .join("\n") || "—",
+        .join("\n"),
     ],
     [tr`终态已交出`, t.terminalHandedOff ? tr`是` : tr`未确认`],
     t.upstreamEnd && [

@@ -1,7 +1,13 @@
 import { tr } from "./i18n";
 import { chargesOf, rateText } from "./usage-charges";
 import { missingReason } from "./usage-format";
-import { onSubscription, unpriced, unpricedReason } from "./usage-log-columns";
+import {
+  onSubscription,
+  priceableModel,
+  unpriced,
+  unpricedReason,
+} from "./usage-log-columns";
+import { Unpriced } from "./UsageUnpriced";
 import { money, numeric, tokenTotal, type Attempt } from "./usage-types";
 
 /** What a request used, times what each costs, is what it came to. */
@@ -71,7 +77,13 @@ export default function UsageCharges({
             <td>{numeric(tokenTotal(a.tokens))}</td>
             <td />
             <td title={a.price ? `$${a.price.cost}` : undefined}>
-              {a.price ? money(a.price.cost) : unpriced(a) ? tr`未定价` : "—"}
+              {a.price ? (
+                money(a.price.cost)
+              ) : unpriced(a) ? (
+                <Unpriced model={priceableModel(a) ?? undefined} />
+              ) : (
+                "—"
+              )}
             </td>
           </tr>
         </tfoot>
