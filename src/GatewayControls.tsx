@@ -1,6 +1,7 @@
 import { listOf, tr } from "./i18n";
 import {
   BadgeCheck,
+  ChevronDown,
   Ellipsis,
   Import,
   KeyRound,
@@ -119,7 +120,6 @@ export default function GatewayControls({
       });
   };
 
-  const by = () => open({ kind: "provider" });
   const sources = [
     ...(DEEPSEEK_CLIENTS.includes(clientId)
       ? [
@@ -217,32 +217,26 @@ export default function GatewayControls({
         takeover={takeover(clientId)}
       />
       <div className="gateway-more">
-        {sources.length ? (
-          <DetailsMenu
-            className="gateway-menu"
-            summary={
-              <>
-                <Plus size={15} />
-                {tr`添加`}
-              </>
-            }
-          >
-            <MenuItem icon={SquarePen} disabled={busy} onPick={by}>
-              {tr`手动填写`}
-            </MenuItem>
-            {sources}
-          </DetailsMenu>
-        ) : (
+        <div className="gateway-add">
           <button
             type="button"
             className="secondary"
             disabled={busy}
-            onClick={by}
+            onClick={() => open({ kind: "provider" })}
           >
             <Plus size={15} />
             {tr`添加`}
           </button>
-        )}
+          {sources.length > 0 && (
+            <DetailsMenu
+              className="gateway-menu"
+              label={tr`从其他来源添加`}
+              summary={<ChevronDown size={14} />}
+            >
+              {sources}
+            </DetailsMenu>
+          )}
+        </div>
         {others && (
           <DetailsMenu
             className="gateway-menu"

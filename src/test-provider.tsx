@@ -56,6 +56,10 @@ function Pane({
       quota={undefined}
       gone={false}
       disabled={false}
+      first
+      last
+      elsewhere={[]}
+      naming={null}
       tab={tab}
       onTab={setTab}
       heading={heading}

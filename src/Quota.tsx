@@ -330,6 +330,48 @@ function isQuotaExpired(quota: ProviderQuota): boolean {
   return false;
 }
 
+/** How much of a plan is left, from 0 to 1; null where it does not say. */
+const shareLeft = (p: QuotaPlan) => {
+  if (p.unlimited || p.remaining == null) return null;
+  const total = p.total || (p.used == null ? 0 : p.used + p.remaining);
+  return total > 0 ? p.remaining / total : null;
+};
+
+/**
+ * What goes with the one amount a quota is told by: the cycle there is least
+ * left of and when it starts over, or what went wrong with asking.
+ */
+export function quotaNote(quota?: ProviderQuota) {
+  if (!quota) return "";
+  if (quota.error) return said(quota.error);
+  const [tightest] = [
+    ...(quota.subscriptions ?? [])
+      .filter((s) => s.active !== false)
+      .flatMap((s) => s.plans),
+    // Those of a kind are an amount in all: what is left has no cycle.
+    ...quota.plans.filter((p) => !p.kind),
+  ]
+    .flatMap((plan) => {
+      const share = shareLeft(plan);
+      return share == null ? [] : [{ plan, share }];
+    })
+    .sort((a, b) => a.share - b.share);
+  const headline = quota.plans[0];
+  const cycle = tightest?.plan;
+  return [
+    headline && said(quota.keyStatus),
+    cycle && said(cycle.name),
+    cycle &&
+      (cycle.remaining !== headline?.remaining ||
+        cycle.unit !== headline.unit) &&
+      tr`剩余 ${capsuleAmount(cycle)}`,
+    cycle?.resetAt &&
+      tr`${resetTime(cycle.resetAt) || cycle.resetAt} 重置`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function quotaTone(
   quota?: ProviderQuota,
 ): "good" | "normal" | "warn" | "critical" | "neutral" {
@@ -350,17 +392,11 @@ function quotaTone(
   if (primary.unlimited) return "good";
   if (primary.remaining == null) return "neutral";
   if (primary.remaining <= 0) return "critical";
-  const total =
-    primary.total != null && primary.total > 0
-      ? primary.total
-      : primary.used != null && primary.used + primary.remaining > 0
-        ? primary.used + primary.remaining
-        : null;
-  if (total != null) {
-    const ratio = primary.remaining / total;
-    if (ratio <= 0.08) return "critical";
-    if (ratio <= 0.25) return "warn";
-    if (ratio >= 0.6) return "good";
+  const share = shareLeft(primary);
+  if (share != null) {
+    if (share <= 0.08) return "critical";
+    if (share <= 0.25) return "warn";
+    if (share >= 0.6) return "good";
   }
   return "normal";
 }

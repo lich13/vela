@@ -1,10 +1,11 @@
 import { clauses, said, tr } from "./i18n";
 import { dateTime } from "./short-time";
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, Copy } from "lucide-react";
 import { lazy, Suspense, useState, type RefObject } from "react";
 import { command } from "./bridge";
 import type { GatewayEdit } from "./bridge-contracts";
 import { clientName } from "./ClientSelection";
+import { copyText } from "./copy";
 import DshRoutes from "./DshRoutes";
 import Advanced from "./GatewayAdvanced";
 import type { EditRevision } from "./gateway-edit";
@@ -31,6 +32,7 @@ function PiSettings({
   run,
   edit,
   update,
+  wrote,
   notify,
 }: {
   state: GatewayState;
@@ -38,6 +40,7 @@ function PiSettings({
   run: Run;
   edit: Write;
   update: (state: GatewayState) => void;
+  wrote: (from: string, to: string) => void;
   notify: (text: string) => void;
 }) {
   const { takeover } = useInstance();
@@ -58,6 +61,7 @@ function PiSettings({
           .catch(() => {});
         throw e;
       }
+      wrote(state.revision, next.revision);
       update(next);
       const name = clientName(target);
       // The link's provider goes into, or out of, pi's web search with it.
@@ -153,20 +157,22 @@ function ModelCatalog({
         <div className="group-row">
           <span className="row-copy">
             {tr`列表来源`}
-            {state.modelCatalogOfficial && (
-              <small>
-                {official
-                  ? tr`${official.models} 个模型 · 版本 ${official.version} · 最近更新 ${dateTime(official.updatedAt)}`
-                  : tr`尚未下载`}
-                {state.modelCatalogOfficialError &&
-                  ` · ${said(state.modelCatalogOfficialError)}`}
-              </small>
-            )}
+            {state.modelCatalogOfficial &&
+              (state.modelCatalogOfficialError || !official) && (
+                <small>
+                  {said(state.modelCatalogOfficialError) ?? tr`尚未下载`}
+                </small>
+              )}
           </span>
           {state.modelCatalogOfficial && (
             <button
               type="button"
               className="secondary compact"
+              title={
+                official
+                  ? tr`${official.models} 个模型 · 版本 ${official.version} · 最近更新 ${dateTime(official.updatedAt)}`
+                  : undefined
+              }
               disabled={busy}
               onClick={() =>
                 run(async () => {
@@ -219,6 +225,8 @@ export default function GatewaySettingsPane({
   edit,
   saveSettings,
   update,
+  wrote,
+  toPi,
   notify,
   heading,
   back,
@@ -234,6 +242,10 @@ export default function GatewaySettingsPane({
     revision: EditRevision,
   ) => Promise<void>;
   update: (state: GatewayState) => void;
+  /** Tells of a write of its own, which an edit under way is saved over. */
+  wrote: (from: string, to: string) => void;
+  /** Goes to where pi's links are made, where the instance has pi on. */
+  toPi?: () => void;
   notify: (text: string) => void;
   heading: RefObject<HTMLHeadingElement | null>;
   /** Goes back to the list, where that has made way for this. */
@@ -241,6 +253,11 @@ export default function GatewaySettingsPane({
 }) {
   const [modelsOpen, setModelsOpen] = useState(false);
   const common = { state, busy, run, edit, update, notify };
+  const copyAddress = () =>
+    run(async () => {
+      await copyText(state.address);
+      notify(tr`网关地址已复制`);
+    });
   return (
     <section className="provider-pane" aria-label={tr`网关设置`}>
       <header className="provider-head">
@@ -257,7 +274,7 @@ export default function GatewaySettingsPane({
         </h2>
       </header>
       <div className="pane-body">
-        {clientId === "pi" && <PiSettings {...common} />}
+        {clientId === "pi" && <PiSettings wrote={wrote} {...common} />}
         {clientId === "dsh" && <DshRoutes routes={state.dshRoutes} section />}
         <GatewayKeys
           clientId={clientId}
@@ -266,6 +283,8 @@ export default function GatewaySettingsPane({
           busy={busy}
           save={edit}
           run={run}
+          copyAddress={copyAddress}
+          toPi={toPi}
           notify={notify}
         />
         <Advanced
@@ -275,18 +294,19 @@ export default function GatewaySettingsPane({
           revision={state.revision}
           busy={busy}
           save={saveSettings}
+          wrote={wrote}
         >
-          <div className="group-row">
-            <span className="row-copy">
-              <code>{state.address}</code>
-              <small>
-                {state.running
-                  ? tr`运行中`
-                  : state.piOnly
-                    ? tr`仅为 pi 运行`
-                    : tr`已停用`}
-              </small>
-            </span>
+          <div className="group-row gateway-address">
+            <code>{state.address}</code>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={tr`复制网关地址`}
+              title={tr`复制`}
+              onClick={copyAddress}
+            >
+              <Copy size={14} />
+            </button>
             <span className="muted">{tr`活动连接 ${state.activeConnections}`}</span>
           </div>
           {(clientId === "codex" || clientId === "grok") && (

@@ -60,7 +60,7 @@ function useDraftErrors(draftCodes: readonly string[]) {
 }
 
 /** Mod+S anywhere on the page: taken from the browser always, saving when `enabled`. */
-function useSaveShortcut(enabled: boolean, save: () => void) {
+export function useSaveShortcut(enabled: boolean, save: () => void) {
   const latest = useRef(save);
   latest.current = save;
   useEffect(() => {

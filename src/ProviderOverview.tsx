@@ -4,11 +4,11 @@ import { useEffect, useId, useRef } from "react";
 import { command } from "./bridge";
 import { CAP_NAMES, capEdit, capOf, capProblem, type Cap } from "./cap-edit";
 import { reasonText } from "./event-text";
-import type { EditRevision, SaveProvider } from "./gateway-edit";
+import type { SaveProvider } from "./gateway-edit";
 import { live } from "./live";
 import { usePageRefresh } from "./page-refresh";
 import { circuitTripped } from "./provider-status";
-import { QuotaInfo } from "./Quota";
+import { QuotaInfo, quotaNote } from "./Quota";
 import { shortTime } from "./short-time";
 import type { ClientId, Provider, ProviderQuota } from "./types";
 import {
@@ -179,31 +179,6 @@ function CapRow({
   );
 }
 
-/**
- * Saves the edits that stand side by side, each by itself: what one of them
- * wrote is no change made elsewhere to another begun at the same revision.
- * What others change is still one.
- */
-function useSideBySide(save: SaveProvider): SaveProvider {
-  // What each of these left behind the revision it was written over.
-  const moved = useRef(new Map<string, string>());
-  return async (edit, revision, done) => {
-    const from = follow(moved.current, revision);
-    const next = await save(edit, from, done);
-    if (next && from !== null && from !== next.revision) {
-      // A revision come back to leads nowhere further.
-      moved.current.delete(next.revision);
-      moved.current.set(from, next.revision);
-    }
-    return next;
-  };
-}
-const follow = (moved: Map<string, string>, revision: EditRevision) => {
-  let at = revision;
-  while (at !== null && moved.has(at)) at = moved.get(at)!;
-  return at;
-};
-
 /** How a provider is doing: what holds it back, what is left of it, what it was sent and what went wrong. */
 export default function ProviderOverview({
   clientId,
@@ -254,7 +229,8 @@ export default function ProviderOverview({
     ],
     [tr`首字`, firstTokenLabel(counts.firstToken)],
   ];
-  const caps = { provider: p, revision, disabled, save: useSideBySide(save) };
+  const caps = { provider: p, revision, disabled, save };
+  const note = quotaNote(quota);
   return (
     <div className="provider-overview">
       {status && (
@@ -279,16 +255,31 @@ export default function ProviderOverview({
           )}
         </div>
       )}
-      {!p.quotaOff && (
-        <section>
-          <div className="group-heading">
-            <h3>{tr`额度`}</h3>
-          </div>
-          <div className="group">
-            <QuotaInfo provider={p} quota={quota} refresh={refreshQuota} />
-          </div>
-        </section>
-      )}
+      <section aria-label={tr`额度、并发与 RPM`}>
+        <div className="group">
+          {!p.quotaOff && (
+            <div className="group-row">
+              <div className="row-copy">
+                {tr`额度`}
+                {note && (
+                  <small className={quota?.error ? "error" : undefined}>
+                    {note}
+                  </small>
+                )}
+              </div>
+              <QuotaInfo
+                compact
+                named={false}
+                provider={p}
+                quota={quota}
+                refresh={refreshQuota}
+              />
+            </div>
+          )}
+          <CapRow cap="concurrency" used={tr`处理中 ${p.activeRequests}`} {...caps} />
+          <CapRow cap="rpm" used={tr`近一分钟 ${p.rpmUsed}`} {...caps} />
+        </div>
+      </section>
       <section aria-label={tr`今日用量`}>
         <div className="group-heading">
           <h3>{tr`今日用量`}</h3>
@@ -307,15 +298,6 @@ export default function ProviderOverview({
             {today.error ? tr`用量读取失败：${today.error}` : tr`正在读取用量…`}
           </p>
         )}
-      </section>
-      <section aria-label={tr`并发与 RPM`}>
-        <div className="group-heading">
-          <h3>{tr`并发与 RPM`}</h3>
-        </div>
-        <div className="group">
-          <CapRow cap="concurrency" used={tr`处理中 ${p.activeRequests}`} {...caps} />
-          <CapRow cap="rpm" used={tr`近一分钟 ${p.rpmUsed}`} {...caps} />
-        </div>
       </section>
       <section aria-label={tr`最近错误`}>
         <div className="group-heading">

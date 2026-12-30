@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientId, GatewayState } from "./types";
 import { calls, deferred, mock } from "./test-bridge";
-import { pick } from "./test-menu";
+import { addProvider } from "./test-menu";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
@@ -102,7 +102,7 @@ describe("gateway provider token visibility", () => {
       const user = userEvent.setup();
       render(<Gateway notify={() => {}} />);
 
-      await pick(user, "添加", "手动填写");
+      await addProvider(user);
       await screen.findByRole("dialog", { name: "添加供应商" });
       const token = screen.getByLabelText(tokenLabel(clientId));
       expect(token).toHaveAttribute("type", "password");

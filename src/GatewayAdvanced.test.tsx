@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewaySettings, GatewayState, ViewState } from "./types";
 
@@ -8,10 +9,25 @@ vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 
 import { hasDrafts } from "./drafts";
 import Gateway from "./Gateway";
-import Advanced from "./GatewayAdvanced";
+import GatewayAdvanced from "./GatewayAdvanced";
+import { useOwnWrites } from "./own-writes";
 import QuotaRefreshSettings from "./QuotaRefreshSettings";
 import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
 import { openSettings } from "./test-provider";
+
+/** As the page shows it: saved over what it wrote itself since. */
+function Advanced(
+  props: Omit<ComponentProps<typeof GatewayAdvanced>, "wrote">,
+) {
+  const own = useOwnWrites();
+  return (
+    <GatewayAdvanced
+      {...props}
+      wrote={own.wrote}
+      save={(settings, revision) => props.save(settings, own.follow(revision))}
+    />
+  );
+}
 
 let codexState: GatewayState;
 let claudeState: GatewayState;

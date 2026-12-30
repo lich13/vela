@@ -2,8 +2,9 @@ import { tr } from "./i18n";
 import { Check, Plus } from "lucide-react";
 import { memo } from "react";
 import { followedKey } from "./followed-key";
-import type { ProviderAct } from "./GatewayProviderPane";
+import type { Naming, ProviderAct } from "./GatewayProviderPane";
 import { idleTakeover } from "./gateway-routing";
+import NameInput, { renamedBy } from "./NameInput";
 import { circuitTripped } from "./provider-status";
 import { QuotaInfo } from "./Quota";
 import type { ClientId, GatewayState, Provider, ProviderQuota } from "./types";
@@ -31,6 +32,7 @@ function ProviderRow({
   handoff,
   quota,
   disabled,
+  naming,
   act,
   openLog,
 }: {
@@ -49,6 +51,8 @@ function ProviderRow({
   handoff: string;
   quota: ProviderQuota | undefined;
   disabled: boolean;
+  /** Its name is being edited in the list. */
+  naming: Naming | null;
   act: (action: ProviderAct, id: string) => void;
   openLog: (id: string) => void;
 }) {
@@ -71,15 +75,27 @@ function ProviderRow({
     <div className="provider-content">
       <div className="provider-main">
         {priority && <span className="priority">P{priority}</span>}
-        <button
-          type="button"
-          className="provider-open"
-          aria-current={shown || undefined}
-          title={p.name}
-          onClick={pick("open")}
-        >
-          {p.name}
-        </button>
+        {naming ? (
+          <NameInput
+            value={p.name}
+            label={tr`重命名 ${p.name}`}
+            maxLength={120}
+            save={naming.save}
+            done={naming.done}
+          />
+        ) : (
+          <button
+            type="button"
+            className="provider-open"
+            aria-current={shown || undefined}
+            title={p.name}
+            // The second press of a double click opens nothing anew.
+            onClick={(e) => e.detail < 2 && act("open", p.id)}
+            {...renamedBy(pick("rename"))}
+          >
+            {p.name}
+          </button>
+        )}
         {p.specialOnly && (
           <span className="tag" title={tr`仅承接特殊请求，不处理普通对话`}>
             {tr`仅特殊请求`}
@@ -121,7 +137,6 @@ function ProviderRow({
             provider={p}
             quota={quota}
             refresh={pick("refreshQuota")}
-            details={pick("quota")}
           />
         )}
         <span className="provider-limits" title={notes}>

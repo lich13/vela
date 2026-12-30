@@ -10,7 +10,6 @@ vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 import Gateway from "./Gateway";
 import { setInstanceState } from "./instance";
 import { gatewayDemo, instanceState, tokyo } from "./test-fixtures";
-import { openSettings } from "./test-provider";
 
 let codex: GatewayState;
 const withPi = (state: GatewayState, piRunning: boolean): GatewayState => ({
@@ -94,10 +93,6 @@ it("runs a platform's gateway for pi alone, one of the three it is run for", asy
   expect(notify).toHaveBeenCalledWith(
     "已仅为 pi 开启，在 pi 的 /model 选择 vela-codex 模型",
   );
-  // The client is not taken over, and the status says whom the gateway runs for.
-  const settings = await openSettings();
-  expect(settings.getByText("仅为 pi 运行")).toBeInTheDocument();
-  expect(settings.queryByText("运行中")).toBeNull();
   expect(screen.queryByText(/pi 网关未启用/)).toBeNull();
   // The one in effect asks for nothing when picked again.
   await user.click(group.getByRole("button", { name: "仅 pi" }));

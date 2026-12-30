@@ -95,7 +95,7 @@ it("offers pi's page, and no other, an import among the ways to add a provider",
   );
   const user = userEvent.setup();
   render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
-  await pick(user, "添加", "导入");
+  await pick(user, "从其他来源添加", "导入");
   const dialog = within(
     await screen.findByRole("dialog", { name: "导入供应商" }),
   );
@@ -110,13 +110,11 @@ it("offers pi's page, and no other, an import among the ways to add a provider",
     ),
   );
   await screen.findByRole("button", { name: gatewayDemo.providers[0].name });
-  expect(menuItems("添加")).not.toContain("导入");
+  expect(menuItems("从其他来源添加")).not.toContain("导入");
 });
 
-it("says what stands of pi's node, and nothing where it is not written or the client is another", () => {
-  expect(piNodeNotes(files({ node: "managed" }))).toEqual([
-    "已写入 models.json",
-  ]);
+it("says what is wrong with pi's own files, and nothing where nothing is", () => {
+  expect(piNodeNotes(info({ node: "managed", version: "1.9.0" }))).toEqual([]);
   expect(piNodeNotes(files({ node: "modified" }))).toEqual([
     "vela 节点被外部修改",
   ]);
@@ -126,17 +124,11 @@ it("says what stands of pi's node, and nothing where it is not written or the cl
   ]);
   expect(piNodeNotes(files({ node: "absent" }))).toEqual([]);
   expect(piNodeNotes(null)).toEqual([]);
-  // The pi found where the gateway runs, and its node standing, are one note.
-  expect(piNodeNotes(info({ node: "managed", version: "1.9.0" }))).toEqual([
-    "pi 1.9.0 · 已写入 models.json",
-  ]);
   expect(
     piNodeNotes(files({ blockComments: true, defaultModified: true })),
   ).toEqual([
-    // What is wrong before what is only so.
     "models.json 含区块注释，pi 可能读不出",
     "pi 默认模型已被外部修改",
-    "已写入 models.json",
   ]);
 });
 
@@ -168,9 +160,8 @@ it("shows pi its own providers and node state, and turns its gateway on and off 
   expect(
     screen.queryByRole("button", { name: gatewayDemo.providers[0].name }),
   ).toBeNull();
-  expect(screen.getByText(/已写入 models\.json$/)).toBeInTheDocument();
   // No import step, no model list takeover: those are Grok's, DSH's and Codex's.
-  expect(menuItems("添加")).toEqual(["手动填写", "导入"]);
+  expect(menuItems("从其他来源添加")).toEqual(["导入"]);
   const settings = await openSettings();
   expect(settings.queryByRole("switch", { name: /接管模型列表/ })).toBeNull();
 
@@ -180,7 +171,6 @@ it("shows pi its own providers and node state, and turns its gateway on and off 
     clientId: "pi",
     expectedConfigRevision: pi.configRevision,
   });
-  expect(screen.queryByText(/已写入 models\.json$/)).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "启用" }));
   await waitFor(() =>
@@ -204,7 +194,7 @@ it("shows pi its own providers and node state, and turns its gateway on and off 
   expect(await screen.findByText("vela 节点被外部修改")).toBeInTheDocument();
   expect(screen.getByText("auth.json 有同名 vela 登录")).toBeInTheDocument();
   // More than one is one line that opens to a row for each.
-  const more = screen.getByRole("button", { name: "展开 3 条" });
+  const more = screen.getByRole("button", { name: "展开 2 条" });
   expect(more).toHaveAttribute("aria-expanded", "false");
   await user.click(more);
   expect(screen.getByRole("button", { name: "收起" })).toHaveAttribute(
@@ -218,7 +208,7 @@ it("writes pi's node again only once the user confirms", async () => {
   const notify = vi.fn();
   pi.pi = info({ node: "managed" });
   render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-  await screen.findByText(/已写入 models\.json$/);
+  await screen.findByText("添加");
   expect(menuItems("pi 更多操作")).toBeNull();
   act(() =>
     mock.listeners.get("gateway-state")?.({
@@ -689,8 +679,7 @@ it("says what stands of pi's web search beside its switch and each provider", ()
   ]);
   expect(
     piWebBackendNotes(backendOf("openai", "codex", { written: true })),
-  ).toEqual(["经 Codex · 已写入"]);
-  // A variable in its place: written, but not told as taken over.
+  ).toEqual(["经 Codex"]);
   expect(
     piWebBackendNotes(
       backendOf("openai", "codex", {
@@ -765,11 +754,11 @@ it("sends pi's web search through the linked gateways with a model for each prov
   const block = await openSettings();
   const toggle = block.getByRole("switch", { name: "pi 网络搜索走 Vela" });
   expect(toggle).not.toBeChecked();
+  // What it writes, and what else goes with it.
   expect(
-    block.getByText(/写入 ~\/\.pi\/agent\/web-search\.json，关闭、断开平台或停用 pi 网关时还原/),
-  ).toBeInTheDocument();
-  expect(
-    block.getByText(/DeepSeek 网页抓取、Gemini 视频与网页读取等共用这组设置的功能也会改走 Vela/),
+    block.getByTitle(
+      /DeepSeek 网页抓取、Gemini 视频与网页读取等也会改走 Vela。写入 ~\/\.pi\/agent\/web-search\.json，关闭、断开平台或停用 pi 网关时还原$/,
+    ),
   ).toBeInTheDocument();
   // Off, no provider is listed.
   expect(block.queryByText("OpenAI 搜索")).toBeNull();
@@ -791,7 +780,7 @@ it("sends pi's web search through the linked gateways with a model for each prov
   });
   expect(toggle).toBeChecked();
   expect(block.getByText("DeepSeek 搜索")).toBeInTheDocument();
-  expect(block.getByText("经 DSH · 已写入")).toBeInTheDocument();
+  expect(block.getByText("经 DSH")).toBeInTheDocument();
   // DeepSeek searches with no model of its own.
   expect(block.queryByRole("combobox", { name: "DeepSeek 搜索模型" })).toBeNull();
   expect(
@@ -860,7 +849,6 @@ it("tells of a variable in place of what was written, and of a link that changes
     block.getByText("环境变量 OPENAI_API_KEY 会覆盖 Vela 写入的配置"),
   ).toBeInTheDocument();
   expect(block.getByText("经 Codex")).toBeInTheDocument();
-  expect(block.queryByText("经 Codex · 已写入")).toBeNull();
   expect(
     block.getByText(
       "环境变量 XDG_CONFIG_HOME 可能让 pi-web-access 改读其他位置的配置",

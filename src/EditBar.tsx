@@ -1,17 +1,10 @@
 import { tr } from "./i18n";
+import { useRef } from "react";
 import { LoaderCircle } from "lucide-react";
-import { confirmAction } from "./confirmation";
+import { useSaveShortcut } from "./config-file";
 import type { Edit } from "./use-edit";
 
-/**
- * What becomes of an edit, at the foot of what is edited: there once
- * something has been changed, and what went wrong with it.
- */
-export default function EditBar({
-  edit: { dirty, busy, failed, error, discard },
-  disabled = false,
-  form,
-}: {
+type Props = {
   edit: Pick<
     Edit<unknown>,
     "dirty" | "busy" | "failed" | "error" | "discard"
@@ -19,8 +12,19 @@ export default function EditBar({
   disabled?: boolean;
   /** The id of the form it saves, where it does not stand in it. */
   form?: string;
-}) {
-  if (!dirty && !busy && !error) return null;
+};
+
+function Bar({
+  edit: { dirty, busy, failed, error, discard },
+  disabled = false,
+  form,
+}: Props) {
+  const save = useRef<HTMLButtonElement>(null);
+  // Pressed as by hand, so that the browser checks the form's fields too. A
+  // dialog over the page has nothing to do with what is edited under it.
+  useSaveShortcut(!busy && !disabled, () => {
+    if (!document.querySelector("dialog[open]")) save.current?.click();
+  });
   return (
     <footer className="edit-bar">
       <span className="edit-bar-note" role={error ? "alert" : undefined}>
@@ -32,13 +36,12 @@ export default function EditBar({
             type="button"
             className="secondary"
             disabled={busy}
-            onClick={async () => {
-              if (await confirmAction(tr`放弃未保存的修改？`)) discard();
-            }}
+            onClick={discard}
           >
             {tr`取消`}
           </button>
           <button
+            ref={save}
             className="primary"
             form={form}
             disabled={busy || disabled}
@@ -50,4 +53,14 @@ export default function EditBar({
       )}
     </footer>
   );
+}
+
+/**
+ * What becomes of an edit, at the foot of what is edited: there once
+ * something has been changed, and what went wrong with it. ⌘S saves it for as
+ * long as it is there, and is left to another one where it is not.
+ */
+export default function EditBar(props: Props) {
+  const { dirty, busy, error } = props.edit;
+  return dirty || busy || error ? <Bar {...props} /> : null;
 }

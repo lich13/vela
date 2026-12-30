@@ -13,7 +13,7 @@ import { hasDrafts } from "./drafts";
 import { forgetLive } from "./live-cache";
 import { refreshPage } from "./page-refresh";
 import { answer, calls, mock } from "./test-bridge";
-import { menuItems, menuOf, pick } from "./test-menu";
+import { addProvider, menuItems, menuOf, pick } from "./test-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway, { type GatewayFocus } from "./Gateway";
 import {
@@ -94,7 +94,7 @@ describe("gateway controls", () => {
       render(<Gateway notify={() => {}} />);
       // Explicit UI selection also covers independent client preferences.
       await screen.findByText("添加");
-      await pick(user, "添加", "手动填写");
+      await addProvider(user);
       const address = screen.getByLabelText(
         client === "codex" ? "base_url" : "ANTHROPIC_BASE_URL",
       );
@@ -194,7 +194,7 @@ describe("gateway controls", () => {
       ),
     );
   });
-  it("renames a provider where its connection is set, and resets it from its menu", async () => {
+  it("renames a provider where its connection is set", async () => {
     const user = userEvent.setup();
     const notify = vi.fn();
     render(<Gateway notify={notify} />);
@@ -220,15 +220,10 @@ describe("gateway controls", () => {
       edit: { op: "saveProvider", id, name: "新的供应商" },
       expectedRevision: state.revision,
     });
-    await more(user, name, "重置熔断");
-    expect(mock.command).toHaveBeenCalledWith("update_gateway", {
-      clientId: "codex",
-      edit: { op: "reset", id },
-      expectedRevision: state.revision,
-    });
   });
 
-  it("tells the quota under the name in the list, and what it is of beside it", async () => {
+  it("tells the quota under the name in the list, and beside it with the cycle there is least left of", async () => {
+    const user = userEvent.setup();
     const p = state.providers[0];
     p.quota = {
       providerId: p.id,
@@ -258,7 +253,26 @@ describe("gateway controls", () => {
           status: "active",
           expiresAt: null,
           active: true,
-          plans: [],
+          plans: [
+            {
+              name: "每日",
+              remaining: 8,
+              used: 2,
+              total: 10,
+              unit: "USD",
+              unlimited: false,
+              resetAt: null,
+            },
+            {
+              name: "每周",
+              remaining: 15,
+              used: 35,
+              total: 50,
+              unit: "USD",
+              unlimited: false,
+              resetAt: new Date(2030, 0, 6, 8).toISOString(),
+            },
+          ],
         },
       ],
       expiresAt: null,
@@ -273,43 +287,38 @@ describe("gateway controls", () => {
       name.compareDocumentPosition(quota) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(quota).toHaveTextContent("剩余 8 USD");
+    const group = within(
+      (await openPane(p.name)).getByRole("region", { name: "额度、并发与 RPM" }),
+    );
     expect(
-      (await openPane(p.name)).getByRole("region", { name: "Pro" }),
+      group.getByText("每周 · 剩余 15 USD · 2030/01/06 08:00:00 重置"),
+    ).toBeInTheDocument();
+    // The rest of it is a press away.
+    await user.click(group.getByRole("button", { name: "剩余 8 USD" }));
+    expect(
+      within(
+        await screen.findByRole("dialog", { name: `${p.name} 额度` }),
+      ).getByRole("region", { name: "Pro" }),
     ).toBeInTheDocument();
   });
 
-  it("shows a provider's quota in full where its amount is pressed, once what is edited is settled", async () => {
+  it("shows a provider's quota in full where its amount is pressed, over what is edited beside the list", async () => {
     const user = userEvent.setup();
     const [first, second] = state.providers;
     render(<Gateway notify={() => {}} />);
     await openPane(first.name, "连接");
-    const amount = (name: string) =>
-      within(
-        within(rowOf(name)).getByLabelText(`${name} 额度`),
-      ).getAllByRole("button")[0];
-    await user.click(amount(second.name));
-    const other = within(
-      await screen.findByRole("region", { name: second.name }),
-    );
-    expect(other.getByRole("tab", { name: "概况" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-
-    // The same provider's, over a form of its own.
-    await openPane(second.name, "连接");
     touch();
-    await user.click(amount(second.name));
-    await answerDraft("取消");
-    expect(screen.getByLabelText("名称")).toHaveValue("fixture-name");
-    await user.click(amount(second.name));
-    await answerDraft("放弃修改");
-    await waitFor(() =>
-      expect(screen.getByRole("tab", { name: "概况" })).toHaveAttribute(
-        "aria-selected",
-        "true",
-      ),
+    await user.click(
+      within(
+        within(rowOf(second.name)).getByLabelText(`${second.name} 额度`),
+      ).getAllByRole("button")[0],
     );
+    await user.click(
+      within(
+        await screen.findByRole("dialog", { name: `${second.name} 额度` }),
+      ).getByRole("button", { name: "关闭" }),
+    );
+    expect(screen.getByLabelText("名称")).toHaveValue("fixture-name");
   });
 
   it("shows the provider it is asked for, on what was asked of it, once", async () => {
@@ -440,7 +449,7 @@ describe("gateway controls", () => {
   it("accepts an optional display name without adding model settings", async () => {
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await pick(user, "添加", "手动填写");
+    await addProvider(user);
     await user.type(screen.getByLabelText("名称"), "主力供应商");
     await user.type(
       screen.getByLabelText("base_url"),
@@ -490,7 +499,7 @@ describe("gateway controls", () => {
   it("keeps a failed provider draft open with its error", async () => {
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await pick(user, "添加", "手动填写");
+    await addProvider(user);
     await user.type(
       screen.getByLabelText("base_url"),
       "http://127.0.0.1:15722/v1",
@@ -802,7 +811,7 @@ describe("client isolation", () => {
     });
     // The page no longer switches Claude Code between official and API settings.
     expect(screen.queryByLabelText("Claude 配置来源")).not.toBeInTheDocument();
-    await pick(user, "添加", "手动填写");
+    await addProvider(user);
     const dialog = screen.getByRole("dialog", { name: "添加供应商" });
     const base = within(dialog).getByLabelText("ANTHROPIC_BASE_URL");
     const token = within(dialog).getByLabelText("ANTHROPIC_AUTH_TOKEN");
@@ -863,7 +872,7 @@ it("keeps one icon-bearing testing entry per provider and removes global testing
   const pane = await openPane(name);
   const entry = pane.getByRole("button", { name: `${name} 连接测试` });
   expect(entry.querySelector("svg")).not.toBeNull();
-  expect(screen.getAllByRole("button", { name: /测试$/ })).toEqual([entry]);
+  expect(screen.getAllByRole("button", { name: /连接测试$/ })).toEqual([entry]);
 });
 
 it.each([
@@ -970,8 +979,21 @@ it.each([
     await user.click(pane.getByLabelText(`${name} 更多操作`));
     expect(menuItems(`${name} 更多操作`)).toEqual([
       "移出自动队列",
-      "重置熔断",
+      ...(state.mode === "auto" ? ["只用这家（切到手动）"] : []),
+      "移到队首",
+      "上移",
+      "下移",
+      "测试",
+      "重命名",
+      "编辑连接",
+      "并发与 RPM",
+      ...(clientId === "dsh" ? [] : ["白名单"]),
+      ...(clientId === "dsh" || clientId === "claude" ? ["模型映射"] : []),
+      "复制地址",
       "创建副本",
+      "刷新额度",
+      "查看用量",
+      "查看日志",
       "删除",
     ]);
     await user.click(pane.getByLabelText(`${name} 更多操作`));
@@ -1000,7 +1022,7 @@ it.each([
 it("asks of a provider that is not saved yet what it is reached by and used for alone", async () => {
   const user = userEvent.setup();
   render(<Gateway notify={() => {}} />);
-  await pick(user, "添加", "手动填写");
+  await addProvider(user);
   const dialog = await screen.findByRole("dialog", { name: "添加供应商" });
   expect(
     within(within(dialog).getByRole("tablist"))
@@ -1320,7 +1342,7 @@ it("opens the model mapping tab for DSH model rules on request", async () => {
   ).toHaveAttribute("aria-selected", "true");
 });
 
-it("asks where a copy goes once there is another instance, and names only the provider", async () => {
+it("lists the other instances a copy can go to, and names only the provider to them", async () => {
   const { setInstanceState } = await import("./instance");
   const local = instanceState();
   setInstanceState({ ...local, machines: [tokyo] });
@@ -1329,11 +1351,7 @@ it("asks where a copy goes once there is another instance, and names only the pr
     const notify = vi.fn();
     render(<Gateway notify={notify} />);
     const { id, name } = state.providers[0];
-    const open = async () => {
-      await more(user, name, "创建副本");
-      return within(await screen.findByRole("dialog", { name: "创建副本" }));
-    };
-    await user.click((await open()).getByRole("button", { name: "东京" }));
+    await more(user, name, "创建副本到「东京」");
     await waitFor(() =>
       expect(notify).toHaveBeenCalledWith("已在「东京」创建副本"),
     );
@@ -1343,9 +1361,7 @@ it("asks where a copy goes once there is another instance, and names only the pr
       instance: "local",
       target: "m1",
     });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-
-    await user.click((await open()).getByRole("button", { name: "此实例" }));
+    await more(user, name, "创建副本到此实例");
     await waitFor(() => expect(notify).toHaveBeenCalledWith("已创建副本"));
     expect(mock.command).toHaveBeenCalledWith("update_gateway", {
       clientId: "codex",
@@ -1486,8 +1502,7 @@ it.each(["codex", "claude", "grok", "dsh"] as const)(
     ).not.toBeInTheDocument();
     expect(screen.queryByText("各 profile 当前配置")).not.toBeInTheDocument();
     expect(screen.queryByText("fixture-profile-model")).not.toBeInTheDocument();
-    expect(menuItems("添加")).toEqual([
-      "手动填写",
+    expect(menuItems("从其他来源添加")).toEqual([
       "DeepSeek 官方 Key",
       ...(clientId === "grok" || clientId === "dsh" ? ["导入并接入"] : []),
     ]);
@@ -1890,7 +1905,7 @@ describe("DSH profiles on the gateway page", () => {
       render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
       if (entry === "启用")
         await user.click(await screen.findByRole("button", { name: entry }));
-      else await pick(user, "添加", entry);
+      else await pick(user, "从其他来源添加", entry);
       await waitFor(() =>
         expect(notify).toHaveBeenCalledWith("DSH 已接入，自动切换已启用"),
       );
@@ -2158,11 +2173,10 @@ describe("a provider kept for what it takes over", () => {
         special.getByRole("button", { name: "DeepSeek 已入队" }),
       ).toBeEnabled();
       expect(pane.queryByRole("button", { name: /^(已?选择)$/ })).toBeNull();
-      expect(menuItems("DeepSeek 更多操作")).toEqual([
-        "重置熔断",
-        "创建副本",
-        "删除",
-      ]);
+      const items = menuItems("DeepSeek 更多操作");
+      expect(items).toContain("移出自动队列");
+      expect(items).not.toContain("选择");
+      expect(items).not.toContain("只用这家（切到手动）");
     }
     expect(numbers()).toEqual([null, "P1", "P2"]);
     await user.click(special.getByRole("button", { name: "DeepSeek 已入队" }));
@@ -2193,7 +2207,6 @@ describe("the one thing a row does", () => {
       expectedRevision: state.revision,
     });
     await openPane(name());
-    expect(menuItems(`${name()} 更多操作`)).not.toContain("加入自动队列");
     await more(user, name(), "只用这家（切到手动）");
     expect(calls("update_gateway")[1][1]).toEqual({
       clientId: "codex",
@@ -2366,7 +2379,7 @@ describe("DeepSeek's own key", () => {
       page(clientId);
       render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
       await screen.findByText("添加");
-      expect(menuItems("添加")).toContain(entry);
+      expect(menuItems("从其他来源添加")).toContain(entry);
     },
   );
 
@@ -2377,9 +2390,8 @@ describe("DeepSeek's own key", () => {
       render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
       await screen.findByText("添加");
       expect(screen.queryByText(entry)).toBeNull();
-      // agy's one way to add a provider is a button of its own.
-      expect(menuItems("添加")).toEqual(
-        clientId === "pi" ? ["手动填写", "导入"] : null,
+      expect(menuItems("从其他来源添加")).toEqual(
+        clientId === "pi" ? ["导入"] : null,
       );
     },
   );
@@ -2399,7 +2411,7 @@ describe("DeepSeek's own key", () => {
         enabledClients={["codex", "claude", "agy", "pi"]}
       />,
     );
-    await pick(user, "添加", entry);
+    await pick(user, "从其他来源添加", entry);
     const dialog = within(
       await screen.findByRole("dialog", { name: "添加 DeepSeek Key" }),
     );
