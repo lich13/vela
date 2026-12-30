@@ -159,7 +159,8 @@ async fn each_class_is_told_in_words_that_are_read_as_it_wherever_they_are_said(
                     message,
                     ..details.clone()
                 };
-                let response = reply::refused(call, None, &details, false, None, None);
+                let response =
+                    reply::refused(call, None, &details, false, None, Default::default());
                 let (parts, body) = response.into_parts();
                 let body = body.collect().await.unwrap().to_bytes();
                 assert_eq!(
@@ -960,6 +961,54 @@ async fn an_upstream_s_chinese_errors_reach_codex_in_english_on_its_socket() {
     }
 }
 
+/// When a limit is over is not when to ask again: Codex tells its user the
+/// one, and a refusal inside an answer sent as a success says both.
+#[tokio::test]
+async fn a_limit_inside_a_success_is_told_with_the_time_the_provider_resets_it() {
+    use super::test_support::{form, loopback};
+    let resets = crate::storage::now_secs() + 60;
+    for (named, again, told) in [
+        (json!({"resets_at": resets}), "300", Some(resets)),
+        (json!({"retry_after": u64::MAX}), "300", None),
+    ] {
+        let mut error = json!({"type": "usage_limit_reached", "message": "已达到使用上限"});
+        error
+            .as_object_mut()
+            .unwrap()
+            .extend(named.as_object().unwrap().clone());
+        let upstream = loopback::serve(move |_| {
+            let body = json!({ "error": error }).to_string();
+            async move {
+                Response::builder()
+                    .header("content-type", "application/json")
+                    .header("retry-after", again)
+                    .body(replay::full(body))
+                    .unwrap()
+            }
+        })
+        .await;
+        let (dir, gateway) =
+            loopback::fixture(vec![format!("http://127.0.0.1:{upstream}/v1")]).await;
+        // Asked for whole answers, the gateway does not wait the limit out.
+        let provider = gateway.view().providers[0].clone();
+        let whole = json!({"id": provider.id, "baseUrl": provider.base_url, "token": "", "bufferCompleteResponse": true});
+        loopback::update(&gateway, &dir, form(whole));
+        let mut settings = gateway.view().settings;
+        settings.max_retries = 0;
+        loopback::update(&gateway, &dir, super::Edit::Settings { settings });
+        loopback::start(&gateway, &dir).await;
+        let request = json!({"model": "fixture-model", "input": "fixture"});
+        let response = loopback::request(&gateway, "fixture-limit", request.to_string()).await;
+        assert_eq!(response.status(), 429);
+        let wait = response.headers()["retry-after"].clone();
+        let said = loopback::response_value(response).await;
+        assert_eq!(said["error"]["type"], "usage_limit_reached", "{said}");
+        assert_eq!(said["error"]["resets_at"].as_u64(), told, "{said}");
+        assert_eq!(wait == "300", told.is_some(), "{wait:?}");
+        gateway.stop().await.unwrap();
+    }
+}
+
 /// A part of a second is told as a whole one: a client is not to ask again
 /// before the provider would have it.
 #[test]
@@ -969,8 +1018,11 @@ fn a_wait_is_told_in_whole_seconds_that_do_not_fall_short_of_it() {
         ..Default::default()
     };
     for (wait, told) in [(1250, "2"), (2000, "2"), (0, "1")] {
-        let wait = Some(Duration::from_millis(wait));
-        let response = reply::refused(Call::Responses, None, &details, false, None, wait);
+        let again = reply::Again {
+            wait: Some(Duration::from_millis(wait)),
+            ..Default::default()
+        };
+        let response = reply::refused(Call::Responses, None, &details, false, None, again);
         assert_eq!(response.headers()["retry-after"], told);
     }
 }

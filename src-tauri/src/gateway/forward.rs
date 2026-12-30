@@ -15,7 +15,7 @@ use super::{
     replay::{self, Replay, WireBody},
     reply::{
         answer, count_tokens_not_found, internal, is_count_tokens_path, is_messages_path,
-        quota_spent, refused, rejection, words,
+        quota_spent, refused, rejection, words, Again,
     },
     routing::{self, Requirement},
     upstream::{upstream_request, Unbuilt},
@@ -1002,6 +1002,7 @@ impl Exchange<'_> {
         probe: bool,
     ) -> End {
         let route = attempt.route.clone();
+        let resets_at = attempt.protocol.observation.resets_at;
         let infinite = route.endless();
         let can_retry = infinite || self.trail.ordinary_attempts <= self.settings.max_retries;
         let source = CapacitySource {
@@ -1121,7 +1122,10 @@ impl Exchange<'_> {
                     kind,
                     &details,
                     false,
-                    retry_after,
+                    Again {
+                        wait: retry_after,
+                        resets_at,
+                    },
                 ));
             }
         };
@@ -3119,7 +3123,10 @@ impl Exchange<'_> {
                 code::UPSTREAM_REJECTED,
                 &details,
                 model_unavailable,
-                attempt.protocol.observation.retry_after,
+                Again {
+                    wait: attempt.protocol.observation.retry_after,
+                    resets_at: attempt.protocol.observation.resets_at,
+                },
             )));
         }
         let Attempt {
@@ -3269,7 +3276,10 @@ impl Exchange<'_> {
                 &protocol.observation.error,
                 initial_model_error,
                 None,
-                cooldown,
+                Again {
+                    wait: cooldown,
+                    resets_at: protocol.observation.resets_at,
+                },
             ));
             if !policy.retryable && !initial_compact_error {
                 self.trail

@@ -1255,10 +1255,31 @@ pub fn model_error(value: &Value) -> bool {
     envelope(value, false, 0)
         .is_some_and(|e| classification(e).0 == Some(ErrorBasis::ModelUnavailable))
 }
+/// The last moment a date can be written of, the end of the year 9999.
+pub(super) const LAST_MOMENT: u64 = 253_402_300_799;
+/// When the error of an event, or of an answer sent as a success, says that
+/// its limit is over, in seconds since 1970.
+pub(super) fn resets_at(value: &Value) -> Option<u64> {
+    reset_field(envelope(value, false, 0)?)
+}
+fn reset_field(error: &Value) -> Option<u64> {
+    let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok());
+    ["resets_at", "reset_at", "reset_at_unix"]
+        .into_iter()
+        .filter_map(|key| error.get(key))
+        .filter_map(|value| {
+            number(value).or_else(|| {
+                chrono::DateTime::parse_from_rfc3339(value.as_str()?)
+                    .ok()
+                    .and_then(|date| u64::try_from(date.timestamp()).ok())
+            })
+        })
+        .filter(|at| *at <= LAST_MOMENT)
+        .max()
+}
 /// Explicit retry/reset fields from an error envelope. Free-form text
 /// and successful response content are never interpreted as timing evidence.
 fn retry_after_fields(error: &Value) -> Option<std::time::Duration> {
-    let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok());
     let relative = ["retry_after", "retry_after_seconds", "resets_in_seconds"]
         .into_iter()
         .filter_map(|key| error.get(key))
@@ -1271,19 +1292,7 @@ fn retry_after_fields(error: &Value) -> Option<std::time::Duration> {
         })
         .max();
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    let absolute = ["resets_at", "reset_at", "reset_at_unix"]
-        .into_iter()
-        .filter_map(|key| error.get(key))
-        .filter_map(|value| {
-            number(value).or_else(|| {
-                chrono::DateTime::parse_from_rfc3339(value.as_str()?)
-                    .ok()
-                    .and_then(|date| u64::try_from(date.timestamp()).ok())
-            })
-        })
-        .filter(|at| *at <= 253_402_300_799)
-        .map(|at| at.saturating_sub(now))
-        .max();
+    let absolute = reset_field(error).map(|at| at.saturating_sub(now));
     let nested = error
         .get("details")
         .and_then(Value::as_array)

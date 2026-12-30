@@ -3,6 +3,7 @@
 use super::{
     attempt::told_seconds,
     english::{english, sentence, English},
+    failure_policy,
     held_stream::{openai_error_code, Call},
     replay::{self, WireBody},
 };
@@ -222,6 +223,14 @@ fn refusal_code(status: u16, basis: Option<ErrorBasis>) -> &'static str {
         _ => openai_error_code(status),
     }
 }
+/// When a provider says it may be asked again, and when the limit it refused
+/// by is over.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Again {
+    pub(super) wait: Option<Duration>,
+    /// In seconds since 1970.
+    pub(super) resets_at: Option<u64>,
+}
 /// A provider's refusal in the protocol's shape: under `status`, or where it
 /// came inside a response sent as a success, under the one a refusal of its
 /// class has, with its type and code; in the provider's words where it gave
@@ -232,7 +241,7 @@ pub(super) fn refused(
     details: &Details,
     model_unavailable: bool,
     otherwise: Option<English>,
-    wait: Option<Duration>,
+    again: Again,
 ) -> Response<WireBody> {
     fn given(text: &Option<String>) -> Option<&str> {
         text.as_deref().map(str::trim).filter(|s| !s.is_empty())
@@ -251,14 +260,20 @@ pub(super) fn refused(
         .or(otherwise.as_ref().map(English::as_str))
         .unwrap_or(sentence(basis));
     let mut body = call.answer(status, kind, message);
-    let wait = wait.map(|wait| told_seconds(wait).max(1));
+    let wait = again.wait.map(|wait| told_seconds(wait).max(1));
     if matches!(call, Call::Responses | Call::Chat) {
         body["error"]["code"] = given(&details.upstream_code)
             .unwrap_or(refusal_code(status, basis))
             .into();
-        // Codex tells its user by this alone when a usage limit is over.
-        if let Some(wait) = wait.filter(|_| basis == Some(ErrorBasis::UsageLimit)) {
-            body["error"]["resets_at"] = (crate::storage::now_secs() + wait).into();
+        // Codex tells its user by this alone when a usage limit is over. Not
+        // told by the provider, it is over when that may be asked again.
+        let resets_at = again.resets_at.or_else(|| {
+            let wait = wait.filter(|_| basis == Some(ErrorBasis::UsageLimit))?;
+            let at = crate::storage::now_secs().checked_add(wait)?;
+            (at <= failure_policy::LAST_MOMENT).then_some(at)
+        });
+        if let Some(at) = resets_at {
+            body["error"]["resets_at"] = at.into();
         }
     }
     let mut response = Response::builder()
@@ -280,7 +295,7 @@ pub(super) fn rejection(
     kind: &'static str,
     details: &Details,
     model_unavailable: bool,
-    wait: Option<Duration>,
+    again: Again,
 ) -> Response<WireBody> {
     let failed = status.filter(|status| *status >= 400).or(kind
         .ends_with("TIMEOUT")
@@ -292,14 +307,14 @@ pub(super) fn rejection(
             details,
             model_unavailable,
             broken(kind),
-            wait,
+            again,
         );
         let ended = header::HeaderValue::from_static("false");
         response.headers_mut().insert("x-should-retry", ended);
         return response;
     }
     if failed.is_none() && kind == code::UPSTREAM_REJECTED {
-        return refused(call, None, details, model_unavailable, None, wait);
+        return refused(call, None, details, model_unavailable, None, again);
     }
     let status = failed.and_then(|status| StatusCode::from_u16(status).ok());
     error(

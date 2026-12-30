@@ -27,6 +27,9 @@ pub struct Observation {
     pub incomplete_reason: Option<String>,
     pub expects_terminal: bool,
     pub retry_after: Option<std::time::Duration>,
+    /// When the provider says the limit it refused by is over, which is not
+    /// when it may be asked again: `retry_after` is the longest of the waits.
+    pub resets_at: Option<u64>,
     pub capacity_error: bool,
     pub search_content: bool,
     /// Whether a response read whole holds what a web search is asked for:
@@ -244,6 +247,7 @@ impl Observation {
         if has_error {
             self.error = details;
             self.retry_after = self.retry_after.max(retry);
+            self.resets_at = super::failure_policy::resets_at(outer).or(self.resets_at);
         }
         if let Some(id) = response_id {
             self.response_id = Some(id.into());
