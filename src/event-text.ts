@@ -1,5 +1,6 @@
 import { said, tr } from "./i18n";
 import type { EventRecord } from "./EventLog";
+import type { ErrorResponse, FailureRule } from "./failure-policy-types";
 import { limitLabel, quotaCheckLabel } from "./limit-labels";
 import { routingOutcome } from "./routing-labels";
 
@@ -115,6 +116,23 @@ export function summaryMessage(r: EventRecord) {
     .filter((v, i, all) => v && all.indexOf(v) === i)
     .join(" · ");
 }
+
+/** A rule to tell the same error by; null where there is nothing to tell it by. */
+export const ruleOf = (r: EventRecord): Partial<FailureRule> | null =>
+  r.origin === "upstream" &&
+  (r.details?.upstreamCode || r.details?.message || r.details?.upstreamType)
+    ? {
+        value: r.details.upstreamCode ?? "",
+        matchKind: r.details.upstreamCode ? "code" : "keyword",
+        category: r.details.errorBasis ?? "",
+      }
+    : null;
+
+export const headersText = ({ headers }: ErrorResponse) =>
+  headers.map(({ name, value }) => `${name}: ${value}`).join("\n");
+/** All an upstream answered, as it is copied. */
+export const responseText = (raw: ErrorResponse) =>
+  [headersText(raw), raw.body].filter(Boolean).join("\n\n");
 
 export function summary(r: EventRecord) {
   return [primaryCode(r), summaryMessage(r)]

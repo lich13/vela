@@ -40,6 +40,8 @@ export type Destination =
         id: string | null;
         clientId: ClientId;
         providerId: string | null;
+        /** Of these alone: why they went wrong. */
+        reason?: string;
         at?: number;
       };
     };

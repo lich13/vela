@@ -108,9 +108,7 @@
   }
 
   .platform-name strong,
-  .platform-name small,
-  .platform-exit-name,
-  .platform-exit small {
+  .platform-name small {
     display: block;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -122,8 +120,7 @@
     line-height: 17px;
   }
 
-  .platform-name small,
-  .platform-exit small {
+  .platform-name small {
     color: var(--muted);
     font-size: var(--text-xs);
     line-height: 15px;
@@ -143,7 +140,10 @@
 
   .platform-exit {
     min-width: 0;
+    overflow: hidden;
     line-height: 17px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   select.platform-exit {
@@ -259,107 +259,71 @@
     font-size: var(--text-sm);
   }
 
-  .quota-client {
-    padding: 8px 12px 10px;
-  }
-
-  .quota-client h3 {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: var(--text-sm);
-  }
-
+  /* An account to a line; what is left of it goes under its name where both do
+     not fit. */
   .quota-account {
-    margin-top: 6px;
-    padding-left: 15px;
-  }
-
-  .quota-account-name {
     display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    width: 100%;
+    padding: 7px 12px;
     font-size: var(--text-sm);
+    text-align: left;
   }
 
-  .quota-account-name > span:first-child {
+  button.quota-account:hover {
+    background: var(--hover);
+  }
+
+  .quota-account > .dot {
+    align-self: center;
+  }
+
+  .quota-account > strong {
+    font-weight: 500;
+  }
+
+  .quota-name {
+    flex: 0 1 auto;
+    min-width: 40px;
+    max-width: 180px;
     overflow: hidden;
+    color: var(--muted);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .quota-account-name small {
+  .quota-account small {
     color: var(--muted);
     font-size: var(--text-xs);
-  }
-
-  .quota-account > p {
-    margin: 2px 0 0;
-    font-size: var(--text-sm);
   }
 
   .quota-account > .quota-periods {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    gap: 6px 16px;
-    margin-top: 4px;
-  }
-
-  .quota-period {
-    --quota-tone: var(--muted);
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
-    gap: 3px 6px;
-    font-size: var(--text-xs);
+    justify-content: flex-end;
+    gap: 2px 12px;
+    margin-left: auto;
+    color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
 
-  .quota-period[data-tone="healthy"] {
-    --quota-tone: var(--success);
-  }
-
-  .quota-period[data-tone="warning"] {
-    --quota-tone: var(--warning);
-  }
-
-  .quota-period[data-tone="danger"] {
-    --quota-tone: var(--error);
-  }
-
-  .quota-period > span {
-    color: var(--muted);
+  .quota-period {
+    white-space: nowrap;
   }
 
   .quota-period strong {
-    font-size: var(--text-sm);
+    color: var(--ink);
     font-weight: 600;
   }
 
-  .quota-period:is([data-tone="warning"], [data-tone="danger"]) strong {
-    color: var(--quota-tone);
+  .quota-period[data-tone="warning"] strong {
+    color: var(--warning);
   }
 
-  .quota-period small {
-    margin-left: auto;
-    color: var(--muted);
-    font-size: var(--text-xs);
-  }
-
-  .quota-period [role="meter"] {
-    flex-basis: 100%;
-    height: 4px;
-    overflow: hidden;
-    border-radius: var(--radius-pill);
-    background: var(--pressed);
-  }
-
-  .quota-period i {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: var(--quota-tone);
+  .quota-period[data-tone="danger"] strong {
+    color: var(--error);
   }
 
   .fault {
@@ -373,11 +337,11 @@
     background: var(--hover);
   }
 
-  .fault:first-child {
+  .overview-columns .group > button:first-child {
     border-radius: var(--radius-md) var(--radius-md) 0 0;
   }
 
-  .fault:last-child {
+  .overview-columns .group > button:last-child {
     border-radius: 0 0 var(--radius-md) var(--radius-md);
   }
 

@@ -1,49 +1,32 @@
 import { tr } from "./i18n";
+import { useState } from "react";
 import { CircleCheck } from "lucide-react";
 import { command } from "./bridge";
+import { openMenu } from "./context-menu";
 import type { Go } from "./destination";
-import { primaryCode, summaryMessage } from "./event-text";
+import { platform } from "./event-labels";
+import { eventItems } from "./event-menu";
+import type { EventRecord } from "./EventLog";
+import { primaryCode, ruleOf, summaryMessage } from "./event-text";
+import FailureRuleDialog from "./FailureRuleDialog";
 import { gateways } from "./gateway-actions";
 import { live } from "./live";
 import { shortTime } from "./short-time";
-import { GATEWAY_CLIENTS, type ClientId } from "./types";
+import { useTransientError } from "./transient-error";
+import { errorOf } from "./types";
 import { clientName } from "./usage-types";
 
 const LISTED = 5;
-/** What a row says of an event; the log holds what the upstream answered. */
-type Fault = {
-  id: string;
-  /** Unix milliseconds. */
-  at: number;
-  count: number;
-  clientId: ClientId | null;
-  providerId: string | null;
-  code: string;
-  text: string;
-  serious: boolean;
-};
 let due: ReturnType<typeof setTimeout> | undefined;
 
 /** The last failures of the providers, the newest first. */
-export const faults = live<void, Fault[]>({
+export const faults = live<void, EventRecord[]>({
   read: async () => {
     const page = await command("get_app_events", {
       filter: { origin: "upstream", page: 1 },
     });
     if (page.error) throw { message: page.error };
-    return page.items
-      .filter((r) => r.level !== "info")
-      .slice(0, LISTED)
-      .map((r) => ({
-        id: r.id,
-        at: r.lastAt * 1000,
-        count: r.count,
-        clientId: GATEWAY_CLIENTS.find((id) => id === r.clientId) ?? null,
-        providerId: r.providerId,
-        code: r.status === null ? primaryCode(r) : String(r.status),
-        text: summaryMessage(r).slice(0, 160),
-        serious: r.level === "error",
-      }));
+    return page.items.filter((r) => r.level !== "info").slice(0, LISTED);
   },
   watch: (held) => ({
     // They come in bursts, one for every request that failed.
@@ -67,13 +50,36 @@ export default function OverviewFaults({
   go: Go;
 }) {
   const { value, error, refresh } = faults.use();
-  const provider = (fault: Fault) =>
-    (fault.clientId &&
-      gateways
-        .entry(fault.clientId)
-        .get()
-        ?.providers.find((p) => p.id === fault.providerId)?.name) ||
-    (fault.providerId ? tr`供应商 ${fault.providerId.slice(0, 8)}` : "");
+  const [failure, setFailure] = useTransientError();
+  /** The failure a rule is being written for. */
+  const [ruled, setRuled] = useState<EventRecord | null>(null);
+  const known = (r: EventRecord) => {
+    const clientId = platform(r.clientId);
+    return clientId
+      ? gateways
+          .entry(clientId)
+          .get()
+          ?.providers.find((p) => p.id === r.providerId)
+      : undefined;
+  };
+  const provider = (r: EventRecord) =>
+    known(r)?.name ??
+    (r.providerId ? tr`供应商 ${r.providerId.slice(0, 8)}` : "");
+  /** The log of what `of` narrows it to, or with one event of it open. */
+  const log = (
+    r: EventRecord,
+    of: { id?: string; providerId?: string | null; reason?: string },
+  ) => {
+    const clientId = platform(r.clientId);
+    go(
+      clientId
+        ? {
+            page: "logs",
+            event: { id: null, providerId: null, ...of, clientId },
+          }
+        : { page: "logs" },
+    );
+  };
   return (
     <section className="overview-faults" aria-label={tr`最近异常`}>
       <div className="group-heading">
@@ -87,6 +93,11 @@ export default function OverviewFaults({
         </button>
       </div>
       <div className="group">
+        {failure && (
+          <p className="form-error" role="alert">
+            {failure}
+          </p>
+        )}
         {error && !offline && (
           <p className="form-error" role="alert">
             {error}
@@ -110,46 +121,66 @@ export default function OverviewFaults({
             <p>{tr`没有上游异常`}</p>
           </div>
         )}
-        {value?.map((fault) => (
-          <button
-            key={fault.id}
-            type="button"
-            className="fault"
-            data-client={fault.clientId ?? undefined}
-            title={fault.text}
-            onClick={() =>
-              go(
-                fault.clientId
-                  ? {
-                      page: "logs",
-                      event: {
-                        id: fault.id,
-                        clientId: fault.clientId,
-                        providerId: fault.providerId,
-                      },
-                    }
-                  : { page: "logs" },
-              )
-            }
-          >
-            <span className="fault-head">
-              <span className="dot" />
-              <strong>
-                {provider(fault) ||
-                  (fault.clientId ? clientName(fault.clientId) : tr`应用`)}
-              </strong>
-              <span className={`tag ${fault.serious ? "error" : "warning"}`}>
-                {fault.code}
+        {value?.map((r) => {
+          const clientId = platform(r.clientId);
+          const text = summaryMessage(r).slice(0, 160);
+          const at = r.lastAt * 1000;
+          const open = () => log(r, { id: r.id, providerId: r.providerId });
+          return (
+            <button
+              key={r.id}
+              type="button"
+              className="fault"
+              data-client={clientId ?? undefined}
+              title={text}
+              onClick={open}
+              onContextMenu={(e) =>
+                openMenu(
+                  e,
+                  eventItems({
+                    event: r,
+                    // Until its gateway is read it is taken to be there.
+                    gone:
+                      clientId !== null &&
+                      gateways.entry(clientId).get() !== undefined &&
+                      !known(r),
+                    go,
+                    open,
+                    ofProvider: () => log(r, { providerId: r.providerId }),
+                    ofReason: () => log(r, { reason: r.reason }),
+                    addRule: () => setRuled(r),
+                    failed: (e) => setFailure(errorOf(e).message),
+                  }),
+                )
+              }
+            >
+              <span className="fault-head">
+                <span className="dot" />
+                <strong>
+                  {provider(r) || (clientId ? clientName(clientId) : tr`应用`)}
+                </strong>
+                <span
+                  className={`tag ${r.level === "error" ? "error" : "warning"}`}
+                >
+                  {r.status ?? primaryCode(r)}
+                </span>
+                {r.count > 1 && <small>×{r.count}</small>}
+                <time dateTime={new Date(at).toISOString()}>
+                  {shortTime(at)}
+                </time>
               </span>
-              {fault.count > 1 && <small>×{fault.count}</small>}
-              <time dateTime={new Date(fault.at).toISOString()}>
-                {shortTime(fault.at)}
-              </time>
-            </span>
-            <span className="fault-text">{fault.text}</span>
-          </button>
-        ))}
+              <span className="fault-text">{text}</span>
+            </button>
+          );
+        })}
       </div>
+      {ruled && (
+        <FailureRuleDialog
+          clientId={platform(ruled.clientId)!}
+          initial={ruleOf(ruled)!}
+          close={() => setRuled(null)}
+        />
+      )}
     </section>
   );
 }

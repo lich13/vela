@@ -2,6 +2,7 @@ import { listOf, said, tr } from "./i18n";
 import { RefreshCw } from "lucide-react";
 import { command } from "./bridge";
 import type { OfficialQuota } from "./bridge-contracts";
+import type { Go } from "./destination";
 import { currentInstance } from "./instance";
 import { officialQuota } from "./official-quota";
 import { shortTime } from "./short-time";
@@ -19,34 +20,28 @@ function Remaining({ label, period }: { label: string; period: Period }) {
   const left = Number.isFinite(told) ? Math.max(0, Math.min(100, told)) : null;
   const end = period.bounds?.end;
   return (
-    <div
+    <span
       className="quota-period"
       data-tone={left === null ? "unknown" : quotaTone(left)}
       title={end == null ? tr`未返回重置时间` : tr`${date(end)} 重置`}
     >
-      <span>{label}</span>
-      <strong>{left === null ? "—" : `${Math.round(left)}%`}</strong>
-      {end != null && <small>{tr`${shortTime(end)} 重置`}</small>}
-      <div
-        role="meter"
-        aria-label={tr`${label} 剩余`}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={left ?? undefined}
-      >
-        <i style={{ width: `${left ?? 0}%` }} />
-      </div>
-    </div>
+      {label} <strong>{left === null ? "—" : `${Math.round(left)}%`}</strong>
+    </span>
   );
 }
 
+/** What is left of an account, in a line that leads to where it is kept. */
 function Account({
+  client,
   account,
-  several,
+  current,
+  go,
 }: {
+  client: Client["client"];
   account: TrayQuotaAccount;
-  /** There are others: which of them is signed in is told. */
-  several: boolean;
+  /** It is told apart from others as the one signed in. */
+  current: boolean;
+  go: Go;
 }) {
   const periods = account.tracks.flatMap((track) =>
     track.periods.map((period) => ({
@@ -54,36 +49,77 @@ function Account({
       label: [track.name, period.label].map(said).filter(Boolean).join(" "),
     })),
   );
-  return (
-    <div className="quota-account">
-      <div className="quota-account-name">
-        <span title={account.name ?? undefined}>{account.name ?? tr`账号`}</span>
-        {account.plan && <span className="tag">{account.plan}</span>}
-        {several && account.current && <small>{tr`当前`}</small>}
+  const name = account.name ?? tr`账号`;
+  const line = (
+    <>
+      <span className="dot" />
+      <strong>{clientName(client)}</strong>
+      <span className="quota-name" title={name}>
+        {name}
+      </span>
+      {account.plan && <span className="tag">{account.plan}</span>}
+      {current && <small>{tr`当前`}</small>}
+      <span className="quota-periods">
+        {periods.map(({ label, period }) => (
+          <Remaining key={label} label={label} period={period} />
+        ))}
+        {account.note ? (
+          <span className={account.expired ? "error" : undefined}>
+            {said(account.note)}
+          </span>
+        ) : (
+          !periods.length && tr`尚未查询`
+        )}
+      </span>
+    </>
+  );
+  // Grok's login is the CLI's own: Vela keeps no accounts of it.
+  if (client === "grok")
+    return (
+      <div className="quota-account" data-client={client}>
+        {line}
       </div>
-      {account.note && (
-        <p className={account.expired ? "form-error" : "muted"}>
-          {said(account.note)}
-        </p>
-      )}
-      {periods.length > 0 ? (
-        <div className="quota-periods">
-          {periods.map(({ label, period }) => (
-            <Remaining key={label} label={label} period={period} />
-          ))}
-        </div>
-      ) : (
-        !account.note && <p className="muted">{tr`尚未查询`}</p>
-      )}
-    </div>
+    );
+  return (
+    <button
+      type="button"
+      className="quota-account"
+      data-client={client}
+      onClick={() =>
+        go({
+          page: "accounts",
+          clientId: client === "antigravity" ? "agy" : client,
+        })
+      }
+    >
+      {line}
+    </button>
   );
 }
+
+/**
+ * The logins a platform is told by: of Codex and Antigravity, which have one
+ * in use at a time, that one, where it is known which it is.
+ */
+const shownOf = ({ client, accounts }: Client) => {
+  const current =
+    client === "codex" || client === "antigravity"
+      ? accounts.filter((a) => a.current)
+      : [];
+  return current.length ? current : accounts;
+};
 
 /**
  * The official accounts' quota as the tray menu last read it. Only the button
  * here asks the accounts' services, as opening that menu does.
  */
-export default function OverviewQuota({ offline }: { offline: boolean }) {
+export default function OverviewQuota({
+  offline,
+  go,
+}: {
+  offline: boolean;
+  go: Go;
+}) {
   const instance = currentInstance();
   const { value, error: readError } = officialQuota.use(instance);
   const [error, setError] = useTransientError();
@@ -104,11 +140,21 @@ export default function OverviewQuota({ offline }: { offline: boolean }) {
         ...(failures.get(client.error) ?? []),
         client,
       ]);
-  const listed = clients.filter((c) => c.accounts.length > 0);
+  const listed = clients.flatMap((client) => {
+    const accounts = shownOf(client);
+    // Where all are in use, or none is known to be, there is none to tell.
+    const some =
+      accounts.some((a) => a.current) && accounts.some((a) => !a.current);
+    return accounts.map((account) => ({
+      client: client.client,
+      account,
+      current: some && account.current,
+    }));
+  });
   const asked = clients.some((c) => c.asked);
   const read = Math.max(
     0,
-    ...listed.flatMap((c) => c.accounts.map((a) => a.refreshedAt ?? 0)),
+    ...listed.map(({ account }) => account.refreshedAt ?? 0),
   );
   const button = (
     <button
@@ -146,37 +192,24 @@ export default function OverviewQuota({ offline }: { offline: boolean }) {
               : said(text)}
           </p>
         ))}
-        {listed.map(({ client, accounts }) => (
-          <section
-            key={client}
-            className="quota-client"
-            data-client={client}
-            aria-label={tr`${clientName(client)} 官方额度`}
-          >
-            <h3>
-              <span className="dot" />
-              {clientName(client)}
-            </h3>
-            {accounts.map((account) => (
-              <Account
-                key={account.id}
-                account={account}
-                several={accounts.length > 1}
-              />
-            ))}
-          </section>
+        {listed.map(({ client, account, current }) => (
+          <Account
+            key={`${client}:${account.id}`}
+            client={client}
+            account={account}
+            current={current}
+            go={go}
+          />
         ))}
         {value && !listed.length && !failures.size && (
           <div className="empty">
-            {asked ? (
-              <p>{tr`各客户端都没有已登录的官方账号`}</p>
-            ) : reading ? (
-              <p>{tr`正在查询官方账号的剩余额度…`}</p>
-            ) : (
-              <p>
-                {tr`还没有查询过。只在点“刷新”或右键打开托盘菜单时，才向各账号的官方服务查询剩余额度。`}
-              </p>
-            )}
+            <p>
+              {asked
+                ? tr`各客户端都没有已登录的官方账号`
+                : reading
+                  ? tr`正在查询官方账号的剩余额度…`
+                  : tr`尚未查询`}
+            </p>
           </div>
         )}
       </div>
