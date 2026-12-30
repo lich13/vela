@@ -26,7 +26,7 @@ const valueOf: Record<BreakdownSort["by"], (t: Totals) => number | null> = {
 };
 const heads: [BreakdownSort["by"], string][] = [
   ["cost", tr`费用`],
-  ["tokens", "Token"],
+  ["tokens", tr`Token`],
   ["requests", tr`请求`],
   ["success", tr`成功率`],
   ["cache", tr`命中率`],

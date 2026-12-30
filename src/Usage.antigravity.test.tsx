@@ -1306,7 +1306,7 @@ it("names the Claude period with the least left and passes over one nothing was 
   ).toBeInTheDocument();
   expect(within(cards[0]).getByText("已用 48.2%")).toBeInTheDocument();
   // Only its end is known, as from an instance that tells of no start.
-  expect(within(cards[1]).getByText("重置 12/12 13:59:59")).toBeInTheDocument();
+  expect(within(cards[1]).getByText("12/12 13:59:59 重置")).toBeInTheDocument();
   expect(within(cards[2]).getByText("未返回重置时间")).toBeInTheDocument();
   unmount();
 

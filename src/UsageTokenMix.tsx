@@ -132,7 +132,7 @@ export default function UsageTokenMix({
                 <td title={numeric(one.requests)}>
                   {tr`${compact(one.requests)} 请求`}
                 </td>
-                <td title={numeric(one.tokens)}>{compact(one.tokens)} Token</td>
+                <td title={numeric(one.tokens)}>{tr`${compact(one.tokens)} Token`}</td>
                 <td>
                   {tr`思考 ${one.reasoningReported === false ? "—" : compact(one.reasoningTokens)}`}
                 </td>

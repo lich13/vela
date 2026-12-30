@@ -247,7 +247,7 @@ export default function ProviderOverview({
   const figures = counts && [
     [tr`费用`, counts.requests ? counts.cost : "—"],
     [tr`请求`, compact(counts.requests)],
-    ["Token", compact(counts.tokens)],
+    [tr`Token`, compact(counts.tokens)],
     [
       tr`成功率`,
       counts.success == null ? "—" : `${(counts.success * 100).toFixed(1)}%`,

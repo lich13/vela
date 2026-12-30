@@ -1,9 +1,16 @@
 import { command } from "./bridge";
 import type { GatewayDirectoryClient } from "./bridge-contracts";
+import { said } from "./i18n";
 import { live, share } from "./live";
 import { GATEWAY_CLIENTS, type ClientId } from "./types";
 
 type GatewayNames = GatewayDirectoryClient & { clientId: ClientId };
+
+/** A key as it is called: Vela itself names the one a link of pi's holds. */
+const called = ({ id, name }: { id: string; name: string }) => ({
+  id,
+  name: id.startsWith("pi-link-") ? said(name) : name,
+});
 
 /** The names of every gateway's providers and its entry keys, read at once. */
 export async function readGatewayDirectory(): Promise<GatewayNames[]> {
@@ -11,7 +18,7 @@ export async function readGatewayDirectory(): Promise<GatewayNames[]> {
   return GATEWAY_CLIENTS.map((clientId) => ({
     clientId,
     providers: directory[clientId]?.providers ?? [],
-    entryKeys: directory[clientId]?.entryKeys ?? [],
+    entryKeys: (directory[clientId]?.entryKeys ?? []).map(called),
   }));
 }
 
@@ -36,7 +43,7 @@ export const gatewayDirectory = live<void, GatewayNames[]>({
       const now = {
         clientId,
         providers: providers.map(({ id, name }) => ({ id, name })),
-        entryKeys: entryKeys.map(({ id, name }) => ({ id, name })),
+        entryKeys: entryKeys.map(called),
       };
       since?.set(clientId, now);
       const was = held.get();

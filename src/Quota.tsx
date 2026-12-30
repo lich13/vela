@@ -556,7 +556,7 @@ export function QuotaInfo({
       {expiry && <div className="quota-key-expiry">{woven(tr`Key 到期 ${slot(0)}`, <time title={expiryTitle || undefined}>{expiry}</time>)}</div>}
       {quota && (quota.today || quota.totalUsage) && <details className="quota-usage">
         <summary>{tr`用量统计`}</summary>
-        <table><thead><tr><th scope="col">{tr`时间`}</th><th scope="col">{tr`请求`}</th><th scope="col">Token</th><th scope="col">{tr`费用`}</th></tr></thead>
+        <table><thead><tr><th scope="col">{tr`时间`}</th><th scope="col">{tr`请求`}</th><th scope="col">{tr`Token`}</th><th scope="col">{tr`费用`}</th></tr></thead>
           <tbody>{([[tr`今日`, quota.today], [tr`累计`, quota.totalUsage]] as const).map(([label, usage]) => usage && <tr key={label}>
             <th scope="row">{label}</th>
             {[usage.requests, usage.tokens, usage.cost].map((n, index) => <td key={index}><span tabIndex={n == null ? undefined : 0} title={n == null ? undefined : number(n)}>{index === 2 ? n == null ? "—" : number(n) : compactNumber(n)}</span></td>)}

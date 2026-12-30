@@ -124,7 +124,7 @@ export default function UsageFigures({
         )}
       </Figure>
       <Figure
-        label="Token"
+        label={tr`Token`}
         value={t && compact(tokens)}
         exact={tokens == null ? undefined : numeric(tokens)}
         was={

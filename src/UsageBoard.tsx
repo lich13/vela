@@ -28,7 +28,7 @@ import type { UsageSpan, UsageView } from "./usage-view";
 
 const metrics: [Metric, string][] = [
   ["cost", tr`费用`],
-  ["tokens", "Token"],
+  ["tokens", tr`Token`],
   ["requests", tr`请求`],
 ];
 const kinds: Record<TrendSplit, string> = {

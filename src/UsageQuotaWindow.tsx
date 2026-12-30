@@ -63,7 +63,7 @@ export function WindowStats({
         <dd title={numeric(usage.requests)}>{compact(usage.requests)}</dd>
       </div>
       <div>
-        <dt>Token</dt>
+        <dt>{tr`Token`}</dt>
         <dd title={numeric(usage.tokens)}>{compact(usage.tokens)}</dd>
       </div>
       {children}
@@ -139,7 +139,7 @@ export default function QuotaWindow({
             ? tr`未返回重置时间`
             : starts == null
               ? // An instance that says no more than when the period ends.
-                tr`重置 ${date(ends)}`
+                tr`${date(ends)} 重置`
               : `${date(starts)} — ${date(ends)}`}
         </span>
       </div>
