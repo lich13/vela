@@ -43,4 +43,4 @@ impl Gateway {
 
 #[cfg(test)]
 #[path = "followed_key_tests.rs"]
-mod tests;
+pub(super) mod tests;

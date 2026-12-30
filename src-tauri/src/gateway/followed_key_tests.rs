@@ -3,29 +3,31 @@
 //! loopback upstream standing in at its address.
 use super::*;
 use crate::gateway::{
-    account::{
-        tests::{post, refused_for_its_account, turn, upstream, Log},
-        FOLLOWED_AWAY,
-    },
+    account::FOLLOWED_AWAY,
     circuit::Outcome,
     deepseek::{Key, STAND_INS},
     dsh::official::NO_KEY,
     model::{Ability, KeySource, ProviderCopy},
     test_support::{
-        form,
-        loopback::{fixture, start, update, ws_client},
-        scoped::LoopbackServer,
+        form, in_english,
+        loopback::{
+            fixture, next_data_frame, start, update, ws_client, COMPLETED, CREATE, CREATED,
+        },
+        scoped::{server_in_scope, LoopbackServer},
     },
 };
+use futures_util::{SinkExt, StreamExt};
+use http_body_util::BodyExt;
 use serde_json::json;
 use std::time::SystemTime;
 
 const FIRST: &str = "sk-test-first-a1b2";
 const SECOND: &str = "sk-test-the-second-c3d4";
 const OFFICIAL: &str = "https://api.deepseek.com/v1";
+const RESPONSES: &str = r#"{"id":"resp_fixture","object":"response","model":"fixture-model","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}"#;
 
 /// Has DSH at `home` hold `key` and no other.
-fn keep(home: &Path, key: Option<&str>) {
+pub(in crate::gateway) fn keep(home: &Path, key: Option<&str>) {
     let refs = key.map_or_else(|| "{}".into(), |key| format!("{{DEEPSEEK_API_KEY: {key}}}"));
     let text = format!("version: 1\nrefs: {refs}\nrecords: {{}}\n");
     std::fs::write(home.join(".credentials.yaml"), text).unwrap();
@@ -38,7 +40,7 @@ fn dsh(gateway: &Gateway, key: Option<&str>) -> tempfile::TempDir {
     home
 }
 /// A provider that follows DSH's key at `base` and takes every request.
-fn followed(base: &str) -> ProviderCopy {
+pub(in crate::gateway) fn followed(base: &str) -> ProviderCopy {
     let mut copy =
         ProviderCopy::deepseek(ClientId::Codex, "DeepSeek".into(), &Key::Dsh, true).unwrap();
     copy.provider.base_url = base.into();
@@ -47,6 +49,86 @@ fn followed(base: &str) -> ProviderCopy {
 }
 fn saved(dir: &tempfile::TempDir) -> String {
     std::fs::read_to_string(dir.path().join("gateway.json")).unwrap()
+}
+/// What an upstream was sent: with which key, and over which wire.
+struct Sent {
+    authorization: Option<String>,
+    websocket: bool,
+}
+type Log = Arc<Mutex<Vec<Sent>>>;
+/// An upstream that answers Responses over HTTP and over WebSocket, and
+/// keeps what it was sent.
+async fn upstream() -> (LoopbackServer, Log) {
+    let log = Log::default();
+    let seen = log.clone();
+    let server = server_in_scope(move |mut request, tasks| {
+        let seen = seen.clone();
+        async move {
+            let authorization = request.headers().get("authorization");
+            let authorization = authorization.map(|v| v.to_str().unwrap().to_owned());
+            let websocket = request.headers().contains_key("upgrade");
+            seen.lock().push(Sent {
+                authorization,
+                websocket,
+            });
+            if !websocket {
+                let _ = request.into_body().collect().await;
+                return hyper::Response::builder()
+                    .header("content-type", "application/json")
+                    .body(replay::full(RESPONSES))
+                    .unwrap();
+            }
+            let (response, upgrade) = yawc::WebSocket::upgrade(&mut request).unwrap();
+            tasks.spawn(async move {
+                let mut socket = upgrade.await.unwrap();
+                while let Some(frame) = socket.next().await {
+                    match frame.opcode() {
+                        yawc::OpCode::Close => break,
+                        yawc::OpCode::Text => {
+                            for event in [CREATED, COMPLETED] {
+                                if socket.send(yawc::Frame::text(event)).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            response.map(|_| replay::empty())
+        }
+    })
+    .await;
+    (server, log)
+}
+async fn post(gateway: &Gateway) -> reqwest::Response {
+    let token = gateway.0.inner.lock().store.local_token.clone();
+    let port = gateway.view().listener.port;
+    let request = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap()
+        .post(format!("http://127.0.0.1:{port}/v1/responses"))
+        .bearer_auth(token)
+        .json(&json!({"model": "fixture-model", "input": "fixture"}));
+    in_english(request.send().await.unwrap()).await
+}
+async fn next_event(socket: &mut yawc::TcpWebSocket) -> yawc::Frame {
+    next_data_frame(socket, Duration::from_secs(5)).await
+}
+async fn turn(socket: &mut yawc::TcpWebSocket) {
+    socket.send(yawc::Frame::text(CREATE)).await.unwrap();
+    for event in [CREATED, COMPLETED] {
+        assert_eq!(next_event(socket).await.as_str(), event);
+    }
+}
+async fn refused_without_a_key(socket: &mut yawc::TcpWebSocket) {
+    socket.send(yawc::Frame::text(CREATE)).await.unwrap();
+    let closed = next_event(socket).await;
+    assert_eq!(closed.opcode(), yawc::OpCode::Close);
+    assert_eq!(closed.close_code().map(u16::from), Some(1008));
+    assert_eq!(closed.close_reason().unwrap(), Some(code::ACCOUNT));
 }
 /// A Codex gateway whose queue is a provider that follows DSH's key and then
 /// a relay, with what each was sent.
@@ -75,7 +157,7 @@ async fn following(
 async fn a_provider_sends_the_key_dsh_holds_and_is_known_by_nothing_of_the_last_one() {
     let (dir, home, gateway, _servers, [sent, relayed]) = following(Some(FIRST)).await;
     start(&gateway, &dir).await;
-    let ask = || async { post(&gateway, "/v1/responses", &[]).await.status() };
+    let ask = || async { post(&gateway).await.status() };
     let last = |log: &Log| {
         log.lock()
             .last()
@@ -139,7 +221,7 @@ async fn a_provider_sends_the_key_dsh_holds_and_is_known_by_nothing_of_the_last_
     assert_eq!(last(&sent), Some(format!("Bearer {SECOND}")));
     assert!(relayed.lock().is_empty());
 
-    // No key: the others are asked, as for an account signed out of.
+    // No key: the others are asked.
     for gone in [false, true] {
         if gone {
             std::fs::remove_file(home.path().join(".credentials.yaml")).unwrap();
@@ -197,11 +279,45 @@ async fn a_websocket_takes_its_next_turn_with_the_key_dsh_holds_by_then() {
         keys,
         [FIRST, SECOND].map(|key| (true, Some(format!("Bearer {key}"))))
     );
-    // With none the connection ends as one of an account signed out of does.
+    // With none the connection ends, and says so.
     keep(home.path(), None);
-    refused_for_its_account(&mut socket).await;
+    refused_without_a_key(&mut socket).await;
     assert_eq!((sent.lock().len(), relayed.lock().len()), (2, 0));
     gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_writes_back_a_provider_of_an_address_and_a_key_and_never_one_that_follows() {
+    let (dir, gateway) = fixture(vec![]).await;
+    let config = || std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    let original = config();
+    let _home = dsh(&gateway, Some(FIRST));
+    let copy = Box::new(followed(OFFICIAL));
+    update(&gateway, &dir, Edit::ImportCopy { copy });
+    let relay = json!({"baseUrl": "https://relay.example.invalid/v1"});
+    update(&gateway, &dir, form(relay));
+    let mode = |mode: &str| {
+        let mode = mode.into();
+        update(&gateway, &dir, Edit::Mode { mode });
+    };
+    let run = async || {
+        start(&gateway, &dir).await;
+        assert_ne!(config(), original);
+        gateway.stop().await.unwrap();
+        assert!(!config().contains(FIRST));
+    };
+    // Chosen by hand, it leaves the client as it was before the start.
+    let id = gateway.view().providers[0].id.clone();
+    mode("manual");
+    update(&gateway, &dir, Edit::Select { id });
+    assert_eq!(config(), original);
+    run().await;
+    assert_eq!(config(), original);
+    // In auto mode the queue's first provider of an address and a key is
+    // written, though the other stands ahead of it.
+    mode("auto");
+    run().await;
+    assert!(config().contains("relay.example.invalid"), "{}", config());
 }
 
 #[tokio::test]

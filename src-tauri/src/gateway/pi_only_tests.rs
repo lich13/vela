@@ -547,26 +547,17 @@ async fn only_a_platform_pi_links_to_runs_for_pi_alone_and_a_stale_page_is_refus
     }
 }
 
-/// A ChatGPT account of Codex's serves pi's link while Codex runs in
-/// official mode, whichever of the two came first and after a quit; the
-/// client's own run stays refused as official mode refuses it.
+/// Codex's gateway serves pi's link while Codex runs in official mode,
+/// whichever of the two came first and after a quit; the client's own run
+/// stays refused as official mode refuses it.
 #[tokio::test]
-async fn a_chatgpt_account_serves_pi_beside_official_mode_whichever_came_first() {
+async fn codexs_gateway_serves_pi_beside_official_mode_whichever_came_first() {
     for official_first in [true, false] {
         let f = fixture().await;
         let data = f.temp.path().join("data");
         let home = f.home(ClientId::Codex);
         let (port, seen) = upstream(Duration::ZERO).await;
-        let base = format!("http://127.0.0.1:{port}/backend-api/codex");
-        *f.codex.0.accounts.base.lock() = Some(base.clone());
-        crate::gateway::account::tests::save_vault(
-            &data,
-            &[("first", "alpha", crate::storage::now_secs() + 3600)],
-        );
-        f.edit(
-            ClientId::Codex,
-            form(json!({"kind": "chatgpt_account", "account": "first"})),
-        );
+        f.add_codex(&format!("http://127.0.0.1:{port}/v1"));
         let official = || {
             let config = std::fs::read(home.join("config.toml")).unwrap();
             crate::official::enable_with_switch(
@@ -598,11 +589,10 @@ async fn a_chatgpt_account_serves_pi_beside_official_mode_whichever_came_first()
         assert_eq!(*seen.lock(), 1);
 
         // After a quit the app resumes the run for pi alone beside official
-        // mode, and the account serves pi again.
+        // mode, and pi is served again.
         f.codex.stop_for_exit().await.unwrap();
         let codex = Gateway::new(data.clone()).unwrap();
         let _pi = codex.pi_companion(data.join("pi")).unwrap();
-        *codex.0.accounts.base.lock() = Some(base);
         assert!(codex.wants_pi_only());
         codex.resume(&home).await.unwrap();
         assert!(codex.view().pi_only);

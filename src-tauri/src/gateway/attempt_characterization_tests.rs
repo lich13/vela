@@ -2,9 +2,10 @@
 //! each other. Each test tells what both of them do, so that code they come to
 //! share moves neither, and moving one of them on purpose changes a line here.
 use super::{
-    account::tests::save_vault,
     admission::{Admission, Budget},
     circuit,
+    deepseek::STAND_INS,
+    followed_key::tests::{followed, keep},
     model::Edit,
     replay::{self, WireBody},
     test_support::{
@@ -262,28 +263,22 @@ impl Rig {
         let (dir, gateway) = loopback::fixture(urls).await;
         Self::over(dir, gateway, adjust).await
     }
-    /// One whose first provider is a ChatGPT account at `owner`, bound to the
-    /// login `first` of `alpha`, before `backup`.
-    async fn signed_in(
+    /// One whose first provider follows the key DSH holds in the rig's own
+    /// directory, `sk-fixture-first`, and is `owner`, before `backup`.
+    async fn following(
         owner: &Upstream,
         backup: &Upstream,
         adjust: impl FnOnce(&mut Settings),
     ) -> Self {
         let (dir, gateway) = loopback::fixture(vec![]).await;
-        let url =
-            |upstream: &Upstream, path| format!("http://127.0.0.1:{}{path}", upstream.server.port);
-        *gateway.0.accounts.base.lock() = Some(url(owner, "/backend-api/codex"));
-        let later = crate::storage::now_secs() + 3600;
-        save_vault(
-            dir.path(),
-            &[("first", "alpha", later), ("second", "beta", later)],
-        );
-        for provider in [
-            json!({"kind": "chatgpt_account", "account": "first", "name": "ChatGPT"}),
-            json!({"baseUrl": url(backup, "/v1"), "token": "fixture-token"}),
-        ] {
-            loopback::update(&gateway, &dir, test_support::form(provider));
-        }
+        let url = |upstream: &Upstream| format!("http://127.0.0.1:{}/v1", upstream.server.port);
+        STAND_INS.lock().push(url(owner));
+        keep(dir.path(), Some("sk-fixture-first"));
+        *gateway.0.registry.dsh_home.lock() = Some(dir.path().to_owned());
+        let copy = Box::new(followed(&url(owner)));
+        loopback::update(&gateway, &dir, Edit::ImportCopy { copy });
+        let backup = json!({"baseUrl": url(backup), "token": "fixture-token"});
+        loopback::update(&gateway, &dir, test_support::form(backup));
         Self::over(dir, gateway, adjust).await
     }
     async fn over(
@@ -1487,34 +1482,19 @@ async fn a_turn_that_goes_on_is_cancelled_while_it_is_held_and_the_next_one_serv
 }
 
 #[tokio::test]
-async fn a_turn_goes_on_as_the_login_its_connection_was_opened_as_or_not_at_all() {
+async fn a_turn_goes_on_with_the_key_dsh_holds_once_its_wait_is_over() {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Wait {
-        /// None: the login changes between the turns.
+        /// None: the key changes between the turns.
         None,
         /// The short one after the provider failed in passing.
         Retry,
-        /// The one after the turn was cut off.
-        Reconnect,
         /// The one for a limit the provider is already under.
         Limit,
     }
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Change {
-        /// The provider is bound to another login.
-        Bound,
-        /// Another user is signed in under the login it is bound to.
-        SignedIn,
-        /// The login is the same user's, renewed.
-        Renewed,
-    }
-    let run = async |wait: Wait, change: Change| {
-        let then = match wait {
-            Wait::None | Wait::Limit => vec![],
-            Wait::Retry => vec![BROKEN],
-            Wait::Reconnect => vec![Step::Cut],
-        };
-        let sent = 1 + then.len();
+    let run = async |wait: Wait, key: Option<&str>| {
+        let then = (wait == Wait::Retry).then_some(BROKEN);
+        let sent = if wait == Wait::Retry { 2 } else { 1 };
         let owner = upstream(
             [Step::ServeOne]
                 .into_iter()
@@ -1523,56 +1503,46 @@ async fn a_turn_goes_on_as_the_login_its_connection_was_opened_as_or_not_at_all(
         )
         .await;
         let backup = upstream([Step::Serve]).await;
-        let rig = Rig::signed_in(&owner, &backup, |s| {
-            s.queue_seconds = 10;
-            s.websocket_retry_seconds = 2;
-        })
-        .await;
+        let rig = Rig::following(&owner, &backup, |s| s.queue_seconds = 10).await;
         let socket = rig.served_once(Wire::Socket).await;
-        let changed = || {
-            let later = crate::storage::now_secs() + 7200;
-            match change {
-                Change::Bound => rig.edit(test_support::form(json!({
-                    "id": rig.id(0),
-                    "kind": "chatgpt_account",
-                    "account": "second",
-                    "token": "",
-                }))),
-                Change::SignedIn => save_vault(rig.dir.path(), &[("first", "beta", later)]),
-                Change::Renewed => save_vault(rig.dir.path(), &[("first", "alpha", later)]),
-            }
-        };
         if wait == Wait::Limit {
             rig.limit(0, Duration::from_secs(1));
         }
         if wait == Wait::None {
-            changed();
+            keep(rig.dir.path(), key);
         }
         let pending = rig.going_on(socket);
         if wait != Wait::None {
-            until(|| rig.waits() + rig.gateway.view().websocket_retries.len() == 1).await;
-            changed();
+            until(|| rig.waits() == 1).await;
+            keep(rig.dir.path(), key);
         }
         let answer = pending.await.unwrap();
-        let name = format!("{wait:?}, {change:?}: {answer:?}");
-        if change == Change::Renewed {
-            assert!(answer.served(), "{name}");
-            assert_eq!((owner.hits(), backup.hits()), (sent + 1, 0), "{name}");
-        } else {
-            assert_eq!(
-                (answer.code, answer.text.as_str()),
-                (1008, code::ACCOUNT),
-                "{name}"
-            );
-            assert_eq!((owner.hits(), backup.hits()), (sent, 0), "{name}");
-        }
+        let hits = (owner.hits(), backup.hits());
+        let name = format!("{wait:?}, {key:?}: {answer:?}");
+        let ended = match (key, wait) {
+            // With another key the provider goes on as the same one.
+            (Some(_), _) => {
+                assert!(answer.served(), "{name}");
+                assert_eq!(hits, (sent + 1, 0), "{name}");
+                return;
+            }
+            // With none it is asked no more: a turn it failed may go to
+            // another provider, and any other ends.
+            (None, Wait::Retry) => {
+                assert!(answer.served(), "{name}");
+                assert_eq!(hits, (sent, 1), "{name}");
+                return;
+            }
+            (None, Wait::None) => (1008, code::ACCOUNT),
+            (None, Wait::Limit) => (1013, "thread owner is no longer available"),
+        };
+        assert_eq!((answer.code, answer.text.as_str()), ended, "{name}");
+        assert_eq!(hits, (sent, 0), "{name}");
     };
     futures_util::future::join_all(
-        [Wait::None, Wait::Retry, Wait::Reconnect, Wait::Limit]
+        [Wait::None, Wait::Retry, Wait::Limit]
             .into_iter()
-            .flat_map(|wait| {
-                [Change::Bound, Change::SignedIn, Change::Renewed].map(|change| run(wait, change))
-            }),
+            .flat_map(|wait| [Some("sk-fixture-second"), None].map(|key| run(wait, key))),
     )
     .await;
 }
