@@ -513,6 +513,10 @@ LangString choowHowToInstall 0 ""
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
+; Vela: its own message, in each of the languages of `tauri.conf.json`.
+LangString velaDataKept ${LANG_ENGLISH} "The clients' settings could not be put back, so $PROFILE\.vela was kept. Install Vela again and turn its gateways off before you uninstall it."
+LangString velaDataKept ${LANG_TRADCHINESE} "未能還原客戶端設定，已保留 $PROFILE\.vela。請重新安裝 Vela 並停用網關後再解除安裝。"
+LangString velaDataKept ${LANG_SIMPCHINESE} "未能还原客户端配置，已保留 $PROFILE\.vela。请重新安装 Vela 并停用网关后再卸载。"
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -946,7 +950,7 @@ Section Uninstall
     ${If} $VelaCleanup = 0
       RmDir /r "$PROFILE\.vela"
     ${Else}
-      MessageBox MB_OK|MB_ICONEXCLAMATION "未能还原客户端配置，已保留 $PROFILE\.vela。请重新安装 Vela 并停用网关后再卸载。" /SD IDOK
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(velaDataKept)" /SD IDOK
     ${EndIf}
   ${EndIf}
 
