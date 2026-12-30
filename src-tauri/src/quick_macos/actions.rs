@@ -801,6 +801,54 @@ mod tests {
     }
 
     #[test]
+    fn what_a_providers_menu_sends_is_known_for_what_it_is() {
+        let Press { action, at } = press(
+            r#"{"op":"toggleProviderQueue","id":"p1","instanceId":"local","clientId":"codex"}"#,
+        );
+        assert!(at.instance(instances::LOCAL) && at.client(ClientId::Codex));
+        assert!(matches!(
+            action,
+            Action::Gateway(GatewayAction::ToggleProviderQueue { id }) if id == "p1"
+        ));
+        assert!(matches!(
+            press(r#"{"op":"resetProvider","id":"p1"}"#).action,
+            Action::Gateway(GatewayAction::ResetProvider { id }) if id == "p1"
+        ));
+        // To the front, up and down are one order each, of all the providers.
+        let order = r#"{"op":"reorderProviders","ids":["p3","p1","p2"],"expectedRevision":"r1"}"#;
+        assert!(matches!(
+            press(order).action,
+            Action::Gateway(GatewayAction::ReorderProviders {
+                ids,
+                expected_revision: Some(revision),
+            }) if ids == ["p3", "p1", "p2"] && revision == "r1"
+        ));
+        let opens = |action: &str| {
+            press(&format!(
+                r#"{{"op":"openMain","page":"gateway","clientId":"codex",
+                "providerId":"p1","providerAction":"{action}"}}"#
+            ))
+            .action
+        };
+        use crate::main_window::ProviderAction;
+        assert!(matches!(
+            opens("edit"),
+            Action::OpenMain {
+                provider_id: Some(id),
+                provider_action: Some(ProviderAction::Edit),
+                ..
+            } if id == "p1"
+        ));
+        assert!(matches!(
+            opens("testing"),
+            Action::OpenMain {
+                provider_action: Some(ProviderAction::Testing),
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn a_limit_and_a_policy_name_what_they_change() {
         let limit = r#"{"op":"saveProviderLimit","id":"p1","kind":"rpm","value":"30",
             "expectedRevision":"r1","instanceId":"local","clientId":"codex"}"#;
