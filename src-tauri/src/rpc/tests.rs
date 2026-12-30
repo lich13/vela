@@ -766,7 +766,7 @@ async fn the_key_dsh_holds_is_in_no_file_but_its_own_whatever_is_done_with_its_p
         let held = std::fs::read_to_string(&path).unwrap();
         let now = usize::from(!held.contains(KEYS[1]));
         std::fs::write(&path, held.replace(KEYS[1 - now], KEYS[now])).unwrap();
-        ["…a1b2", "…c3d4"][now]
+        ["a1b2", "c3d4"][now]
     };
     for profile in ["desktop", "web"] {
         let at = format!(".dsh/profiles/{profile}");
@@ -841,7 +841,7 @@ async fn the_key_dsh_holds_is_in_no_file_but_its_own_whatever_is_done_with_its_p
             .unwrap()
             .clone();
         assert_eq!(provider["keyFrom"], "dsh");
-        assert_eq!(provider["account"]["label"], "…a1b2");
+        assert_eq!(provider["account"]["label"], "a1b2");
     }
     clean("added");
 

@@ -993,7 +993,6 @@ fn a_copy_takes_everything_but_the_identity_and_sits_below_its_original() {
         limit_retry_seconds: Some(11),
         limit_rest_seconds: None,
         abilities: None,
-        kind: None,
         quota_off: None,
         special_only: None,
     };
@@ -1280,6 +1279,62 @@ fn a_provider_once_kept_for_searches_is_loaded_as_one_that_takes_them_over() {
 }
 
 #[test]
+fn a_provider_that_was_an_account_is_let_go_and_no_other_is_chosen_for_it() {
+    let provider = |id: &str| json!({"id": id, "name": id, "baseUrl": format!("https://{id}.example.invalid"), "token": "fixture", "queued": true, "version": id});
+    let account = |id: &str, kind: &str| json!({"id": id, "name": id, "baseUrl": "", "token": "", "queued": true, "version": id, "kind": kind, "account": "login-1"});
+    let chatgpt = account("chatgpt", "chatgpt_account");
+    let deepseek = account("deepseek", "deepseek_account");
+    let (one, two) = (provider("one"), provider("two"));
+    let cases = [
+        // Chosen, waiting between others, and the only one there is.
+        (vec![&chatgpt, &one, &deepseek], "chatgpt", None),
+        (vec![&one, &deepseek, &chatgpt, &two], "two", Some("two")),
+        (vec![&deepseek], "deepseek", None),
+    ];
+    for (providers, selected, chosen) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gateway.json");
+        let mut value = serde_json::to_value(Store::default()).unwrap();
+        value["selected"] = selected.into();
+        // What is kept beside the providers names each of them.
+        for (kept, of_each) in [
+            ("quotaAccessTokens", json!("fixture-access")),
+            ("modelMaps", json!({"asked": "sent"})),
+            ("delegates", json!({"webSearch": true})),
+        ] {
+            let ids = providers.iter().map(|p| p["id"].as_str().unwrap().into());
+            value[kept] = ids.map(|id: String| (id, of_each.clone())).collect();
+        }
+        value["providers"] = json!(providers);
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+
+        let (store, revision) = Store::load(&path).unwrap();
+        let left: Vec<&str> = (providers.iter())
+            .filter(|p| p.get("kind").is_none())
+            .map(|p| p["id"].as_str().unwrap())
+            .collect();
+        let ids: Vec<&str> = store.providers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, left);
+        assert_eq!(store.selected.as_deref(), chosen);
+        let named = |keys: Vec<&String>| keys.iter().all(|id| left.contains(&id.as_str()));
+        assert!(named(store.quota_access_tokens.keys().collect()));
+        assert!(named(store.model_maps.keys().collect()));
+        assert!(named(store.delegates.keys().collect()));
+        assert_eq!(store.delegates.len(), left.len());
+
+        // Saved, it is as if they had never been.
+        store.persist(&path, &revision).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("_account") && !saved.contains("login-1"));
+        let (again, _) = Store::load(&path).unwrap();
+        assert_eq!(
+            serde_json::to_value(&again).unwrap(),
+            serde_json::to_value(&store).unwrap()
+        );
+    }
+}
+
+#[test]
 fn settings_that_lost_their_fields_load_with_the_defaults_for_them() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.json");
@@ -1312,6 +1367,12 @@ fn a_store_that_cannot_be_read_is_refused_and_left_as_it_is() {
     let path = dir.path().join("gateway.json");
     let mut mistyped = serde_json::to_value(Store::default()).unwrap();
     mistyped["settings"] = json!({"port": "43999"});
+    // A provider of a kind to come, beside one of a kind that is gone.
+    let mut unknown = serde_json::to_value(Store::default()).unwrap();
+    unknown["providers"] = json!([
+        {"id":"gone","name":"Gone","baseUrl":"","token":"","queued":true,"version":"one","kind":"chatgpt_account"},
+        {"id":"later","name":"Later","baseUrl":"","token":"","queued":true,"version":"two","kind":"fixture_account"}
+    ]);
     for (bytes, message) in [
         // Text that is not JSON says where it stops.
         (
@@ -1320,6 +1381,10 @@ fn a_store_that_cannot_be_read_is_refused_and_left_as_it_is() {
         ),
         (
             serde_json::to_vec(&mistyped).unwrap(),
+            "网关存储无法读取，请保留原文件",
+        ),
+        (
+            serde_json::to_vec(&unknown).unwrap(),
             "网关存储无法读取，请保留原文件",
         ),
     ] {
@@ -1458,8 +1523,6 @@ fn a_new_provider_of_dsh_takes_the_web_tools_only_where_it_is_deepseek_itself() 
         taken(json!({"baseUrl": format!("{own}/chat/completions"), "token": "fixture"})),
         both
     );
-    // The DeepSeek account, which has no address.
-    assert_eq!(taken(json!({"kind": "deepseek_account"})), both);
     // A relay may have neither endpoint: nothing is taken for it.
     let relay = json!({"baseUrl": "https://relay.example.invalid/v1", "token": "fixture"});
     assert_eq!(taken(relay), (None, None));
@@ -1469,7 +1532,7 @@ fn a_new_provider_of_dsh_takes_the_web_tools_only_where_it_is_deepseek_itself() 
         (Some(false), None)
     );
     assert_eq!(
-        taken(json!({"kind": "deepseek_account", "takeWebFetch": true})),
+        taken(json!({"baseUrl": own, "token": "fixture", "takeWebFetch": true})),
         (None, Some(true))
     );
     // So is the form of a provider that already exists.

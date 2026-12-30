@@ -287,8 +287,8 @@ type QuotaKey = (ClientId, String, String);
 
 /// The quotas of `view` that are due, and when the next one is. When each is
 /// to be asked for again the gateway's own quota service says in the view,
-/// and `held` puts off what is being asked for or was just refused. An
-/// account has no quota to ask for, nor has a provider whose quota is off.
+/// and `held` puts off what is being asked for or was just refused. A provider
+/// whose quota is off has none to ask for.
 fn due_quotas(
     view: &gateway::View,
     held: &HashMap<QuotaKey, u64>,
@@ -296,8 +296,7 @@ fn due_quotas(
 ) -> (Vec<QuotaKey>, Option<u64>) {
     let mut due = Vec::new();
     let mut next = None::<u64>;
-    let asked = |p: &&ProviderView| p.kind.is_none() && !p.quota_off;
-    for p in view.providers.iter().filter(asked) {
+    for p in view.providers.iter().filter(|p| !p.quota_off) {
         let key = (view.client_id, p.id.clone(), p.quota_version.clone());
         let scheduled = p.quota.as_ref().and_then(|q| q.next_refresh_at);
         let at = scheduled

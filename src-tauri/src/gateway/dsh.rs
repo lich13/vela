@@ -2221,7 +2221,7 @@ impl Gateway {
         let asked = import == Import::FoundAndKey;
         let mut key = None;
         if asked || store.follows() {
-            match self.0.accounts.api_key(home) {
+            match self.0.followed.api_key(home) {
                 Ok(found) => key = Some(found.key),
                 Err(message) if asked => return Err(error(message)),
                 Err(_) => {}
@@ -2536,7 +2536,7 @@ fn discover(
                     selection.current.protocol = Some(Protocol::ChatCompletions);
                 }
                 if !said("baseURL") {
-                    selection.pair.base_url = Some(super::account::DEEPSEEK_BASE.into());
+                    selection.pair.base_url = Some(super::deepseek::BASE.into());
                 }
             }
             let issue = if selection.current.protocol != Some(Protocol::ChatCompletions) {
@@ -2636,7 +2636,6 @@ fn import_selection(
                     name: Some(view.name),
                     protocol: Protocol::ChatCompletions,
                     abilities: None,
-                    kind: None,
                     quota_off: None,
                     special_only: None,
                 },
@@ -2976,7 +2975,6 @@ mod tests {
                             name: None,
                             protocol,
                             abilities: None,
-                            kind: None,
                             quota_off: None,
                             special_only: None,
                         },

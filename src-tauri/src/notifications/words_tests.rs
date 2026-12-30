@@ -196,7 +196,6 @@ fn every_reason_has_its_words() {
         NoProvider,
         NetworkHold,
         KeyRejected,
-        AccountRejected,
         StartFailed,
         ResumeFailed,
         PortInUse,

@@ -330,3 +330,92 @@ async fn codex_without_a_provider_or_a_custom_connection_starts_and_stops() {
         }
     }
 }
+
+/// The store an older Vela left at `t`: `accounts` ahead of what is there,
+/// `chosen` of them all.
+fn left_behind(g: &Gateway, t: &tempfile::TempDir, chosen: impl Fn(&Store) -> String) -> Gateway {
+    let path = t.path().join("gateway.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["selected"] = chosen(&g.0.inner.lock().store).into();
+    value["mode"] = "manual".into();
+    value["providers"].as_array_mut().unwrap().insert(
+        0,
+        serde_json::json!({
+            "id": "account", "name": "ChatGPT", "baseUrl": "", "token": "", "queued": true,
+            "version": "one", "kind": "chatgpt_account", "account": "login-1"
+        }),
+    );
+    std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    Gateway::new(t.path().to_path_buf()).unwrap()
+}
+
+#[tokio::test]
+async fn a_gateway_whose_account_is_gone_runs_on_and_sends_nothing_to_another_by_itself() {
+    let ok = server(|_| async { Response::new(full("ok")) }).await;
+    let relay = format!("http://127.0.0.1:{ok}/v1");
+    for (urls, account_chosen) in [
+        (vec![relay.clone()], true),
+        (vec![relay.clone()], false),
+        (vec![], true),
+    ] {
+        let (t, g) = fixture(urls.clone()).await;
+        let path = t.path().join("config.toml");
+        std::fs::write(&path, BEFORE).unwrap();
+        let g = left_behind(&g, &t, |store| {
+            if account_chosen {
+                "account".into()
+            } else {
+                store.providers[0].id.clone()
+            }
+        });
+        // Neither the launch nor what is read of the client chooses one.
+        g.import_initial(t.path()).unwrap();
+        let stands = |g: &Gateway| {
+            let view = g.view();
+            assert_eq!(view.providers.len(), urls.len());
+            let first = view.providers.first().map(|p| p.id.clone());
+            assert_eq!(view.selected, first.filter(|_| !account_chosen));
+        };
+        stands(&g);
+
+        start(&g, &t).await;
+        if account_chosen {
+            unanswerable(&g, "/v1/responses", TURN, vec![]).await;
+        } else {
+            let response = request(&g, "/v1/responses", TURN.to_vec(), vec![]).await;
+            assert_eq!(response.status(), 200);
+        }
+        g.stop_for_exit().await.unwrap();
+        g.resume(t.path()).await.unwrap();
+        g.stop().await.unwrap();
+        assert!(!journal(t.path()));
+        // Only a provider that was chosen is written in the client's place.
+        let left = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(left == BEFORE, account_chosen);
+        assert_eq!(left.contains(&relay), !account_chosen);
+
+        // Saved and opened again, nothing of it is left.
+        let settings = Settings {
+            max_retries: 2,
+            ..g.view().settings
+        };
+        update(&g, &t, Edit::Settings { settings });
+        let saved = std::fs::read_to_string(t.path().join("gateway.json")).unwrap();
+        assert!(!saved.contains("chatgpt_account"));
+        let g = Gateway::new(t.path().to_path_buf()).unwrap();
+        stands(&g);
+
+        // In auto mode those that wait in the queue answer, as they always did.
+        let mode = "auto".into();
+        update(&g, &t, Edit::Mode { mode });
+        start(&g, &t).await;
+        if urls.is_empty() {
+            unanswerable(&g, "/v1/responses", TURN, vec![]).await;
+        } else {
+            let response = request(&g, "/v1/responses", TURN.to_vec(), vec![]).await;
+            assert_eq!(response.status(), 200);
+        }
+        g.stop().await.unwrap();
+    }
+}

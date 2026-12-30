@@ -99,7 +99,7 @@ pub(super) fn target(post: &Post) -> Option<Target> {
         | Reason::NetworkHold
         | Reason::ThreadHandedOver
         | Reason::ProviderSwitched => of_provider(Page::Logs),
-        Reason::AccountRejected | Reason::LoginExpired => at(Page::Accounts),
+        Reason::LoginExpired => at(Page::Accounts),
         Reason::StartFailed | Reason::ResumeFailed | Reason::PortInUse | Reason::ConfigTaken => {
             at(Page::Gateway)
         }
@@ -150,7 +150,6 @@ fn matter(told: &Told) -> String {
         Reason::NoProvider => tr!("没有可用的供应商"),
         Reason::NetworkHold => tr!("网络不通"),
         Reason::KeyRejected => tr!("Key 被拒绝"),
-        Reason::AccountRejected => tr!("登录被拒绝"),
         Reason::StartFailed => tr!("网关启动失败"),
         Reason::ResumeFailed => tr!("网关未能恢复"),
         Reason::PortInUse => match notice.port {
@@ -185,7 +184,6 @@ fn over(told: &Told) -> String {
         Reason::NoProvider => tr!("已有可用的供应商"),
         Reason::NetworkHold => tr!("网络已恢复"),
         Reason::KeyRejected => tr!("Key 已可用"),
-        Reason::AccountRejected => tr!("登录已可用"),
         Reason::StartFailed | Reason::ResumeFailed | Reason::PortInUse => tr!("网关已启动"),
         Reason::ConfigTaken => tr!("配置已改回网关"),
         Reason::QuotaReading | Reason::QuotaExhausted => tr!("额度已恢复"),
@@ -253,7 +251,6 @@ fn body(told: &Told) -> Vec<String> {
             lines.extend(why);
             lines.push(tr!("请更换 Key 或检查它的权限"));
         }
-        Reason::AccountRejected => lines.push(tr!("请到原来登录的地方重新登录")),
         Reason::StartFailed => {
             lines.extend(why);
             lines.push(tr!("请求没有经过网关，请在网关页重新启用"));
@@ -279,11 +276,7 @@ fn body(told: &Told) -> Vec<String> {
         Reason::QuotaReading | Reason::QuotaExhausted => {
             lines.push(tr!("已低于设定的提醒值，用尽后请求会被拒绝"));
         }
-        Reason::LoginExpired => lines.push(if notice.provider.is_some() {
-            tr!("请到原来登录的地方重新登录，之后自动恢复使用")
-        } else {
-            tr!("请在客户端重新登录")
-        }),
+        Reason::LoginExpired => lines.push(tr!("请在客户端重新登录")),
         Reason::ThreadHandedOver => lines.push(if count > 1 {
             tr!("近 5 分钟 {} 个线程改由它继续", count)
         } else {

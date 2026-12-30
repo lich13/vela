@@ -1725,8 +1725,6 @@ async fn a_search_taker_connection_uses_ordinary_chat_and_streamed_text() {
                 retry_intensity: None,
                 limit_retry_seconds: None,
                 limit_rest_seconds: None,
-                kind: None,
-                account: None,
                 quota_off: None,
             },
             &previous.revision,

@@ -2,7 +2,7 @@
 //! shared listener: OCR, ASR and TTS, its files, and the documents it parses
 //! as they are uploaded. Upstreams are loopback fixtures.
 use super::*;
-use crate::gateway::{account::tests::sign_in_dsh, resources::Kind};
+use crate::gateway::resources::Kind;
 use crate::usage::model::{Filter, Operation, Record};
 use bytes::Bytes;
 use http_body_util::StreamBody;
@@ -957,78 +957,5 @@ async fn each_endpoint_goes_to_the_providers_that_serve_it() {
     assert_eq!(status, 503);
     assert!(String::from_utf8_lossy(&body).contains("NO_PROVIDER"));
     assert_eq!(vendors.asked().len(), 3);
-    fixture.gateway.stop().await.unwrap();
-}
-
-#[tokio::test]
-async fn a_deepseek_account_speaks_and_hears_for_dsh_as_its_login() {
-    let vendor = Vendors::new(1, |asked| match asked.path.as_str() {
-        TTS => streamed("audio/wav", vec![Step::Data(AUDIO)]),
-        ASR => json(
-            200,
-            br#"{"request_id":"asr-fixture","text":"hi","duration_ms":1000}"#.to_vec(),
-        ),
-        _ => json(404, b"{}".to_vec()),
-    })
-    .await;
-    let relay = Vendors::new(1, |asked| match asked.path.as_str() {
-        OCR => json(200, READ),
-        _ => success(),
-    })
-    .await;
-    let fixture = Fixture::new(&relay.bases(), false).await;
-    let home = fixture.home.path();
-    *fixture.gateway.0.accounts.base.lock() = Some(vendor.servers[0].url(""));
-    sign_in_dsh(home, Some("fixture-account-token"));
-    let view = fixture.alter(
-        serde_json::from_value(json!({
-            "op": "saveDshProvider", "id": null, "baseUrl": "", "token": "",
-            "protocol": "chat_completions", "kind": "deepseek_account"
-        }))
-        .unwrap(),
-    );
-    fixture.alter(Edit::Reorder {
-        ids: vec![view.providers[1].id.clone(), view.providers[0].id.clone()],
-    });
-    assert_eq!(
-        fixture
-            .answered(reqwest::Method::POST, TTS, "application/json", SPEECH)
-            .await,
-        (200, Bytes::from_static(AUDIO))
-    );
-    let audio = multipart(&[("file", b"fixture-audio")]);
-    assert_eq!(
-        fixture
-            .answered(reqwest::Method::POST, ASR, MULTIPART, &audio)
-            .await
-            .0,
-        200
-    );
-    // OCR is not the account's.
-    let form = multipart(&[("purpose", b"text_recognition"), ("file", b"%PDF-fixture")]);
-    assert_eq!(
-        fixture
-            .answered(reqwest::Method::POST, OCR, MULTIPART, &form)
-            .await
-            .0,
-        200
-    );
-    let sent = vendor.asked.lock().clone();
-    assert_eq!(
-        sent.iter().map(|a| a.path.as_str()).collect::<Vec<_>>(),
-        [TTS, ASR]
-    );
-    for asked in &sent {
-        assert_eq!(asked.token.as_deref(), Some("fixture-account-token"));
-        assert_eq!(asked.authorization, None);
-    }
-    assert_eq!(sent[0].body, SPEECH);
-    assert_eq!(sent[1].body, audio);
-    assert_eq!(relay.asked(), [asked(0, "POST", OCR)]);
-    // The account is charged by the call, as DeepSeek prices it.
-    let records = fixture.settled(3).await;
-    let spoken = of(&records, Operation::Tts)[0];
-    assert_eq!(spoken.price.as_ref().unwrap().cost, "0.000225");
-    assert!(!spoken.subscription);
     fixture.gateway.stop().await.unwrap();
 }

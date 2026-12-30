@@ -15,14 +15,9 @@ mod edits;
 pub struct Provider {
     pub id: String,
     pub name: String,
-    /// Empty for an account provider, which is reached at its vendor's own
-    /// address (`super::account`).
-    #[serde(default)]
     pub base_url: String,
-    /// Empty for an account provider, which sends the login it is bound to.
     /// With `key_from` it is what that program holds as of the last look, and
     /// empty while it holds none.
-    #[serde(default)]
     pub token: String,
     pub queued: bool,
     pub version: String,
@@ -74,14 +69,6 @@ pub struct Provider {
         deserialize_with = "abilities"
     )]
     pub abilities: BTreeMap<Ability, AbilityMode>,
-    /// What the provider is where it is no address and key of its own: an
-    /// account the user signed in to elsewhere. `None` is an ordinary one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<ProviderKind>,
-    /// The id of the login in Vela's account list a ChatGPT account provider
-    /// sends as; it names nothing else.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
     /// The provider takes no ordinary request: it is sent only what it takes
     /// over from the others (`Delegate`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -130,46 +117,6 @@ impl<'de> Deserialize<'de> for Provider {
 pub enum KeySource {
     /// DeepSeek Harness: the key of DeepSeek's own API it is set up with.
     Dsh,
-}
-/// A provider that is an account the user signed in to elsewhere, sent as it
-/// stands signed in there and never renewed by Vela (`super::account`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderKind {
-    /// A ChatGPT login of Vela's account list, for Codex.
-    ChatgptAccount,
-    /// The DeepSeek account DeepSeek Harness is signed in to, for DSH.
-    DeepseekAccount,
-}
-impl ProviderKind {
-    /// The one client whose gateway may have a provider of this kind.
-    pub(super) fn client(self) -> super::ClientId {
-        match self {
-            Self::ChatgptAccount => super::ClientId::Codex,
-            Self::DeepseekAccount => super::ClientId::Dsh,
-        }
-    }
-    /// The name a provider of this kind goes by where it is given none.
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::ChatgptAccount => "ChatGPT 账号",
-            Self::DeepseekAccount => "DeepSeek 账号",
-        }
-    }
-    /// Whether a provider of this kind serves `ability` at all. Its mode
-    /// decides only among these; every other it never serves.
-    pub(super) fn serves(self, ability: Ability) -> bool {
-        match self {
-            Self::ChatgptAccount => matches!(
-                ability,
-                Ability::AlphaSearch | Ability::HostedSearch | Ability::Images
-            ),
-            Self::DeepseekAccount => matches!(
-                ability,
-                Ability::ToolSearch | Ability::ToolFetch | Ability::ToolAsr | Ability::ToolTts
-            ),
-        }
-    }
 }
 /// A special endpoint or hosted tool a provider may serve beside its
 /// conversations. A request that needs one goes only to a provider that may
@@ -292,18 +239,16 @@ impl Provider {
             limit_retry_seconds: None,
             limit_rest_seconds: None,
             abilities: BTreeMap::new(),
-            kind: None,
-            account: None,
             special_only: false,
             quota_off: false,
             key_from: None,
         }
     }
     /// Whether the provider is an address and a key Vela keeps: the only
-    /// kind a client's own file can be pointed at. An account has neither,
-    /// and a key followed elsewhere is not Vela's to write down.
+    /// kind a client's own file can be pointed at. A key followed elsewhere
+    /// is not Vela's to write down.
     pub(super) fn stored(&self) -> bool {
-        self.kind.is_none() && self.key_from.is_none()
+        self.key_from.is_none()
     }
     /// The version its edits gave the provider. One that follows a key goes by
     /// another with each: its own, then what the key makes of it.
@@ -519,8 +464,7 @@ impl DelegateEdit {
     /// effort the request names. DeepSeek Harness's two web tools are asked
     /// of endpoints only DeepSeek is known to have, and a profile that sends
     /// them to the gateway finds them nowhere else: there a provider takes
-    /// them only where it is `deepseek`, reached at DeepSeek's own API or
-    /// with the DeepSeek account.
+    /// them only where it is `deepseek`, reached at DeepSeek's own API.
     pub(super) fn or_everything(mut self, client: super::ClientId, deepseek: bool) -> Self {
         if self.take_compaction.is_some()
             || self.take_auxiliary.is_some()
@@ -1005,21 +949,12 @@ pub enum Edit {
         #[serde(flatten)]
         delegate: DelegateEdit,
         id: Option<String>,
-        #[serde(default)]
         base_url: String,
-        #[serde(default)]
         token: String,
         #[serde(default)]
         quota_access_token: Option<String>,
         #[serde(default)]
         name: Option<String>,
-        /// What a new provider is; one saved keeps what it was made.
-        #[serde(default)]
-        kind: Option<ProviderKind>,
-        /// The login of Vela's account list a ChatGPT account provider is
-        /// bound to.
-        #[serde(default)]
-        account: Option<String>,
         /// As `Provider::quota_off`; absent keeps it.
         #[serde(default)]
         quota_off: Option<bool>,
@@ -1068,18 +1003,13 @@ pub enum Edit {
         #[serde(default)]
         abilities: Option<BTreeMap<Ability, AbilityMode>>,
         id: Option<String>,
-        #[serde(default)]
         base_url: String,
-        #[serde(default)]
         token: String,
         #[serde(default)]
         quota_access_token: Option<String>,
         #[serde(default)]
         name: Option<String>,
         protocol: super::grok_config::Protocol,
-        /// As `SaveProvider::kind`.
-        #[serde(default)]
-        kind: Option<ProviderKind>,
         /// As `Provider::special_only`.
         #[serde(default)]
         special_only: Option<bool>,
@@ -1298,8 +1228,6 @@ impl Edit {
             token,
             quota_access_token: None,
             name,
-            kind: None,
-            account: None,
             quota_off: None,
         }
     }
@@ -1343,26 +1271,11 @@ pub struct ProviderCopy {
 }
 impl ProviderCopy {
     /// Holds the copy's address to this instance's `port`, as the instance
-    /// it came from held it to its own. An account provider has none: it
-    /// comes with nothing it does not keep.
+    /// it came from held it to its own.
     fn held_to(&mut self, port: u16) -> Result<()> {
-        if self.provider.kind.is_some() {
-            self.provider.base_url.clear();
-            self.provider.token.clear();
-            self.provider.key_from = None;
-            self.quota_access_token = None;
-            self.endpoints = None;
-            return Ok(());
-        }
         self.provider.base_url = base_url(&self.provider.base_url, port)?.into();
         let endpoints = self.endpoints.iter().flatten().map(String::as_str);
         held_to_deepseek(&self.provider, endpoints)
-    }
-    /// Whether the copy may be one of `client`'s: an account is only of the
-    /// client it is for.
-    pub(super) fn of_client(&self, client: super::ClientId) -> bool {
-        let kind = self.provider.kind;
-        kind.is_none_or(|kind| kind.client() == client)
     }
     /// As `Delegate::of_use`, for one that comes from elsewhere.
     fn of_use(&self) -> Result<()> {
@@ -1433,7 +1346,10 @@ fn held_to_deepseek<'a>(
 ) -> Result<()> {
     let mut all = std::iter::once(provider.base_url.as_str()).chain(endpoints);
     if provider.key_from.is_some() && !all.all(super::deepseek::own_origin) {
-        return Err(AppError::new(code::ENDPOINT, super::account::FOLLOWED_AWAY));
+        return Err(AppError::new(
+            code::ENDPOINT,
+            super::followed_key::FOLLOWED_AWAY,
+        ));
     }
     Ok(())
 }
@@ -1717,6 +1633,28 @@ impl Store {
                         ),
                     )
                 })?;
+                // A provider could once be an account signed in to elsewhere,
+                // which has neither an address nor a key to be reached with.
+                // One of any other kind is a later version's.
+                let mut accounts: Vec<String> = vec![];
+                if let Some(providers) = value
+                    .get_mut("providers")
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    providers.retain(|provider| {
+                        let account = matches!(
+                            provider["kind"].as_str(),
+                            Some("chatgpt_account" | "deepseek_account")
+                        );
+                        if account {
+                            accounts.extend(provider["id"].as_str().map(str::to_owned));
+                        }
+                        !account
+                    });
+                    if providers.iter().any(|provider| !provider["kind"].is_null()) {
+                        return Err(invalid());
+                    }
+                }
                 // A provider once kept for web searches alone now takes them
                 // over, on the model and effort the request names.
                 let searching: Vec<String> = value
@@ -1735,6 +1673,8 @@ impl Store {
                 for id in searching {
                     store.delegates.entry(id).or_default().web_search = true;
                 }
+                // Who answers in the place of an account is for the user to choose.
+                store.selected.take_if(|id| accounts.contains(id));
                 store
             }
             None => Self::default(),
@@ -1743,17 +1683,12 @@ impl Store {
             return Err(AppError::new(code::STORE, "网关存储版本不受支持"));
         }
         store.settings.validate()?;
-        // An account provider has neither a key of its own nor addresses.
-        let addressed = |id: &String| {
-            store
-                .providers
-                .iter()
-                .any(|p| &p.id == id && p.kind.is_none())
-        };
         store
             .quota_access_tokens
-            .retain(|id, token| !token.is_empty() && addressed(id));
-        store.provider_endpoints.retain(|id, _| addressed(id));
+            .retain(|id, token| !token.is_empty() && store.providers.iter().any(|p| &p.id == id));
+        store
+            .provider_endpoints
+            .retain(|id, _| store.providers.iter().any(|p| &p.id == id));
         store
             .grok_connections
             .retain(|id, _| store.providers.iter().any(|p| &p.id == id));
@@ -1784,18 +1719,6 @@ impl Store {
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or_else(|| AppError::new(code::PROVIDER, "供应商不存在"))
-    }
-    /// The provider `id`, which has an address of its own: none of an
-    /// account's.
-    fn addressed(&mut self, id: &str) -> Result<&mut Provider> {
-        let provider = self.provider_mut(id)?;
-        if provider.kind.is_some() {
-            return Err(AppError::new(
-                code::ENDPOINT,
-                "账号型供应商使用官方地址，不能添加端点",
-            ));
-        }
-        Ok(provider)
     }
     fn entry_key_mut(&mut self, id: &str) -> Result<&mut EntryKey> {
         let key = self

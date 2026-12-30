@@ -23,8 +23,6 @@ struct Form {
     quota_access_token: Option<String>,
     /// Blank is the host again.
     name: Option<String>,
-    kind: Option<ProviderKind>,
-    account: Option<String>,
     quota_off: Option<bool>,
     end_on_message_stop: Option<bool>,
     filter_count_tokens: Option<bool>,
@@ -87,8 +85,6 @@ impl Store {
                 token,
                 quota_access_token,
                 name,
-                kind,
-                account,
                 quota_off,
             } => {
                 self.save_provider(Form {
@@ -97,8 +93,6 @@ impl Store {
                     token,
                     quota_access_token,
                     name,
-                    kind,
-                    account,
                     quota_off,
                     end_on_message_stop,
                     filter_count_tokens,
@@ -163,7 +157,6 @@ impl Store {
                 quota_access_token,
                 name,
                 protocol,
-                kind,
                 special_only,
                 quota_off,
             } => {
@@ -177,7 +170,6 @@ impl Store {
                     token,
                     quota_access_token,
                     name,
-                    kind,
                     quota_off,
                     buffer_complete_response,
                     endless: Endless {
@@ -203,10 +195,7 @@ impl Store {
                 // DeepSeek Harness's models as the model of that name: it
                 // has them. One saved before keeps the mapping it was given.
                 let provider = self.provider_mut(&id)?;
-                if new
-                    && provider.kind.is_none()
-                    && crate::gateway::deepseek::official(&provider.base_url)
-                {
+                if new && crate::gateway::deepseek::official(&provider.base_url) {
                     let mapping = crate::gateway::deepseek::own_models();
                     provider.allowed_models = Some(mapping.allowed());
                     self.dsh_models.insert(id, mapping);
@@ -334,7 +323,7 @@ impl Store {
             }
             Edit::EndpointsProvider { id, base_urls } => {
                 let port = self.settings.port;
-                let provider = self.addressed(&id)?;
+                let provider = self.provider_mut(&id)?;
                 let values = endpoint_urls(&provider.base_url, &base_urls, port)?;
                 held_to_deepseek(provider, values.iter().map(String::as_str))?;
                 if values.is_empty() {
@@ -457,7 +446,7 @@ impl Store {
                 if running && settings.port != self.settings.port {
                     return Err(AppError::new(code::RUNNING, "修改端口前请先停用网关"));
                 }
-                for p in self.providers.iter().filter(|p| p.kind.is_none()) {
+                for p in &self.providers {
                     base_url(&p.base_url, settings.port)?;
                 }
                 self.settings = settings;
@@ -483,24 +472,9 @@ impl Store {
             Some(id) => Some(self.provider_mut(id)?.clone()),
             None => None,
         };
-        // A saved provider stays what it was made, and a form that names no
-        // login keeps the one it is bound to.
-        let (kind, bound) = match &saved {
-            Some(p) if form.kind.is_some_and(|kind| Some(kind) != p.kind) => {
-                return Err(AppError::new(code::PROVIDER, "供应商类型创建后不能修改"));
-            }
-            Some(p) => (p.kind, p.account.clone()),
-            None => (form.kind, None),
-        };
-        let account = bound_account(kind, form.account.or(bound))?;
-        // An account provider keeps no address or key of its own.
-        let (address, token, access_token) = match kind {
-            Some(_) => (None, String::new(), Some(String::new())),
-            None => {
-                let address = base_url(&form.base_url, self.settings.port)?;
-                (Some(address), form.token, form.quota_access_token)
-            }
-        };
+        let address = base_url(&form.base_url, self.settings.port)?;
+        let token = form.token;
+        let access_token = form.quota_access_token;
         let endless = form.endless.checked()?;
         let mut delegate = form.delegate;
         let abilities = delegate.abilities.take().map(ability_modes);
@@ -519,7 +493,7 @@ impl Store {
         }) {
             return Err(AppError::new(code::TOKEN, "账号访问令牌格式无效"));
         }
-        if let (Some(saved), Some(address)) = (&saved, &address) {
+        if let Some(saved) = &saved {
             if saved.key_from.is_some() && !token.is_empty() {
                 return Err(AppError::new(
                     code::TOKEN,
@@ -539,40 +513,26 @@ impl Store {
             return Err(AppError::new(code::TOKEN, "Token 不得包含换行"));
         }
         let given = form.name.as_deref();
-        let label = match (given.filter(|value| !value.trim().is_empty()), kind) {
-            (Some(value), _) => name(value)?,
-            (None, Some(kind)) => kind.label().to_owned(),
-            (None, None) => address
-                .as_ref()
-                .and_then(url::Url::host_str)
-                .unwrap_or("Provider")
-                .to_owned(),
+        let label = match given.filter(|value| !value.trim().is_empty()) {
+            Some(value) => name(value)?,
+            None => address.host_str().unwrap_or("Provider").to_owned(),
         };
-        let base_url = address
-            .map(|address| address.as_str().trim_end_matches('/').to_owned())
-            .unwrap_or_default();
+        let base_url = address.as_str().trim_end_matches('/').to_owned();
         let new = saved.is_none();
-        if new && kind.is_none() && token.trim().is_empty() {
+        if new && token.trim().is_empty() {
             return Err(AppError::new(code::TOKEN, "请输入供应商 Token"));
         }
         let mut p = saved.unwrap_or_else(|| Provider {
             id: fresh(),
-            kind,
             ..Provider::new(label.clone(), String::new(), String::new())
         });
-        // The login an account provider sends as is its credential.
-        if new
-            || p.base_url != base_url
-            || (!token.is_empty() && p.token != token)
-            || p.account != account
-        {
+        if new || p.base_url != base_url || (!token.is_empty() && p.token != token) {
             p.version = fresh();
         }
         p.base_url = base_url;
         if !token.is_empty() {
             p.token = token;
         }
-        p.account = account;
         if given.is_some() {
             p.name = label;
         }
@@ -658,7 +618,7 @@ impl Store {
     /// Has `selected`, an extra address of the provider `id`, trade places
     /// with its own.
     fn swap_endpoint(&mut self, id: String, selected: String) -> Result<()> {
-        let primary = self.addressed(&id)?.base_url.clone();
+        let primary = self.provider_mut(&id)?.base_url.clone();
         let mut values = self
             .provider_endpoints
             .get(&id)
@@ -740,21 +700,4 @@ fn whitelist(models: Vec<String>) -> Result<Vec<String>> {
         return Err(AppError::new(code::MODELS, "白名单应包含 1–4096 个模型"));
     }
     Ok(result)
-}
-
-/// The login a provider of `kind` is bound to, as a form gave it: only a
-/// ChatGPT account provider has one, and it must.
-fn bound_account(kind: Option<ProviderKind>, account: Option<String>) -> Result<Option<String>> {
-    let account = account.filter(|id| !id.is_empty());
-    match kind {
-        Some(ProviderKind::ChatgptAccount) => account
-            .filter(|id| id.len() <= 128 && !id.chars().any(char::is_control))
-            .map(Some)
-            .ok_or_else(|| AppError::new(code::ACCOUNT, "请选择要绑定的 ChatGPT 账号")),
-        _ if account.is_some() => Err(AppError::new(
-            code::ACCOUNT,
-            "只有 ChatGPT 账号供应商绑定账号",
-        )),
-        _ => Ok(None),
-    }
 }

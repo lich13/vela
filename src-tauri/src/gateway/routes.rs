@@ -20,11 +20,6 @@ impl Route {
         vertex::anthropic_provider(self.client_id, self.protocol(), &self.provider.base_url)
     }
     pub(super) fn accepts_protocol(&self, path: &str) -> bool {
-        // An account serves what its vendor was seen to serve with it, and
-        // nothing else.
-        if let Some(account) = &self.account {
-            return account.accepts(path);
-        }
         if self.vertex() {
             return vertex::accepts(path);
         }
@@ -42,9 +37,6 @@ impl Route {
         &self,
         incoming: &hyper::Uri,
     ) -> std::result::Result<hyper::Uri, Box<dyn std::error::Error + Send + Sync>> {
-        if let Some(account) = &self.account {
-            return account.target(incoming).map_err(Into::into);
-        }
         let uri = if self.gemini() {
             gemini::target(&self.provider.base_url, incoming)?
         } else if self.client_id == ClientId::Dsh && deepseek::accepts(incoming.path()) {
@@ -74,22 +66,6 @@ impl Route {
         let circuit = self.model_circuits.circuit(model);
         circuit.set_single_provider_protection(self.provider_circuit.protection());
         Some(circuit)
-    }
-    /// The login an account provider sends as now, or why it has none, as one
-    /// that follows a key while there is none to follow; `None` for any other
-    /// provider.
-    pub(super) fn login(&self) -> Option<std::result::Result<account::Login, &'static str>> {
-        if self.provider.keyless() {
-            return Some(Err(dsh::official::NO_KEY));
-        }
-        self.account.as_ref().map(account::Source::login)
-    }
-    /// Whether what is sent here is paid for by a subscription: a ChatGPT
-    /// login's. DeepSeek's account pays by the call.
-    pub(super) fn subscription(&self) -> bool {
-        self.account
-            .as_ref()
-            .is_some_and(|a| a.kind() == model::ProviderKind::ChatgptAccount)
     }
     pub(super) fn endless(&self) -> bool {
         self.provider.endless_mode
@@ -124,9 +100,9 @@ impl Gateway {
     }
     /// Whether `route`'s provider may have a request that needs `needs`:
     /// the one rule of `ability`, as of now.
-    /// An account provider without a login to send has none.
+    /// One that follows a key while there is none has no request.
     pub(super) fn admits(&self, route: &Route, needs: ability::Needs) -> bool {
-        route.login().is_none_or(|login| login.is_ok())
+        !route.provider.keyless()
             && (needs.is_empty()
                 || self
                     .abilities()
@@ -231,8 +207,6 @@ impl Gateway {
             let model_map = Arc::new(s.store.model_maps.get(&id).cloned().unwrap_or_default());
             let delegate = s.store.delegates.get(&id).cloned().unwrap_or_default();
             let grok = s.store.connection(self.0.client, &id).map(Arc::new);
-            let account =
-                account::Source::of(&provider, &self.0.data, s.home.as_deref(), &self.0.accounts);
             out.insert(
                 id,
                 Route {
@@ -240,7 +214,6 @@ impl Gateway {
                     model_map,
                     delegate,
                     grok,
-                    account,
                     client_id: self.0.client,
                     provider,
                     client,

@@ -70,8 +70,6 @@ fn sample_provider(id: &str, name: &str) -> ProviderView {
             token: "sk-test-token".into(),
             quota_access_token: None,
             name: Some(name.into()),
-            kind: None,
-            account: None,
             quota_off: None,
         },
         &gw.try_view().unwrap().revision,
@@ -1090,18 +1088,15 @@ fn a_quota_is_asked_for_when_the_gateways_service_says_and_nothing_holds_it_back
         p
     };
     let key = |id: &str, version: &str| (ClientId::Codex, id.to_owned(), version.to_owned());
-    // One whose quota is off, and an account, have none to ask for,
-    // whatever was read of them before.
+    // One whose quota is off has none to ask for, whatever was read of it
+    // before.
     let mut off = provider("off", Some(1_050));
     off.quota_off = true;
-    let mut account = provider("account", None);
-    account.kind = serde_json::from_value(json!("chatgpt_account")).unwrap();
     let mut view = view_of(vec![
         provider("new", None),
         provider("due", Some(1_100)),
         provider("later", Some(1_200)),
         off,
-        account,
     ]);
     let mut held = HashMap::new();
     assert_eq!(
@@ -1146,12 +1141,8 @@ fn a_quota_that_cannot_be_asked_for_says_why_beside_what_was_last_read() {
     assert!(!shown.stale);
 
     let refused = HashMap::from([("p1".to_owned(), shown)]);
-    let mut account = sample_provider("p2", "Account");
-    account.kind = serde_json::from_value(json!("chatgpt_account")).unwrap();
-    let view = view_of(vec![p, account]);
-    let card = derive_gateway_card(&view, &refused, 1_000, &HashSet::new());
+    let card = derive_gateway_card(&view_of(vec![p]), &refused, 1_000, &HashSet::new());
     assert!(card.providers[0].quota.has_error);
-    assert_eq!(card.providers[1].quota.headline, "不可查询");
 }
 
 #[test]

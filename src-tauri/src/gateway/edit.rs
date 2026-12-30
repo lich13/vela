@@ -221,7 +221,6 @@ impl Gateway {
                 take_web_fetch,
                 id: None,
                 base_url,
-                kind,
                 ..
             } => {
                 let named = model::DelegateEdit {
@@ -229,9 +228,7 @@ impl Gateway {
                     take_web_fetch: *take_web_fetch,
                     ..Default::default()
                 };
-                let own = *kind == Some(model::ProviderKind::DeepseekAccount)
-                    || deepseek::official(base_url);
-                let taken = named.or_everything(self.0.client, own);
+                let taken = named.or_everything(self.0.client, deepseek::official(base_url));
                 (*take_web_search, *take_web_fetch) = (taken.take_web_search, taken.take_web_fetch);
             }
             _ => {}
@@ -364,9 +361,7 @@ impl Gateway {
         home: &Path,
         config_revision: Option<&str>,
     ) -> Result<View> {
-        refusal::check(self.0.client, &s.store, &edit, |id| {
-            account::saved(&self.0.accounts, &self.0.data, id)
-        })?;
+        refusal::check(self.0.client, &s.store, &edit)?;
         if let Edit::Reset { id } = &edit {
             self.reset_provider(&s, id)?;
             drop(s);

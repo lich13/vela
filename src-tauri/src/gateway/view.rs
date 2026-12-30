@@ -57,14 +57,10 @@ pub struct ProviderView {
     pub limit_rest_seconds: u64,
     /// How it stands toward each special endpoint or hosted tool.
     pub abilities: BTreeMap<model::Ability, ability::AbilityView>,
-    /// What it is, where it is an account rather than an address and a key.
+    /// How the key it sends stands, where it is another program's.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<model::ProviderKind>,
-    /// How the login an account provider sends as stands.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub account: Option<account::AccountStatus>,
-    /// The program whose key it sends, where the key is not its own. How that
-    /// key stands is told in `account`, its last characters as the label.
+    pub account: Option<followed_key::KeyStatus>,
+    /// The program whose key it sends, where the key is not its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_from: Option<model::KeySource>,
     /// It takes no ordinary request, only what it takes over.
@@ -130,9 +126,6 @@ pub struct View {
     pub model_catalog_error: Option<String>,
     /// The keys handed out besides the client's own, never the keys themselves.
     pub entry_keys: Vec<EntryKeyView>,
-    /// What may be added as an account provider; only Codex and DSH have one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub accounts: Option<account::AccountsView>,
     /// Claude Code is left signed in to Anthropic wherever the gateway does
     /// not hold it; only Claude's.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -350,7 +343,6 @@ impl Gateway {
             model_catalog_official_error: official.1,
             model_catalog_error: self.0.catalog_error.lock().clone(),
             // Told by files, read with the state unlocked.
-            accounts: None,
             current: current::Current::unknown("尚未找到客户端配置"),
             config_revision: None,
             config_provider: None,
@@ -371,18 +363,10 @@ impl Gateway {
         config.pi_web = store.pi_web.clone();
         let home = s.home.clone();
         drop(s);
-        // For the home and the providers this view was made of.
-        view.accounts = account::view(
-            self.0.client,
-            &self.0.accounts,
-            &self.0.data,
-            home.as_deref(),
-        );
+        // For the providers this view was made of.
         for (row, provider) in view.providers.iter_mut().zip(&config.providers) {
-            row.account = match provider.key_from {
-                Some(model::KeySource::Dsh) => Some(account::followed(provider, self.dsh_key())),
-                None => account::status(provider, &self.0.accounts, &self.0.data, home.as_deref()),
-            };
+            row.account =
+                (provider.key_from).map(|_| followed_key::KeyStatus::of(provider, self.dsh_key()));
         }
         (view, home, config)
     }
@@ -436,7 +420,6 @@ impl Gateway {
             rows.push(ProviderView {
                 id: p.id.clone(),
                 name: p.name.clone(),
-                kind: p.kind,
                 key_from: p.key_from,
                 // Told by files, read with the state unlocked.
                 account: None,
@@ -445,10 +428,7 @@ impl Gateway {
                     .filter(|_| matches!(self.0.client, ClientId::Grok | ClientId::Pi))
                     .and_then(|c| c.messages_auth),
                 base_url: p.base_url.clone(),
-                direct_base_url: p
-                    .kind
-                    .is_none()
-                    .then(|| self.0.client.direct_base(&p.base_url))
+                direct_base_url: Some(self.0.client.direct_base(&p.base_url))
                     .filter(|direct| *direct != p.base_url),
                 extra_base_urls: store
                     .provider_endpoints

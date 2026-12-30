@@ -115,8 +115,6 @@ pub(super) struct Peer {
     pub(super) activity: std::sync::Arc<super::wire_progress::Activity>,
     // Retain handshake headers for complete error diagnostics on reused turns.
     pub(super) response_identifiers: HeaderMap,
-    /// Whose login an account provider's connection was opened as.
-    pub(super) login: Option<String>,
     /// Set on the client's own socket: the errors sent on it are told to it
     /// in English.
     pub(super) audience: Option<super::english::Audience>,
@@ -193,7 +191,6 @@ impl Peer {
             tasks: vec![reader, writer],
             activity,
             response_identifiers: HeaderMap::new(),
-            login: None,
             audience: None,
         }
     }

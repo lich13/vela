@@ -641,8 +641,6 @@ impl Gateway {
                     base_url: base,
                     token,
                     name: Some(format!("Grok API · {}", p.profile.model)),
-                    kind: None,
-                    account: None,
                     quota_off: None,
                 },
                 false,
