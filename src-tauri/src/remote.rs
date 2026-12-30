@@ -756,6 +756,12 @@ impl Channel {
         Ok(Held { link, capabilities })
     }
 
+    /// The connection that is up, kept as `hold` keeps it. None is made.
+    pub(crate) fn held(&self) -> Option<Held> {
+        let (link, capabilities) = self.open()?;
+        Some(Held { link, capabilities })
+    }
+
     /// Ends the connection for good and without telling the listener, and
     /// with it a dial under way: its transports end where they are, and no
     /// alias is dialed for the channel after this.
@@ -982,8 +988,9 @@ pub(crate) async fn listen(
     }
 }
 
-/// One connection of a channel, held by `Channel::hold`. It never connects
-/// again: once it ended, every request fails with the reason it ended.
+/// One connection of a channel, held by `Channel::hold` or `Channel::held`.
+/// It never connects again: once it ended, every request fails with the
+/// reason it ended.
 pub(crate) struct Held {
     link: Arc<Link>,
     capabilities: Capabilities,

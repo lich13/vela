@@ -693,7 +693,6 @@ impl Service {
         args: Value,
         internal: bool,
     ) -> std::result::Result<(u64, Value), Missed> {
-        let switched = || AppError::new(code::STALE, "实例已切换，请重试");
         let (number, channel) = {
             let inner = self.loaded()?;
             if instance == LOCAL || inner.stored.active != instance {
@@ -779,16 +778,23 @@ impl Service {
         answer
     }
 
-    /// What the selected `machine` told of since, for the connection the
-    /// windows use, which is told the rest as it comes.
+    /// What the selected `machine` told of since, over the connection the
+    /// windows use, which is told the rest as it comes. One that has ended by
+    /// now is left to be dialed again in its time: the next asks for itself.
     pub(crate) async fn missed_notices(
         &self,
         machine: &str,
         since: &notice::Since,
     ) -> Result<notice::Missed> {
+        let held = {
+            let inner = self.loaded()?;
+            let channel = inner.channel.as_ref();
+            let selected = channel.filter(|_| inner.stored.active == machine);
+            selected.and_then(|(_, channel)| channel.held())
+        };
+        let held = held.ok_or_else(switched)?;
         let since = serde_json::to_value(since).unwrap_or_default();
-        let name = crate::wire::WATCH_NOTICES;
-        let (_, answer) = self.selected(machine, None, name, since, true).await?;
+        let answer = held.call(crate::wire::WATCH_NOTICES, since, true).await?;
         serde_json::from_value(answer).map_err(|_| unsupported())
     }
 
@@ -1234,6 +1240,10 @@ impl From<AppError> for Missed {
     fn from(error: AppError) -> Self {
         Self { error, cut: None }
     }
+}
+
+fn switched() -> AppError {
+    AppError::new(code::STALE, "实例已切换，请重试")
 }
 
 fn unsupported() -> AppError {

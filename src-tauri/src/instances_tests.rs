@@ -2934,6 +2934,25 @@ async fn the_selected_server_is_asked_what_was_missed_over_the_windows_own_conne
 }
 
 #[tokio::test(start_paused = true)]
+async fn asking_what_was_missed_dials_nobody_ahead_of_the_wait_after_a_loss() {
+    let bench = Bench::new();
+    let id = bench.add("Tokyo", HOST).await;
+    bench.select(&id).await.unwrap();
+    // It is lost before what its handshake had asked for goes out.
+    bench.fleet.hang_up();
+    settle().await;
+    let since = notice::Since::default();
+    let asked = bench.service.missed_notices(&id, &since).await;
+    assert!(asked.is_err());
+    settle().await;
+    assert_eq!(bench.fleet.dialed(), [HOST]);
+    assert!(bench.fleet.asked().is_empty());
+    tokio::time::sleep(Duration::from_secs(REDIAL[0])).await;
+    settle().await;
+    assert_eq!(bench.fleet.dialed(), [HOST, HOST]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_server_left_or_moved_while_its_first_alias_is_dialed_is_not_dialed_by_the_other() {
     let bench = Bench::new();
     let spare = MachineInput {
