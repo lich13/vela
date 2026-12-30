@@ -60,8 +60,8 @@ struct Machine {
     /// Out of reach since, and whether it was dialed in vain meanwhile.
     down: Option<Instant>,
     tried: bool,
-    unreachable: bool,
-    refused: bool,
+    /// What was told of it last, until it is back.
+    told: Option<Reason>,
 }
 impl Machine {
     fn new(target: Target) -> Self {
@@ -73,8 +73,7 @@ impl Machine {
             link: None,
             down: None,
             tried: false,
-            unreachable: false,
-            refused: false,
+            told: None,
         }
     }
     fn unlink(&mut self) {
@@ -191,10 +190,12 @@ impl Links {
     }
 
     /// The selected machine's Vela refused the connection, and it is not
-    /// dialed again.
+    /// dialed again. That it could not be reached is over with that.
     pub(crate) fn refused(&self, id: &str) {
         if let Some(machine) = self.inner.lock().machines.get_mut(id) {
-            machine.refused = true;
+            machine.down = None;
+            machine.tried = false;
+            machine.told = Some(Reason::InstanceRefused);
             self.tell(id, Reason::InstanceRefused, State::Raised);
         }
     }
@@ -299,11 +300,8 @@ impl Links {
     fn up(&self, id: &str, machine: &mut Machine) {
         machine.down = None;
         machine.tried = false;
-        if std::mem::take(&mut machine.unreachable) {
-            self.tell(id, Reason::InstanceUnreachable, State::Cleared);
-        }
-        if std::mem::take(&mut machine.refused) {
-            self.tell(id, Reason::InstanceRefused, State::Cleared);
+        if let Some(reason) = machine.told.take() {
+            self.tell(id, reason, State::Cleared);
         }
     }
 
@@ -314,10 +312,15 @@ impl Links {
         let mut inner = self.inner.lock();
         let inner = &mut *inner;
         let selected = inner.selected.as_ref().map(|(id, _)| id);
+        // The selected one is dialed until it refuses, and is no sign of
+        // anything after that.
+        let dialed = |id: &String, machine: &Machine| {
+            Some(id) == selected && machine.told != Some(Reason::InstanceRefused)
+        };
         let mut watched: Vec<_> = inner
             .machines
             .iter_mut()
-            .filter(|(id, machine)| machine.link.is_some() || Some(*id) == selected)
+            .filter(|(id, machine)| machine.link.is_some() || dialed(id, machine))
             .collect();
         let down = watched.iter().filter(|(_, m)| m.down.is_some()).count();
         if down == 0 {
@@ -331,8 +334,11 @@ impl Links {
             if here {
                 machine.down = Some(Instant::now());
                 machine.tried = Some(*id) == selected;
-            } else if machine.tried && !machine.unreachable && since.elapsed() >= UNREACHABLE {
-                machine.unreachable = true;
+            } else if machine.tried
+                && machine.told != Some(Reason::InstanceUnreachable)
+                && since.elapsed() >= UNREACHABLE
+            {
+                machine.told = Some(Reason::InstanceUnreachable);
                 self.tell(id, Reason::InstanceUnreachable, State::Raised);
             }
         }

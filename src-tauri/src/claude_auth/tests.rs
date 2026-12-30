@@ -1941,6 +1941,26 @@ fn an_account_whose_login_has_run_out_is_marked_and_not_switched_to() {
 }
 
 #[test]
+fn only_the_login_of_who_is_signed_in_is_told_to_have_run_out() {
+    let f = fixture();
+    let expired = || login_expired(&f.root.path().join(".vela"));
+    assert_eq!(expired(), None);
+    let mut ended = login("a", 1);
+    ended["claudeAiOauth"]["refreshTokenExpiresAt"] = json!(now_ms() - 1_000);
+    f.store.set(Some(&ended));
+    f.record(Some(&profile("a")));
+    f.state();
+    assert_eq!(expired(), Some(true));
+    // `claude /logout`: its account is saved still, and nobody uses it.
+    f.store.set(None);
+    f.record(None);
+    f.state();
+    assert_eq!(expired(), None);
+    f.sign_in("b", 1);
+    assert_eq!(expired(), Some(false));
+}
+
+#[test]
 fn the_poll_reads_the_login_only_when_something_about_it_changed() {
     let f = fixture();
     f.store.set(Some(&login("a", 1)));

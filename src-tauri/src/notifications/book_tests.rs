@@ -169,7 +169,7 @@ fn many_at_once_are_one_and_what_counts_on_in_it_stays_silent() {
     let posts = f.take();
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].loudness, Loudness::Sound);
-    assert_eq!((posts[0].told.len(), posts[0].more), (LINES, 2));
+    assert_eq!((posts[0].told.len(), posts[0].listed().len()), (6, LINES));
     // The gravest comes first.
     assert_eq!(posts[0].told[0].notice.reason, Reason::CircuitOpen);
     f.raise(Reason::CircuitOpen, "f", 9);
@@ -186,6 +186,70 @@ fn what_could_not_be_shown_is_tried_again_when_next_met_with() {
     let post = f.take().remove(0);
     f.book.unseen(&post);
     f.raise(Reason::CircuitOpen, "a", 2);
+    assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+}
+
+#[test]
+fn what_ended_before_it_could_be_shown_has_no_end_to_tell_of() {
+    let mut f = Fixture::new();
+    f.raise(Reason::CircuitOpen, "a", 1);
+    let post = f.take().remove(0);
+    f.clear(Reason::CircuitOpen, "a");
+    f.book.unseen(&post);
+    assert!(f.take().is_empty());
+
+    // One that went on meanwhile is told of as it would have been.
+    f.raise(Reason::CircuitOpen, "a", 1);
+    let post = f.take().remove(0);
+    f.raise(Reason::CircuitOpen, "a", 2);
+    f.book.unseen(&post);
+    assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+    f.clear(Reason::CircuitOpen, "a");
+    assert_eq!(f.heard(), [(Loudness::Banner, false)]);
+}
+
+#[test]
+fn a_version_is_news_until_it_was_shown() {
+    let mut f = Fixture::new();
+    let found = |f: &mut Fixture, version: &str| {
+        let sent = Sent {
+            run: String::new(),
+            notice: Notice {
+                version: Some(version.into()),
+                ..Notice::new(Reason::UpdateAvailable, None)
+            },
+        };
+        f.book.hear(LOCAL, sent, &f.rules, f.now)
+    };
+    assert!(found(&mut f, "0.69.0"));
+    let post = f.take().remove(0);
+    assert!(!found(&mut f, "0.69.0"));
+    f.book.unseen(&post);
+    assert!(found(&mut f, "0.69.0"));
+    assert_eq!(f.heard(), [(Loudness::Banner, true)]);
+    assert!(found(&mut f, "0.69.1"));
+    assert_eq!(f.heard(), [(Loudness::Banner, true)]);
+}
+
+#[test]
+fn a_machine_that_refuses_after_it_was_out_of_reach_is_heard_and_is_back_once() {
+    let mut f = Fixture::new();
+    let say = |f: &mut Fixture, reason, state| {
+        let notice = Notice {
+            state,
+            ..Notice::new(reason, None)
+        };
+        f.hear(SERVER, notice)
+    };
+    say(&mut f, Reason::InstanceUnreachable, State::Raised);
+    let first = f.take().remove(0);
+    say(&mut f, Reason::InstanceRefused, State::Raised);
+    let refused = f.take().remove(0);
+    assert_eq!((refused.id, refused.loudness), (first.id, Loudness::Sound));
+    say(&mut f, Reason::InstanceRefused, State::Cleared);
+    assert_eq!(f.heard(), [(Loudness::Banner, false)]);
+    // The next time is news again.
+    say(&mut f, Reason::InstanceUnreachable, State::Raised);
     assert_eq!(f.heard(), [(Loudness::Sound, true)]);
 }
 
@@ -268,6 +332,36 @@ fn a_vela_that_starts_over_tells_its_faults_anew_and_no_quota_twice() {
     };
     assert!(!again(new(1, Reason::QuotaReading, "fixture")));
     assert!(again(new(2, Reason::CircuitOpen, "a")));
+    assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+}
+
+#[test]
+fn a_refusal_for_want_of_quota_ends_with_the_run_that_met_with_it() {
+    let mut f = Fixture::new();
+    f.read(Some(80.), None);
+    f.raise(Reason::QuotaExhausted, "fixture", 1);
+    f.raise(Reason::QuotaExhausted, "unread", 1);
+    assert_eq!(f.take().len(), 2);
+    let rules = f.rules.clone();
+    let mut seq = 0;
+    let mut again = |f: &mut Fixture, reason, provider: &str, percent| {
+        seq += 1;
+        let notice = Notice {
+            seq,
+            percent,
+            ..f.notice(reason, provider)
+        };
+        let run = "another-run".into();
+        f.book.hear(LOCAL, Sent { run, notice }, &rules, f.now)
+    };
+    // It was filled up before that Vela started over: requests are answered,
+    // and nothing says that they were not before.
+    again(&mut f, Reason::QuotaReading, "fixture", Some(80.));
+    assert_eq!(f.heard(), [(Loudness::Banner, false)]);
+    again(&mut f, Reason::QuotaReading, "fixture", Some(10.));
+    assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+    // One nothing is read of has no other end to go by.
+    again(&mut f, Reason::QuotaExhausted, "unread", None);
     assert_eq!(f.heard(), [(Loudness::Sound, true)]);
 }
 

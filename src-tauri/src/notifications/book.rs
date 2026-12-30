@@ -63,9 +63,11 @@ impl Key {
     fn of(instance: &str, notice: &Notice) -> Self {
         Self {
             instance: instance.into(),
-            // A quota read and one refused for are the same quota.
+            // A quota read and one refused for are the same quota, and a
+            // machine that refuses is as little connected as one out of reach.
             about: match notice.reason {
                 Reason::QuotaExhausted => Reason::QuotaReading,
+                Reason::InstanceRefused => Reason::InstanceUnreachable,
                 reason => reason,
             },
             platform: notice.platform,
@@ -90,6 +92,9 @@ pub(super) struct Told {
     pub left: Left,
 }
 impl Told {
+    fn key(&self) -> Key {
+        Key::of(&self.instance, &self.notice)
+    }
     /// Whether `other` says the same, whenever each was sent.
     fn says(&self, other: &Self) -> bool {
         let (seq, at) = (self.notice.seq, self.notice.at);
@@ -102,11 +107,22 @@ impl Told {
 pub(super) struct Post {
     pub id: String,
     pub loudness: Loudness,
-    /// What it tells of: one condition, or the first of several.
+    /// What it tells of: one condition, or several.
     pub told: Vec<Told>,
-    /// How many more there are.
-    pub more: usize,
-    keys: Vec<Key>,
+}
+impl Post {
+    /// Those of several that have a line each; of the rest it says how many.
+    pub fn listed(&self) -> &[Told] {
+        &self.told[..self.told.len().min(LINES)]
+    }
+    /// What of it the user wants to be told of by now, if anything.
+    pub fn still(&self, rules: &NoticePreferences) -> Option<Self> {
+        let mut post = self.clone();
+        post.told.retain(|told| {
+            wanted(&told.notice, rules) && (told.stands || may_end(&told.notice, rules))
+        });
+        (!post.told.is_empty()).then_some(post)
+    }
 }
 
 struct Entry {
@@ -173,11 +189,16 @@ impl Book {
             self.entries.remove(&key);
             return false;
         }
-        // That Vela started over and tells of nothing that was before. A
-        // quota is the provider's all the same.
+        // That Vela started over and tells of nothing that was before, nor
+        // of the end of a refusal. What was read of a quota is the
+        // provider's all the same.
         if notice.seq > 0 && self.runs.get(instance) != Some(&run) {
             self.entries.retain(|key, entry| {
-                key.instance != instance || entry.seq == 0 || key.about == Reason::QuotaReading
+                if key.instance != instance || entry.seq == 0 {
+                    return true;
+                }
+                entry.refused = false;
+                entry.read.is_some()
             });
             self.runs.insert(instance.into(), run.clone());
         }
@@ -203,7 +224,7 @@ impl Book {
         }
         (entry.run, entry.seq) = (run, notice.seq);
         let (loudness, reason) = (loudness(&notice), notice.reason);
-        let may_end = rules.recovery || notice.category != Category::Fault;
+        let may_end = may_end(&notice, rules);
         let before = entry.told.clone();
         let worse = if matches!(reason, Reason::QuotaReading | Reason::QuotaExhausted) {
             entry.quota(notice, rules);
@@ -212,17 +233,17 @@ impl Book {
             entry.told.stands = notice.state == State::Raised;
             let rested = notice.count == 1
                 && match reason {
-                    // Each is news of its own.
-                    Reason::UpdateAvailable
-                    | Reason::ThreadHandedOver
-                    | Reason::ProviderSwitched => true,
+                    // Each is news of its own, and so is each version.
+                    Reason::ThreadHandedOver | Reason::ProviderSwitched => true,
+                    Reason::UpdateAvailable => entry.told.notice.version != notice.version,
                     Reason::RequestFailed | Reason::NoProvider => entry
                         .heard
                         .is_none_or(|heard| now.saturating_duration_since(heard) >= AFRESH),
                     _ => false,
                 };
             entry.told.notice = notice;
-            !before.stands || rested
+            // A machine out of reach that then refuses is dialed no more.
+            !before.stands || rested || before.notice.reason != reason
         };
         let due = if entry.told.stands {
             let louder = if worse || entry.shown == Shown::No {
@@ -273,8 +294,6 @@ impl Book {
                     id: key.id(),
                     loudness,
                     told: vec![entry.told.clone()],
-                    more: 0,
-                    keys: vec![key.clone()],
                 });
                 continue;
             }
@@ -283,26 +302,22 @@ impl Book {
                 id: uuid::Uuid::new_v4().simple().to_string(),
                 loudness,
                 told: Vec::new(),
-                more: 0,
-                keys: Vec::new(),
             });
-            if summary.told.len() < LINES {
-                summary.told.push(entry.told.clone());
-            } else {
-                summary.more += 1;
-            }
-            summary.keys.push(key.clone());
+            summary.told.push(entry.told.clone());
         }
         posts.splice(0..0, summary);
         posts
     }
 
     /// The user never saw `post`: what it told of is told again when it is
-    /// next met with.
+    /// next met with. Where that was while `post` was on its way, it is told
+    /// as loud as that would have been, and what ended by now not at all.
     pub fn unseen(&mut self, post: &Post) {
-        for key in &post.keys {
-            if let Some(entry) = self.entries.get_mut(key) {
+        for told in &post.told {
+            if let Some(entry) = self.entries.get_mut(&told.key()) {
                 entry.shown = Shown::No;
+                let due = entry.due.filter(|_| entry.told.stands);
+                entry.due = due.map(|due| due.max(post.loudness));
             }
         }
     }
@@ -324,6 +339,10 @@ fn wanted(notice: &Notice, rules: &NoticePreferences) -> bool {
         Category::Unknown => false,
     };
     kind && notice.reason != Reason::Unknown
+}
+/// Whether the user is told that it is over.
+fn may_end(notice: &Notice, rules: &NoticePreferences) -> bool {
+    rules.recovery || notice.category != Category::Fault
 }
 fn loudness(notice: &Notice) -> Loudness {
     match notice.category {

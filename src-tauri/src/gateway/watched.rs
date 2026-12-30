@@ -63,7 +63,10 @@ impl Gateway {
             ClientId::Pi => {
                 let (info, _) =
                     self.read_pi_view(&home, &store.pi, &store.pi_links, &store.pi_web, true);
-                Some(info.node == pi::PiNodeState::Modified)
+                // Each platform pi is linked to has a node of its own.
+                let mut nodes = info.links.iter().map(|link| link.node);
+                let changed = pi::PiNodeState::Modified;
+                Some(info.node == changed || nodes.any(|node| node == changed))
             }
             ClientId::Agy => {
                 let wrote = self.0.agy_profiles.lock().clone();
