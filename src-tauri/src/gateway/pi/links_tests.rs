@@ -553,6 +553,41 @@ async fn someone_else_s_node_or_login_under_a_link_s_name_keeps_that_link_alone_
 }
 
 #[tokio::test]
+async fn a_linked_platforms_node_changed_outside_is_told_of_though_pis_own_stands() {
+    use crate::{
+        gateway::{test_support::told, watched::Taken},
+        notice::{Reason, State},
+    };
+    let f = fixture().await;
+    let events = crate::events::Service::new(&f.temp.path().join("events"));
+    f.pi.set_diagnostics(events);
+    f.add_pi(&["p-one"]);
+    f.add_codex("https://codex.example.invalid/v1", &["c-one"], json!({}));
+    f.start().await.unwrap();
+    f.link(ClientId::Codex, true).await.unwrap();
+    let mut before = Taken::default();
+    let mut look = || {
+        f.pi.watch_client(&mut before);
+        f.pi.watch_client(&mut before);
+    };
+    look();
+    assert_eq!(told(&f.pi), []);
+
+    let ours = f.file(MODELS_FILE).unwrap();
+    let mut models: Value = serde_json::from_str(&ours).unwrap();
+    let nodes = models["providers"].as_object_mut().unwrap();
+    nodes.remove("vela-codex").unwrap();
+    std::fs::write(f.home.join(MODELS_FILE), models.to_string()).unwrap();
+    assert_eq!(f.info().node, PiNodeState::Managed);
+    look();
+    assert_eq!(told(&f.pi), [(Reason::ConfigTaken, State::Raised)]);
+    std::fs::write(f.home.join(MODELS_FILE), ours).unwrap();
+    look();
+    assert_eq!(told(&f.pi), [(Reason::ConfigTaken, State::Cleared)]);
+    f.pi.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_link_counts_as_written_from_when_its_node_was_until_it_goes() {
     let f = fixture().await;
     f.add_pi(&["p-one"]);
