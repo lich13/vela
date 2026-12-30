@@ -25,6 +25,7 @@ import {
 import type {
   PricingConfig,
   PricingView,
+  RepricePreview,
   RepriceScope,
   UsageState,
 } from "./usage-types";
@@ -361,6 +362,28 @@ it("tells what a changed price makes of history, and prices it anew only where t
   expect(calls("reprice_usage")).toHaveLength(1);
 });
 
+it("prices history anew by no change that was not tried", async () => {
+  const user = userEvent.setup();
+  let told = (_: RepricePreview) => {};
+  const next = () =>
+    act(async () => told(repricePreview({ requests: 312, after: "9.2" })));
+  answer("preview_reprice", () => new Promise((resolve) => (told = resolve)));
+  render(<Pricing />);
+  const editor = await open("gpt-alpha");
+  const input = editor.getByLabelText("输入");
+  const save = editor.getByRole("button", { name: "保存" });
+  fireEvent.change(input, { target: { value: "4" } });
+  await waitFor(() => expect(tried()).toHaveLength(1));
+  await next();
+  await user.click(editor.getByRole("checkbox"));
+  expect(save).toBeEnabled();
+  fireEvent.change(input, { target: { value: "5" } });
+  expect(save).toBeDisabled();
+  await waitFor(() => expect(tried()).toHaveLength(2));
+  await next();
+  expect(save).toBeEnabled();
+});
+
 it("prices all of history anew by the prices of now, after telling of each model", async () => {
   const user = userEvent.setup();
   answer("preview_reprice", () =>
@@ -601,6 +624,35 @@ it("sets which model is priced, whose names are others' and what is not priced",
     ],
   });
   expect(tried()).toEqual([{}]);
+});
+
+it("saves of its settings what was changed there, beside what was elsewhere", async () => {
+  const user = userEvent.setup();
+  pricing.config.excluded = ["claude-gamma"];
+  pricing.config.selected = ["gpt-alpha"];
+  render(<Pricing />);
+  await screen.findByRole("button", { name: "gpt-alpha" });
+  await user.click(screen.getByLabelText("更多定价操作"));
+  await user.click(screen.getByRole("button", { name: "计价设置…" }));
+  const drawer = within(screen.getByRole("dialog", { name: "计价设置" }));
+  await user.click(drawer.getByRole("button", { name: "改为全部模型" }));
+  pricing = {
+    ...pricing,
+    config: { ...pricing.config, excluded: ["claude-gamma", "gpt-beta"] },
+    revision: nextRevision(pricing.revision),
+  };
+  act(() => mock.listeners.get("pricing-state")?.(pricing));
+  const save = drawer.getByRole("button", { name: "保存" });
+  await user.click(save);
+  expect(await drawer.findByRole("alert")).toHaveTextContent(changedElsewhere);
+  await user.click(save);
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
+  expect(pricing.config).toMatchObject({
+    selected: null,
+    excluded: ["claude-gamma", "gpt-beta"],
+  });
 });
 
 it("offers an instance only what it can do", async () => {

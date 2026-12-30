@@ -187,11 +187,20 @@ export default function Usage({
       start = end - Number(activeRange) * 86400000;
     return { start, end };
   };
-  /** The span of a stretch picked on the chart, which may still be under way. */
-  const spanOf = (slot: UsageView["slots"][number] | undefined): UsageSpan =>
-    slot
+  /**
+   * The span of a stretch picked on the chart. It may still be under way, and
+   * a page of a fixed time may begin or end within it.
+   */
+  const spanOf = (slot: UsageView["slots"][number] | undefined): UsageSpan => {
+    const of = base();
+    if (!slot) return of;
+    return (cycle ? cycle.live : live)
       ? { start: slot.start, end: Math.min(slot.end, Date.now()) }
-      : base();
+      : {
+          start: Math.max(slot.start, of.start ?? 0),
+          end: Math.min(slot.end, of.end ?? Infinity),
+        };
+  };
   const outer = outerSlot(view.slots);
   const picked = view.slots.at(-1);
   const hour = picked && picked !== outer ? picked : null;
@@ -270,14 +279,17 @@ export default function Usage({
       command("get_usage_trend", {
         filter: filter(spanOf(outer)),
         split,
-      }),
+      }).then((trend) => ({ ...trend, split })),
   });
   const within = useReading({
     name: "within",
     scope: JSON.stringify([...narrowed, hour, split]),
     shown: visible && onBoard && charted && hour !== null,
     read: () =>
-      command("get_usage_trend", { filter: query(), split }),
+      command("get_usage_trend", { filter: query(), split }).then((trend) => ({
+        ...trend,
+        split,
+      })),
   });
   const sums = useReading({
     name: "sums",
@@ -360,7 +372,7 @@ export default function Usage({
   };
   const refresh = () => {
     load();
-    if (onBoard || tab === "requests") void sums.load();
+    if (tab === "requests" || (onBoard && charted)) void sums.load();
     // Only here is an account's service asked for its quota: one that is
     // shown, or that the range is a cycle of.
     if (client === "claude" && (onBoard || cycle))
@@ -684,6 +696,7 @@ export default function Usage({
                 <UsageBoard
                   view={view}
                   split={split}
+                  of={(charted && trend.value?.split) || split}
                   splits={splits}
                   change={change}
                   trend={charted ? trend.value : undefined}
@@ -691,7 +704,11 @@ export default function Usage({
                     hour && charted
                       ? {
                           slot: hour,
-                          trend: within.stale ? undefined : within.value,
+                          trend:
+                            within.stale ||
+                            within.value?.split !== trend.value?.split
+                              ? undefined
+                              : within.value,
                         }
                       : null
                   }
@@ -703,6 +720,7 @@ export default function Usage({
                   onOpen={(split, id) =>
                     narrow({
                       tab: "requests",
+                      status: "",
                       [split]: id,
                       ...(split === "provider" && { curvePick: "" }),
                     })

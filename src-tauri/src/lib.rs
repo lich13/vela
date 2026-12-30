@@ -501,12 +501,14 @@ async fn call(
             notifications::on_manual_open(&app);
         }
         main_window::repaint_windows(&app, &preferences.theme);
-        if i18n::choose(&preferences.language) {
-            show_language(&app, r.inner());
-        }
         #[cfg(target_os = "macos")]
         app.state::<Arc<server::Control>>()
             .set(r.inner(), preferences.remote_control)?;
+        // Last: the window that asked goes over to the language only where
+        // nothing failed, and the menus go with it.
+        if i18n::choose(&preferences.language) {
+            show_language(&app, r.inner());
+        }
     }
     Ok(result)
 }

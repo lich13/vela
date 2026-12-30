@@ -11,6 +11,7 @@ import {
   colourOf,
   coloursFor,
   entriesOf,
+  metricOf,
   type Colours,
   type Metric,
   type Slot,
@@ -73,6 +74,7 @@ function Choice<Id extends string>({
 export default function UsageBoard({
   view,
   split,
+  of: made,
   splits,
   change,
   trend,
@@ -87,6 +89,8 @@ export default function UsageBoard({
 }: {
   view: UsageView;
   split: TrendSplit;
+  /** What is on the page is split by until what `split` asks for is read. */
+  of: TrendSplit;
   splits: TrendSplit[];
   change: (next: Partial<UsageView>) => void;
   trend: UsageTrend | undefined;
@@ -105,11 +109,11 @@ export default function UsageBoard({
   const nameOf = (id: string) =>
     id === ""
       ? tr`其他`
-      : split === "client"
+      : made === "client"
         ? clientName(id)
-        : split === "provider"
+        : made === "provider"
           ? providerName(id === "session" ? null : id)
-          : split === "entryKey"
+          : made === "entryKey"
             ? keyLabel(id)
             : TOOL_OPERATIONS.has(id)
               ? (operationName(id) ?? id)
@@ -121,7 +125,7 @@ export default function UsageBoard({
     [trend, metric],
   );
   // What has a colour keeps it through every change of the page.
-  const memory = `usage:colours:${split}`;
+  const memory = `usage:colours:${made}`;
   const kept = useRef<{ of: string; colours: Colours }>({
     of: "",
     colours: {},
@@ -140,29 +144,40 @@ export default function UsageBoard({
   const drawn = entries.map((entry) => ({
     ...entry,
     name: entry.id === null ? tr`其他` : nameOf(entry.id),
-    colour: colourOf(split, entry.id, colours),
+    colour: colourOf(made, entry.id, colours),
   }));
 
   const shown = within ? within.trend : trend;
   const totals = charted ? shown?.totals : sums?.totals;
-  const groups = useMemo<Group[]>(() => {
-    const of: Group[] = charted
-      ? (shown?.series ?? [])
-      : ((split === "provider"
-          ? sums?.providers
-          : split === "entryKey"
-            ? sums?.entryKeys
-            : sums?.models) ?? []);
-    // A name that only ever failed is of no model.
-    return split === "model"
-      ? of.filter(
-          ({ totals }) =>
-            totals.success > 0 ||
-            (tokenTotal(totals.tokens) ?? 0) > 0 ||
-            Number(totals.cost) !== 0,
-        )
-      : of;
-  }, [charted, shown, sums, split]);
+  const counted = useMemo<Group[]>(
+    () =>
+      charted
+        ? (shown?.series ?? [])
+        : ((made === "provider"
+            ? sums?.providers
+            : made === "entryKey"
+              ? sums?.entryKeys
+              : sums?.models) ?? []),
+    [charted, shown, sums, made],
+  );
+  // A name that only ever failed is of no model, though it was asked for.
+  const groups = useMemo(
+    () =>
+      made === "model"
+        ? counted.filter(
+            ({ totals }) =>
+              totals.success > 0 ||
+              (tokenTotal(totals.tokens) ?? 0) > 0 ||
+              Number(totals.cost) !== 0,
+          )
+        : counted,
+    [counted, made],
+  );
+  const shares = charted ? metric : "cost";
+  const whole = counted.reduce(
+    (sum, { totals }) => sum + metricOf(totals, shares),
+    0,
+  );
   const separate = new Set(entries.map(({ id }) => id));
   const picked =
     within && trend
@@ -177,7 +192,7 @@ export default function UsageBoard({
       page: 1,
     });
   };
-  const label = tr`各时段的${metrics.find(([id]) => id === metric)![1]}，按${kinds[split]}拆分`;
+  const label = tr`各时段的${metrics.find(([id]) => id === metric)![1]}，按${kinds[made]}拆分`;
   const read = charted ? trend : sums;
   const figures = (
     <UsageFigures
@@ -281,18 +296,19 @@ export default function UsageBoard({
           )}
           <UsageBreakdown
             groups={groups}
-            kind={kinds[split]}
-            metric={charted ? metric : "cost"}
+            kind={kinds[made]}
+            metric={shares}
+            whole={whole}
             name={nameOf}
             colour={
               charted
                 ? (id) =>
-                    colourOf(split, separate.has(id) ? id : null, colours)
+                    colourOf(made, separate.has(id) ? id : null, colours)
                 : null
             }
             sort={view.sort}
             onSort={(sort) => change({ sort })}
-            onOpen={(id) => onOpen(split, id)}
+            onOpen={(id) => onOpen(made, id)}
           />
           {shown && shown.archived > 0 && (
             <p className="usage-note">

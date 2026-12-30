@@ -80,6 +80,18 @@ describe("what there is to be told of", () => {
     expect(screen.getByRole("button", { name: "发送测试通知" })).toBeEnabled();
   });
 
+  it("asks for no limit where none is gone by, and keeps the ones there were", async () => {
+    const user = userEvent.setup();
+    await user.clear(field(/剩余额度低于/));
+    await user.click(box("额度与登录"));
+    await user.click(screen.getByRole("button", { name: "保存设置" }));
+    await waitFor(() => expect(calls("set_preferences")).toHaveLength(1));
+    expect(calls("set_preferences")[0][1].preferences.notices).toEqual({
+      ...preferences.notices,
+      quota: false,
+    });
+  });
+
   it("takes no limit that is none", async () => {
     const user = userEvent.setup();
     for (const typed of ["100", "0", "1.5", ""]) {

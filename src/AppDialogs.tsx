@@ -350,6 +350,14 @@ const outOfLimits = (notices: NoticePreferences) =>
     return !Number.isInteger(value) || value < min || value > max;
   });
 
+const withLimits = (prefs: Preferences, saved: Preferences) => ({
+  ...prefs.notices,
+  ...(outOfLimits(prefs.notices) && {
+    quotaPercent: saved.notices.quotaPercent,
+    balanceUsd: saved.notices.balanceUsd,
+  }),
+});
+
 function NoticeRows({
   notices,
   disabled,
@@ -472,7 +480,10 @@ export function SettingsForm({
       noValidate
       onSubmit={(e) => {
         e.preventDefault();
-        const wrong = outOfLimits(prefs.notices);
+        // Where nothing is told of quotas, what was typed is not asked for: the
+        // limits stay the ones last saved.
+        const asked = prefs.systemNotifications && prefs.notices.quota;
+        const wrong = asked && outOfLimits(prefs.notices);
         if (wrong) {
           const [, label, , min, max] = wrong;
           return setError(tr`“${label}”应填 ${min}–${max} 的整数。`);
@@ -485,7 +496,11 @@ export function SettingsForm({
             // The look and the notification switch are saved on this machine.
             const saved = await (remote ? local.command : command)(
               "set_preferences",
-              { preferences: prefs },
+              {
+                preferences: asked
+                  ? prefs
+                  : { ...prefs, notices: withLimits(prefs, preferences) },
+              },
             );
             // Labels are made as the pages load, in one language.
             if (reload) reloadWindow(prefs.language);

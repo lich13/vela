@@ -247,6 +247,72 @@ it("goes from a row to its requests, those that were tried there too", async () 
   ).not.toBeInTheDocument();
 });
 
+it("names what is on the page for what it is until it is split otherwise", async () => {
+  const user = userEvent.setup();
+  render(<Usage />);
+  await ready();
+  answer("get_usage_trend", () => new Promise<UsageTrend>(() => {}));
+  await user.click(screen.getByRole("button", { name: "供应商" }));
+  await waitFor(() => expect(last("get_usage_trend").split).toBe("provider"));
+  expect(names()).toEqual(["model-dear", "model-cheap"]);
+  await user.click(screen.getByRole("button", { name: "model-dear" }));
+  await waitFor(() =>
+    expect(last("get_usage_logs")).toMatchObject({ model: "model-dear" }),
+  );
+  expect(last("get_usage_logs").provider).toBeUndefined();
+});
+
+it("goes to all of a row's requests, whichever were listed before", async () => {
+  const user = userEvent.setup();
+  render(<Usage />);
+  await user.click(screen.getByRole("tab", { name: "请求" }));
+  await user.selectOptions(await screen.findByLabelText("请求状态"), "5xx");
+  await waitFor(() => expect(last("get_usage_logs").status).toBe("5xx"));
+  await user.click(screen.getByRole("tab", { name: "概览" }));
+  await ready();
+  await user.click(screen.getByRole("button", { name: "model-cheap" }));
+  await waitFor(() =>
+    expect(last("get_usage_logs").model).toBe("model-cheap"),
+  );
+  expect(last("get_usage_logs").status).toBeUndefined();
+});
+
+it("picks no more of a fixed time than there is of it", async () => {
+  const user = userEvent.setup();
+  const at = (hour: number, minute = 0) =>
+    new Date(2026, 9, 8, hour, minute).getTime();
+  trend = { unit: "hour", slots: [at(9), at(10)], end: at(10, 15) };
+  render(<Usage />);
+  await ready();
+  await user.click(screen.getByRole("button", { name: "时间范围" }));
+  const range = within(screen.getByRole("dialog", { name: "选择时间范围" }));
+  await user.click(range.getByRole("button", { name: "自定义" }));
+  const following = range.getByRole("checkbox", { name: "跟随当前" });
+  if ((following as HTMLInputElement).checked) await user.click(following);
+  fireEvent.change(range.getByLabelText("开始时间"), {
+    target: { value: "2026-10-08T09:30" },
+  });
+  fireEvent.change(range.getByLabelText("结束时间"), {
+    target: { value: "2026-10-08T10:15" },
+  });
+  await user.click(range.getByRole("button", { name: "确定" }));
+  const whole = await waitFor(() => {
+    const { start, end } = last("get_usage_trend");
+    expect(start).toBe(at(9, 30));
+    return end!;
+  });
+  expect(whole).toBeLessThan(at(10, 16));
+  const chart = screen.getByRole("group", { name: /^各时段的费用/ });
+  act(() => chart.focus());
+  await user.keyboard("{End}{Enter}");
+  await waitFor(() =>
+    expect(last("get_usage_dashboard")).toMatchObject({
+      start: at(10),
+      end: whole,
+    }),
+  );
+});
+
 it("narrows the page to a day picked on the chart, and to an hour of it, a step at a time", async () => {
   const user = userEvent.setup();
   const day = (n: number, hour = 0) => new Date(2026, 9, n, hour).getTime();
@@ -369,6 +435,14 @@ it("lists the first twenty and the rest once asked, without what only ever faile
   await user.click(screen.getByRole("button", { name: "显示其余 4 项" }));
   expect(names()).toHaveLength(24);
   expect(names()).not.toContain("failed-only");
+  // It has its share of what was asked all the same: one of twenty-five.
+  await user.click(
+    within(screen.getByRole("group", { name: "图表指标" })).getByRole(
+      "button",
+      { name: "请求" },
+    ),
+  );
+  expect(within(table()).getAllByText("4.0%")).toHaveLength(24);
   expect(names().at(-1)).toBe("网络搜索");
 });
 

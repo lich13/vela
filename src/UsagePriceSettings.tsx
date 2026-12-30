@@ -46,13 +46,16 @@ export default function UsagePriceSettings({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useTransientError();
   const { baseline, tell } = useBaseline(view, setError);
-  const drafted = JSON.stringify([
-    mappings.map(({ rule }) => rule),
-    excluded,
-    selected,
-  ]);
+  const drafted = {
+    providerMappings: JSON.stringify(mappings.map(({ rule }) => rule)),
+    excluded: JSON.stringify(excluded),
+    selected: JSON.stringify(selected),
+  };
   const [opened] = useState(drafted);
-  const dirty = drafted !== opened || pricedAs !== saved;
+  const changed = (["providerMappings", "excluded", "selected"] as const).filter(
+    (key) => drafted[key] !== opened[key],
+  );
+  const dirty = changed.length > 0 || pricedAs !== saved;
   const waiting = busy || saving;
 
   useEffect(() => {
@@ -95,16 +98,17 @@ export default function UsagePriceSettings({
         await changeUsageSettings(() => ({ pricingModel: pricedAs }));
         setSaved(pricedAs);
       }
-      if (drafted !== opened)
+      if (changed.length > 0) {
+        // Only what was changed here: the rest may have been elsewhere.
+        const now = { providerMappings: rules, excluded, selected };
         await save(
           {
             ...baseline.config,
-            providerMappings: rules,
-            excluded,
-            selected,
+            ...Object.fromEntries(changed.map((key) => [key, now[key]])),
           },
           baseline.revision,
         );
+      }
       onClose();
       if (dirty) onSaved();
     } catch (e) {

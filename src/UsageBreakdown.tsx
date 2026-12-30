@@ -45,6 +45,7 @@ const UsageBreakdown = memo(function UsageBreakdown({
   groups,
   kind,
   metric,
+  whole,
   name,
   colour,
   sort,
@@ -55,6 +56,8 @@ const UsageBreakdown = memo(function UsageBreakdown({
   /** What the rows are. */
   kind: string;
   metric: Metric;
+  /** What there is of it in all, with what no row is of. */
+  whole: number;
   name: (id: string) => string;
   /** Null where there is no chart to match. */
   colour: ((id: string) => string) | null;
@@ -64,10 +67,6 @@ const UsageBreakdown = memo(function UsageBreakdown({
 }) {
   const [all, setAll] = useState(false);
   const order = sort ?? { by: metric, asc: false };
-  const whole = useMemo(
-    () => groups.reduce((sum, { totals }) => sum + metricOf(totals, metric), 0),
-    [groups, metric],
-  );
   const sorted = useMemo(() => {
     const rows = groups.map((group) => ({
       ...group,

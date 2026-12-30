@@ -108,6 +108,8 @@ export default function UsagePriceEditor({
       : null,
   );
   const would = trial?.value;
+  // History is priced anew only by what was shown when that was asked for.
+  const recount = again && !unpriced && Boolean(would?.requests);
 
   const close = async () => {
     if (busy) return;
@@ -128,7 +130,7 @@ export default function UsagePriceEditor({
     try {
       await save(config(baseline.config), baseline.revision);
       onClose();
-      if (again && !unpriced) reprice(id);
+      if (recount) reprice(id);
     } catch (e) {
       tell(e);
     }
@@ -146,7 +148,10 @@ export default function UsagePriceEditor({
             <input
               required
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                setAgain(false);
+              }}
             />
           </label>
         )}
@@ -246,7 +251,10 @@ export default function UsagePriceEditor({
             >
               {tr`取消`}
             </button>
-            <button className="primary" disabled={busy}>
+            <button
+              className="primary"
+              disabled={busy || (recount && trial?.stale)}
+            >
               {tr`保存`}
             </button>
           </div>
