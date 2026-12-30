@@ -253,13 +253,13 @@ fn optional_config_reload_preserves_overrides_and_clears_recovered_errors() {
     let mut config = view.config;
     config.fixed.insert("gemini-4-argon".into(), rates("0"));
     prices.configure(config.clone(), &view.revision).unwrap();
-    let original = prices.quote(Some("gemini-4-argon-f"), "1").data;
+    let original = prices.quote(Some("gemini-4-argon-f")).data;
     fs::write(dir.path().join("pricing.json"), "broken").unwrap();
     assert!(prices.reload().is_err());
-    assert_eq!(prices.quote(Some("gemini-4-argon-f"), "1").data, original);
+    assert_eq!(prices.quote(Some("gemini-4-argon-f")).data, original);
     fs::remove_file(dir.path().join("pricing.json")).unwrap();
     assert!(prices.reload().is_err());
-    assert_eq!(prices.quote(Some("gemini-4-argon-f"), "1").data, original);
+    assert_eq!(prices.quote(Some("gemini-4-argon-f")).data, original);
     fs::write(dir.path().join("pricing.json"), "broken").unwrap();
     let recovered = Pricing::new(dir.path()).unwrap();
     assert!(recovered.view().error.is_some());
@@ -277,18 +277,21 @@ fn search_pages_cover_builtin_names_aliases_remote_and_models_dev() {
     let index = json!({"schema":1,"updated_at":1,"providers":{"fixture":{"name":"Fixture","models":{"standalone":{"name":"Search Display Name","cost":{"input":1,"output":2}}}}}});
     fs::write(dir.path().join("models-dev-index.json"), index.to_string()).unwrap();
     let prices = Pricing::new(dir.path()).unwrap();
-    let all = prices.search("", 0, 100);
-    let first = prices.search("", 0, 2);
-    let second = prices.search("", 2, 2);
+    let all = prices.search("", None, 0, 100);
+    let first = prices.search("", None, 0, 2);
+    let second = prices.search("", None, 2, 2);
     assert_eq!(first.total, all.total);
     assert_eq!(first.rows[0].model, all.rows[0].model);
     assert_eq!(second.rows[0].model, all.rows[2].model);
-    let argon = prices.search("gemini-4-argon-f", 0, 50);
-    assert!(argon
-        .rows
-        .iter()
-        .any(|r| r.model == "gemini-4-argon" && r.source == "sub2api_builtin"));
-    let named = prices.search("Search Display", 0, 50);
+    for (query, model, source) in [
+        ("gemini-4-argon-f", "gemini-4-argon", "sub2api"),
+        ("grok-4.7-fast", "grok-4.7-fast", "sub2api_builtin"),
+    ] {
+        let found = prices.search(query, None, 0, 50);
+        let mut rows = found.rows.iter();
+        assert!(rows.any(|r| r.model == model && r.source == source));
+    }
+    let named = prices.search("Search Display", None, 0, 50);
     assert_eq!(named.total, 1);
     assert_eq!(named.rows[0].source, "models.dev");
     assert_eq!(named.rows[0].data["input_cost_per_token"], "0.000001");
@@ -296,8 +299,108 @@ fn search_pages_cover_builtin_names_aliases_remote_and_models_dev() {
     let mut config = view.config;
     config.excluded.insert("gemini-4-argon".into());
     prices.configure(config, &view.revision).unwrap();
-    assert!(prices.quote(Some("gemini-4-argon-f"), "1").data.is_none());
-    assert_eq!(prices.search("gemini-4-argon-f", 0, 50).total, 0);
+    assert!(prices.quote(Some("gemini-4-argon-f")).data.is_none());
+    assert_eq!(prices.search("gemini-4-argon-f", None, 0, 50).total, 0);
+}
+
+#[test]
+fn a_search_of_what_was_used_tells_what_each_token_is_charged() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = json!({"schema":1,"updated_at":1,"providers":{"fixture":{"name":"Fixture","models":{"fixture-listed":{
+        "cost":{"input":1,"output":2,"cache_read":0.1,"tiers":[{"input":2,"output":4,"tier":{"type":"context","size":200000}}]}
+    }}}}});
+    fs::write(dir.path().join("models-dev-index.json"), index.to_string()).unwrap();
+    let prices = Pricing::new(dir.path()).unwrap();
+    let mut view = prices.view();
+    view.config
+        .fixed
+        .insert("fixture-model".into(), rates("0.000002"));
+    prices.configure(view.config, &view.revision).unwrap();
+    let used = ["fixture-model-high", "fixture-listed", "fixture-none"];
+    let used: BTreeSet<_> = used.map(String::from).into();
+    let found = prices.search("", Some(&used), 0, 100);
+    let rows: Vec<_> = found.rows.iter().collect();
+    assert_eq!(found.total, 2);
+    let [listed, model] = rows[..] else {
+        panic!("a row for each that has a price")
+    };
+    assert_eq!(
+        (&*listed.model, &*listed.source),
+        ("fixture-listed", "models.dev")
+    );
+    for (key, rate) in [
+        ("input_cost_per_token", "0.000001"),
+        ("cache_read_input_token_cost", "0.0000001"),
+        ("cache_creation_input_token_cost", "0.000001"),
+        ("cache_creation_input_token_cost_above_1hr", "0.000001"),
+        ("input_cost_per_token_above_200k_tokens", "0.000002"),
+    ] {
+        assert_eq!(listed.data[key], rate, "{key}");
+    }
+    assert_eq!(
+        (&*model.model, &*model.matched_model, &*model.matched_by),
+        ("fixture-model-high", "fixture-model", "suffix")
+    );
+    assert_eq!(model.data["cache_read_input_token_cost"], "0.000002");
+    assert_eq!(prices.search("listed", Some(&used), 0, 100).total, 1);
+}
+
+#[tokio::test]
+async fn one_update_asks_both_sources_and_prices_what_waited_for_either() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = super::Service::new(dir.path());
+    let ask = |model: &str| {
+        let mut a = super::test_support::attempt(
+            model,
+            "proxy",
+            1_797_069_600_000,
+            Tokens {
+                input: Some(1000),
+                output: Some(0),
+                ..Tokens::default()
+            },
+        );
+        a.response_model = Some(model.into());
+        a.requested_model = Some(model.into());
+        a.pricing_model = Some(model.into());
+        super::test_support::record(model, "proxy", a.started_at, vec![a])
+    };
+    let rows = ["fixture-model", "fixture-listed"].map(ask);
+    service.query(|db| db.write_batch(&rows, None)).unwrap();
+    let body = catalog("0.000002");
+    let table = SourceFixture::new(download_replies(&body));
+    let public = json!({"fixture":{"models":{"fixture-listed":{"cost":{"input":3,"output":4}}}}});
+    let other = SourceFixture::new(vec![Reply::new(200, public.to_string().into_bytes())]);
+    let view = service
+        .update_prices_from(
+            &table.url("/prices.json"),
+            &table.url("/prices.sha256"),
+            &other.url("/api.json"),
+        )
+        .await
+        .unwrap();
+    assert!(view.error.is_none());
+    table.assert_requests(&["/prices.sha256", "/prices.json"]);
+    other.assert_requests(&["/api.json"]);
+    let cost = |id: &str| service.read(|db| db.detail(id)).unwrap().cost().unwrap();
+    assert_eq!(cost("fixture-model"), rust_decimal::Decimal::new(2, 3));
+    assert_eq!(cost("fixture-listed"), rust_decimal::Decimal::new(3, 3));
+
+    // One that fails does not keep the other from being of use.
+    let rows = [ask("fixture-later")];
+    service.query(|db| db.write_batch(&rows, None)).unwrap();
+    let table = SourceFixture::new(vec![Reply::new(503, vec![]), Reply::new(503, vec![])]);
+    let public = json!({"fixture":{"models":{"fixture-later":{"cost":{"input":5,"output":4}}}}});
+    let other = SourceFixture::new(vec![Reply::new(200, public.to_string().into_bytes())]);
+    let failed = service
+        .update_prices_from(
+            &table.url("/prices.json"),
+            &table.url("/prices.sha256"),
+            &other.url("/api.json"),
+        )
+        .await;
+    assert!(failed.is_err());
+    assert_eq!(cost("fixture-later"), rust_decimal::Decimal::new(5, 3));
 }
 
 #[tokio::test]
@@ -330,7 +433,7 @@ async fn http_200_updates_existing_model_and_adds_new_model() {
     assert!(updated.error.is_none());
     assert!(!updated.syncing);
     assert_eq!(
-        prices.quote(Some("fixture-new-model"), "1").data,
+        prices.quote(Some("fixture-new-model")).data,
         Some(rates("0.000003"))
     );
     source.assert_requests(&[
@@ -445,7 +548,7 @@ async fn equivalent_catalog_formatting_does_not_write_cache_or_change_content_ve
     replies.extend(download_replies(&formatted));
     let source = SourceFixture::new(replies);
     let before = refresh(&prices, &source, true).await.unwrap();
-    let version = prices.content_version();
+    let version = prices.stamp();
     let path = dir.path().join("price-cache.json");
     let bytes = fs::read(&path).unwrap();
     let modified = fs::metadata(&path).unwrap().modified().unwrap();
@@ -453,10 +556,10 @@ async fn equivalent_catalog_formatting_does_not_write_cache_or_change_content_ve
     assert_eq!(after.models, before.models);
     assert_eq!(after.updated_at, before.updated_at);
     assert_ne!(after.version, before.version);
-    assert_eq!(prices.content_version(), version);
+    assert_eq!(prices.stamp(), version);
     assert_eq!(fs::read(&path).unwrap(), bytes);
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
-    assert_eq!(Pricing::new(dir.path()).unwrap().content_version(), version);
+    assert_eq!(Pricing::new(dir.path()).unwrap().stamp(), version);
 }
 
 #[tokio::test]
@@ -526,16 +629,15 @@ async fn fixed_price_survives_remote_refresh_and_restart() {
         .fixed
         .insert("fixture-model".into(), rates("0.000003"));
     prices.configure(config, &view.revision).unwrap();
-    let fixed = prices.quote(Some("fixture-model"), "2");
+    let fixed = prices.quote(Some("fixture-model"));
     let updated = refresh(&prices, &source, true).await.unwrap();
     assert_eq!(updated.models["fixture-model"], rates("0.000003"));
     assert_eq!(updated.version, storage::digest(&catalog("0.000009")));
     for current in [prices, Pricing::new(dir.path()).unwrap()] {
-        let quote = current.quote(Some("fixture-model"), "2");
+        let quote = current.quote(Some("fixture-model"));
         assert_eq!(quote.source, "fixed");
         assert_eq!(quote.version, fixed.version);
         assert_eq!(quote.data, fixed.data);
-        assert_eq!(quote.multiplier, "2");
         assert_eq!(
             current.view().config.fixed["fixture-model"],
             rates("0.000003")
@@ -592,7 +694,7 @@ async fn restart_loads_verified_catalog_and_metadata() {
     assert!(view.checked_at.is_some());
     assert!(view.error.is_none());
     assert_eq!(
-        restarted.quote(Some("fixture-model"), "1").data,
+        restarted.quote(Some("fixture-model")).data,
         Some(rates("0.000002"))
     );
     source.assert_requests(&["/prices.sha256", "/prices.json"]);
@@ -614,7 +716,7 @@ async fn restart_accepts_valid_edited_catalog_and_rejects_malformed_cache() {
     let restarted = Pricing::new(dir.path()).unwrap();
     assert!(restarted.view().error.is_none());
     assert_eq!(
-        restarted.quote(Some("fixture-model"), "1").data,
+        restarted.quote(Some("fixture-model")).data,
         Some(rates("0.000099"))
     );
     let mut invalid = saved;
@@ -631,7 +733,7 @@ async fn restart_accepts_valid_edited_catalog_and_rejects_malformed_cache() {
             view.error.as_deref(),
             Some("价格缓存校验失败，正在使用初始价格库")
         );
-        assert!(restarted.quote(Some("fixture-model"), "1").data.is_none());
+        assert!(restarted.quote(Some("fixture-model")).data.is_none());
     }
     source.assert_requests(&["/prices.sha256", "/prices.json"]);
 }
@@ -659,13 +761,13 @@ async fn aliases_are_explicit_and_missing_prices_are_not_estimated() {
         .aliases
         .insert("fixture-broken-alias".into(), "fixture-absent".into());
     prices.configure(config, &view.revision).unwrap();
-    let alias = prices.quote(Some("fixture-alias"), "1");
+    let alias = prices.quote(Some("fixture-alias"));
     assert_eq!(alias.model, "fixture-model");
     let mut expected = rates("0.000001");
     expected["price_match"] = json!({"matchedBy":"user_alias","model":"fixture-model"});
     assert_eq!(alias.data, Some(expected));
     assert_eq!(alias.source, "sub2api");
-    let exact = prices.quote(Some("fixture-model"), "1");
+    let exact = prices.quote(Some("fixture-model"));
     assert_eq!(exact.model, "fixture-model");
     assert_eq!(exact.data, Some(rates("0.000001")));
     let tokens = Tokens {
@@ -678,32 +780,30 @@ async fn aliases_are_explicit_and_missing_prices_are_not_estimated() {
         "fixture-model-latest",
         "fixture-broken-alias",
     ] {
-        let quote = prices.quote(Some(missing), "1");
+        let quote = prices.quote(Some(missing));
         assert!(quote.data.is_none(), "{missing}");
         assert!(quote.calculate(&tokens, None).is_none(), "{missing}");
     }
     assert!(prices
-        .quote(Some("fixture-missing-output"), "1")
+        .quote(Some("fixture-missing-output"))
         .calculate(&tokens, None)
         .is_none());
     assert_eq!(
         exact.calculate(&tokens, Some("priority")).unwrap().cost,
         "0.00006"
     );
-    assert!(exact
-        .calculate(
-            &Tokens {
-                cache_read: Some(1),
-                ..tokens
-            },
-            None
-        )
-        .is_none());
+    // A card that says nothing of what is cached has it cost what goes in, and
+    // one that says it costs nothing means that.
+    let cached = Tokens {
+        cache_read: Some(1),
+        ..tokens
+    };
+    assert_eq!(exact.calculate(&cached, None).unwrap().cost, "0.000031");
     let view = prices.view();
     let mut config = view.config;
     config.selected = Some(BTreeSet::from(["fixture-model-v2".into()]));
     prices.configure(config, &view.revision).unwrap();
-    assert!(prices.quote(Some("fixture-alias"), "1").data.is_none());
+    assert!(prices.quote(Some("fixture-alias")).data.is_none());
     source.assert_requests(&["/prices.sha256", "/prices.json"]);
 }
 
@@ -759,11 +859,11 @@ async fn frozen_quotes_survive_remote_updates_and_manual_configuration() {
     let updated = refresh(&prices, &source, true).await.unwrap();
     let updated_snapshot = prices.frozen();
     assert_eq!(
-        original_snapshot.quote(Some("fixture-model"), "2").data,
+        original_snapshot.quote(Some("fixture-model")).data,
         Some(rates("0.000001"))
     );
     assert_eq!(
-        updated_snapshot.quote(Some("fixture-model"), "2").data,
+        updated_snapshot.quote(Some("fixture-model")).data,
         Some(rates("0.000002"))
     );
 
@@ -786,30 +886,29 @@ async fn frozen_quotes_survive_remote_updates_and_manual_configuration() {
             "0.000001",
             &original_version,
             "sub2api",
-            "0.00006",
+            "0.00003",
         ),
         (
             &updated_snapshot,
             "0.000002",
             &updated_version,
             "sub2api",
-            "0.00008",
+            "0.00004",
         ),
         (
             &configured_snapshot,
             "0.000003",
             &fixed_version,
             "fixed",
-            "0.0001",
+            "0.00005",
         ),
-        (&prices, "0.000003", &fixed_version, "fixed", "0.0001"),
+        (&prices, "0.000003", &fixed_version, "fixed", "0.00005"),
     ] {
-        let quote = snapshot.quote(Some("fixture-model"), "2");
+        let quote = snapshot.quote(Some("fixture-model"));
         assert_eq!(quote.model, "fixture-model");
         assert_eq!(quote.data, Some(rates(input)));
         assert_eq!(&quote.version, version);
         assert_eq!(quote.source, origin);
-        assert_eq!(quote.multiplier, "2");
         let calculated = quote.calculate(&tokens, None).unwrap();
         assert_eq!(calculated.cost, cost);
         assert_eq!(&calculated.version, version);
@@ -843,7 +942,7 @@ fn model_list_references_keep_fixed_and_seed_priority_without_changing_quotes() 
     std::fs::write(dir.path().join("models-dev-index.json"), index.to_string()).unwrap();
     let prices = Pricing::new(dir.path()).unwrap();
     let source = format!("maker-b/{model}");
-    let original = prices.quote(Some(&model), "1");
+    let original = prices.quote(Some(&model));
     assert_eq!(
         prices.reference(&model, Some(&source)).unwrap().source,
         original.source
@@ -863,7 +962,7 @@ fn model_list_references_keep_fixed_and_seed_priority_without_changing_quotes() 
         .unwrap();
     assert_eq!(reference.source, "models.dev");
     assert_eq!(reference.input_per_m.as_deref(), Some("9"));
-    assert!(prices.quote(Some("fixture-ambiguous"), "1").data.is_none());
+    assert!(prices.quote(Some("fixture-ambiguous")).data.is_none());
     assert!(matches!(
         original.source.as_str(),
         "sub2api" | "sub2api_builtin"

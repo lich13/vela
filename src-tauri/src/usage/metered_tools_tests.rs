@@ -77,12 +77,11 @@ fn each_is_charged_by_its_own_unit_at_deepseeks_rate() {
     let mut failed = request("failed", Operation::Ocr, pages(2));
     failed.attempts[0].outcome = "failure".into();
     assert_eq!(failed.attempts[0].request_price("dsh"), None);
-    // The multiplier applies as to any price.
-    let mut doubled = request("doubled", Operation::Tts, spoken(20));
-    doubled.attempts[0].cost_multiplier = "2".into();
-    let price = doubled.attempts[0].request_price("dsh").unwrap();
-    assert_eq!(price.cost, "0.0009");
-    assert_eq!(price.multiplier, "2");
+    let price = request("fixture", Operation::Tts, spoken(20)).attempts[0]
+        .request_price("dsh")
+        .unwrap();
+    assert_eq!(price.cost, "0.00045");
+    assert_eq!(price.multiplier, "1");
     assert_eq!(
         price.basis,
         Some(serde_json::json!({
@@ -164,7 +163,8 @@ fn history_is_priced_as_each_request_would_have_been_and_never_by_a_sum() {
         );
     }
     let totals = live.dashboard(&Filter::default()).unwrap().totals;
-    assert_eq!((totals.requests, totals.unpriced), (9, 3));
+    // Nothing is there to price of those that were not counted.
+    assert_eq!((totals.requests, totals.unpriced), (9, 0));
     assert_eq!(decimal(&totals.cost), Some(total));
 
     // Priced after they went into a day's rollups: the sums are the same.
@@ -175,6 +175,6 @@ fn history_is_priced_as_each_request_would_have_been_and_never_by_a_sum() {
         .unwrap();
     archived.backfill(&pricing).unwrap();
     let late = archived.dashboard(&Filter::default()).unwrap().totals;
-    assert_eq!((late.requests, late.unpriced), (9, 3));
+    assert_eq!((late.requests, late.unpriced), (9, 0));
     assert_eq!(decimal(&late.cost), Some(total));
 }

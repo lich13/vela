@@ -164,14 +164,8 @@ mod tests {
             assert_eq!(selected.tokens.cache_write_1h, Some(5));
             let models = query::calculator_models(&store.connection, "claude").unwrap();
             assert_eq!(models, vec!["claude-sonnet-4-6", "fixture-unpriced"]);
-            assert!(prices
-                .quote(Some(&models[0]), "1")
-                .million_rates()
-                .is_some());
-            assert!(prices
-                .quote(Some(&models[1]), "1")
-                .million_rates()
-                .is_none());
+            assert!(prices.quote(Some(&models[0])).million_rates().is_some());
+            assert!(prices.quote(Some(&models[1])).million_rates().is_none());
             assert_eq!(
                 query::calculator_totals(
                     &store.connection,

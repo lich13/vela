@@ -47,6 +47,8 @@ mod query;
 mod quota_fixture;
 mod reprice;
 #[cfg(test)]
+mod reprice_tests;
+#[cfg(test)]
 mod response_pricing_tests;
 #[cfg(test)]
 mod routing_outcome_tests;
@@ -64,6 +66,8 @@ mod tool_fees;
 mod tool_use;
 mod trend;
 #[cfg(test)]
+mod trend_tests;
+#[cfg(test)]
 mod usage_recovery_tests;
 #[cfg(test)]
 mod web_fetch_tests;
@@ -71,7 +75,7 @@ use crate::errors::code;
 use crate::storage::{self, Result};
 use model::*;
 use parking_lot::{Mutex, RwLock};
-use pricing::{Pricing, Quote};
+use pricing::Pricing;
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
@@ -91,8 +95,7 @@ struct Inner {
     claude_usage: claude_local::Memo,
     store: Mutex<Option<store::Store>>,
     readers: Mutex<Vec<store::Store>>,
-    overview_cache: store::OverviewCache,
-    source_counts_cache: store::SourceCountsCache,
+    shared: store::Shared,
     pub prices: Option<Pricing>,
     settings: RwLock<Settings>,
     path: PathBuf,
@@ -107,6 +110,9 @@ struct Inner {
     backfilling: std::sync::atomic::AtomicU8,
     backfill_lock: Mutex<()>,
     backfill_error: Mutex<Option<String>>,
+    /// What pricing history anew was last tried for.
+    offer: Mutex<Option<reprice::Offer>>,
+    repricing: std::sync::atomic::AtomicBool,
     error: Mutex<Option<String>>,
     settings_error: Mutex<Option<String>>,
     write_error: Mutex<Option<String>>,
@@ -349,8 +355,6 @@ fn load_settings(path: &Path) -> (Settings, Option<String>) {
 impl Service {
     pub fn new(data: &Path) -> Self {
         let dir = data.join("usage");
-        let opened = store::Store::open(&dir);
-        let write_error = opened.as_ref().err().map(|e| e.message.clone());
         let mut error = None;
         let prices = Pricing::new(&dir);
         if let Err(e) = &prices {
@@ -363,19 +367,15 @@ impl Service {
         let (antigravity_quota_events, _) = broadcast::channel(8);
         let _ = std::fs::remove_dir(dir.join("pending"));
         let initial_pending = dir.join("pending").exists();
-        let overview_cache: store::OverviewCache = Default::default();
-        let source_counts_cache: store::SourceCountsCache = Default::default();
+        let shared = store::Shared::new(prices.as_ref().ok().cloned());
+        let opened = store::Store::open(&dir).and_then(|db| db.sharing(shared.clone()));
+        let write_error = opened.as_ref().err().map(|e| e.message.clone());
         let inner = Arc::new(Inner {
             claude_quota: claude_quota::Service::default(),
             claude_usage: Default::default(),
-            store: Mutex::new(
-                opened
-                    .ok()
-                    .map(|db| db.with_caches(overview_cache.clone(), source_counts_cache.clone())),
-            ),
+            store: Mutex::new(opened.ok()),
             readers: Mutex::new(Vec::with_capacity(MAX_READERS)),
-            overview_cache,
-            source_counts_cache,
+            shared,
             prices: prices.ok(),
             settings: RwLock::new(settings),
             path,
@@ -390,6 +390,8 @@ impl Service {
             backfilling: std::sync::atomic::AtomicU8::new(0),
             backfill_lock: Mutex::new(()),
             backfill_error: Mutex::new(None),
+            offer: Mutex::new(None),
+            repricing: Default::default(),
             error: Mutex::new(error),
             settings_error: Mutex::new(settings_error),
             write_error: Mutex::new(write_error),
@@ -472,10 +474,9 @@ impl Service {
                 let result = (|| {
                     let mut store = inner.store.lock();
                     if store.is_none() {
-                        *store = Some(store::Store::open(&inner.directory)?.with_caches(
-                            inner.overview_cache.clone(),
-                            inner.source_counts_cache.clone(),
-                        ));
+                        *store = Some(
+                            store::Store::open(&inner.directory)?.sharing(inner.shared.clone())?,
+                        );
                         inner.repairs_active.store(true, Ordering::Release);
                     }
                     let refused = store
@@ -520,9 +521,22 @@ impl Service {
         let _guard = self.0.backfill_lock.lock();
         let result = (|| -> Result<()> {
             let prices = self.prices()?.frozen();
-            let mut cursor = store::BackfillCursor::default();
-            while self.query(|store| store.backfill_batch(&prices, &mut cursor))? {
-                std::thread::yield_now();
+            let preference = self.settings().pricing_model;
+            let job = store::Job {
+                pricing: &prices,
+                preference: &preference,
+                scope: None,
+            };
+            for rids in self
+                .read(|store| store.records_to_price(&job))?
+                .chunks(store::BATCH)
+            {
+                self.query(|store| store.price_records(&job, rids))?;
+            }
+            self.query(|store| store.subscriptions_priced())?;
+            let mut after = String::new();
+            while let Some(last) = self.query(|store| store.price_rollups(&job, &after))? {
+                after = last;
             }
             Ok(())
         })();
@@ -642,11 +656,7 @@ impl Service {
     pub fn read<T>(&self, f: impl FnOnce(&store::Store) -> Result<T>) -> Result<T> {
         let reader = match self.0.readers.lock().pop() {
             Some(reader) => reader,
-            None => store::Store::reader_with_caches(
-                &self.0.directory,
-                self.0.overview_cache.clone(),
-                self.0.source_counts_cache.clone(),
-            )?,
+            None => store::Store::reader(&self.0.directory)?.sharing(self.0.shared.clone())?,
         };
         let result = reader.snapshot(|db| f(db));
         if result.is_ok() && reader.connection.is_autocommit() {
@@ -789,11 +799,8 @@ impl Service {
                     let root = root?;
                     let reader = match self.0.readers.lock().pop() {
                         Some(reader) => reader,
-                        None => store::Store::reader_with_caches(
-                            &self.0.directory,
-                            self.0.overview_cache.clone(),
-                            self.0.source_counts_cache.clone(),
-                        )?,
+                        None => store::Store::reader(&self.0.directory)?
+                            .sharing(self.0.shared.clone())?,
                     };
                     let repair = rebuild.is_some();
                     let mut sink = SessionStore {
@@ -851,30 +858,64 @@ impl Service {
         let _ = self.0.events.send(());
         result.map(|_| self.state())
     }
-    pub async fn refresh_prices_background(&self) -> Result<bool> {
+    /// Asks for the prices that are due: the table's, where the user has it
+    /// kept up to date, and models.dev's, where what is known of them is older
+    /// than `max_age`. Tells whether any are others now. What has no price is
+    /// priced once, by what came of both.
+    pub async fn refresh_prices_background(
+        &self,
+        max_age: Option<std::time::Duration>,
+    ) -> Result<bool> {
         let prices = self.prices()?;
-        let before = prices.content_version();
-        prices
-            .sync_only(false, pricing::SOURCE_URL, pricing::HASH_URL)
-            .await?;
-        if before == prices.content_version() {
-            return Ok(false);
+        if max_age.is_some() {
+            // Read, for its version to be told from that of another.
+            prices.models_dev.view();
         }
-        let s = self.clone();
-        tokio::task::spawn_blocking(move || s.backfill_prices())
-            .await
-            .map_err(|_| failure("价格补算中断"))??;
-        let _ = self.0.events.send(());
+        let before = prices.stamp();
+        let (table, _) = tokio::join!(
+            prices.sync_only(false, pricing::SOURCE_URL, pricing::HASH_URL),
+            async {
+                if let Some(max_age) = max_age {
+                    let _ = prices.models_dev.refresh_stale(max_age).await;
+                }
+            }
+        );
+        if before == prices.stamp() {
+            return table.map(|()| false);
+        }
+        self.price_missing().await?;
         Ok(true)
     }
+    /// Asks both sources for their prices, and prices what has none by what
+    /// came of them.
     pub async fn update_prices(&self) -> Result<pricing::View> {
-        let view = self.prices()?.update().await?;
+        self.update_prices_from(
+            pricing::SOURCE_URL,
+            pricing::HASH_URL,
+            crate::models_dev::SOURCE,
+        )
+        .await
+    }
+    async fn update_prices_from(
+        &self,
+        table: &str,
+        hash: &str,
+        models_dev: &str,
+    ) -> Result<pricing::View> {
+        let prices = self.prices()?;
+        let (table, _) = tokio::join!(
+            prices.sync_only(true, table, hash),
+            prices.models_dev.refresh_from(true, models_dev)
+        );
+        self.price_missing().await?;
+        table?;
+        Ok(prices.view())
+    }
+    async fn price_missing(&self) -> Result<()> {
         let s = self.clone();
         tokio::task::spawn_blocking(move || s.backfill_prices())
             .await
-            .map_err(|_| failure("价格补算中断"))??;
-        let _ = self.0.events.send(());
-        Ok(view)
+            .map_err(|_| failure("价格补算中断"))?
     }
     /// `entry_key` is the id of the handed-out gateway key the request came
     /// in with, and `None` for the client's own.
@@ -1067,7 +1108,6 @@ pub struct AttemptTrace {
     started: Instant,
     prices: Option<Pricing>,
     settings: Settings,
-    quote: Option<Quote>,
     done: bool,
     routing: Option<RoutingCompletion>,
 }
@@ -1133,14 +1173,6 @@ impl Trace {
     pub fn attempt(&self, provider: &str, stream: bool, transport: &str) -> AttemptTrace {
         let settings = self.0.service.settings();
         let prices = self.0.service.0.prices.as_ref().map(Pricing::frozen);
-        let started_at = now();
-        let quote = prices.as_ref().map(|p| {
-            p.quote_at(
-                self.0.requested.as_deref(),
-                &settings.multiplier,
-                started_at,
-            )
-        });
         AttemptTrace {
             omit_unbilled_rejection: false,
             trace: self.clone(),
@@ -1148,10 +1180,9 @@ impl Trace {
                 id: uuid::Uuid::new_v4().to_string(),
                 provider: Some(provider.into()),
                 requested_model: self.0.requested.clone(),
-                started_at,
+                started_at: now(),
                 stream,
                 transport: transport.into(),
-                cost_multiplier: settings.multiplier.clone(),
                 operation: self.0.operation,
                 compaction_kind: (self.0.operation == Operation::Compaction)
                     .then(|| "request".into()),
@@ -1160,7 +1191,6 @@ impl Trace {
             started: Instant::now(),
             prices,
             settings,
-            quote,
             done: false,
             routing: None,
         }
@@ -1173,8 +1203,8 @@ impl AttemptTrace {
     pub fn upstream_model(&mut self, model: Option<String>) {
         self.attempt.upstream_model = model_id(model.as_deref());
     }
-    /// The attempt goes to an account of a subscription: it is recorded, and
-    /// its cost kept at nothing.
+    /// The attempt goes to an account of a subscription. It is charged as any
+    /// other is, and marked.
     pub fn subscription(&mut self, subscription: bool) {
         self.attempt.subscription = subscription;
     }
@@ -1298,66 +1328,19 @@ impl AttemptTrace {
         }
     }
     fn price(&mut self) {
-        let (model, basis, mapping) = self
-            .prices
-            .as_ref()
-            .map(|p| {
-                p.resolve(
-                    &self.trace.0.client,
-                    self.attempt.provider.as_deref(),
-                    self.attempt
-                        .upstream_model
-                        .as_deref()
-                        .or(self.attempt.requested_model.as_deref()),
-                    self.attempt.response_model.as_deref(),
-                    &self.settings.pricing_model,
-                )
-            })
-            .unwrap_or_else(|| {
-                let requested = self.settings.pricing_model == "request"
-                    && (self.attempt.upstream_model.is_some()
-                        || self.attempt.requested_model.is_some());
-                let (model, basis) = if requested {
-                    (
-                        self.attempt
-                            .upstream_model
-                            .clone()
-                            .or_else(|| self.attempt.requested_model.clone()),
-                        "request",
-                    )
-                } else if self.attempt.response_model.is_some() {
-                    (self.attempt.response_model.clone(), "response")
-                } else {
-                    (
-                        self.attempt
-                            .upstream_model
-                            .clone()
-                            .or_else(|| self.attempt.requested_model.clone()),
-                        "request_fallback",
-                    )
-                };
-                (model, basis.into(), None)
-            });
-        self.attempt.pricing_model = model;
-        self.attempt.pricing_basis = Some(basis);
-        self.attempt.mapping_revision = mapping;
-        if !self.attempt.operation.tool()
-            && self
-                .quote
-                .as_ref()
-                .is_none_or(|q| Some(&q.model) != self.attempt.pricing_model.as_ref())
-        {
-            self.quote = self.prices.as_ref().map(|p| {
-                p.quote_at(
-                    self.attempt.pricing_model.as_deref(),
-                    &self.settings.multiplier,
-                    self.attempt.started_at,
-                )
-            });
+        let client = &self.trace.0.client;
+        let preference = &self.settings.pricing_model;
+        let a = &mut self.attempt;
+        if let Some(prices) = &self.prices {
+            a.price(prices, client, preference);
+            return;
         }
-        self.attempt.price = self
-            .attempt
-            .charge(self.quote.as_ref(), &self.trace.0.client);
+        // With no prices at hand it is filed as it would have been.
+        let request = a.upstream_model.as_deref().or(a.requested_model.as_deref());
+        let (model, basis) = pricing::named(request, a.response_model.as_deref(), preference);
+        a.pricing_basis = Some(basis.into());
+        a.pricing_model = model.map(str::to_owned);
+        a.price = a.charge(None, client);
     }
 }
 impl Drop for AttemptTrace {

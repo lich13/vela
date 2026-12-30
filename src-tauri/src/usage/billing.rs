@@ -162,15 +162,8 @@ fn snapshot(
 fn estimate_missing(r: &mut Record, pricing: &Pricing, settings: &Settings) {
     for a in &mut r.attempts {
         if a.price.is_none() {
-            a.cost_multiplier = settings.multiplier.clone();
-            a.pricing_model = a
-                .response_model
-                .clone()
-                .or_else(|| a.pricing_model.clone())
-                .or_else(|| a.requested_model.clone());
-            let quote =
-                pricing.quote_at(a.pricing_model.as_deref(), &a.cost_multiplier, a.started_at);
-            a.price = a.charge(Some(&quote), &r.client);
+            a.price_again(pricing, &r.client, &settings.pricing_model);
+            // The records keep none of it.
             a.pricing_basis = Some("estimated_export_snapshot".into());
         }
     }

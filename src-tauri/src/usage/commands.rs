@@ -1,4 +1,4 @@
-use super::{model::*, pricing, store, State};
+use super::{model::*, pricing, reprice, store, State};
 use crate::{
     runtime::{Event, Runtime},
     storage::Result,
@@ -28,7 +28,7 @@ pub async fn get_usage_calculator_models(
         Ok(models
             .into_iter()
             .map(|model| {
-                let rates = prices.quote(Some(&model), "1").million_rates();
+                let rates = prices.quote(Some(&model)).million_rates();
                 CalculatorModel { model, rates }
             })
             .collect())
@@ -90,21 +90,31 @@ pub async fn get_usage_trend(
         .map_err(|_| failure("用量查询中断"))?
 }
 /// The models used with nothing to price them by.
-pub async fn get_unpriced_usage(_: &Runtime, _filter: Filter) -> Result<super::reprice::Unpriced> {
-    Err(failure("未定价查询尚未提供"))
+pub async fn get_unpriced_usage(r: &Runtime, filter: Filter) -> Result<reprice::Unpriced> {
+    let s = r.usage.clone();
+    tokio::task::spawn_blocking(move || s.read(|db| db.unpriced(&filter)))
+        .await
+        .map_err(|_| failure("用量查询中断"))?
 }
 /// What pricing history anew would come to. Writes nothing.
-pub async fn preview_reprice(
-    _: &Runtime,
-    _scope: super::reprice::Scope,
-) -> Result<super::reprice::Preview> {
-    Err(failure("重算尚未提供"))
+pub async fn preview_reprice(r: &Runtime, scope: reprice::Scope) -> Result<reprice::Preview> {
+    let s = r.usage.clone();
+    tokio::task::spawn_blocking(move || s.preview_reprice(scope))
+        .await
+        .map_err(|_| failure("费用试算中断"))?
 }
 /// Prices anew what `preview_reprice` answered `token` for, unless the prices
-/// or the records changed since. It goes on by itself; `get_pricing` tells
-/// how far it is.
-pub async fn reprice_usage(_: &Runtime, _token: String) -> Result<pricing::View> {
-    Err(failure("重算尚未提供"))
+/// or what they are looked up by changed since. It goes on by itself:
+/// `get_pricing` tells how far it is.
+pub fn reprice_usage(r: &Runtime, token: String) -> Result<pricing::View> {
+    let sink = r.sink();
+    r.usage.reprice(&token, move |ended| {
+        sink.emit(Event::Pricing);
+        if ended {
+            sink.emit(Event::Usage);
+        }
+    })?;
+    Ok(r.usage.prices()?.view())
 }
 /// How often each provider's attempts failed and how soon it answered, bucket
 /// by bucket over the filter's time and client. The journal says what failed,
@@ -285,30 +295,29 @@ pub async fn search_pricing(
     limit: usize,
     used: Option<bool>,
 ) -> Result<pricing::SearchPage> {
-    // TODO(pricing): only the models that were used.
-    let _ = used;
     if query.len() > 256 || limit == 0 || limit > 100 || offset > 100_000 {
         return Err(failure("定价查询参数无效"));
     }
     let prices = r.usage.prices()?.frozen();
-    tokio::task::spawn_blocking(move || prices.search(&query, offset, limit))
-        .await
-        .map_err(|_| failure("定价查询中断"))
+    let service = r.usage.clone();
+    tokio::task::spawn_blocking(move || {
+        let used = used
+            .unwrap_or(false)
+            .then(|| service.read(|db| super::query::used_models(&db.connection)))
+            .transpose()?;
+        Ok(prices.search(&query, used.as_ref(), offset, limit))
+    })
+    .await
+    .map_err(|_| failure("定价查询中断"))?
 }
 pub fn get_models_dev(r: &Runtime) -> Result<crate::models_dev::View> {
     Ok(r.usage.prices()?.models_dev.view())
 }
+/// The same as `update_pricing`, for a page that shows models.dev alone, whose
+/// view says whether that could be read.
 pub async fn update_models_dev(r: &Runtime) -> Result<crate::models_dev::View> {
-    let before = r.usage.prices()?.models_dev.view().version;
-    let view = r.usage.prices()?.models_dev.refresh(true).await?;
-    if view.error.is_none() && view.version != before {
-        let service = r.usage.clone();
-        tokio::task::spawn_blocking(move || service.backfill_prices())
-            .await
-            .map_err(|_| failure("价格补算中断"))??;
-    }
-    r.emit(Event::Pricing);
-    Ok(view)
+    let _ = update_pricing(r).await;
+    Ok(r.usage.prices()?.models_dev.view())
 }
 pub fn compare_model_prices(
     r: &Runtime,

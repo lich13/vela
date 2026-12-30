@@ -68,6 +68,9 @@ fn what_may_be_sent_again_is_answered_and_open_to_a_window() {
         "update_agent",
         "provider_test_update_bank",
         "export_gateway_key",
+        "preview_reprice",
+        "reprice_usage",
+        "update_pricing",
     ] {
         assert!(names().contains(&name), "{name} is answered");
         assert!(!replayable(name), "{name}");

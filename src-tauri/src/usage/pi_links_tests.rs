@@ -656,3 +656,70 @@ fn the_keys_are_read_as_the_pi_gateway_keeps_them() {
     assert_eq!(links.json_of("codex"), format!(r#"["{CODEX_KEY}"]"#));
     assert_eq!(Links::load(Some(&data.join("missing"))), Links::default());
 }
+
+#[test]
+fn what_pi_set_off_is_the_same_wherever_it_is_asked_for() {
+    let (_dir, mut store, pricing, home) = fixture();
+    // One through each node, both told by pi as well, one of pi's own and one
+    // of Codex's own.
+    let text = session(&[
+        answer(
+            "a1",
+            "vela-claude",
+            "anthropic-messages",
+            AT,
+            Some("msg-linked-1"),
+        ),
+        answer("a2", "vela-codex", "openai-responses", AT + 60_000, None),
+        answer(
+            "a3",
+            "fixture-own",
+            "openai-responses",
+            AT + 120_000,
+            Some("own-1"),
+        ),
+    ]);
+    let lines = parsed(&text);
+    let mut own = gateway("gw-own", "codex", "unused", &lines[1], Some("own-2"));
+    own.entry_key = None;
+    own.started_at += 600_000;
+    own.attempts[0].started_at += 600_000;
+    let records = [
+        gateway(
+            "gw-claude",
+            "claude",
+            CLAUDE_KEY,
+            &lines[0],
+            Some("msg-linked-1"),
+        ),
+        gateway("gw-codex", "codex", CODEX_KEY, &lines[1], None),
+        own,
+    ];
+    store.write_batch(&records, None).unwrap();
+    fs::write(home.join("sessions/--fixture-cwd--/linked.jsonl"), &text).unwrap();
+    sync(&mut store, &pricing, &home);
+
+    let day = between(AT - 3_600_000, AT + 3_600_000);
+    let by_pi = Filter {
+        client: Some("pi".into()),
+        ..day.clone()
+    };
+    for (f, requests, clients) in [
+        (&by_pi, 3, vec!["claude", "codex", "pi"]),
+        (&day, 4, vec!["claude", "codex", "pi"]),
+    ] {
+        let board = store.dashboard(f).unwrap().totals;
+        assert_eq!(board.requests, requests);
+        let trend = store.trend(f, super::super::trend::Split::Client).unwrap();
+        assert_eq!(json!(trend.totals), json!(board));
+        let mut told: Vec<_> = trend.series.iter().map(|s| &*s.id).collect();
+        told.sort();
+        assert_eq!(told, clients);
+        assert_eq!(store.logs(f).unwrap().total, requests);
+        // None of them has a price.
+        assert_eq!(store.unpriced(f).unwrap().requests, requests);
+    }
+    let stats = store.pi_stats(&day, AT + 3_600_000).unwrap();
+    let asked: u64 = stats.providers.iter().map(|g| g.requests).sum();
+    assert_eq!(asked, 3);
+}

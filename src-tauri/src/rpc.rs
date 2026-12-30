@@ -316,7 +316,7 @@ commands! {
     blocking compare_model_prices(model, context);
     async configure_pricing(config, expected_revision);
     async preview_reprice(scope);
-    async reprice_usage(token);
+    blocking reprice_usage(token);
     async update_pricing();
     async reload_pricing();
     async check_agent_versions(clients);

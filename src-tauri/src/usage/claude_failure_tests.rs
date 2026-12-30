@@ -1097,10 +1097,10 @@ fn with_no_answer_before_it_in_its_file_a_failure_names_no_model() {
         )
     );
     // No answer of another file lends it a model: it consumed nothing, but
-    // with no model there is nothing to price it by.
+    // with no model there is nothing to price it by, nor anything to price.
     assert_eq!(asked(&store, "fixture-a4"), (None, None, zeros(), None));
     let totals = store.dashboard(&all_time()).unwrap().totals;
-    assert_eq!((totals.requests, totals.unpriced), (3, 2));
+    assert_eq!((totals.requests, totals.unpriced), (3, 0));
 }
 
 #[test]
@@ -1244,7 +1244,7 @@ fn old_answer(
         output: Some(8),
         ..Tokens::default()
     };
-    a.price = a.calculate_price(prices, "claude");
+    a.price_again(prices, "claude", "response");
     assert!(a.price.is_some());
     r
 }
@@ -1342,7 +1342,7 @@ fn an_api_error_whose_file_is_gone_is_mended_once_from_its_session() {
     let untouched = [&dropped, &answered_unknown, &pi, &e4];
     let before: Vec<_> = untouched.iter().map(|id| as_kept(&store, id)).collect();
     let totals = store.dashboard(&all_time()).unwrap().totals;
-    assert_eq!((totals.requests, totals.unpriced), (11, 8));
+    assert_eq!((totals.requests, totals.unpriced), (11, 0));
 
     // Its database was read as version 1 read sessions.
     store
@@ -1399,7 +1399,7 @@ fn an_api_error_whose_file_is_gone_is_mended_once_from_its_session() {
     assert_eq!(store.metadata_value("claude_error_repair").unwrap(), None);
     // The same requests, four of them priced now at nothing.
     let after = store.dashboard(&all_time()).unwrap().totals;
-    assert_eq!((after.requests, after.unpriced), (11, 4));
+    assert_eq!((after.requests, after.unpriced), (11, 0));
     assert_eq!(after.cost, totals.cost);
     assert_eq!(store.logs(&Filter::default()).unwrap().total, 11);
 

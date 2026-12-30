@@ -13,7 +13,7 @@ use rusqlite::{
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 const DAY: i64 = 86_400_000;
 fn db<T>(value: rusqlite::Result<T>) -> Result<T> {
     value.map_err(|error| database(error, "用量查询失败"))
@@ -48,7 +48,78 @@ impl Aggregate<Decimal, String> for DecimalSum {
         })
     }
 }
-fn local_day_start(date: chrono::NaiveDate) -> Option<chrono::DateTime<chrono::Local>> {
+/// The requests among a group's rows an attempt of which has no price, each
+/// counted once: given the request of such a row, none of any other, and how
+/// many requests that stands for.
+struct UnpricedRequests;
+impl Aggregate<(BTreeSet<String>, i64), i64> for UnpricedRequests {
+    fn init(&self, _: &mut Context<'_>) -> rusqlite::Result<(BTreeSet<String>, i64)> {
+        Ok(Default::default())
+    }
+    fn step(
+        &self,
+        ctx: &mut Context<'_>,
+        (seen, total): &mut (BTreeSet<String>, i64),
+    ) -> rusqlite::Result<()> {
+        if let Some(request) = ctx.get::<Option<String>>(0)? {
+            if seen.insert(request) {
+                *total += ctx.get::<i64>(1)?;
+            }
+        }
+        Ok(())
+    }
+    fn finalize(
+        &self,
+        _: &mut Context<'_>,
+        found: Option<(BTreeSet<String>, i64)>,
+    ) -> rusqlite::Result<i64> {
+        Ok(found.map_or(0, |(_, total)| total))
+    }
+}
+/// Whether the attempt of a row consumed what its model is priced by and has
+/// no price: one that failed with nothing counted wants none, and neither
+/// does a tool's request, or a model the user will not have priced. `model`
+/// is the attempt's, as text.
+pub(super) fn unpriced(row: &str, model: &str) -> String {
+    format!("(CASE WHEN {row}.unpriced>0 AND {row}.input+{row}.output+coalesce({row}.cache_read,0)+coalesce({row}.cache_write,0)>0 THEN usage_priceable({model}) ELSE 0 END)")
+}
+#[derive(Debug)]
+struct BadList;
+impl std::fmt::Display for BadList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not a list of times")
+    }
+}
+impl std::error::Error for BadList {}
+/// Has `unpriced` ask `prices` which models the user will not have priced.
+pub(super) fn ask_prices(c: &Connection, prices: Option<super::pricing::Pricing>) -> Result<()> {
+    let known = parking_lot::Mutex::new((String::new(), std::collections::HashMap::new()));
+    db(c.create_scalar_function(
+        "usage_priceable",
+        1,
+        FunctionFlags::SQLITE_UTF8,
+        move |ctx| {
+            let Some(model) = ctx.get::<Option<String>>(0)? else {
+                return Ok(true);
+            };
+            let mut known = known.lock();
+            let stamp = prices.as_ref().map(|p| p.stamp()).unwrap_or_default();
+            if known.0 != stamp {
+                *known = (stamp, Default::default());
+            }
+            if let Some(priceable) = known.1.get(&model) {
+                return Ok(*priceable);
+            }
+            let priceable = !Operation::ALL
+                .iter()
+                .any(|op| op.tool() && op.as_str() == model)
+                && prices.as_ref().is_none_or(|p| !p.declines(&model));
+            known.1.insert(model, priceable);
+            Ok(priceable)
+        },
+    ))
+}
+pub(super) fn local_day_start(date: chrono::NaiveDate) -> Option<chrono::DateTime<chrono::Local>> {
     for minutes in (0..=180).step_by(15) {
         let Some(naive) = date.and_hms_opt(minutes / 60, minutes % 60, 0) else {
             continue;
@@ -80,6 +151,29 @@ pub fn register(c: &Connection) -> Result<()> {
         1,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
         DecimalSum,
+    ))?;
+    db(c.create_aggregate_function(
+        "unpriced_requests",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        UnpricedRequests,
+    ))?;
+    ask_prices(c, None)?;
+    db(c.create_scalar_function(
+        "usage_slot",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            // Which of the slots that begin at the times of a JSON list one
+            // time is in, the list being the same for all of a query.
+            let starts =
+                ctx.get_or_create_aux(1, |v| -> std::result::Result<Vec<i64>, BadList> {
+                    serde_json::from_str(v.as_str().map_err(|_| BadList)?).map_err(|_| BadList)
+                })?;
+            let at: i64 = ctx.get(0)?;
+            let slot = starts.partition_point(|start| *start <= at);
+            Ok(slot.saturating_sub(1) as i64)
+        },
     ))?;
     db(
         c.create_scalar_function("usage_day_end", 1, FunctionFlags::SQLITE_UTF8, |ctx| {
@@ -285,7 +379,39 @@ pub fn eligible(f: &Filter, alias: &str, review: bool) -> String {
         _ => format!("{effective} AND {alias}.source_code<>3"),
     }
 }
-pub fn conditions(f: &Filter, alias: &str, status: bool) -> (String, Vec<Value>) {
+/// An attempt of the request `{alias}` that was the provider's and the
+/// model's of `f`, as far as it names them.
+fn any_attempt_of(f: &Filter, alias: &str, args: &mut Vec<Value>) -> Option<String> {
+    let mut terms = Vec::new();
+    for (column, value) in [("provider", &f.provider), ("model", &f.model)] {
+        let Some(value) = value.as_ref().filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        let Ok(blob) = super::storage_v12::dictionary_blob(&serde_json::json!(value)) else {
+            return Some("0=1".into());
+        };
+        let known =
+            "(SELECT id FROM v12_dictionary WHERE usage_hint(value)=usage_hint(?) AND value=?)";
+        terms.push(if column == "provider" && value == "session" {
+            format!("(d.provider IS NULL OR d.provider={known})")
+        } else {
+            format!("d.{column}={known}")
+        });
+        args.extend([Value::Blob(blob.clone()), Value::Blob(blob)]);
+    }
+    if terms.is_empty() {
+        return None;
+    }
+    // Whichever table keeps the attempts of its source.
+    Some(format!(
+        "EXISTS(SELECT 1 FROM (SELECT shape FROM v12_attempt_rows WHERE owner={alias}.rid UNION ALL SELECT shape FROM v12_session_rows WHERE owner={alias}.rid) a JOIN v12_dimensions d ON d.shape=a.shape WHERE {})",
+        terms.join(" AND ")
+    ))
+}
+/// What `f` asks of a record `{alias}`, a row of a list where `list` says so:
+/// a list goes by the status as well, and by any attempt where that is asked.
+pub fn conditions(f: &Filter, alias: &str, list: bool) -> (String, Vec<Value>) {
+    let any_attempt = list && f.any_attempt;
     let mut terms = vec![format!("{alias}.time>=?"), format!("{alias}.time<=?")];
     let mut args = vec![
         Value::Integer(f.start.unwrap_or(0)),
@@ -298,8 +424,16 @@ pub fn conditions(f: &Filter, alias: &str, status: bool) -> (String, Vec<Value>)
     ] {
         if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
             if column == "client" {
-                terms.push(format!("{alias}.client_code=usage_label(?)"));
-                args.push(Value::Text(value.clone()));
+                if let Some(keys) = f.linked.as_ref().filter(|_| value == "pi") {
+                    terms.push(format!("({alias}.client_code=usage_label(?) OR {alias}.source_code=0 AND {alias}.entry IN (SELECT usage_key(value) FROM json_each(?)))"));
+                    args.push(Value::Text(value.clone()));
+                    args.push(Value::Text(keys.clone()));
+                } else {
+                    terms.push(format!("{alias}.client_code=usage_label(?)"));
+                    args.push(Value::Text(value.clone()));
+                }
+            } else if any_attempt {
+                // Told by `any_attempt_of`.
             } else if column == "provider" && value == "session" {
                 if let Ok(blob) = super::storage_v12::dictionary_blob(&serde_json::json!("session"))
                 {
@@ -335,6 +469,9 @@ pub fn conditions(f: &Filter, alias: &str, status: bool) -> (String, Vec<Value>)
             }
         }
     }
+    if any_attempt {
+        terms.extend(any_attempt_of(f, alias, &mut args));
+    }
     // A request that came in with the client's own key keeps none.
     match f.entry_key.as_deref().filter(|v| !v.is_empty()) {
         Some(OWN_ENTRY_KEY) => terms.push(format!("{alias}.entry IS NULL")),
@@ -358,7 +495,7 @@ pub fn conditions(f: &Filter, alias: &str, status: bool) -> (String, Vec<Value>)
         ));
         args.push(Value::Text(operation.into()));
     }
-    if status {
+    if list {
         match f.status.as_deref() {
             Some("none") => terms.push(format!("{alias}.status IS NULL")),
             Some("2xx") => terms.push(format!("{alias}.status BETWEEN 200 AND 299")),
@@ -373,8 +510,27 @@ pub fn conditions(f: &Filter, alias: &str, status: bool) -> (String, Vec<Value>)
     }
     (terms.join(" AND "), args)
 }
-const SUM:&str="coalesce(sum(requests),0),coalesce(sum(attempts),0),coalesce(sum(success),0),coalesce(sum(status_known),0),coalesce(sum(sessions),0),sum(input),sum(output),sum(cache_read),sum(cache_write),sum(cache_write_5m),sum(cache_write_1h),sum(image_input),sum(image_output),sum(audio_input),sum(audio_output),decimal_sum(cost),coalesce(sum(unpriced),0),coalesce(sum(duration_ms),0),coalesce(sum(measured_outputs),0),coalesce(sum(generation_ms),0),coalesce(sum(first_token_sum_ms),0),coalesce(sum(first_token_samples),0),coalesce(sum(cache_read_eligible),0),coalesce(sum(cache_input_eligible),0)";
-fn totals(row: &Row<'_>, i: usize) -> rusqlite::Result<Totals> {
+/// What a group of the rows of `m` sums up to, as `totals` reads it. Costs and
+/// tokens are counted where they arose, a request where it ended, and one
+/// without a price once wherever any of its attempts is without.
+pub(super) fn sums(f: &Filter) -> String {
+    let requests = if grok_model_filter(f).is_some() {
+        "matched_rounds"
+    } else {
+        "requests"
+    };
+    let sessions = if requests == "requests" {
+        "sessions"
+    } else {
+        requests
+    };
+    let without = unpriced("m", "m.model");
+    format!("coalesce(sum({requests}),0),coalesce(sum(attempts),0),coalesce(sum(success),0),coalesce(sum(status_known),0),coalesce(sum({sessions}),0),sum(input),sum(output),sum(cache_read),sum(cache_write),sum(cache_write_5m),sum(cache_write_1h),sum(image_input),sum(image_output),sum(audio_input),sum(audio_output),decimal_sum(cost),
+      unpriced_requests(CASE WHEN {without} AND source<>'grok' THEN kind||':'||owner END,CASE WHEN m.unpriced>0 AND kind=1 THEN (SELECT max(d.requests) FROM usage_daily_metrics d WHERE d.kind=1 AND d.owner=m.owner) ELSE 1 END),
+      coalesce(sum(duration_ms),0),
+      coalesce(sum(CASE WHEN kind=1 THEN measured_outputs WHEN requests>0 AND output>0 AND generation_ms>0 THEN output ELSE 0 END),0),coalesce(sum(generation_ms),0),coalesce(sum(first_token_sum_ms),0),coalesce(sum(first_token_samples),0),coalesce(sum(cache_read_eligible),0),coalesce(sum(cache_input_eligible),0)")
+}
+pub(super) fn totals(row: &Row<'_>, i: usize) -> rusqlite::Result<Totals> {
     Ok(Totals {
         requests: row.get(i)?,
         attempts: row.get(i + 1)?,
@@ -407,8 +563,8 @@ fn totals(row: &Row<'_>, i: usize) -> rusqlite::Result<Totals> {
         cache_input_eligible: row.get(i + 23)?,
     })
 }
-/// `extra` is what else each row of `m` carries, for the one caller that asks.
-pub(super) fn selection(f: &Filter, extra: &str) -> (String, Vec<Value>) {
+/// The attempts `f` counts, and the rollups', as `m`. `Totals` are its `sums`.
+pub(super) fn selection(f: &Filter) -> (String, Vec<Value>) {
     let (condition, mut args) = conditions(f, "r", false);
     let end_bound = f.end.unwrap_or_else(now).saturating_add(1);
     let mut daily = vec![
@@ -425,7 +581,11 @@ pub(super) fn selection(f: &Filter, extra: &str) -> (String, Vec<Value>) {
         ("model", &f.model),
     ] {
         if let Some(v) = value.as_ref().filter(|v| !v.is_empty()) {
-            if key == "provider" && v == "session" {
+            if let Some(keys) = f.linked.as_ref().filter(|_| key == "client" && v == "pi") {
+                daily.push("(json_extract(d.body,'$.client')=? OR json_extract(d.body,'$.source')='proxy' AND json_extract(d.body,'$.entryKey') IN (SELECT value FROM json_each(?)))".into());
+                args.push(Value::Text(v.clone()));
+                args.push(Value::Text(keys.clone()));
+            } else if key == "provider" && v == "session" {
                 daily
                     .push("coalesce(json_extract(d.body,'$.provider'),'session')='session'".into());
             } else if key == "model" && grok_model_filter(f).is_some() {
@@ -484,43 +644,27 @@ pub(super) fn selection(f: &Filter, extra: &str) -> (String, Vec<Value>) {
     // part through and look each of its rows up among them.
     let joined = super::storage_v12::metric_parts()
         .iter()
-        .map(|part| format!("SELECT s.time,s.source,s.entry_key,x.* FROM selected s CROSS JOIN ({part}) x ON x.kind=s.kind AND x.owner=s.owner"))
+        .map(|part| format!("SELECT s.time,s.source,s.client,s.entry_key,x.* FROM selected s CROSS JOIN ({part}) x ON x.kind=s.kind AND x.owner=s.owner"))
         .collect::<Vec<_>>()
         .join(" UNION ALL ");
     // The key goes along as text, so that one key's records and rollups make
     // one group.
-    let cte=format!("WITH selected AS (SELECT {kind} kind,usage_text(r.entry) entry_key,r.rid owner,r.time,r.source FROM {RECORD_ROWS} r WHERE {eligible} AND {condition} UNION ALL SELECT 1,json_extract(d.body,'$.entryKey'),d.id,d.day,json_extract(d.body,'$.source') FROM daily d WHERE {}), joined AS ({joined}), m AS (SELECT * FROM (SELECT x.*{round_count}{extra} FROM joined x){subset}) ",daily.join(" AND "));
+    let cte=format!("WITH selected AS (SELECT {kind} kind,usage_text(r.entry) entry_key,r.rid owner,r.time,r.source,r.client_code client FROM {RECORD_ROWS} r WHERE {eligible} AND {condition} UNION ALL SELECT 1,json_extract(d.body,'$.entryKey'),d.id,d.day,json_extract(d.body,'$.source'),usage_label(json_extract(d.body,'$.client')) FROM daily d WHERE {}), joined AS ({joined}), m AS (SELECT * FROM (SELECT x.*{round_count} FROM joined x){subset}) ",daily.join(" AND "));
     (cte, args)
 }
-/// Whether any attempt of a row's request has no price, for each row of `m`:
-/// all of its attempts are there, as `selection` reads every one of an owner.
-const UNPRICED_REQUESTS: &str = ",CASE WHEN x.requests>0 AND (x.unpriced>0 OR max(x.unpriced>0) OVER (PARTITION BY x.kind,x.owner)) THEN x.requests ELSE 0 END unpriced_requests";
 fn grok_model_filter(f: &Filter) -> Option<&str> {
     (f.source.as_deref() == Some("grok_sessions"))
         .then(|| f.model.as_deref().filter(|model| !model.is_empty()))
         .flatten()
 }
 pub fn dashboard(c: &Connection, f: &Filter, detail_since: i64) -> Result<Dashboard> {
-    // Only the final attempt has a request count. Attribute a missing price to
-    // that row once, consulting earlier attempts only if its own price exists.
-    // It is worked out as the row is made, from the attempts selected with it:
-    // the totals and every key's group count it, and looked up under a GROUP
-    // BY it would read every attempt for every row.
-    let unpriced_requests = if grok_model_filter(f).is_some() {
-        ""
-    } else {
-        UNPRICED_REQUESTS
-    };
     // Every key is listed whichever one is chosen, so that the choice does not
     // remove the others. The selection is therefore of all of them, and each
     // other aggregate narrows it to the chosen one.
-    let (cte, mut args) = selection(
-        &Filter {
-            entry_key: None,
-            ..f.clone()
-        },
-        unpriced_requests,
-    );
+    let (cte, mut args) = selection(&Filter {
+        entry_key: None,
+        ..f.clone()
+    });
     let chosen = match f.entry_key.as_deref().filter(|v| !v.is_empty()) {
         Some(OWN_ENTRY_KEY) => "entry_key IS NULL".to_owned(),
         Some(id) => {
@@ -533,20 +677,7 @@ pub fn dashboard(c: &Connection, f: &Filter, detail_since: i64) -> Result<Dashbo
     // Each panel reads the same narrow materialized projection, rather than
     // repeating the indexed record/attempt join for every panel.
     let cte = cte.replace("m AS (", "m AS MATERIALIZED (");
-    let sum = if grok_model_filter(f).is_some() {
-        SUM.replace("sum(requests)", "sum(matched_rounds)")
-            .replace("sum(sessions)", "sum(matched_rounds)")
-    } else {
-        SUM.to_owned()
-    };
-    let sum = sum.replace("sum(measured_outputs)", "sum(CASE WHEN kind=1 THEN measured_outputs WHEN requests>0 AND output>0 AND generation_ms>0 THEN output ELSE 0 END)");
-    // The totals and every key count a request unpriced where any of its
-    // attempts is, the providers and models each attempt that is.
-    let unpriced = if grok_model_filter(f).is_some() {
-        "coalesce(sum(unpriced),0)"
-    } else {
-        "coalesce(sum(unpriced_requests),0)"
-    };
+    let sum = sums(f);
     // `m` is named once, and each of its rows is counted in every panel it
     // belongs to: SQLite copies a common table into each place that names it,
     // and five copies of all `m` is made of are more than it takes. The
@@ -554,18 +685,17 @@ pub fn dashboard(c: &Connection, f: &Filter, detail_since: i64) -> Result<Dashbo
     // is there only where something is. A key's group counts what the
     // totals count, so the groups add up to them.
     let sql=format!("{cte}, panels(panel) AS (VALUES('totals'),('provider'),('model'),('source'),('key'))
-      SELECT panel,CASE panel WHEN 'provider' THEN coalesce(provider,'session') WHEN 'model' THEN coalesce(model,'unknown') WHEN 'source' THEN source WHEN 'key' THEN coalesce(entry_key,'{OWN_ENTRY_KEY}') ELSE '' END panel_group,{sum},{unpriced}
+      SELECT panel,CASE panel WHEN 'provider' THEN coalesce(provider,'session') WHEN 'model' THEN coalesce(model,'{UNKNOWN_MODEL}') WHEN 'source' THEN source WHEN 'key' THEN coalesce(entry_key,'{OWN_ENTRY_KEY}') ELSE '' END panel_group,{sum}
       FROM panels LEFT JOIN m ON panel='key' OR {chosen}
       GROUP BY panel,panel_group HAVING panel='totals' OR count(m.kind)>0");
     let mut stmt = db(c.prepare(&sql))?;
     let rows = db(
         stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
-            let panel = r.get::<_, String>(0)?;
-            let mut value = totals(r, 2)?;
-            if matches!(panel.as_str(), "totals" | "key") {
-                value.unpriced = r.get(26)?;
-            }
-            Ok((panel, r.get::<_, String>(1)?, value))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                totals(r, 2)?,
+            ))
         }),
     )?;
     let mut total = Totals::default();
@@ -614,7 +744,7 @@ pub fn calculator_totals(c: &Connection, filter: &Filter) -> Result<Totals> {
         source: Some("proxy".into()),
         ..filter.clone()
     };
-    let (cte, mut args) = selection(&scope, "");
+    let (cte, mut args) = selection(&scope);
     let mut conditions = Vec::new();
     for (field, value) in [("provider", &filter.provider), ("model", &filter.model)] {
         if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
@@ -627,7 +757,8 @@ pub fn calculator_totals(c: &Connection, filter: &Filter) -> Result<Totals> {
     } else {
         format!(" WHERE {}", conditions.join(" AND "))
     };
-    let sql = format!("{cte} SELECT {SUM} FROM m{restriction}");
+    let sum = sums(&scope);
+    let sql = format!("{cte} SELECT {sum} FROM m{restriction}");
     db(
         c.query_row(&sql, rusqlite::params_from_iter(args.iter()), |row| {
             totals(row, 0)
@@ -640,10 +771,10 @@ pub fn calculator_models(c: &Connection, client: &str) -> Result<Vec<String>> {
         client: (!client.is_empty()).then(|| client.into()),
         ..Filter::default()
     };
-    let (cte, args) = selection(&scope, "");
+    let (cte, args) = selection(&scope);
     let sql = format!(
         "{cte} SELECT model, coalesce(sum(attempts), 0) AS n FROM m
-         WHERE model IS NOT NULL AND model <> '' AND model <> 'unknown' AND model NOT IN ({})
+         WHERE model IS NOT NULL AND model <> '' AND model <> '{UNKNOWN_MODEL}' AND model NOT IN ({})
          GROUP BY model ORDER BY n DESC, model ASC",
         Operation::sql_tools()
     );
@@ -656,11 +787,24 @@ pub fn calculator_models(c: &Connection, client: &str) -> Result<Vec<String>> {
     rows.map(db).collect()
 }
 
+/// The models anything was used as.
+pub(super) fn used_models(c: &Connection) -> Result<BTreeSet<String>> {
+    let mut stmt = db(c.prepare(&format!(
+        "SELECT usage_value(value) FROM v12_dictionary WHERE id IN (SELECT model FROM v12_dimensions)
+         UNION SELECT model FROM usage_daily_metrics WHERE model IS NOT NULL
+         EXCEPT SELECT value FROM json_each(json_array({},'','{UNKNOWN_MODEL}'))",
+        Operation::sql_tools()
+    )))?;
+    let rows = db(stmt.query_map([], |r| r.get(0)))?;
+    db(rows.collect())
+}
+
 pub fn overview_key(c: &Connection, f: &Filter) -> Result<String> {
     let mut f = f.clone();
     f.status = None;
     f.page = 0;
     f.sort = None;
+    f.any_attempt = false;
     // Advancing a live end time beyond the latest stored data does not change
     // its result. Real writes (including dedup/compaction) change data_version.
     if let Some(end) = f.end {
@@ -680,9 +824,10 @@ pub fn overview_key(c: &Connection, f: &Filter) -> Result<String> {
         f.end = Some(end.min(latest.max(daily_end)));
     }
     Ok(format!(
-        "{}:{}:{}",
+        "{}:{}:{}:{}",
         version(c)?,
         chrono::Local::now().offset().local_minus_utc(),
+        f.linked.as_deref().unwrap_or_default(),
         serde_json::to_string(&f).map_err(|_| failure("用量筛选无效"))?
     ))
 }

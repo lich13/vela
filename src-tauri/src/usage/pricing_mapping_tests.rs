@@ -264,7 +264,7 @@ fn mapping_and_price_snapshots_remain_frozen_for_an_inflight_attempt() {
     let first_price_version = service
         .prices()
         .unwrap()
-        .quote(Some("fixture-price-a"), "1")
+        .quote(Some("fixture-price-a"))
         .version;
 
     configure(
@@ -338,7 +338,7 @@ fn missing_prices_do_not_guess_hidden_models_but_explicit_mappings_can_price_the
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());
     configure(service.prices().unwrap(), vec![]);
-    let trace = service.begin("codex", Some("fixture-visible"));
+    let trace = service.begin("codex", Some("fixture-unlisted-request"));
     let mut missing = trace.attempt("provider-a", false, "http");
     missing.update(
         &meter("fixture-unlisted-response", 2, 3),
@@ -365,6 +365,26 @@ fn missing_prices_do_not_guess_hidden_models_but_explicit_mappings_can_price_the
             "fixture-price-a",
         )],
     );
+    // One that names a model nothing prices is charged as the one asked for.
+    let trace = service.begin("codex", Some("fixture-visible"));
+    let mut asked = trace.attempt("provider-b", false, "http");
+    asked.update(
+        &meter("fixture-unlisted-response", 2, 3),
+        Some(200),
+        Some("success"),
+    );
+    let asked = finish_attempt(&trace, asked);
+    assert_eq!(
+        asked.pricing_model.as_deref(),
+        Some("fixture-unlisted-response")
+    );
+    assert_eq!(asked.pricing_basis.as_deref(), Some("request"));
+    let price = asked.price.as_ref().unwrap();
+    assert_eq!(
+        (price.model.as_str(), decimal(&price.cost)),
+        ("fixture-visible", decimal("0.8"))
+    );
+
     let mapped_trace = service.begin("codex", Some("fixture-visible"));
     let mut mapped = mapped_trace.attempt("provider-a", false, "http");
     mapped.update(
@@ -428,11 +448,6 @@ fn mapped_pricing_preserves_cache_dimensions_and_search_per_request_fees() {
         .unwrap()
         .configure(config, &view.revision)
         .unwrap();
-    let settings = Settings {
-        multiplier: "2".into(),
-        ..service.settings()
-    };
-    service.configure(settings).unwrap();
     let usage = Meter {
         model: Some("fixture-visible".into()),
         tokens: Tokens {
@@ -454,7 +469,7 @@ fn mapped_pricing_preserves_cache_dimensions_and_search_per_request_fees() {
     assert_eq!(attempt.tokens, usage.tokens);
     assert_eq!(
         decimal(&attempt.price.as_ref().unwrap().cost),
-        decimal("4.06")
+        decimal("2.03")
     );
 
     let search =
@@ -466,7 +481,7 @@ fn mapped_pricing_preserves_cache_dimensions_and_search_per_request_fees() {
     let attempt = finish_attempt(&search, attempt);
     let price = attempt.price.as_ref().unwrap();
     assert_eq!(attempt.grouping_model(), Some("web_search"));
-    assert_eq!(decimal(&price.cost), decimal("0.02"));
+    assert_eq!(decimal(&price.cost), decimal("0.01"));
     assert_eq!(price.basis.as_ref().unwrap()["quantity"], 1);
     assert_eq!(price.rates.len(), 1);
 }
@@ -695,7 +710,7 @@ fn unique_retry_dimensions_still_bound_metadata_without_losing_known_or_unknown_
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());
     configure(service.prices().unwrap(), vec![]);
-    let trace = service.begin("codex", Some("fixture-visible"));
+    let trace = service.begin("codex", Some("fixture-unlisted"));
     for index in 0..300 {
         let mut attempt = trace.attempt(&format!("fixture-provider-{index}"), false, "http");
         let model = if index % 3 == 0 {
@@ -803,9 +818,11 @@ fn filter(source: Option<&str>) -> Filter {
 fn check_source_totals(store: &Store) {
     for (source, requests, input, output, cost, unpriced) in [
         (None, 3, 15, 8, "3.1", 0),
-        (Some("proxy"), 2, 2, 1, "0.4", 1),
+        // The gateway read no tokens of one of them, which wants no price.
+        (Some("proxy"), 2, 2, 1, "0.4", 0),
         (Some("sessions"), 2, 13, 7, "2.7", 0),
-        (Some("proxy"), 2, 2, 1, "0.4", 1),
+        // The gateway read no tokens of one of them, which wants no price.
+        (Some("proxy"), 2, 2, 1, "0.4", 0),
         (None, 3, 15, 8, "3.1", 0),
     ] {
         let selected = filter(source);

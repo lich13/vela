@@ -17,9 +17,6 @@ impl Source for Sessions {
     fn read(&mut self, v: &Value, c: &mut Cursor, at: i64) -> Vec<Record> {
         parse(v, c, at).into_iter().collect()
     }
-    fn priced(&self) -> bool {
-        false
-    }
 }
 
 fn tokens(value: &Value) -> Tokens {

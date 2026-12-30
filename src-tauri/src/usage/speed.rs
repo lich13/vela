@@ -18,7 +18,7 @@
 //! two readings and leap back with the next. So it is weighed at the moment
 //! its sessions were last read, and stands there until they are read again;
 //! sessions that go unread stand for `HOLD` and fade from then on.
-use super::{antigravity::classify_model_family, storage_v12, store::db};
+use super::{antigravity::classify_model_family, query, storage_v12, store::db};
 use crate::storage::Result;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -142,17 +142,18 @@ pub(super) fn read(
     now: i64,
     sessions: &BTreeMap<String, i64>,
 ) -> Result<Speed> {
-    let mut statement = db(c.prepare_cached(
+    let unpriced = query::unpriced("a", "usage_value(m.value)");
+    let mut statement = db(c.prepare_cached(&format!(
         "SELECT usage_label(r.client),usage_value(p.value),usage_value(m.value),
          CASE WHEN r.client=usage_label('antigravity') THEN s.value END,a.cost,
-         coalesce(a.unpriced>0 AND coalesce(a.input,0)+coalesce(a.output,0)+coalesce(a.cache_read,0)+coalesce(a.cache_write,0)>0,0),
+         CASE WHEN r.source=3 THEN 0 ELSE {unpriced} END,
          a.duration,r.time,r.source<>0,r.started
          FROM v12_records r JOIN v12_all_attempts a ON a.owner=r.rid
          LEFT JOIN v12_dictionary p ON p.id=a.provider
          LEFT JOIN v12_dictionary m ON m.id=a.model
          LEFT JOIN v12_dictionary s ON s.id=a.shape
-         WHERE r.effective=1 AND r.time>?1 AND r.time<=?2",
-    ))?;
+         WHERE r.effective=1 AND r.time>?1 AND r.time<=?2"
+    )))?;
     let mut rows = db(statement.query(params![now - HOLD - WINDOW as i64 - LONGEST, now]))?;
     let mut total = Spent::default();
     let mut clients = [Spent::default(); CLIENTS.len()];

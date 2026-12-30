@@ -1,6 +1,6 @@
 //! What is asked of the records and their rollups.
 use super::super::{
-    antigravity, curves, model::*, pi_links, pi_sessions, query, speed, storage_v12,
+    antigravity, curves, model::*, pi_links, pi_sessions, query, reprice, speed, storage_v12, trend,
 };
 use super::{db, Store};
 use crate::storage::Result;
@@ -38,7 +38,7 @@ impl Store {
     pub fn source_counts(&self, source: &str) -> Result<(u64, u64, i64)> {
         let ver = query::version(&self.connection)?;
         {
-            let cache = self.source_counts_cache.lock();
+            let cache = self.shared.source_counts.lock();
             if cache.0 == Some(ver) {
                 if let Some(&counts) = cache.1.get(source) {
                     return Ok(counts);
@@ -56,7 +56,7 @@ impl Store {
             |r| r.get(0),
         ))?;
         let counts = (merged, pending, historical);
-        let mut cache = self.source_counts_cache.lock();
+        let mut cache = self.shared.source_counts.lock();
         if cache.0 != Some(ver) {
             cache.0 = Some(ver);
             cache.1.clear();
@@ -74,49 +74,63 @@ impl Store {
             .then(|| db(self.connection.unchecked_transaction()))
             .transpose()
     }
+    /// `f` as asked, told the keys pi reaches other clients' providers with
+    /// where it is about pi: what pi set off is one set wherever it is shown.
+    fn whole(&self, f: &Filter) -> Filter {
+        Filter {
+            linked: (f.client.as_deref() == Some("pi")).then(|| self.links().json()),
+            ..f.clone()
+        }
+    }
+    /// What an answer to `f` is kept under: the records it was given of, and
+    /// the prices that say which of them want one.
+    fn asked(&self, f: &Filter) -> Result<String> {
+        let prices = self.shared.prices.as_ref().map(|p| p.stamp());
+        Ok(format!(
+            "{}:{}",
+            prices.unwrap_or_default(),
+            query::overview_key(&self.connection, f)?
+        ))
+    }
     pub fn logs(&self, f: &Filter) -> Result<Page> {
         let _snapshot = self.read_snapshot()?;
+        let f = &self.whole(f);
         let (condition, args) = query::conditions(f, "r", true);
         // Ambiguous records remain inspectable, but are excluded from aggregates.
         let eligible = query::eligible(f, "r", true);
         let where_sql = format!("{eligible} AND {condition}");
-        let requested_page = f.page.max(1);
-        let offset = u64::from(requested_page - 1) * 20;
-        let query_page = |offset: u64| -> Result<(Vec<i64>, Option<u64>)> {
-            let mut stmt = db(self.connection.prepare(&format!(
-                "SELECT r.rid,COUNT(*) OVER () FROM {} r WHERE {where_sql} ORDER BY time DESC,local_sequence DESC,id DESC LIMIT 20 OFFSET {offset}",
-                query::RECORD_ROWS
-            )))?;
-            let mut rows = db(stmt.query(rusqlite::params_from_iter(args.iter())))?;
-            let mut rids = Vec::new();
-            let mut total = None;
-            while let Some(row) = db(rows.next())? {
-                rids.push(db(row.get(0))?);
-                if total.is_none() {
-                    total = Some(db(row.get(1))?);
-                }
-            }
-            Ok((rids, total))
+        // Every page of a filter has the same count, which takes a look at
+        // all it lists; a page itself stops at its twentieth.
+        let asked = format!("{}:{:?}:{}", self.asked(f)?, f.status, f.any_attempt);
+        let total = self.shared.counts.get(asked, || {
+            db(self.connection.query_row(
+                &format!(
+                    "SELECT count(*) FROM {} r WHERE {where_sql}",
+                    query::RECORD_ROWS
+                ),
+                rusqlite::params_from_iter(args.iter()),
+                |r| r.get(0),
+            ))
+        })?;
+        let page = f.page.clamp(1, (total.div_ceil(20) as u32).max(1));
+        // Of a long list the latest few are soon come upon going back in time.
+        // `+` keeps SQLite from another index, by which it would have to look
+        // at every row and sort them all.
+        let where_sql = if total > 2_000 {
+            where_sql.replacen("r.effective IN (1,2)", "+r.effective IN (1,2)", 1)
+        } else {
+            where_sql
         };
-        let (mut rids, counted) = query_page(offset)?;
-        let (total, page) = match counted {
-            Some(total) => (total, requested_page),
-            None if offset == 0 => (0, 1),
-            None => {
-                let total: u64 = db(self.connection.query_row(
-                    &format!(
-                        "SELECT count(*) FROM {} r WHERE {where_sql}",
-                        query::RECORD_ROWS
-                    ),
-                    rusqlite::params_from_iter(args.iter()),
-                    |r| r.get(0),
-                ))?;
-                let clamped = (total.div_ceil(20) as u32).max(1);
-                if total > 0 {
-                    (rids, _) = query_page(u64::from(clamped - 1) * 20)?;
-                }
-                (total, clamped)
-            }
+        let rids: Vec<i64> = if total == 0 {
+            Vec::new()
+        } else {
+            let mut stmt = db(self.connection.prepare(&format!(
+                "SELECT r.rid FROM {} r WHERE {where_sql} ORDER BY time DESC,local_sequence DESC,id DESC LIMIT 20 OFFSET {}",
+                query::RECORD_ROWS,
+                u64::from(page - 1) * 20
+            )))?;
+            let rows = db(stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| r.get(0)))?;
+            db(rows.collect::<rusqlite::Result<_>>())?
         };
         let mut records = storage_v12::load_records_batch(&self.connection, &rids)?;
         if f.source.as_deref() == Some("proxy") {
@@ -153,24 +167,26 @@ impl Store {
     }
     pub fn dashboard(&self, f: &Filter) -> Result<Dashboard> {
         let _snapshot = self.read_snapshot()?;
-        let key = query::overview_key(&self.connection, f)?;
-        if let Some((saved, view)) = self.overview_cache.lock().as_ref() {
-            if saved == &key {
-                return Ok(view.clone());
-            }
-        }
-        let view = query::dashboard(&self.connection, f, self.detail_since()?)?;
-        *self.overview_cache.lock() = Some((key, view.clone()));
-        Ok(view)
+        let f = &self.whole(f);
+        self.shared.dashboards.get(self.asked(f)?, || {
+            query::dashboard(&self.connection, f, self.detail_since()?)
+        })
     }
-    /// The curves of `f`, given what the journal says failed in its range
-    /// and which host each provider is on.
-    pub fn trend(
-        &self,
-        f: &Filter,
-        split: super::super::trend::Split,
-    ) -> Result<super::super::trend::Trend> {
-        super::super::trend::trend(&self.connection, f, split, self.detail_since()?)
+    /// What `f` counts over time.
+    pub fn trend(&self, f: &Filter, split: trend::Split) -> Result<trend::Trend> {
+        let _snapshot = self.read_snapshot()?;
+        let f = &self.whole(f);
+        // Until when it goes on is part of the answer.
+        let end = f.end.unwrap_or(i64::MAX).min(now());
+        let asked = format!("{split:?}:{}:{}", end / 60_000, self.asked(f)?);
+        self.shared.trends.get(asked, || {
+            trend::trend(&self.connection, f, split, end, self.detail_since()?)
+        })
+    }
+    /// What `f` counts that has nothing to price it by.
+    pub fn unpriced(&self, f: &Filter) -> Result<reprice::Unpriced> {
+        let _snapshot = self.read_snapshot()?;
+        reprice::unpriced(&self.connection, &self.whole(f))
     }
     pub fn curves(
         &self,

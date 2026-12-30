@@ -12,8 +12,6 @@ use std::{
 };
 pub(super) const SOURCE_URL: &str = "https://raw.githubusercontent.com/Wei-Shaw/model-price-repo/main/model_prices_and_context_window.json";
 pub(super) const HASH_URL: &str = "https://raw.githubusercontent.com/Wei-Shaw/model-price-repo/main/model_prices_and_context_window.sha256";
-const SOURCE: &str = SOURCE_URL;
-const HASH: &str = HASH_URL;
 const LIMIT: u64 = 8 * 1024 * 1024;
 type Catalog = BTreeMap<String, Value>;
 
@@ -217,6 +215,7 @@ pub struct Pricing {
     state: Arc<RwLock<Arc<Inner>>>,
     sync: Arc<tokio::sync::Mutex<()>>,
     config_wake: Arc<tokio::sync::Notify>,
+    reprice: Arc<RwLock<Option<super::reprice::Progress>>>,
 }
 fn validate(c: &Catalog) -> Result<()> {
     if c.len() > 30000 || c.is_empty() {
@@ -268,6 +267,29 @@ fn price_basis(data: &Value) -> Value {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
     )
+}
+/// Which of the models a request and its response name it is priced as.
+pub(super) fn named<'a>(
+    request: Option<&'a str>,
+    response: Option<&'a str>,
+    preference: &str,
+) -> (Option<&'a str>, &'static str) {
+    if response.is_some() && (preference != "request" || request.is_none()) {
+        (response, "response")
+    } else {
+        (request, "request")
+    }
+}
+/// Whether a card says what the tokens of its model cost: what goes in, and
+/// what comes out of a model that puts out any.
+fn complete(card: &Value) -> bool {
+    let told = |key: &str| {
+        card.get(key)
+            .is_some_and(|v| decimal(&number_text(v)).is_some())
+    };
+    told("input_cost_per_token")
+        && (told("output_cost_per_token")
+            || matches!(card["mode"].as_str(), Some("embedding" | "rerank")))
 }
 fn number_text(v: &Value) -> String {
     v.as_str()
@@ -367,7 +389,7 @@ impl Pricing {
                     hash: include_str!("../../resources/usage-prices.sha256")
                         .trim()
                         .into(),
-                    updated_at: chrono::DateTime::parse_from_rfc3339("2026-10-08T00:00:00Z")
+                    updated_at: chrono::DateTime::parse_from_rfc3339("2026-12-30T00:00:00Z")
                         .ok()
                         .map(|d| d.timestamp_millis()),
                     ..Cache::default()
@@ -390,6 +412,7 @@ impl Pricing {
             }))),
             sync: Arc::new(tokio::sync::Mutex::new(())),
             config_wake: Arc::new(tokio::sync::Notify::new()),
+            reprice: Default::default(),
         })
     }
     #[cfg(feature = "desktop")]
@@ -404,10 +427,15 @@ impl Pricing {
             state: Arc::new(RwLock::new(self.state.read().clone())),
             sync: Arc::new(tokio::sync::Mutex::new(())),
             config_wake: self.config_wake.clone(),
+            reprice: self.reprice.clone(),
         }
     }
     pub fn view(&self) -> View {
         self.view_unlocked(&self.state.read())
+    }
+    /// Whether nothing but what came with Vela is known of the prices.
+    pub(crate) fn bundled_only(&self) -> bool {
+        !self.cache_path.exists()
     }
     pub(crate) fn auto_update_enabled(&self) -> bool {
         self.state.read().config.auto_update
@@ -415,8 +443,34 @@ impl Pricing {
     pub(crate) fn config_wake(&self) -> Arc<tokio::sync::Notify> {
         self.config_wake.clone()
     }
-    pub(super) fn content_version(&self) -> String {
-        self.state.read().cache.catalog_hash.clone()
+    /// Tells one state of the prices from another: both sources, what comes
+    /// with Vela and the user's settings.
+    pub(super) fn stamp(&self) -> String {
+        let s = self.state.read();
+        format!(
+            "{}:{}:{}:{}",
+            builtin_pricing::VERSION,
+            s.cache.catalog_hash,
+            s.revision,
+            self.models_dev.version().unwrap_or_default()
+        )
+    }
+    /// These prices as they are now, with the settings `config`, which are
+    /// not saved.
+    pub(super) fn trying(&self, config: Config) -> Result<Self> {
+        valid_config(&config)?;
+        let trying = self.frozen();
+        {
+            let mut guard = trying.state.write();
+            let s = Arc::make_mut(&mut guard);
+            s.config = config;
+            s.invalidate_lookup();
+        }
+        Ok(trying)
+    }
+    /// How far pricing history anew is, for whoever reads `view`.
+    pub(super) fn told(&self, progress: super::reprice::Progress) {
+        *self.reprice.write() = Some(progress);
     }
     pub(crate) fn sync_stamp(&self) -> (String, Option<i64>) {
         let s = self.state.read();
@@ -439,19 +493,33 @@ impl Pricing {
         self.config_wake.notify_waiters();
         Ok(self.view())
     }
-    pub fn search(&self, query: &str, offset: usize, limit: usize) -> SearchPage {
+    /// The prices of the models whose name has `query` in it, of all the
+    /// sources list, or of those of `used` alone.
+    pub fn search(
+        &self,
+        query: &str,
+        used: Option<&BTreeSet<String>>,
+        offset: usize,
+        limit: usize,
+    ) -> SearchPage {
         let frozen = self.frozen();
         let s = frozen.state.read();
-        let mut names = frozen.models_dev.pricing_names();
-        for model in builtin_pricing::catalog()
-            .keys()
-            .chain(s.cache.catalog.keys())
-            .chain(s.config.fixed.keys())
-        {
-            if model != "sample_spec" {
-                names.entry(model.clone()).or_insert(None);
+        let names = match used {
+            Some(used) => used.iter().map(|model| (model.clone(), None)).collect(),
+            None => {
+                let mut names = frozen.models_dev.pricing_names();
+                for model in builtin_pricing::catalog()
+                    .keys()
+                    .chain(s.cache.catalog.keys())
+                    .chain(s.config.fixed.keys())
+                {
+                    if model != "sample_spec" {
+                        names.entry(model.clone()).or_insert(None);
+                    }
+                }
+                names
             }
-        }
+        };
         let normalize = |s: &str| {
             s.chars()
                 .filter(|c| c.is_alphanumeric())
@@ -485,7 +553,7 @@ impl Pricing {
             {
                 continue;
             }
-            let quote = frozen.quote_at(Some(&model), "1", at);
+            let quote = frozen.quote_at(Some(&model), at);
             let Some(mut data) = quote.data else {
                 continue;
             };
@@ -499,7 +567,7 @@ impl Pricing {
                 .unwrap_or(&quote.model)
                 .to_owned();
             if quote.source == "models.dev" {
-                let Some((rates, _)) = crate::models_dev::rates(&data, 0, false) else {
+                let Some(rates) = crate::models_dev::listed(&data) else {
                     continue;
                 };
                 data = rates;
@@ -508,6 +576,19 @@ impl Pricing {
                 && data.get("output_cost_per_token").is_none()
             {
                 continue;
+            }
+            // What a card leaves out is charged as this.
+            for (key, other) in [
+                ("cache_read_input_token_cost", "input_cost_per_token"),
+                ("cache_creation_input_token_cost", "input_cost_per_token"),
+                (
+                    "cache_creation_input_token_cost_above_1hr",
+                    "cache_creation_input_token_cost",
+                ),
+            ] {
+                if data[key].is_null() && !data[other].is_null() {
+                    data[key] = data[other].clone();
+                }
             }
             if total >= offset && rows.len() < limit.min(100) {
                 rows.push(SearchRow {
@@ -546,14 +627,73 @@ impl Pricing {
         drop(guard);
         Ok(self.view())
     }
-    pub fn quote(&self, model: Option<&str>, multiplier: &str) -> Quote {
-        self.quote_at(model, multiplier, now())
+    pub fn quote(&self, model: Option<&str>) -> Quote {
+        self.quote_at(model, now())
     }
-    pub fn quote_at(&self, model: Option<&str>, multiplier: &str, at: i64) -> Quote {
+    /// The price of `model` at `at`. A name without one is tried again without
+    /// what it ends with that is no part of the model (`shorter`), unless the
+    /// user wants the model not priced under any of the names it goes by.
+    pub fn quote_at(&self, model: Option<&str>, at: i64) -> Quote {
+        self.look(model, at).0
+    }
+    /// Whether the user wants `model` not priced, by any of its names.
+    pub(super) fn declines(&self, model: &str) -> bool {
+        self.look(Some(model), now()).1
+    }
+    /// The names of the models `model` may be priced as: its own, the one its
+    /// price is listed under, and those the user has a provider's go by.
+    pub(super) fn goes_by(&self, model: &str) -> Vec<String> {
+        let mut names = vec![model.to_owned()];
+        names.extend(
+            self.state
+                .read()
+                .config
+                .provider_mappings
+                .iter()
+                .filter(|rule| rule.enabled && rule.from_model == model)
+                .map(|rule| rule.to_model.clone()),
+        );
+        let listed: Vec<_> = names
+            .iter()
+            .map(|name| self.quote(Some(name)).model)
+            .collect();
+        names.extend(listed);
+        names
+    }
+    fn look(&self, model: Option<&str>, at: i64) -> (Quote, bool) {
         let s = self.state.read();
         let original = model.unwrap_or("");
-        let exact = s.config.fixed.contains_key(original) || s.cache.catalog.contains_key(original);
-        let requested = if exact {
+        let (quote, mut declined) = self.listed(&s, original, at);
+        if quote.data.is_some() {
+            return (quote, false);
+        }
+        let mut name = original;
+        let mut tier = None;
+        while !declined {
+            let Some((rest, served)) = builtin_pricing::shorter(name) else {
+                break;
+            };
+            name = rest;
+            tier = tier.or(served);
+            let mut found;
+            (found, declined) = self.listed(&s, name, at);
+            if let Some(data) = &mut found.data {
+                data["price_match"] = serde_json::json!({"matchedBy":"suffix","model":found.model});
+                if let Some(tier) = tier {
+                    data["price_match"]["tier"] = tier.into();
+                }
+                return (found, false);
+            }
+        }
+        (quote, declined)
+    }
+    /// The price `original` has by the names the sources and the user know it
+    /// by, and whether the user wants the model not priced.
+    fn listed(&self, s: &Inner, original: &str, at: i64) -> (Quote, bool) {
+        let known = |id: &str| s.config.fixed.get(id).or_else(|| s.cache.catalog.get(id));
+        // A name whose card says too little to price anything goes by the
+        // user's alias as one without a card does.
+        let requested = if known(original).is_some_and(complete) {
             original
         } else {
             s.config
@@ -568,7 +708,7 @@ impl Pricing {
         } else {
             "user_alias"
         };
-        if !s.config.fixed.contains_key(&canonical) && !s.cache.catalog.contains_key(&canonical) {
+        if known(&canonical).is_none() {
             let index = s.lookup_index();
             let names = crate::models_dev::names(requested, true);
             let mut matches: BTreeSet<&str> = BTreeSet::new();
@@ -611,59 +751,66 @@ impl Pricing {
                 }
             }
         }
+        let excluded = [original, requested, canonical.as_str()]
+            .iter()
+            .any(|name| s.config.excluded.contains(*name));
+        let chosen = s
+            .config
+            .selected
+            .as_ref()
+            .is_none_or(|v| v.contains(&canonical));
         let fixed = s.config.fixed.get(&canonical);
-        let allowed = !s.config.excluded.contains(original)
-            && !s.config.excluded.contains(requested)
-            && !s.config.excluded.contains(&canonical)
-            && s.config
-                .selected
-                .as_ref()
-                .is_none_or(|v| v.contains(&canonical));
-        let mut data = fixed
-            .or_else(|| allowed.then(|| s.cache.catalog.get(&canonical)).flatten())
-            .cloned();
-        let mut source = if fixed.is_some() { "fixed" } else { "sub2api" };
-        let mut version = fixed
-            .map(|v| storage::digest(v.to_string().as_bytes()))
-            .unwrap_or_else(|| s.cache.hash.clone());
-        if allowed && data.is_none() {
-            if let Some(card) = builtin_pricing::catalog().get(&canonical) {
-                data = Some(card.clone());
-                source = "sub2api_builtin";
-                version = builtin_pricing::VERSION.into();
-            } else if let Some((card, version)) = self.models_dev.price(&canonical) {
-                if !card["models_dev_match"]["model"]
-                    .as_str()
-                    .is_some_and(|m| s.config.excluded.contains(m))
-                {
-                    return Quote {
-                        model: canonical,
-                        data: Some(card),
-                        version,
-                        source: "models.dev".into(),
-                        multiplier: multiplier.into(),
-                    };
-                }
-            }
-        }
-        if let Some(data) = &mut data {
-            if fixed.is_none() {
-                builtin_pricing::apply(&canonical, data, at);
-            }
-            if matched_by != "exact" {
-                data["price_match"] = serde_json::json!({"matchedBy":matched_by,"model":canonical});
-            }
-        }
-        Quote {
-            model: canonical,
+        let card = s
+            .cache
+            .catalog
+            .get(&canonical)
+            .map(|card| (card, "sub2api", s.cache.hash.clone()))
+            .or_else(|| {
+                builtin_pricing::catalog()
+                    .get(&canonical)
+                    .map(|card| (card, "sub2api_builtin", builtin_pricing::VERSION.into()))
+            });
+        let quote = |data, version, source: &str| Quote {
+            model: canonical.clone(),
             data,
             version,
             source: source.into(),
-            multiplier: multiplier.into(),
+            multiplier: "1".into(),
+        };
+        let own = fixed.map(|card| (card, "fixed", storage::digest(card.to_string().as_bytes())));
+        let left_out = excluded || own.is_none() && card.is_some() && !chosen;
+        let listed = own.or(card.filter(|_| chosen));
+        let Some((card, source, version)) = listed.filter(|_| !excluded) else {
+            // What the user leaves out of one source is left out of both. A
+            // model none of them lists is not one the user left out.
+            let other = self.models_dev.price(&canonical);
+            let declined = left_out
+                || other.as_ref().is_some_and(|(card, _)| {
+                    !chosen
+                        || card["models_dev_match"]["model"]
+                            .as_str()
+                            .is_some_and(|m| s.config.excluded.contains(m))
+                });
+            return match other.filter(|_| !declined) {
+                Some((card, version)) => (quote(Some(card), version, "models.dev"), false),
+                None => (quote(None, s.cache.hash.clone(), "sub2api"), declined),
+            };
+        };
+        let mut data = card.clone();
+        builtin_pricing::complete(&canonical, &mut data, || {
+            let (card, _) = self.models_dev.price(&canonical)?;
+            Some(crate::models_dev::rates(&card, 0, false)?.0)
+        });
+        if source != "fixed" {
+            builtin_pricing::apply(&canonical, &mut data, at);
         }
+        if matched_by != "exact" {
+            data["price_match"] = serde_json::json!({"matchedBy":matched_by,"model":canonical});
+        }
+        (quote(Some(data), version, source), false)
     }
     pub fn reference(&self, model: &str, source: Option<&str>) -> Option<Reference> {
-        let quote = self.quote(Some(model), "1");
+        let quote = self.quote(Some(model));
         if quote.data.is_none() {
             let state = self.state.read();
             if state.config.excluded.contains(model)
@@ -725,7 +872,7 @@ impl Pricing {
             fields: vec![],
             reason: Some("当前参考：来源、模型或价格阶梯缺少可比依据".into()),
         };
-        let quote = self.quote(Some(model), "1");
+        let quote = self.quote(Some(model));
         if quote.source == "models.dev" {
             return result;
         }
@@ -805,17 +952,8 @@ impl Pricing {
                 );
             }
         }
-        let (model, basis) = if preference == "request" && request.is_some() {
-            (request, "request")
-        } else if response.is_some() {
-            (response, "response")
-        } else {
-            (request, "request")
-        };
+        let (model, basis) = named(request, response, preference);
         (model.map(str::to_owned), basis.into(), None)
-    }
-    pub async fn update(&self) -> Result<View> {
-        self.update_from(true, SOURCE, HASH).await
     }
     pub(super) async fn sync_only(&self, force: bool, source: &str, hash_url: &str) -> Result<()> {
         let generation = self.state.read().generation;
@@ -847,6 +985,7 @@ impl Pricing {
         }
         result
     }
+    #[cfg(test)]
     pub(super) async fn update_from(
         &self,
         force: bool,
@@ -872,7 +1011,7 @@ impl Pricing {
             error: s.config_error.clone().or_else(|| s.error.clone()),
             syncing: s.syncing,
             revision: s.revision.clone(),
-            reprice: None,
+            reprice: self.reprice.read().clone(),
             models_dev: Some(self.models_dev.view()),
         }
     }
@@ -891,7 +1030,7 @@ impl Pricing {
             .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(|| failure("价格校验码无效"))?
             .to_ascii_lowercase();
-        if !force && hash == oldhash {
+        if !force && hash == oldhash && self.cache_path.exists() {
             Arc::make_mut(&mut self.state.write()).cache.checked_at = Some(now());
             return Ok(());
         }
@@ -1000,9 +1139,8 @@ impl Quote {
         };
         let input = per_million("input_cost_per_token")?;
         let output = per_million("output_cost_per_token")?;
-        let cache_read = per_million("cache_read_input_token_cost").unwrap_or(Decimal::ZERO);
-        let cache_write_5m =
-            per_million("cache_creation_input_token_cost").unwrap_or(Decimal::ZERO);
+        let cache_read = per_million("cache_read_input_token_cost").unwrap_or(input);
+        let cache_write_5m = per_million("cache_creation_input_token_cost").unwrap_or(input);
         let cache_write_1h =
             per_million("cache_creation_input_token_cost_above_1hr").unwrap_or(cache_write_5m);
         Some(
@@ -1012,7 +1150,13 @@ impl Quote {
     }
     pub fn calculate(&self, t: &Tokens, tier: Option<&str>) -> Option<PriceSnapshot> {
         let original = self.data.as_ref()?;
-        let tier = tier.unwrap_or("default").trim().to_ascii_lowercase();
+        let mut tier = tier.unwrap_or("default").trim().to_ascii_lowercase();
+        if matches!(tier.as_str(), "default" | "standard" | "auto") {
+            // The name it was served under may tell the tier.
+            if let Some(served) = original["price_match"]["tier"].as_str() {
+                tier = served.into();
+            }
+        }
         let context = t
             .input?
             .saturating_add(t.cache_read.unwrap_or(0))
@@ -1076,27 +1220,42 @@ impl Quote {
             } else {
                 suffix
             };
-            let (key, rate, _) = unit_rate(data, name, context, selected_suffix)
-                .or_else(|| {
+            let listed = |name: &str| {
+                unit_rate(data, name, context, selected_suffix).or_else(|| {
                     standard
                         .then(|| unit_rate(data, name, context, ""))
                         .flatten()
                 })
-                .or_else(|| {
+            };
+            let (key, rate, _) = listed(name).or_else(|| {
+                let other = match name {
+                    // Without a price of its own a cached token is an input
+                    // token, and one kept for an hour one kept at all.
+                    "cache_creation_input_token_cost_above_1hr" => {
+                        listed("cache_creation_input_token_cost")
+                            .or_else(|| listed("input_cost_per_token"))
+                    }
+                    "cache_read_input_token_cost" | "cache_creation_input_token_cost" => {
+                        listed("input_cost_per_token")
+                    }
                     // Known Token tariffs use the text rate when the upstream card
                     // has no separate image Token rate. Explicit zero stays zero.
-                    if standard && builtin_pricing::canonical(&self.model).is_some() {
-                        let fallback = match name {
-                            "input_cost_per_image_token" => "input_cost_per_token",
-                            "output_cost_per_image_token" => "output_cost_per_token",
-                            _ => return None,
-                        };
-                        unit_rate(data, fallback, context, selected_suffix)
-                            .or_else(|| unit_rate(data, fallback, context, ""))
-                    } else {
-                        None
+                    "input_cost_per_image_token" | "output_cost_per_image_token"
+                        if standard && builtin_pricing::canonical(&self.model).is_some() =>
+                    {
+                        return listed(&name.replace("_image_token", "_token"));
                     }
-                })?;
+                    _ => None,
+                };
+                other.map(|(key, rate, band)| {
+                    let suffix = if key.ends_with(selected_suffix) {
+                        selected_suffix
+                    } else {
+                        ""
+                    };
+                    (format!("{name}{suffix}"), rate, band)
+                })
+            })?;
             let explicit = key.ends_with(selected_suffix) && !selected_suffix.is_empty();
             let rate = if explicit || explicit_priority {
                 rate
@@ -1291,21 +1450,19 @@ mod tests {
             reasoning: Some(15),
             ..Tokens::default()
         };
-        let quote = p.quote(Some("model"), "1");
+        let quote = p.quote(Some("model"));
         assert_eq!(quote.source, "models.dev");
         let price = quote.calculate(&tokens, None).unwrap();
         assert_eq!(price.cost, "0.00005");
         assert!(quote.calculate(&tokens, Some("fast")).is_none());
-        assert!(quote
-            .calculate(
-                &Tokens {
-                    cache_write: Some(2),
-                    cache_write_1h: Some(2),
-                    ..tokens.clone()
-                },
-                None
-            )
-            .is_none());
+        // What is kept for an hour costs what is kept at all, where no more
+        // is said of it.
+        let kept = Tokens {
+            cache_write: Some(2),
+            cache_write_1h: Some(2),
+            ..tokens.clone()
+        };
+        assert_eq!(quote.calculate(&kept, None).unwrap().cost, "0.000056");
         {
             let mut state = p.state.write();
             let s = Arc::make_mut(&mut state);
@@ -1317,33 +1474,219 @@ mod tests {
                 json!({"input_cost_per_token":"0.1","output_cost_per_token":"0.2"}),
             );
         }
-        assert!(p.quote(Some("model"), "1").data.is_none());
-        assert!(p.quote(Some("fixture/model"), "1").data.is_none());
+        assert!(p.quote(Some("model")).data.is_none());
+        assert!(p.quote(Some("fixture/model")).data.is_none());
         // A name that only reaches the excluded row by normalization has no reference either.
-        assert!(p.quote(Some("relay-model"), "1").data.is_none());
+        assert!(p.quote(Some("relay-model")).data.is_none());
         assert!(p.reference("relay-model", None).is_none());
         assert_eq!(
             p.reference("relay-unpriced", None).unwrap().source,
             "models.dev"
         );
-        assert!(p
-            .quote(Some("primary"), "1")
-            .calculate(&tokens, None)
-            .is_none());
+        assert!(p.quote(Some("primary")).calculate(&tokens, None).is_none());
         assert_eq!(
-            p.quote(Some("relay-claude-opus-4-6(high)"), "1").model,
+            p.quote(Some("relay-claude-opus-4-6(high)")).model,
             "claude-opus-4-6"
         );
-        assert!(p
-            .quote(Some("relay-claude-opus-4-6:free"), "1")
-            .data
-            .is_none());
+        assert!(p.quote(Some("relay-claude-opus-4-6:free")).data.is_none());
+    }
+    /// Prices with `cards` in the table as well.
+    fn listing(dir: &Path, cards: Value) -> Pricing {
+        let p = Pricing::new(dir).unwrap();
+        {
+            let mut guard = p.state.write();
+            let s = Arc::make_mut(&mut guard);
+            for (model, card) in cards.as_object().unwrap() {
+                Arc::make_mut(&mut s.cache.catalog).insert(model.clone(), card.clone());
+            }
+            s.invalidate_lookup();
+        }
+        p
+    }
+    /// The settings with `change` made to them.
+    fn set(p: &Pricing, change: impl FnOnce(&mut Config)) {
+        let mut view = p.view();
+        change(&mut view.config);
+        p.configure(view.config, &view.revision).unwrap();
+    }
+    /// A thousand tokens in and a hundred out, by the price of `model`.
+    fn cost(p: &Pricing, model: &str) -> Option<String> {
+        let tokens = Tokens {
+            input: Some(1000),
+            output: Some(100),
+            ..Tokens::default()
+        };
+        Some(p.quote(Some(model)).calculate(&tokens, None)?.cost)
+    }
+    #[test]
+    fn a_name_without_a_price_is_looked_up_without_its_date_effort_and_tier() {
+        let dir = tempfile::tempdir().unwrap();
+        let card =
+            |input: &str| json!({"input_cost_per_token":input,"output_cost_per_token":"0.01"});
+        let p = listing(
+            dir.path(),
+            json!({"fixture-nova":card("0.001"),"fixture-nova-mini-fast":card("0.004"),"grok-9.9":card("0.001")}),
+        );
+        for (model, expected) in [
+            ("fixture-nova-2026-08-13", "2"),
+            ("vendor/Fixture-Nova-1017-high", "2"),
+            ("fixture-nova:thinking", "2"),
+            // The tier is part of the price still.
+            ("vendor/fixture-nova-1017--flex", "1"),
+            ("fixture-nova-fast", "4"),
+            ("fixture-nova-priority-xhigh", "4"),
+            // A name with a price of its own is not taken apart.
+            ("fixture-nova-mini-fast", "5"),
+            ("fixture-nova-mini-fast-high", "5"),
+        ] {
+            assert_eq!(cost(&p, model).as_deref(), Some(expected), "{model}");
+        }
+        for model in [
+            "fixture-nova-mini",
+            "fixture-nova-large-high",
+            "grok-9.9-fast",
+        ] {
+            assert_eq!(cost(&p, model), None, "{model}");
+        }
+        let quote = p.quote(Some("fixture-nova-1017--flex"));
+        assert_eq!(
+            quote.data.unwrap()["price_match"],
+            json!({"matchedBy":"suffix","model":"fixture-nova","tier":"flex"})
+        );
+    }
+    #[test]
+    fn a_model_left_out_stays_out_by_every_name_until_it_is_let_in_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let card = json!({"input_cost_per_token":"0.001","output_cost_per_token":"0.01"});
+        let p = listing(dir.path(), json!({"fixture-nova":card}));
+        for left_out in ["fixture-nova", "fixture-nova-high"] {
+            set(&p, |c| {
+                c.excluded.insert(left_out.into());
+            });
+            assert_eq!(cost(&p, "fixture-nova-high"), None, "{left_out}");
+            assert!(p.declines("fixture-nova-high"));
+            // The model itself is out only where it was itself left out.
+            assert_eq!(p.declines("fixture-nova"), left_out == "fixture-nova");
+            // So it is with a price of its own, which it has again after.
+            set(&p, |c| {
+                c.fixed.insert(
+                    "fixture-nova".into(),
+                    json!({"input_cost_per_token":"1","output_cost_per_token":"1"}),
+                );
+            });
+            assert_eq!(cost(&p, "fixture-nova-high"), None, "{left_out}");
+            set(&p, |c| c.excluded.clear());
+            assert_eq!(cost(&p, "fixture-nova-high").as_deref(), Some("1100"));
+            // Without it the price is the automatic one again.
+            set(&p, |c| c.fixed.clear());
+            assert_eq!(cost(&p, "fixture-nova-high").as_deref(), Some("2"));
+        }
+    }
+    #[test]
+    fn an_alias_serves_a_model_whose_card_is_too_little_to_price_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = listing(
+            dir.path(),
+            json!({
+                "fixture-nova":{"input_cost_per_token":"0.001","output_cost_per_token":"0.01"},
+                "fixture-bare":{"mode":"chat","max_tokens":1000},
+                "fixture-whole":{"input_cost_per_token":"0.002","output_cost_per_token":"0.01"}
+            }),
+        );
+        assert_eq!(cost(&p, "fixture-bare"), None);
+        set(&p, |c| {
+            for name in ["fixture-bare", "fixture-whole", "fixture-new"] {
+                c.aliases.insert(name.into(), "fixture-nova".into());
+            }
+        });
+        assert_eq!(cost(&p, "fixture-bare").as_deref(), Some("2"));
+        assert_eq!(cost(&p, "fixture-new").as_deref(), Some("2"));
+        assert_eq!(cost(&p, "fixture-whole").as_deref(), Some("3"));
+    }
+    #[test]
+    fn a_cache_price_left_out_is_not_one_of_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let public = json!({"schema":1,"updated_at":1,"providers":{"fixture":{"name":"Fixture","models":{
+            "fixture-listed":{"cost":{"input":1000,"output":10000,"cache_read":300}},
+            "fixture-free":{"cost":{"input":1000,"output":10000,"cache_read":300}}
+        }}}});
+        std::fs::write(dir.path().join("models-dev-index.json"), public.to_string()).unwrap();
+        let card = |more: Value| {
+            let mut card = json!({"input_cost_per_token":"0.001","output_cost_per_token":"0.01"});
+            card.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            card
+        };
+        let p = listing(
+            dir.path(),
+            json!({
+                // The bundled card tells what a cached token of this one is.
+                "gemini-4-argon":card(json!({})),
+                "fixture-listed":card(json!({})),
+                "fixture-free":card(json!({"cache_read_input_token_cost":0})),
+                "fixture-alone":card(json!({}))
+            }),
+        );
+        let read = builtin_pricing::catalog()["gemini-4-argon"]["cache_read_input_token_cost"]
+            .as_str()
+            .and_then(decimal)
+            .unwrap();
+        for (model, rate) in [
+            ("gemini-4-argon", read),
+            ("fixture-listed", Decimal::new(3, 4)),
+            ("fixture-free", Decimal::ZERO),
+            ("fixture-alone", Decimal::new(1, 3)),
+        ] {
+            let tokens = Tokens {
+                input: Some(0),
+                output: Some(0),
+                cache_read: Some(1000),
+                ..Tokens::default()
+            };
+            let price = p.quote(Some(model)).calculate(&tokens, None).unwrap();
+            assert_eq!(
+                decimal(&price.cost),
+                Some(rate * Decimal::from(1000)),
+                "{model}"
+            );
+        }
+    }
+    #[test]
+    fn deepseek_goes_by_the_synced_table_and_its_time_of_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = listing(
+            dir.path(),
+            json!({
+                "deepseek-v4-flash":{"input_cost_per_token":"0.001","output_cost_per_token":"0.01"},
+                "deepseek-v4-pro":{
+                    "input_cost_per_token":"0.004","output_cost_per_token":"0.04",
+                    "off_peak_pricing":{"input_cost_per_token":"0.001","output_cost_per_token":"0.01"}
+                }
+            }),
+        );
+        let tokens = Tokens {
+            input: Some(1000),
+            output: Some(100),
+            ..Tokens::default()
+        };
+        // A Sunday, and the Monday after it.
+        for (at, flash, pro) in [("2026-10-25", "2", "2"), ("2026-10-26", "4", "8")] {
+            let at = chrono::DateTime::parse_from_rfc3339(&format!("{at}T02:00:00Z"))
+                .unwrap()
+                .timestamp_millis();
+            for (model, expected) in [("deepseek-v4-flash", flash), ("deepseek-v4-pro", pro)] {
+                let quote = p.quote_at(Some(model), at);
+                assert_eq!(quote.source, "sub2api");
+                assert_eq!(quote.calculate(&tokens, None).unwrap().cost, expected);
+            }
+        }
     }
     #[test]
     fn gemini_effort_suffixes_take_the_models_dev_price_of_their_base_name() {
         let dir = tempfile::tempdir().unwrap();
         let public = json!({"schema":1,"updated_at":1,"providers":{"google":{"name":"Google","models":{
-            "gemini-4-neon":{"cost":{"input":3,"output":15}},
+            "gemini-4-xenon":{"cost":{"input":3,"output":15}},
             "gemini-4-argon":{"cost":{"input":9,"output":9}},
             "gemini-4-argon-f":{"cost":{"input":9,"output":9}}
         }}}});
@@ -1355,58 +1698,55 @@ mod tests {
             ..Tokens::default()
         };
         let source = |model: &str| {
-            let quote = p.quote(Some(model), "1");
+            let quote = p.quote(Some(model));
             (quote.model, quote.source)
         };
         for model in [
-            "gemini-4-neon-xhigh",
-            "gemini-4-neon-tiered-high",
-            "google/gemini-4-neon-high",
+            "gemini-4-xenon-xhigh",
+            "gemini-4-xenon-tiered-high",
+            "google/gemini-4-xenon-high",
         ] {
             assert_eq!(
                 source(model),
-                ("gemini-4-neon".into(), "models.dev".into()),
+                ("gemini-4-xenon".into(), "models.dev".into()),
                 "{model}"
             );
             assert_eq!(
-                p.quote(Some(model), "1")
-                    .calculate(&tokens, None)
-                    .unwrap()
-                    .cost,
+                p.quote(Some(model)).calculate(&tokens, None).unwrap().cost,
                 "0.0045",
                 "{model}"
             );
         }
         // A base name without any price source stays unpriced, as do other families.
         for model in [
-            "gemini-4-xenon-xhigh",
-            "gemini-4-xenon-tiered-high",
-            "fixture-neon-high",
+            "gemini-4-krypton-xhigh",
+            "gemini-4-krypton-tiered-high",
+            "fixture-xenon-high",
         ] {
-            assert!(p.quote(Some(model), "1").data.is_none(), "{model}");
+            assert!(p.quote(Some(model)).data.is_none(), "{model}");
         }
-        // Bundled tariffs, the synced cache and fixed prices keep their order.
+        // The table, bundled or synced, and fixed prices keep their order.
         for model in ["gemini-4-argon-high", "gemini-4-argon-f-high"] {
             assert_eq!(
                 source(model),
-                ("gemini-4-argon".into(), "sub2api_builtin".into()),
+                ("gemini-4-argon".into(), "sub2api".into()),
                 "{model}"
             );
         }
         let card = json!({"input_cost_per_token":"0.1","output_cost_per_token":"0.2"});
         Arc::make_mut(&mut Arc::make_mut(&mut p.state.write()).cache.catalog)
-            .insert("gemini-4-neon".into(), card.clone());
+            .insert("gemini-4-xenon".into(), card.clone());
         assert_eq!(
-            source("gemini-4-neon-xhigh"),
-            ("gemini-4-neon".into(), "sub2api".into())
+            source("gemini-4-xenon-xhigh"),
+            ("gemini-4-xenon".into(), "sub2api".into())
         );
         Arc::make_mut(&mut p.state.write())
             .config
             .fixed
-            .insert("gemini-4-neon".into(), card);
+            .insert("gemini-4-xenon".into(), card);
         assert_eq!(
-            source("gemini-4-neon-tiered-high"),
-            ("gemini-4-neon".into(), "fixed".into())
+            source("gemini-4-xenon-tiered-high"),
+            ("gemini-4-xenon".into(), "fixed".into())
         );
     }
 }

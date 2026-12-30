@@ -596,7 +596,9 @@ async fn search_usage_case(path: &str, status: u16, with_tokens: bool) {
         assert!(attempt.price.is_none());
         assert!(row.cost().is_none());
         assert_eq!(totals.cost, "0");
-        assert_eq!(totals.unpriced, 1);
+        // A tool's request is charged by the request: one that failed costs
+        // nothing, and wants no price.
+        assert_eq!(totals.unpriced, 0);
     }
     fixture.stop().await;
 }

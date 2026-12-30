@@ -193,7 +193,8 @@ impl Store {
                     "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}),
                 true,
             );
-            a.price = a.calculate_price(pricing, &client);
+            // It names what was asked for and no more, whichever is preferred.
+            a.price_again(pricing, &client, "request");
             a.annotate_availability(&source);
             storage_v12::update(&tx, &r)?;
             changed = true;
@@ -418,8 +419,8 @@ fn carry_over(r: &mut Record, old: &Record) {
         if antigravity && a.provider.is_none() && b.provider.is_some() {
             a.provider = b.provider.clone();
         }
-        a.cost_multiplier = b.cost_multiplier.clone();
         if let Some(price) = &b.price {
+            a.cost_multiplier = b.cost_multiplier.clone();
             a.price = if a.tokens == b.tokens || price.basis.is_none() {
                 Some(price.clone())
             } else {

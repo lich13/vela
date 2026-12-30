@@ -341,7 +341,7 @@ fn mixed_legacy_inline_and_detached_price_bases_survive_backfill_archive_and_cor
     drop(store);
     assert!(replace_price_shape_with_v12(dir.path()));
 
-    // 2. Active detached `basisRef` record with `models.dev` DeepSeek pricing that `backfill_batch` upgrades to `builtin`.
+    // 2. Active detached `basisRef` record with the nothing that was kept for a subscription, which the backfill gives a price.
     let mut store = Store::open(dir.path()).unwrap();
     let superseded_basis = serde_json::json!({
         "input_cost_per_token": 0.000999,
@@ -350,8 +350,8 @@ fn mixed_legacy_inline_and_detached_price_bases_survive_backfill_archive_and_cor
     let mut upgradable = record(
         "fixture-mixed-deepseek",
         Some(PriceSnapshot {
-            version: "fixture-models-dev".into(),
-            source: "models.dev".into(),
+            version: "subscription-v1".into(),
+            source: "subscription".into(),
             model: "deepseek/deepseek-chat".into(),
             multiplier: "1".into(),
             rates: BTreeMap::from([("input".into(), "0.000999".into())]),
@@ -375,12 +375,12 @@ fn mixed_legacy_inline_and_detached_price_bases_survive_backfill_archive_and_cor
     };
     assert_eq!(count_bases(&store), 1);
 
-    // Upgrade `models.dev` -> `builtin` via `backfill_batch`, then archive old details and reclaim space.
+    // Price it, then archive old details and reclaim space.
     store.backfill(&pricing).unwrap();
     assert_eq!(
         count_bases(&store),
         2,
-        "before reclaim, both superseded models.dev basis and new builtin basis exist"
+        "before reclaim, both the superseded and the new basis exist"
     );
     while store.archive_details_step(1_700_900_000_000).unwrap() {}
     while store.compact_storage_batch().unwrap() {}
@@ -388,7 +388,7 @@ fn mixed_legacy_inline_and_detached_price_bases_survive_backfill_archive_and_cor
     assert_eq!(
         count_bases(&store),
         1,
-        "superseded models.dev basis is pruned while active builtin basisRef remains"
+        "the superseded basis is pruned while the one in use remains"
     );
 
     let loaded_legacy = store.detail(&legacy.id).unwrap();

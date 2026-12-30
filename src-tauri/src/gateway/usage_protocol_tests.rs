@@ -215,7 +215,9 @@ async fn accounting_and_missing_prices_do_not_change_protocol_health() {
             let totals = service
                 .query(|store| Ok(store.dashboard(&Filter::default())?.totals))
                 .unwrap();
-            assert_eq!((totals.requests, totals.unpriced), (1, 1));
+            // Without tokens it wants no price.
+            let unpriced = u64::from(usage["input_tokens"].as_u64().is_some());
+            assert_eq!((totals.requests, totals.unpriced), (1, unpriced));
             assert_eq!(totals.cost, "0");
         }
     }

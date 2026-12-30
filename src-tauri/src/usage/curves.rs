@@ -326,16 +326,13 @@ fn spread(row: &UpstreamFailure, start: i64, end: i64, grid: Grid, mut add: impl
 /// provider and time and nothing else of the request, so nothing else
 /// narrows them.
 fn scope(f: &Filter) -> (String, Vec<Value>) {
-    query::selection(
-        &Filter {
-            source: Some("proxy".into()),
-            start: f.start,
-            end: f.end,
-            client: f.client.clone(),
-            ..Filter::default()
-        },
-        "",
-    )
+    query::selection(&Filter {
+        source: Some("proxy".into()),
+        start: f.start,
+        end: f.end,
+        client: f.client.clone(),
+        ..Filter::default()
+    })
 }
 /// Whether any of `scope` is a day of which only a total is kept.
 fn summed(c: &Connection, (cte, args): &(String, Vec<Value>)) -> Result<bool> {

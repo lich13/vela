@@ -73,7 +73,7 @@ fn independent_stats_keep_dedup_retries_model_ids_and_filters_aligned() {
         for record in &mut records {
             for attempt in &mut record.attempts {
                 attempt.price = prices
-                    .quote(Some("claude-sonnet-4-6"), "2")
+                    .quote(Some("claude-sonnet-4-6"))
                     .calculate(&attempt.tokens, None);
             }
         }
@@ -187,7 +187,7 @@ fn saved_tariff_controls_savings_and_missing_basis_keeps_known_sum() {
     let mut row = request("saved", "claude", "claude-sonnet-4-6", Operation::Model);
     let attempt = &mut row.attempts[0];
     attempt.price = prices
-        .quote(Some("claude-sonnet-4-6"), "2")
+        .quote(Some("claude-sonnet-4-6"))
         .calculate(&attempt.tokens, Some("fast"));
     attempt.service_tier = Some("fast".into());
     let price = attempt.price.as_ref().unwrap();
@@ -276,14 +276,19 @@ fn missing_retries_preserve_reported_totals_and_unpriced_providers_count_once() 
         row.attempts[0].tokens.reasoning = Some(8);
         let prices = Pricing::new(dir.path()).unwrap();
         row.attempts[0].price = prices
-            .quote(Some("claude-sonnet-4-6"), "2")
+            .quote(Some("claude-sonnet-4-6"))
             .calculate(&row.attempts[0].tokens, None);
         for index in 0..2 {
             let mut retry = row.attempts[0].clone();
             retry.id = safe_id(&format!("empty-{index}"));
             retry.provider = Some("first".into());
             retry.status = Some(503);
-            retry.tokens = Tokens::default();
+            // It wants a price of its own for the token it was sent.
+            retry.tokens = Tokens {
+                input: Some(1),
+                output: Some(0),
+                ..Tokens::default()
+            };
             retry.price = None;
             row.attempts.insert(0, retry);
         }
@@ -292,7 +297,7 @@ fn missing_retries_preserve_reported_totals_and_unpriced_providers_count_once() 
             while store.compact_storage_batch().unwrap() {}
         }
         let stats = store.claude_stats(&Filter::default(), AT + 2000).unwrap();
-        assert_eq!(stats.token_mix.input, 100);
+        assert_eq!(stats.token_mix.input, 102);
         assert_eq!(stats.token_mix.cache_write, 0);
         assert!(stats.token_mix.reasoning_reported);
         assert_eq!(stats.token_mix.reasoning, 8);

@@ -808,8 +808,20 @@ impl Runtime {
     fn keep_usage(self: &Arc<Self>, watched: Arc<tokio::sync::Notify>) {
         // Price checks must not wait behind a session scan or historical compaction.
         self.usage.schedule_price_backfill();
+        // Where nothing but the prices that came with Vela is known, what the
+        // clients' sessions hold is read once newer ones were asked for.
+        let awaiting = self
+            .usage
+            .prices()
+            .is_ok_and(|p| p.auto_update_enabled() && p.bundled_only());
+        let (asked, mut answered) = tokio::sync::watch::channel(!awaiting);
         let runtime = Arc::downgrade(self);
         tokio::spawn(async move {
+            use std::time::Duration;
+            // models.dev only fills in what the table leaves out. A server
+            // asks it for nothing until a request had no price.
+            let mut wanted = cfg!(feature = "desktop");
+            let mut hinted = false;
             loop {
                 let Some(runtime) = runtime.upgrade() else {
                     break;
@@ -825,75 +837,40 @@ impl Runtime {
                 // Enable waiter registration before reading `auto_update_enabled` so
                 // a concurrent `Pricing::configure -> notify_waiters()` cannot be lost.
                 notified.as_mut().enable();
-                let mut auto_enabled = false;
                 if let Ok(prices) = usage.prices() {
-                    auto_enabled = prices.auto_update_enabled();
-                    if auto_enabled {
-                        let before = prices.sync_stamp();
-                        let _ = usage.refresh_prices_background().await;
-                        let after = prices.sync_stamp();
-                        if before.1 != after.1 {
-                            runtime.emit(Event::Pricing);
-                        }
-                    }
-                }
-                drop(runtime);
-                if auto_enabled {
-                    tokio::select! {
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(600)) => {},
-                        _ = &mut notified => {},
-                    }
-                } else {
-                    notified.await;
-                }
-            }
-        });
-        let runtime = Arc::downgrade(self);
-        tokio::spawn(async move {
-            #[cfg(feature = "desktop")]
-            let mut hinted = false;
-            #[cfg(not(feature = "desktop"))]
-            let mut hinted = {
-                // Headless server loads models.dev lazily when an unpriced request hints it.
-                let Some(runtime) = runtime.upgrade() else {
-                    return;
-                };
-                let usage = runtime.usage.clone();
-                drop(runtime);
-                usage.wait_price_hint().await;
-                true
-            };
-            loop {
-                let Some(runtime) = runtime.upgrade() else {
-                    break;
-                };
-                let usage = runtime.usage.clone();
-                if let Ok(prices) = usage.prices() {
-                    let index = prices.models_dev.view().version;
-                    let max_age =
-                        std::time::Duration::from_secs(if hinted { 3_600 } else { 21_600 });
-                    let refreshed = prices
-                        .models_dev
-                        .refresh_stale(max_age)
+                    let before = prices.sync_stamp();
+                    let max_age = Duration::from_secs(if hinted { 3_600 } else { 21_600 });
+                    let changed = usage
+                        .refresh_prices_background(wanted.then_some(max_age))
                         .await
-                        .is_ok_and(|view| view.version != index);
-                    if refreshed {
-                        usage.schedule_price_backfill();
+                        .unwrap_or(false);
+                    if changed || before != prices.sync_stamp() {
                         runtime.emit(Event::Pricing);
                     }
                 }
+                asked.send_replace(true);
                 drop(runtime);
-                // Coalesce hints from unpriced requests, including high-volume streams.
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                // Requests without a price come in streams: one look in a
+                // minute answers all of them.
                 hinted = tokio::select! {
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(21_540)) => false,
-                    _ = usage.wait_price_hint() => true,
+                    _ = &mut notified => false,
+                    hinted = async {
+                        let next = tokio::time::Instant::now() + Duration::from_secs(600);
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        tokio::time::timeout_at(next, usage.wait_price_hint()).await.is_ok()
+                    } => hinted,
                 };
+                wanted |= hinted;
             }
         });
         let runtime = Arc::downgrade(self);
         let mut announced = self.usage.subscribe();
         tokio::spawn(async move {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                answered.wait_for(|answered| *answered),
+            )
+            .await;
             let mut maintained: Option<tokio::time::Instant> = None;
             loop {
                 let Some(runtime) = runtime.upgrade() else {
@@ -1029,6 +1006,10 @@ impl Runtime {
     }
     pub(crate) fn emit(&self, event: Event<'_>) {
         self.sink.emit(event);
+    }
+    /// Where a task that outlives a call sends its events.
+    pub(crate) fn sink(&self) -> Arc<dyn Sink> {
+        self.sink.clone()
     }
     pub(crate) fn notice(&self, message: &str) {
         self.sink.emit(Event::Notice(message));

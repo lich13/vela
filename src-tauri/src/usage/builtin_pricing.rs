@@ -138,12 +138,16 @@ pub fn canonical_with(id: &str, known: impl Fn(&str) -> Option<String>) -> Optio
     let base = gemini_base(id.rsplit('/').next()?)?;
     known(base).or_else(|| published(base))
 }
+/// Models with prices of their own, which their names do not tell.
+fn separate(bare: &str) -> bool {
+    matches!(bare, "kimi-k2-0905" | "kimi-k2-0711" | "kimi-k3[1m]")
+}
 /// Only published cards and enumerated aliases gain suffix handling. Unknown
 /// families never inherit a tariff merely because their names share a keyword.
 fn published(id: &str) -> Option<String> {
     let id = id.trim().to_ascii_lowercase();
     let bare = id.rsplit('/').next()?;
-    if matches!(bare, "kimi-k2-0905" | "kimi-k2-0711" | "kimi-k3[1m]") {
+    if separate(bare) {
         return None;
     }
     if catalog().contains_key(bare) {
@@ -185,73 +189,136 @@ fn set(v: &mut Value, key: &str, amount: Decimal) {
     v[key] = Value::String(amount.normalize().to_string());
 }
 
+/// The part of a model's name before the last thing it ends with that is no
+/// part of the model: the date it was released, the effort it reasons with or
+/// the tier it is served in, which is told as well. None where it ends with
+/// none of them.
+pub fn shorter(id: &str) -> Option<(&str, Option<&'static str>)> {
+    let bare = id.rsplit('/').next()?.to_ascii_lowercase();
+    // xAI's `-fast` is a model, and a cheaper one, not a tier.
+    if separate(&bare) || bare.starts_with("grok-") && bare.ends_with("-fast") {
+        return None;
+    }
+    let cut = |at: usize| {
+        let rest = id.get(..at)?.trim_end_matches(['-', ':', '@']);
+        (!rest.is_empty() && !rest.ends_with('/')).then_some(rest)
+    };
+    // `-2026-08-13`, whose last part alone is no date.
+    if let Some(at) = id.len().checked_sub(11) {
+        let day = id.as_bytes()[at..].iter().enumerate();
+        if day.into_iter().all(|(i, c)| match i {
+            0 => matches!(c, b'-' | b':' | b'@'),
+            5 | 8 => *c == b'-',
+            _ => c.is_ascii_digit(),
+        }) && id.as_bytes()[at + 1..].starts_with(b"20")
+        {
+            return Some((cut(at)?, None));
+        }
+    }
+    let at = id.rfind(['-', ':', '@'])?;
+    let last = id[at + 1..].to_ascii_lowercase();
+    let tier = ["flex", "fast", "priority", "ultrafast", "batch"]
+        .into_iter()
+        .find(|tier| *tier == last);
+    let effort = matches!(
+        last.as_str(),
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "tiered" | "thinking"
+    );
+    (tier.is_some() || effort || dated(&last)).then_some((cut(at)?, tier))
+}
+
+/// Fills in the cache prices a card leaves out, which is not the same as the
+/// nothing it may say they cost: with those of the bundled card of the model,
+/// then those `other` source has. One neither has is an input token's
+/// (`Quote::calculate`).
+pub fn complete(model: &str, data: &mut Value, other: impl FnOnce() -> Option<Value>) {
+    let model = canonical(model);
+    if let Some(model) = model.as_deref().filter(|m| premium(m)) {
+        // A cache written costs a quarter more than what it is written from.
+        // A card of the 5.6 family says nothing where it has not been told.
+        let told = rate(data, WRITE);
+        if told.is_none() || model.starts_with("gpt-5.6-") && told.is_some_and(|v| v.is_zero()) {
+            if let Some(input) = rate(data, INPUT) {
+                set(data, WRITE, input * Decimal::new(125, 2));
+            }
+        }
+    }
+    let mut missing: Vec<_> = [WRITE, READ]
+        .into_iter()
+        .filter(|key| rate(data, key).is_none())
+        .collect();
+    if let Some(card) = model.as_ref().and_then(|m| catalog().get(m)) {
+        missing.retain(|key| rate(card, key).map(|v| set(data, key, v)).is_none());
+    }
+    if missing.is_empty() {
+        return;
+    }
+    let other = other();
+    for key in missing {
+        if let Some(value) = other.as_ref().and_then(|o| rate(o, key)) {
+            set(data, key, value);
+        }
+    }
+}
+
+const INPUT: &str = "input_cost_per_token";
+const OUTPUT: &str = "output_cost_per_token";
+const READ: &str = "cache_read_input_token_cost";
+const WRITE: &str = "cache_creation_input_token_cost";
+
+fn premium(model: &str) -> bool {
+    model.starts_with("gpt-5.6-")
+        || matches!(
+            model,
+            "gpt-6-sol" | "gpt-6-luna" | "gpt-6.1-sol" | "gpt-6.1-terra"
+        )
+}
+/// Whether DeepSeek charges its higher prices at `at`.
+fn peak(at: i64) -> bool {
+    chrono::DateTime::from_timestamp_millis(at).is_some_and(|utc| {
+        let local = utc + chrono::Duration::hours(8);
+        local.weekday().number_from_monday() <= 5 && matches!(utc.hour(), 1..=3 | 6..=9)
+    })
+}
+
 /// Materialize request-time policies in the quote. Persisted snapshots then
 /// remain reproducible without reapplying a new clock or a later policy.
 pub fn apply(model: &str, data: &mut Value, at: i64) {
     let Some(model) = canonical(model) else {
         return;
     };
-    let cache_explicit = data.get("cache_creation_input_token_cost").is_some();
-    for field in [
-        "cache_creation_input_token_cost",
-        "cache_read_input_token_cost",
-    ] {
-        if data.get(field).is_none() {
-            set(data, field, Decimal::ZERO);
-        }
-    }
     if data["litellm_provider"].as_str() == Some("xai") {
         data["long_context_threshold_inclusive"] = Value::Bool(true);
     }
     if model.starts_with("deepseek-") {
-        let card = &catalog()[&model];
-        let peak = chrono::DateTime::from_timestamp_millis(at).is_some_and(|utc| {
-            let local = utc + chrono::Duration::hours(8);
-            local.weekday().number_from_monday() <= 5 && matches!(utc.hour(), 1..=3 | 6..=9)
-        });
-        let factor = Decimal::from(if peak { 2 } else { 1 });
-        for key in [
-            "input_cost_per_token",
-            "output_cost_per_token",
-            "cache_read_input_token_cost",
-        ] {
-            if let Some(value) = rate(card, key) {
-                set(data, key, value * factor);
+        let peak = peak(at);
+        // The synced table lists the peak prices and beside them the others;
+        // a card without those lists what is charged off peak.
+        let quiet = data
+            .as_object_mut()
+            .and_then(|data| data.remove("off_peak_pricing"));
+        for key in [INPUT, OUTPUT, READ] {
+            let value = match &quiet {
+                Some(quiet) => rate(quiet, key).filter(|_| !peak),
+                None => rate(data, key)
+                    .filter(|_| peak)
+                    .map(|value| value * Decimal::from(2)),
+            };
+            if let Some(value) = value {
+                set(data, key, value);
             }
         }
-        data["time_price_multiplier"] = Value::String(factor.to_string());
+        data["time_price_multiplier"] = Value::String(if peak { "2" } else { "1" }.into());
         return;
-    }
-    let premium = model.starts_with("gpt-5.6-")
-        || matches!(
-            model.as_str(),
-            "gpt-6-sol" | "gpt-6-luna" | "gpt-6.1-sol" | "gpt-6.1-terra"
-        );
-    if premium
-        && (!cache_explicit || model.starts_with("gpt-5.6-"))
-        && rate(data, "cache_creation_input_token_cost").is_none_or(|v| v <= Decimal::ZERO)
-    {
-        if let Some(input) = rate(data, "input_cost_per_token") {
-            set(
-                data,
-                "cache_creation_input_token_cost",
-                input * Decimal::new(125, 2),
-            );
-        }
     }
     let factor = match model.as_str() {
         "gpt-5.5" => Some(Decimal::new(25, 1)),
         "gpt-5.4" | "gpt-6-astra" => Some(Decimal::from(2)),
-        _ if premium => Some(Decimal::from(2)),
+        _ if premium(&model) => Some(Decimal::from(2)),
         _ => None,
     };
     if let Some(factor) = factor {
-        for key in [
-            "input_cost_per_token",
-            "output_cost_per_token",
-            "cache_read_input_token_cost",
-            "cache_creation_input_token_cost",
-        ] {
+        for key in [INPUT, OUTPUT, READ, WRITE] {
             if let Some(value) = rate(data, key) {
                 set(data, &format!("{key}_priority"), value * factor);
             }

@@ -52,7 +52,9 @@ type PriceSnapshot = {
       model: string;
       matchedBy: string;
     };
-    price_match?: { model: string; matchedBy: string };
+    // `suffix` where the name had no price before its date, effort or tier was
+    // left out, with the tier it told.
+    price_match?: { model: string; matchedBy: string; tier?: string };
     operation?: string;
     unit?: string;
     quantity?: number;
@@ -60,8 +62,8 @@ type PriceSnapshot = {
     // A metered tool's rate is for this many of its unit.
     per?: number;
     duration_ms?: number;
-    // What the tools a model's provider ran added on top of its tokens,
-    // multiplier included; a null rate is counted and not priced.
+    // What the tools a model's provider ran added on top of its tokens; a null
+    // rate is counted and not priced.
     tool_fees?: {
       vendor: string;
       items: { tool: string; count: number; rate: string | null }[];
@@ -69,8 +71,9 @@ type PriceSnapshot = {
       tool_prompt_tokens?: number;
       evidence?: "partial";
     };
-    // The whole cost the provider reported (xAI), before the multiplier.
+    // The whole cost the provider reported (xAI).
     upstream_cost_usd?: string;
+    // Only on what older versions kept at nothing for a subscription.
     subscription?: boolean;
   };
 };
@@ -164,7 +167,7 @@ export type Attempt = {
   // What the response counted of the tools its provider ran itself; absent
   // when it counted none.
   toolUse?: ToolUse | null;
-  // Served by a subscription account, whose requests cost nothing apart.
+  // Served by a subscription account. Its cost is the list price all the same.
   subscription?: boolean;
   compactionKind?: string | null;
   usageStatus?: string;
@@ -498,8 +501,10 @@ export type Dashboard = {
 export type TrendSplit = "model" | "provider" | "client" | "entryKey";
 export type TrendSeries = {
   /**
-   * A model, a provider's or client's id, or a key's (`ownEntryKey` for the
-   * client's own). Empty for the ones past the first hundred, summed.
+   * A model (`unknown` for requests that named none), a provider's id
+   * (`session` for what no gateway passed on) or a client's, or a key's
+   * (`ownEntryKey` for the client's own). Empty for the ones past the first
+   * hundred, summed.
    */
   id: string;
   totals: Totals;
@@ -525,6 +530,7 @@ export type UsageTrend = {
   archived: number;
 };
 export type UnpricedModel = {
+  /** `unknown` for requests that named none. */
   model: string;
   clients: string[];
   requests: number;
@@ -543,6 +549,10 @@ export type RepriceScope = {
   start?: number | null;
   end?: number | null;
   client?: string | null;
+  /**
+   * The names requests are counted under, or those of the prices they go by:
+   * after the price of one is changed, all it is the price of.
+   */
   models?: string[] | null;
   /** Only what has no price yet. */
   unpriced?: boolean;
@@ -558,6 +568,7 @@ export type RepricePreview = {
   archived: number;
   models: { model: string; requests: number; before: string; after: string }[];
 };
+/** In records, of which a request may have several. */
 export type RepriceProgress = {
   done: number;
   total: number;
@@ -701,6 +712,7 @@ export type UsageSettings = {
   recording: boolean;
   autoSync: boolean;
   refreshSeconds: number;
+  /** Of no account since every request is charged at the list price. */
   multiplier: string;
   pricingModel: "response" | "request";
   /** The hosts whose providers the curves show apart. */
@@ -741,7 +753,9 @@ export type PricingConfig = {
   providerMappings?: ProviderPriceMapping[];
   autoUpdate: boolean;
   selected: string[] | null;
+  /** Models not priced at all, whatever else says so. */
   excluded: string[];
+  /** Prices of the user's own; without one a model has the automatic one again. */
   fixed: Record<string, Record<string, unknown>>;
   aliases: Record<string, string>;
 };
@@ -779,6 +793,16 @@ type PricingSearchRow = {
   source: string;
   matchedModel: string;
   matchedBy: string;
+  /**
+   * What each token is charged, by the names of the price table whatever the
+   * source: `input_cost_per_token`, `output_cost_per_token`,
+   * `cache_read_input_token_cost`, `cache_creation_input_token_cost` and the
+   * same with `_above_1hr`, which are always there where input has a price;
+   * of longer contexts with `_above_{n}k_tokens`, or by the
+   * `long_context_{input,output}_cost_multiplier` past the
+   * `long_context_input_token_threshold`; of a tier with `_priority`, `_flex`
+   * or (models.dev) `_fast`, or by a `fast_multiplier`.
+   */
   data: Record<string, unknown>;
 };
 export type PricingSearchPage = { rows: PricingSearchRow[]; total: number };

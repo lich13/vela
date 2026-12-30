@@ -434,7 +434,6 @@ pub(super) fn supplement(c: &Connection, links: &Links, id: &str) -> Result<()> 
     let prev_deduplication = current.deduplication.clone();
     let prev_has_gateway_reported = current.gateway_reported.is_some();
     let prev_final_attempt = current.final_attempt().cloned();
-    let previous_price = prev_final_attempt.as_ref().and_then(|a| a.price.clone());
     current.gateway_only();
     let peers = storage_v12::peers(c, id)?;
     current.merged_sources = peers.iter().map(|r| r.source.clone()).collect();
@@ -538,25 +537,32 @@ pub(super) fn supplement(c: &Connection, links: &Links, id: &str) -> Result<()> 
                 last.reasoning_effort = efforts.first().map(|v| (*v).to_owned());
             }
             last.annotate_availability("proxy");
-            // Existing billed snapshots are immutable. A previously unpriced
-            // record uses a matching known rate snapshot with its own
-            // multiplier, charged by the rule it would have been as it ended.
+            // Existing billed snapshots are immutable. A gateway record
+            // without one keeps the rates it was priced at before as what it
+            // is filed under, or else takes those of its session, and is
+            // charged by the rule it would have been as it ended.
             if last.price.is_none() && !last.operation.tool() {
-                let quote = previous_price
-                    .as_ref()
-                    .or_else(|| {
-                        donors
-                            .iter()
-                            .filter_map(|a| a.price.as_ref())
-                            .find(|p| Some(p.model.as_str()) == last.pricing_model.as_deref())
-                    })
-                    .filter(|p| Some(p.model.as_str()) == last.pricing_model.as_deref())
+                let filed = last.pricing_model.clone();
+                let known = |a: &Attempt| {
+                    a.price
+                        .clone()
+                        .filter(|p| a.pricing_model == filed || Some(&p.model) == filed.as_ref())
+                };
+                let before = prev_final_attempt.as_ref().and_then(known);
+                if let (Some(a), Some(price)) = (&prev_final_attempt, &before) {
+                    last.cost_multiplier = price.multiplier.clone();
+                    last.pricing_basis = a.pricing_basis.clone();
+                    last.mapping_revision = a.mapping_revision.clone();
+                }
+                let multiplier = before.as_ref().map_or_else(one, |p| p.multiplier.clone());
+                let quote = before
+                    .or_else(|| donors.iter().copied().find_map(known))
                     .map(|p| Quote {
-                        model: p.model.clone(),
-                        data: p.basis.clone(),
-                        version: p.version.clone(),
-                        source: p.source.clone(),
-                        multiplier: last.cost_multiplier.clone(),
+                        model: p.model,
+                        data: p.basis,
+                        version: p.version,
+                        source: p.source,
+                        multiplier,
                     });
                 last.price = last.charge(quote.as_ref(), &client);
             }
