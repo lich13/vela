@@ -1,7 +1,12 @@
 import { clauses, said, tr } from "./i18n";
-import { useEffect, useRef, useState } from "react";
-import { Check, Copy, PackageCheck } from "lucide-react";
-import { command } from "./bridge";
+import { useEffect } from "react";
+import { Check, Copy, RefreshCw } from "lucide-react";
+import {
+  checkAgents,
+  placeOf,
+  updateAgents,
+  useAgentUpdates,
+} from "./agent-updates";
 import { clientName } from "./ClientSelection";
 import { useCopied } from "./copy";
 import { enabledClients, useQuickPreferences } from "./enabled-clients";
@@ -12,7 +17,6 @@ import {
   type AgentSource,
   type AgentUpdateResult,
   type AgentVersion,
-  type ClientId,
 } from "./types";
 
 const statusLabel: Record<AgentVersion["status"], string> = {
@@ -85,164 +89,70 @@ function versions(row: AgentVersion): string {
 const ready = (row: AgentVersion) =>
   row.status === "available" && row.updatable;
 
-/** `record` without `client`'s entry. */
-function without<T>(
-  record: Partial<Record<ClientId, T>>,
-  client: ClientId,
-): Partial<Record<ClientId, T>> {
-  const { [client]: _, ...rest } = record;
-  return rest;
-}
-
 /**
  * The CLIs of the platforms the instance shown has on: their versions, the
- * latest ones, and their own updates. Everything belongs to that instance and
- * those platforms: a switch, a reconnect or a platform turned on or off
- * clears it, and an update not yet sent is not sent.
+ * latest ones, and their own updates. With `auto` they are checked as this
+ * comes to be shown; an update goes on when it is not any more.
  */
-export default function AgentUpdates() {
-  const { state, remote, key } = useInstance();
-  const [rows, setRows] = useState<AgentVersion[] | null>(null),
-    [checking, setChecking] = useState(false),
-    [updating, setUpdating] = useState<ClientId | null>(null),
-    [results, setResults] = useState<Partial<Record<ClientId, AgentUpdateResult>>>({}),
-    [failures, setFailures] = useState<Partial<Record<ClientId, string>>>({}),
-    [error, setError] = useTransientError();
+export default function AgentUpdates({ auto }: { auto: boolean }) {
+  const { state, remote } = useInstance();
+  const place = placeOf(state);
+  const { rows, checking, updating, results, failures, error } =
+    useAgentUpdates(place);
+  const [problem, setProblem] = useTransientError();
   const { copied, copy } = useCopied();
-  const prefs = useQuickPreferences((e) => setError(errorOf(e).message));
+  const failed = (e: unknown) => setProblem(errorOf(e).message);
+  const prefs = useQuickPreferences(failed);
   // None until the preferences say which: all of them would be wrong.
   const enabled = prefs ? enabledClients(prefs, state.active) : null;
-  // What is under way belongs to the instance and the platforms it started on.
-  const at = `${key}|${enabled?.join(",") ?? ""}`;
-  const current = useRef(at);
-  current.current = at;
-  const on = useRef(enabled);
-  on.current = enabled;
-  const mounted = useRef(true);
+  const asked = enabled?.join();
   useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    setRows(null);
-    setResults({});
-    setFailures({});
-    setUpdating(null);
-    setChecking(false);
-  }, [at]);
-  const live = (started: string) =>
-    mounted.current && current.current === started;
-  const check = () => {
-    if (!enabled) return;
-    const started = at;
-    setChecking(true);
-    setError("");
-    setResults({});
-    setFailures({});
-    void command("check_agent_versions", { clients: enabled })
-      .then((next) => {
-        if (live(started)) setRows(next);
-      })
-      .catch((e) => {
-        if (live(started)) setError(errorOf(e).message);
-      })
-      .finally(() => {
-        if (live(started)) setChecking(false);
-      });
-  };
-  /**
-   * Runs one update where `started` still holds and `client` is still on;
-   * false once not. Its row becomes the platform as checked again after it.
-   */
-  const update = async (
-    client: ClientId,
-    started: string,
-  ): Promise<boolean> => {
-    if (!live(started) || !on.current?.includes(client)) return false;
-    setUpdating(client);
-    setResults((before) => without(before, client));
-    setFailures((before) => without(before, client));
-    try {
-      const result = await command("update_agent", { client });
-      if (!live(started)) return false;
-      setResults((before) => ({ ...before, [client]: result }));
-      const version = result.version;
-      if (version)
-        setRows(
-          (before) =>
-            before?.map((row) => (row.client === client ? version : row)) ??
-            null,
-        );
-      return true;
-    } catch (e) {
-      if (!live(started)) return false;
-      const message = errorOf(e).message;
-      setFailures((before) => ({ ...before, [client]: message }));
-      return true;
-    } finally {
-      if (live(started)) setUpdating(null);
-    }
-  };
-  const updateAll = async () => {
-    const started = at;
-    for (const row of (rows ?? []).filter(ready))
-      if (!(await update(row.client, started))) return;
-  };
-  const copyCommand = (text: string) => {
-    void copy(text).catch((e) => {
-      if (mounted.current) setError(errorOf(e).message);
-    });
-  };
+    if (auto && enabled) void checkAgents(place, enabled);
+  }, [auto, place, asked]);
   const busy = checking || updating !== null;
   const machine = remote
     ? state.machines.find((m) => m.id === state.active)?.name
     : null;
-  const updatable = (rows ?? []).filter(ready);
+  const listed = rows?.filter((row) => enabled?.includes(row.client));
+  const updatable = (listed ?? []).filter(ready).map((row) => row.client);
   return (
     <>
       <div className="group-row">
-        <span className="row-copy">{tr`平台 CLI`}</span>
+        <span className="row-copy">
+          {machine ? tr`平台 CLI（${machine}）` : tr`平台 CLI`}
+        </span>
+        {updatable.length > 1 && (
+          <button
+            type="button"
+            className="primary"
+            disabled={busy}
+            onClick={() => void updateAgents(place, updatable)}
+          >
+            {tr`全部更新`}
+          </button>
+        )}
         <button
           type="button"
           className="secondary"
+          aria-label={tr`检查平台 CLI 更新`}
           disabled={busy || !enabled}
-          onClick={check}
+          onClick={() => void checkAgents(place, enabled!, true)}
         >
-          <PackageCheck
-            size={15}
-            className={checking ? "spin" : undefined}
-          />
-          {tr`Agent 更新`}
+          <RefreshCw size={14} className={checking ? "spin" : undefined} />
+          {tr`检查更新`}
         </button>
       </div>
-      {(rows || error) && (
-        <section className="agent-updates" aria-label={tr`Agent 更新`}>
-          {(machine || updatable.length > 1) && (
-            <div className="agent-updates-head">
-              {machine && (
-                <span className="agent-updates-instance">{tr`实例：${machine}`}</span>
-              )}
-              {updatable.length > 1 && (
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={busy}
-                  onClick={() => void updateAll()}
-                >
-                  {tr`全部更新`}
-                </button>
-              )}
-            </div>
-          )}
-          {rows && rows.length === 0 && (
+      {(listed || error || problem) && (
+        <section className="agent-updates" aria-label={tr`平台 CLI`}>
+          {listed?.length === 0 && (
             <p className="agent-updates-empty">{tr`没有启用的平台`}</p>
           )}
-          {rows?.map((row) => {
+          {listed?.map((row) => {
             const result = results[row.client];
             const failure = failures[row.client];
             const name = clientName(row.client);
+            // Where there is nothing to do, its version says enough.
+            const plain = ["available", "upToDate"].includes(row.status);
             return (
               <div
                 key={row.client}
@@ -251,15 +161,22 @@ export default function AgentUpdates() {
                 aria-label={name}
               >
                 <span className="agent-update-name">{name}</span>
-                <span className="agent-update-versions">
+                <span
+                  className="agent-update-versions"
+                  title={[
+                    statusLabel[row.status],
+                    row.source &&
+                      row.status !== "missing" &&
+                      sourceLabel(row.source),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                >
                   {versions(row)}
                 </span>
-                <span className={`agent-update-status ${row.status}`}>
-                  {statusLabel[row.status]}
-                </span>
-                {row.source && row.status !== "missing" && (
-                  <span className="agent-update-source">
-                    {sourceLabel(row.source)}
+                {!plain && (
+                  <span className={`agent-update-status ${row.status}`}>
+                    {statusLabel[row.status]}
                   </span>
                 )}
                 <span className="agent-update-action">
@@ -269,7 +186,7 @@ export default function AgentUpdates() {
                       className="secondary"
                       disabled={busy}
                       aria-label={tr`更新 ${name}`}
-                      onClick={() => void update(row.client, at)}
+                      onClick={() => void updateAgents(place, [row.client])}
                     >
                       {updating === row.client ? tr`更新中…` : tr`更新`}
                     </button>
@@ -280,7 +197,7 @@ export default function AgentUpdates() {
                       className="agent-update-command"
                       title={tr`复制命令`}
                       aria-label={tr`复制命令 ${row.command}`}
-                      onClick={() => copyCommand(row.command!)}
+                      onClick={() => void copy(row.command!).catch(failed)}
                     >
                       <code>{row.command}</code>
                       {copied === row.command ? (
@@ -318,9 +235,9 @@ export default function AgentUpdates() {
               </div>
             );
           })}
-          {error && (
+          {(problem || error) && (
             <p className="form-error" role="alert">
-              {error}
+              {problem || error}
             </p>
           )}
         </section>

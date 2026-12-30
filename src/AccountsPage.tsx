@@ -1,8 +1,7 @@
 import { tr } from "./i18n";
-import { Suspense, lazy, useRef } from "react";
+import { Suspense, lazy } from "react";
 import ClientSelection from "./ClientSelection";
 import CodexAccounts from "./CodexAccounts";
-import { confirmAction } from "./confirmation";
 import PageBar from "./PageBar";
 import { usePreferredClient } from "./preferred-client";
 import Skeleton from "./Skeleton";
@@ -10,7 +9,6 @@ import type { ViewState } from "./types";
 import "./styles/accounts.css";
 
 const CLIENTS = ["codex", "claude", "antigravity", "pi"] as const;
-type AccountClient = (typeof CLIENTS)[number];
 const pages = {
   antigravity: lazy(() => import("./AntigravityAccounts")),
   claude: lazy(() => import("./ClaudeAccounts")),
@@ -37,28 +35,14 @@ export default function AccountsPage({
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const [client = "codex", select] = usePreferredClient(CLIENTS);
-  const dirty = useRef(false);
-  const changed = useRef((value: boolean) => {
-    dirty.current = value;
-    onDirtyChange(value);
-  }).current;
-  const choose = async (next: AccountClient) => {
-    if (next === client) return;
-    if (
-      dirty.current &&
-      !(await confirmAction(tr`切换客户端会丢弃未保存的表单。`))
-    )
-      return;
-    select(next);
-  };
   const clients = (
     <ClientSelection
       client={client}
-      select={(next) => void choose(next)}
+      select={select}
       visibleClients={CLIENTS}
     />
   );
-  const shared = { clients, notify, setError, onDirtyChange: changed };
+  const shared = { clients, notify, setError };
   if (client === "codex")
     return (
       <CodexAccounts
@@ -67,6 +51,7 @@ export default function AccountsPage({
         setState={setState}
         loadError={loadError}
         retry={retry}
+        onDirtyChange={onDirtyChange}
       />
     );
   const Page = pages[client];

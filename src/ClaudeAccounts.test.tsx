@@ -15,7 +15,6 @@ import { forgetLive } from "./live-cache";
 import {
   claudeAuthState as initialState,
   instanceState,
-  tokyo,
 } from "./test-fixtures";
 import { calls, mock } from "./test-bridge";
 vi.mock(
@@ -96,13 +95,6 @@ describe("ClaudeAccounts", () => {
       within(other).getByRole("button", { name: "切换到 个人账号" }),
     ).toBeEnabled();
     expect(within(other).queryByText("登录已过期")).not.toBeInTheDocument();
-    for (const item of [current, other])
-      expect(
-        [...item.querySelectorAll(".menu-popover button")].map(
-          (button) => button.textContent,
-        ),
-      ).toEqual(["重命名", "删除"]);
-
     // The login Claude Code is using stays: the vault holds its only copy.
     expect(within(current).getByText("删除").closest("button")).toBeDisabled();
     expect(within(current).getByText("删除").closest("button")).toHaveAttribute(
@@ -279,12 +271,10 @@ describe("ClaudeAccounts", () => {
     );
 
     fireEvent.click(within(row("工作账号")).getByText("重命名"));
-    const rename = screen.getByRole("dialog", { name: "重命名账号" });
-    expect(within(rename).getByLabelText("新名称")).toHaveValue("工作账号");
-    fireEvent.change(within(rename).getByLabelText("新名称"), {
-      target: { value: "改名后的账号" },
-    });
-    fireEvent.click(within(rename).getByRole("button", { name: "保存" }));
+    const field = screen.getByLabelText("重命名 工作账号");
+    expect(field).toHaveValue("工作账号");
+    fireEvent.change(field, { target: { value: "改名后的账号" } });
+    fireEvent.keyDown(field, { key: "Enter" });
     await waitFor(() =>
       expect(mock.command).toHaveBeenCalledWith("rename_claude_account", {
         id: "acct-1",
@@ -292,9 +282,7 @@ describe("ClaudeAccounts", () => {
         expectedRevision: "rev-2",
       }),
     );
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(field).not.toBeInTheDocument());
     expect(notify).toHaveBeenLastCalledWith("已重命名账号");
 
     fireEvent.click(within(row("改名后的账号")).getByText("删除"));
@@ -362,54 +350,6 @@ describe("ClaudeAccounts", () => {
     await waitFor(() => expect(calls("get_claude_auth_state")).toHaveLength(2));
     expect(notify).not.toHaveBeenCalled();
     expect(row("工作账号")).toHaveClass("selected");
-  });
-
-  it("offers a copy to another instance only where there is one", async () => {
-    const notify = vi.fn();
-    const items = () =>
-      [...row("工作账号").querySelectorAll(".menu-popover button")].map(
-        (button) => button.textContent,
-      );
-    mock.command.mockImplementation(async (name: string) =>
-      name === "copy_account"
-        ? "updated"
-        : name === "get_gateway"
-          ? { clientId: "claude", running: false }
-          : initialState,
-    );
-    render(<ClaudeAccounts notify={notify} setError={vi.fn()} />);
-    await screen.findByText("工作账号");
-    // This machine alone has nowhere to copy to.
-    expect(items()).toEqual(["重命名", "删除"]);
-    act(() =>
-      setInstanceState({ ...instanceState("m1"), machines: [tokyo] }),
-    );
-    await screen.findByText("工作账号");
-    expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
-    act(() => setInstanceState({ ...baseInstance, machines: [tokyo] }));
-    await screen.findByText("工作账号");
-    expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
-
-    fireEvent.click(within(row("工作账号")).getByText("复制到其他实例"));
-    const dialog = screen.getByRole("dialog", { name: "复制账号" });
-    // The login goes on being used here too.
-    expect(within(dialog).getByRole("note")).toHaveClass("banner", "warning");
-    fireEvent.click(within(dialog).getByRole("button", { name: "东京" }));
-    await waitFor(() => expect(notify).toHaveBeenCalledWith("「东京」已有此账号，已更新登录"));
-    expect(
-      calls("copy_account"),
-    ).toEqual([
-      [
-        "copy_account",
-        {
-          client: "claude",
-          accountId: "acct-1",
-          instance: "local",
-          target: "m1",
-        },
-      ],
-    ]);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("auto-updates accounts from claude-auth-state events", async () => {
@@ -762,61 +702,5 @@ describe("ClaudeAccounts", () => {
     );
     await waitFor(() => expect(calls("get_claude_auth_state")).toHaveLength(2));
     expect(notify).not.toHaveBeenCalled();
-  });
-
-  it("confirms before discarding a dirty rename dialog, and tells the page of the draft", async () => {
-    const dirty = vi.fn();
-    answer();
-    render(
-      <ClaudeAccounts
-        notify={vi.fn()}
-        setError={vi.fn()}
-        onDirtyChange={dirty}
-      />,
-    );
-    await screen.findByText("工作账号");
-
-    fireEvent.click(screen.getAllByRole("button", { name: "重命名" })[0]);
-    const renameDialog = await screen.findByRole("dialog", {
-      name: "重命名账号",
-    });
-    const input = within(renameDialog).getByLabelText("新名称");
-    expect(dirty).not.toHaveBeenCalledWith(true);
-    fireEvent.change(input, { target: { value: "未保存的新名称" } });
-    expect(dirty).toHaveBeenLastCalledWith(true);
-
-    fireEvent.click(
-      within(renameDialog).getByRole("button", { name: "关闭对话框" }),
-    );
-    const confirmDialog = await screen.findByRole("dialog", {
-      name: "确认操作",
-    });
-    fireEvent.click(
-      within(confirmDialog).getByRole("button", { name: "取消" }),
-    );
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "确认操作" }),
-      ).not.toBeInTheDocument(),
-    );
-    expect(
-      screen.getByRole("dialog", { name: "重命名账号" }),
-    ).toBeInTheDocument();
-    expect(input).toHaveValue("未保存的新名称");
-
-    fireEvent.click(
-      within(renameDialog).getByRole("button", { name: "关闭对话框" }),
-    );
-    fireEvent.click(
-      within(
-        await screen.findByRole("dialog", { name: "确认操作" }),
-      ).getByRole("button", { name: "放弃修改" }),
-    );
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "重命名账号" }),
-      ).not.toBeInTheDocument(),
-    );
-    expect(dirty).toHaveBeenLastCalledWith(false);
   });
 });

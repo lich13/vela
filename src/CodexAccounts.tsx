@@ -1,26 +1,19 @@
 import { said, tr } from "./i18n";
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
+import { AlertTriangle, Plus, RefreshCw, Shield, Trash2 } from "lucide-react";
+import { useAccountCopies } from "./AccountCopy";
 import {
-  AlertTriangle,
-  Copy,
-  Pencil,
-  Plus,
-  RefreshCw,
-  Shield,
-  Trash2,
-} from "lucide-react";
-import AccountCopy, { useAccountCopies } from "./AccountCopy";
-import {
+  AccountConfirm,
   AccountList,
   AccountRow,
   AccountsEmpty,
   AccountsView,
+  renamedWith,
   type AccountPageProps,
 } from "./AccountLibrary";
 import { useAccountQuota } from "./AccountQuota";
 import AuthSyncNotice from "./AuthSyncNotice";
 import { command } from "./bridge";
-import { confirmAction } from "./confirmation";
 import { MenuItem } from "./DetailsMenu";
 import { useInstance } from "./instance";
 import { AppModal } from "./Modal";
@@ -35,15 +28,11 @@ import {
 } from "./types";
 
 const AccountExchange = lazy(() => import("./AccountExchange"));
-const dialogs = () => import("./AppDialogs");
-const AccountEdit = lazy(async () => ({ default: (await dialogs()).AccountEdit }));
-const AddAccount = lazy(async () => ({ default: (await dialogs()).AddAccount }));
+const AddAccount = lazy(async () => ({
+  default: (await import("./AppDialogs")).AddAccount,
+}));
 
-type Dialog =
-  | "add"
-  | { action: "rename" | "delete"; account: Account }
-  | { action: "refresh"; account: Account }
-  | null;
+type Dialog = "add" | { action: "delete" | "refresh"; account: Account } | null;
 const emptyLogin: LoginState = {
   phase: "idle",
   mode: "",
@@ -68,6 +57,8 @@ export default function CodexAccounts({
   /** Why there is no state to show. */
   loadError: string;
   retry: () => void;
+  /** Whether an import has choices that closing it would lose. */
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   // Signing in acts on this machine only.
   const { remote } = useInstance();
@@ -79,16 +70,6 @@ export default function CodexAccounts({
   const [exchangeMode, setExchangeMode] = useState<"import" | "export" | null>(
     null,
   );
-  // A rename or a delete that is out keeps its dialog open, where its failure
-  // is told.
-  const [editBusy, setEditBusy] = useState(false);
-  const dirty = useRef({ dialog: false, exchange: false });
-  const report = (part: "dialog" | "exchange") => (value: boolean) => {
-    dirty.current[part] = value;
-    onDirtyChange?.(dirty.current.dialog || dirty.current.exchange);
-  };
-  const [markDialog] = useState(() => report("dialog"));
-  const [markExchange] = useState(() => report("exchange"));
   useEffect(() => {
     let disposed = false;
     let received = false;
@@ -119,48 +100,53 @@ export default function CodexAccounts({
       void command("cancel_login").catch((e) => setError(errorOf(e).message));
     setDialog(null);
   };
-  useWindowDialog(closeDialog, editBusy, () => dirty.current.dialog);
-  const action = async (fn: () => Promise<unknown>) => {
+  // A delete that is out keeps its dialog open, where its failure is told.
+  useWindowDialog(closeDialog, busy && !!dialog);
+  /** Makes a change that answers with the new state, and tells what came of it. */
+  const run = async (
+    fn: () => Promise<ViewState>,
+    notice?: (next: ViewState) => string,
+    fail: (message: string) => void = setError,
+  ) => {
     setBusy(true);
     setError("");
     try {
-      await fn();
+      const next = await fn();
+      setState(next);
+      if (notice) notify(notice(next));
+      return true;
     } catch (e) {
-      setError(errorOf(e).message);
+      fail(errorOf(e).message);
+      return false;
     } finally {
       setBusy(false);
     }
   };
-  const copies = useAccountCopies();
-  const [copying, setCopying] = useState<Account | null>(null);
+  const copies = useAccountCopies({ client: "codex", notify, setError });
   const switchAccount = (a: Account) =>
-    void action(async () => {
-      if (!state) return;
-      const s = await command("switch_account", {
-        id: a.id,
-        expectedRevision: state.authRevision,
-      });
-      setState(s);
-      notify(tr`文件已切换，请重新打开 Codex`);
-    });
+    void run(
+      () =>
+        command("switch_account", {
+          id: a.id,
+          expectedRevision: state!.authRevision,
+        }),
+      () => tr`文件已切换，请重新打开 Codex`,
+    );
   const useOfficial = (a: Account) =>
-    void action(async () => {
-      if (!state) return;
-      const s = await command("use_official_account", {
-        accountId: a.id,
-        expectedAuthRevision: state.authRevision,
-        expectedConfigRevision: state.configRevision,
-      });
-      setState(s);
-      notify(tr`官方账号已启用，请重新打开 Codex`);
-    });
+    void run(
+      () =>
+        command("use_official_account", {
+          accountId: a.id,
+          expectedAuthRevision: state!.authRevision,
+          expectedConfigRevision: state!.configRevision,
+        }),
+      () => tr`官方账号已启用，请重新打开 Codex`,
+    );
   const disableOfficial = () =>
-    void action(async () => {
-      if (!state) return;
-      const s = await command("disable_official_account");
-      setState(s);
-      notify(tr`官方连接已关闭，配置已恢复`);
-    });
+    void run(
+      () => command("disable_official_account"),
+      () => tr`官方连接已关闭，配置已恢复`,
+    );
   const quota = useAccountQuota("codex");
   const accounts =
     state?.accounts.filter((a) =>
@@ -188,6 +174,7 @@ export default function CodexAccounts({
     <AccountsView
       clients={clients}
       client="Codex"
+      quotaOf="codex"
       count={state && state.accounts.length}
       readError=""
       search={search}
@@ -212,11 +199,7 @@ export default function CodexAccounts({
           {state.currentState === "unsaved" && (
             <button
               className="text-button"
-              onClick={() =>
-                void action(async () =>
-                  setState(await command("import_current")),
-                )
-              }
+              onClick={() => void run(() => command("import_current"))}
             >
               {tr`保存当前账号`}
             </button>
@@ -290,6 +273,7 @@ export default function CodexAccounts({
             <AccountRow
               key={a.id}
               name={a.name}
+              email={a.email}
               current={a.current}
               currentLabel={tr`当前文件`}
               tags={
@@ -313,13 +297,12 @@ export default function CodexAccounts({
               quota={quota.find((q) => q.id === a.id)}
               switchDisabled={busy}
               onSwitch={() => switchAccount(a)}
+              onRename={renamedWith(run, (name) =>
+                command("rename_account", { id: a.id, name }),
+              )}
+              notify={notify}
+              setError={setError}
             >
-              <MenuItem
-                icon={Pencil}
-                onPick={() => setDialog({ action: "rename", account: a })}
-              >
-                {tr`重命名`}
-              </MenuItem>
               {chatgpt && (
                 <MenuItem
                   icon={Shield}
@@ -339,11 +322,7 @@ export default function CodexAccounts({
                 </MenuItem>
               )}
               {/* Only a ChatGPT login is handed to another instance. */}
-              {copies && chatgpt && (
-                <MenuItem icon={Copy} onPick={() => setCopying(a)}>
-                  {tr`复制到其他实例`}
-                </MenuItem>
-              )}
+              {chatgpt && copies(a)}
               <MenuItem
                 icon={Trash2}
                 danger
@@ -355,37 +334,32 @@ export default function CodexAccounts({
           );
         })}
       </AccountList>
-      {dialog && state && (
-        <Suspense fallback={null}>
-          <AppModal
-            title={
-              dialog === "add"
-                ? tr`添加账号`
-                : dialog.action === "refresh"
-                  ? tr`刷新账号凭据`
-                  : dialog.action === "rename"
-                    ? tr`重命名账号`
-                    : tr`删除账号`
-            }
-            busy={editBusy}
-            onClose={() => {
-              void (async () => {
-                if (
-                  dirty.current.dialog &&
-                  !(await confirmAction(tr`放弃未保存的修改？`))
-                )
-                  return;
-                closeDialog();
-              })();
-            }}
-          >
-            {dialog === "add" || dialog.action === "refresh" ? (
+      {typeof dialog === "object" && dialog?.action === "delete" ? (
+        <AccountConfirm
+          title={tr`删除账号`}
+          text={tr`从列表删除「${dialog.account.name}」？若当前 Codex 登录文件属于该账号，将一并删除。`}
+          action={tr`删除`}
+          danger
+          notice={tr`已删除账号`}
+          busy={busy}
+          close={closeDialog}
+          run={run}
+          change={() => command("delete_account", { id: dialog.account.id })}
+        />
+      ) : (
+        dialog &&
+        state && (
+          <Suspense fallback={null}>
+            <AppModal
+              title={dialog === "add" ? tr`添加账号` : tr`刷新账号凭据`}
+              onClose={closeDialog}
+            >
               <AddAccount
                 onImport={() => {
                   setDialog(null);
                   setExchangeMode("import");
                 }}
-                target={typeof dialog === "object" ? dialog.account : undefined}
+                target={dialog === "add" ? undefined : dialog.account}
                 login={login}
                 setLogin={setLogin}
                 onDone={(s) => {
@@ -393,28 +367,9 @@ export default function CodexAccounts({
                   setDialog(null);
                 }}
               />
-            ) : (
-              <AccountEdit
-                dialog={dialog}
-                busy={editBusy}
-                setBusy={setEditBusy}
-                onDirtyChange={markDialog}
-                onDone={(s) => {
-                  setState(s);
-                  setDialog(null);
-                }}
-              />
-            )}
-          </AppModal>
-        </Suspense>
-      )}
-      {copying && (
-        <AccountCopy
-          client="codex"
-          account={copying}
-          notify={notify}
-          close={() => setCopying(null)}
-        />
+            </AppModal>
+          </Suspense>
+        )
       )}
       {exchangeMode && (
         <Suspense fallback={null}>
@@ -423,7 +378,7 @@ export default function CodexAccounts({
             close={() => setExchangeMode(null)}
             update={setState}
             notify={notify}
-            onDirtyChange={markExchange}
+            onDirtyChange={onDirtyChange}
           />
         </Suspense>
       )}

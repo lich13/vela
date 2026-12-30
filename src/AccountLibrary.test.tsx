@@ -7,11 +7,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AntigravityAccounts from "./AntigravityAccounts";
 import ClaudeAccounts from "./ClaudeAccounts";
 import { refreshPage } from "./page-refresh";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 import { antigravityAuthState, claudeAuthState } from "./test-fixtures";
 vi.mock(
   "./bridge",
@@ -19,6 +20,16 @@ vi.mock(
 );
 
 type Answers = Record<string, (args: never) => unknown>;
+/** The accounts after one of them was given another name. */
+const renamed = <State extends { accounts: { id: string }[] }>(
+  state: State,
+  id: string,
+  name: string,
+) => ({
+  ...state,
+  revision: "rev-2",
+  accounts: state.accounts.map((a) => (a.id === id ? { ...a, name } : a)),
+});
 
 // The cases each account page goes through alike, with what each page says.
 describe.each([
@@ -34,8 +45,11 @@ describe.each([
             ? { clientId: "claude", running: false }
             : claudeAuthState,
       ),
+    client: "claude",
     current: "工作账号",
     other: "个人账号",
+    account: { id: "acct-2", email: "p@example.invalid" },
+    renamed: (name: string) => renamed(claudeAuthState, "acct-2", name),
     refresh: "刷新 Claude 账号",
     exporting: "导出 Claude 账号",
     read: "get_claude_auth_state",
@@ -52,8 +66,11 @@ describe.each([
       mock.command.mockImplementation(async (name: string, args: never) =>
         name in commands ? commands[name](args) : antigravityAuthState,
       ),
+    client: "antigravity",
     current: "OAuth 主号",
     other: "OAuth 备号",
+    account: { id: "oauth-2", email: "user2@example.invalid" },
+    renamed: (name: string) => renamed(antigravityAuthState, "oauth-2", name),
     refresh: "刷新 Antigravity 认证状态",
     exporting: "导出 Antigravity 账号",
     read: "get_antigravity_auth_state",
@@ -124,19 +141,95 @@ describe.each([
     expect(reads()).toBe(before + 1);
   });
 
-  it("keeps a failed rename in the dialog with its error", async () => {
+  it("writes a name over in place, and keeps a refused one there with why", async () => {
+    const user = userEvent.setup();
     const setError = vi.fn();
     page.serve({ [page.rename]: conflict });
     render(<page.Page notify={vi.fn()} setError={setError} />);
-    await screen.findByText(page.current);
-    fireEvent.click(within(row(page.other)).getByText("重命名"));
-    fireEvent.change(screen.getByLabelText("新名称"), {
-      target: { value: "草稿名称" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await user.dblClick(await screen.findByText(page.other));
+    const field = screen.getByRole("textbox", { name: `重命名 ${page.other}` });
+    expect(field).toHaveFocus();
+    await user.keyboard("草稿名称{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent(page.conflict);
-    expect(screen.getByLabelText("新名称")).toHaveValue("草稿名称");
+    expect(field).toHaveValue("草稿名称");
     expect(setError).not.toHaveBeenCalledWith(page.conflict);
+
+    page.serve({
+      [page.rename]: ({ name }: { name: string }) =>
+        page.renamed(name) as unknown,
+    });
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("草稿名称")).toBeInTheDocument();
+    expect(calls(page.rename).at(-1)).toEqual([
+      page.rename,
+      { id: page.account.id, name: "草稿名称", expectedRevision: "rev-1" },
+    ]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("offers under the pointer what the menu at the row's end does", async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    page.serve();
+    render(<page.Page notify={notify} setError={vi.fn()} />);
+    await screen.findByText(page.other);
+    const listed = (menu: Element | null) =>
+      [...menu!.querySelectorAll("button")].map((item) => item.textContent);
+    const ask = (name: string) => {
+      fireEvent.contextMenu(screen.getByText(name));
+      return document.querySelector<HTMLElement>(".context-menu")!;
+    };
+    expect(listed(ask(page.current))).toEqual(["重命名", "复制邮箱", "删除"]);
+    const menu = ask(page.other);
+    expect(listed(menu)).toEqual(["切换", "重命名", "复制邮箱", "删除"]);
+    expect(listed(row(page.other).querySelector(".menu-popover"))).toEqual(
+      listed(menu),
+    );
+    await user.click(within(menu).getByRole("button", { name: "复制邮箱" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("已复制邮箱"));
+    expect(await navigator.clipboard.readText()).toBe(page.account.email);
+    await user.click(
+      within(ask(page.other)).getByRole("button", { name: "切换" }),
+    );
+    await waitFor(() =>
+      expect(calls(`switch_${page.client}_account`)).toEqual([
+        [
+          `switch_${page.client}_account`,
+          { id: page.account.id, expectedRevision: "rev-1" },
+        ],
+      ]),
+    );
+  });
+
+  it("asks this platform's accounts alone for their quota, and tells why they did not say", async () => {
+    const user = userEvent.setup();
+    const quota = (reading: boolean, error: string | null) => ({
+      instance: "local",
+      clients: [
+        { client: page.client, reading, asked: true, accounts: [], error },
+      ],
+    });
+    page.serve();
+    render(<page.Page notify={vi.fn()} setError={vi.fn()} />);
+    await screen.findByText(page.current);
+    await waitFor(() => expect(mock.listeners.has("official-quota")).toBe(true));
+    // What failed when the tray's menu asked is not this page's to tell.
+    act(() =>
+      mock.listeners.get("official-quota")!(quota(false, "上次查询失败")),
+    );
+    expect(screen.queryByText("上次查询失败")).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: /^刷新 .+ 额度$/ });
+    await user.click(button);
+    expect(calls("refresh_official_quota")).toEqual([
+      ["refresh_official_quota", { instance: "local", client: page.client }],
+    ]);
+    act(() => mock.listeners.get("official-quota")!(quota(true, null)));
+    expect(button).toBeDisabled();
+    act(() =>
+      mock.listeners.get("official-quota")!(quota(false, "额度查询失败")),
+    );
+    expect(button).toBeEnabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("额度查询失败");
   });
 
   it("holds the delete confirmation open while the request is out, so its failure shows there", async () => {

@@ -11,10 +11,12 @@ import {
   Check,
   ChevronsUpDown,
   Monitor,
+  RefreshCw,
   Server,
   Settings2,
 } from "lucide-react";
 import { command } from "./bridge";
+import { openMenu } from "./context-menu";
 import DetailsMenu, { MenuItem } from "./DetailsMenu";
 import { setInstanceState, useInstance } from "./instance";
 import { errorOf } from "./types";
@@ -151,51 +153,75 @@ export default function InstanceSwitch({
   const { state, select, status, failure } = instances;
   useImperativeHandle(ref, () => select);
   const [managing, setManaging] = useState(false);
+  const manage = (
+    <MenuItem icon={Settings2} onPick={() => setManaging(true)}>
+      {tr`管理实例`}
+    </MenuItem>
+  );
   return (
-    <div className="instance-switch">
-      <InstanceMenu {...instances} connected={status === "connected"}>
-        <MenuItem icon={Settings2} onPick={() => setManaging(true)}>
-          {tr`管理实例`}
-        </MenuItem>
-      </InstanceMenu>
-      {status === "connected" && (
-        <span className="sr-only" role="status">
-          {statusLabel.connected}
-        </span>
-      )}
-      {(status === "connecting" || status === "offline") && (
-        <div className="instance-status">
-          <span
-            className={`status-pill${status === "offline" ? " error" : ""}`}
-            role="status"
-          >
-            <span className="dot" />
-            {statusLabel[status]}
+    <>
+      <div
+        className="instance-switch"
+        onContextMenu={(e) =>
+          openMenu(
+            e,
+            <>
+              {status === "offline" && (
+                <MenuItem
+                  icon={RefreshCw}
+                  onPick={() => void select(state.active)}
+                >
+                  {tr`重试连接`}
+                </MenuItem>
+              )}
+              {manage}
+            </>,
+          )
+        }
+      >
+        <InstanceMenu {...instances} connected={status === "connected"}>
+          {manage}
+        </InstanceMenu>
+        {status === "connected" && (
+          <span className="sr-only" role="status">
+            {statusLabel.connected}
           </span>
-          {status === "offline" && (
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => void select(state.active)}
+        )}
+        {(status === "connecting" || status === "offline") && (
+          <div className="instance-status">
+            <span
+              className={`status-pill${status === "offline" ? " error" : ""}`}
+              role="status"
             >
-              {tr`重试`}
-            </button>
-          )}
-        </div>
-      )}
-      {failure && (
-        <p className="form-error" role="alert">
-          {failure}
-        </p>
-      )}
+              <span className="dot" />
+              {statusLabel[status]}
+            </span>
+            {status === "offline" && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => void select(state.active)}
+              >
+                {tr`重试`}
+              </button>
+            )}
+          </div>
+        )}
+        {failure && (
+          <p className="form-error" role="alert">
+            {failure}
+          </p>
+        )}
+      </div>
       {managing && (
         <Suspense fallback={null}>
           <InstanceManager
+            select={select}
             close={() => setManaging(false)}
             onDirtyChange={onDirtyChange}
           />
         </Suspense>
       )}
-    </div>
+    </>
   );
 }

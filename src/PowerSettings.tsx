@@ -71,10 +71,7 @@ export default function PowerSettings() {
       disabled={busy || !state || state.helper === "isolated"}
     >
       <div className="group-row">
-        <span className="row-copy">
-          <span>{tr`电源助手`}</span>
-          <small>{tr`“合盖不休眠”由它执行`}</small>
-        </span>
+        <span className="row-copy">{tr`合盖不休眠助手`}</span>
         <span className="settings-value" role="status">
           {busy ? tr`正在处理…` : (labels[state?.helper ?? ""] ?? tr`正在读取…`)}
         </span>

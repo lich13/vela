@@ -139,11 +139,35 @@
   font-variant-numeric: tabular-nums;
 }
 
-.update-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
+/* The one press that updates Vela, and how far it is along its lower edge. */
+.update-button {
+  position: relative;
+  overflow: hidden;
+}
+
+.update-button progress {
+  position: absolute;
+  inset: auto 0 0;
+  width: 100%;
+  height: 3px;
+  appearance: none;
+  background: transparent;
+}
+
+.update-button progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.update-button progress::-webkit-progress-value {
+  background: currentColor;
+}
+
+.sidebar-bottom .update-button {
+  margin-bottom: 4px;
+}
+
+.sidebar-bottom > .form-error {
+  margin: 0 2px 4px;
 }
 
 .global-error {

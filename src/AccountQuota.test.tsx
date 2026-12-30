@@ -102,6 +102,48 @@ it("shows what was last heard of an account beside it, asks nobody for it, and f
   ).toEqual(["get_official_quota"]);
 });
 
+it("shows two periods and tells all of them on hovering", async () => {
+  const [work, personal] = claudeAuthState.accounts;
+  answer("get_claude_auth_state", () => claudeAuthState);
+  const several = account("", work.email!, [
+    ["5H", "88"],
+    ["7D", "40"],
+    ["Fable", "12"],
+  ]);
+  answer("get_official_quota", () => quota("claude", [several]));
+  render(<ClaudeAccounts notify={vi.fn()} setError={vi.fn()} />);
+  await waitFor(() => expect(left(work.name)).toBe("5H88%7D40%"));
+  const told = (name: string) =>
+    screen
+      .getByText(name)
+      .closest(".account-row")!
+      .querySelector(".account-quota")!
+      .getAttribute("title");
+  expect(told(work.name)).toBe("5H 剩余 88%\n7D 剩余 40%\nFable 剩余 12%");
+  expect(told(personal.name)).toBe("尚未查询官方额度");
+
+  // Models counted apart each have the period that runs out first shown.
+  const periods = (name: string, left: [string, string | null][]) => ({
+    ...account("", "", left).tracks[0],
+    name,
+  });
+  act(() =>
+    mock.listeners.get("official-quota")?.(
+      quota("claude", [
+        {
+          ...several,
+          tracks: [
+            periods("Gemini", [["5H", null], ["7D", "96"]]),
+            periods("Claude / GPT", [["5H", "21"], ["7D", "64"]]),
+          ],
+        },
+      ]),
+    ),
+  );
+  expect(left(work.name)).toBe("Gemini 7D96%Claude / GPT 5H21%");
+  expect(told(work.name)).toContain("Gemini 5H 剩余 —");
+});
+
 it("gives Claude's quota to the one account of its email, and to none where two organizations share it", async () => {
   const [work, personal] = claudeAuthState.accounts;
   answer("get_claude_auth_state", () => claudeAuthState);

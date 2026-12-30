@@ -117,10 +117,15 @@ export function officialQuotaPreview(
   const instance = String(args.instance);
   const state = (): OfficialQuota => ({ instance, clients });
   if (name === "get_official_quota") return state();
-  clients = clients.map((entry) => ({ ...entry, reading: true, error: null }));
+  const asked = ({ client }: OfficialQuota["clients"][number]) =>
+    !args.client || client === args.client;
+  clients = clients.map((entry) =>
+    asked(entry) ? { ...entry, reading: true, error: null } : entry,
+  );
   emit("official-quota", state());
   setTimeout(() => {
-    clients = read();
+    const answers = read();
+    clients = clients.map((entry, i) => (asked(entry) ? answers[i] : entry));
     emit("official-quota", state());
   }, 900);
 }

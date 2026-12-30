@@ -723,16 +723,6 @@ textarea:focus {
   overflow-wrap: anywhere;
 }
 
-/* Where a copy goes. */
-.copy-targets {
-  display: grid;
-  gap: 8px;
-}
-
-.copy-targets button {
-  justify-content: flex-start;
-}
-
 /* --- Menus */
 .menu-popover {
   position: absolute;

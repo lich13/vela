@@ -851,8 +851,14 @@ type DesktopCommands = {
   /** Makes the panel that is a window as high as what it holds. */
   resize_quick: Call<{ height: number }, void>;
   get_official_quota: Call<{ instance: string }, OfficialQuota>;
-  /** Asks every account's service; the answers come as `official-quota`. */
-  refresh_official_quota: Call<{ instance: string }, void>;
+  /**
+   * Asks every account's service, or with `client` those of its accounts
+   * alone; the answers come as `official-quota`.
+   */
+  refresh_official_quota: Call<
+    { instance: string; client?: OfficialQuota["clients"][number]["client"] },
+    void
+  >;
   notification_permission: Call<{ request?: boolean }, NotificationState>;
   test_notification: Call<None, NotificationState>;
   open_notification_settings: Call<None, void>;
@@ -955,7 +961,6 @@ type DesktopCommands = {
   /** Stops the gateways and restarts the app to install the downloaded
    *  `version`. */
   install_update: Call<{ version: string }, void>;
-  open_github: Call<None, void>;
   open_update_release: Call<None, void>;
   open_pricing_directory: Call<None, void>;
   /** The provider's token, or with `quotaAccess` the one its balance is
@@ -1448,7 +1453,6 @@ export const desktopCommands = names<DesktopCommands>()([
   "get_app_update",
   "download_update",
   "install_update",
-  "open_github",
   "open_update_release",
   "open_pricing_directory",
   "reveal_provider_token",
@@ -1666,9 +1670,8 @@ type SharedEvents = {
 };
 /** What a clicked notice is of. */
 export type NoticeTarget = {
-  /** Without one the page is the app's own, whichever instance is shown. */
-  instance: string | null;
-  page: "gateway" | "logs" | "accounts" | "settings";
+  instance: string;
+  page: "gateway" | "logs" | "accounts";
   clientId: ClientId | null;
   providerId: string | null;
 };

@@ -5,18 +5,11 @@ import type { NotificationState as Permission } from "./bridge-contracts";
 import { subscriptions } from "./subscriptions";
 import { errorOf } from "./types";
 
-const PERMISSION_LABELS: Record<string, string> = {
-  granted: tr`已允许`,
+/** What stands in the way of notifications; that nothing does is not said. */
+const PROBLEMS: Record<string, string> = {
   denied: tr`系统已关闭`,
   prompt: tr`未授权`,
   unknown: tr`无法确认`,
-};
-
-const DELIVERY_LABELS: Record<string, string> = {
-  pending: tr`等待发送`,
-  accepted: tr`系统已接受`,
-  failed: tr`发送失败`,
-  idle: "",
 };
 
 export default function NotificationPermission() {
@@ -69,22 +62,17 @@ export default function NotificationPermission() {
     }
   };
 
-  const permissionLabel =
-    PERMISSION_LABELS[state?.permission ?? ""] ?? tr`读取中`;
-  const deliveryLabel =
-    state?.permission === "granted"
-      ? (DELIVERY_LABELS[state.delivery ?? "idle"] ?? "")
-      : "";
+  const problem =
+    state &&
+    (said(state.error) ||
+      PROBLEMS[state.permission] ||
+      (state.delivery === "failed" && tr`发送失败`));
 
   return (
     <div className="group-row">
       <span className="row-copy">
         <span>{tr`通知权限`}</span>
-        <small role="status">
-          {state?.error
-            ? said(state.error)
-            : `${permissionLabel}${deliveryLabel ? ` · ${deliveryLabel}` : ""}`}
-        </small>
+        {problem && <small role="status">{problem}</small>}
       </span>
       {state?.permission === "prompt" && (
         <button

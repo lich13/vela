@@ -72,7 +72,7 @@ pub(super) fn target(post: &Post) -> Option<Target> {
     let first = &post.told[0];
     let notice = &first.notice;
     let at = |page| Target {
-        instance: Some(first.instance.clone()),
+        instance: first.instance.clone(),
         page,
         client_id: notice.platform,
         provider_id: None,
@@ -103,12 +103,12 @@ pub(super) fn target(post: &Post) -> Option<Target> {
         Reason::StartFailed | Reason::ResumeFailed | Reason::PortInUse | Reason::ConfigTaken => {
             at(Page::Gateway)
         }
-        Reason::UpdateAvailable => Target {
-            instance: None,
-            ..at(Page::Settings)
-        },
-        // A machine that cannot be reached has no page to show.
-        Reason::InstanceUnreachable | Reason::InstanceRefused | Reason::Unknown => return None,
+        // The update is offered beside every page, and a machine that cannot be
+        // reached has none to show.
+        Reason::UpdateAvailable
+        | Reason::InstanceUnreachable
+        | Reason::InstanceRefused
+        | Reason::Unknown => return None,
     })
 }
 
@@ -296,7 +296,10 @@ fn body(told: &Told) -> Vec<String> {
         }),
         Reason::InstanceUnreachable => lines.push(tr!("期间收不到它的通知")),
         Reason::InstanceRefused => lines.push(tr!("服务器拒绝了连接，请打开 Vela 查看原因")),
-        Reason::UpdateAvailable => lines.push(tr!("打开设置查看更新内容并安装")),
+        Reason::UpdateAvailable => lines.push(tr!(
+            "点击侧栏的“更新到 v{}”即可安装",
+            notice.version.as_deref().unwrap_or_default()
+        )),
         Reason::Unknown => {}
     }
     if now_secs().saturating_sub(notice.at) > LATE {

@@ -1,9 +1,8 @@
-import { sentences, tr } from "./i18n";
+import { tr } from "./i18n";
+import { useSyncExternalStore } from "react";
 import { command } from "./bridge";
 import { confirmAction } from "./confirmation";
-
-const RESTART = tr`会停止网关并重新启动 Vela，进行中的请求会中断。`;
-const DROPPED = tr`未保存的修改会丢失。`;
+import { errorOf } from "./types";
 
 let unsaved: () => boolean = () => false;
 
@@ -18,39 +17,46 @@ export function watchDrafts(check: () => boolean) {
   };
 }
 
-/**
- * Restarts to install the downloaded `version`. Asked first when `ask` is
- * set or when something unsaved would be lost, edits made while the download
- * ran included; declined, the download stays for a later restart.
- */
-async function restart(version: string, ask: boolean) {
-  const drafts = unsaved();
-  if (
-    (ask || drafts) &&
-    !(await confirmAction(
-      sentences([tr`更新已下载。`, RESTART, drafts && DROPPED]),
-      tr`重新启动`,
-    ))
-  )
-    return;
-  await command("install_update", { version });
-}
+/** Every button of the update shows the same, whichever was pressed. */
+let shown = { busy: false, error: "" };
+const listeners = new Set<() => void>();
+const show = (next: typeof shown) => {
+  shown = next;
+  for (const fn of listeners) fn();
+};
+const listen = (fn: () => void) => {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+};
+
+/** Whether an update is under way from here, and why the last one stopped. */
+export const useUpdating = () => useSyncExternalStore(listen, () => shown);
 
 /**
- * Downloads `version` once the restart is agreed to, then restarts. The app
- * refuses a second download or install while one runs.
+ * Downloads `version`, unless that is done already, and restarts to install
+ * it. The restart is asked about only where it would drop something unsaved,
+ * an edit made while the download ran included; declined, the download stays
+ * for a later one.
  */
-export async function downloadAndRestart(version: string) {
-  if (
-    !(await confirmAction(
-      sentences([RESTART, unsaved() && DROPPED]),
-      tr`下载并重新启动`,
-    ))
-  )
-    return;
-  await command("download_update", { version });
-  await restart(version, false);
+export async function updateTo(version: string) {
+  if (shown.busy) return;
+  show({ busy: true, error: "" });
+  let error = "";
+  try {
+    await command("download_update", { version });
+    if (
+      !unsaved() ||
+      (await confirmAction(
+        tr`更新已下载，重新启动会丢弃未保存的修改。`,
+        tr`重新启动`,
+      ))
+    )
+      await command("install_update", { version });
+  } catch (e) {
+    error = errorOf(e).message;
+  } finally {
+    show({ busy: false, error });
+  }
 }
-
-/** Restarts to install a `version` downloaded before. */
-export const restartToInstall = (version: string) => restart(version, true);

@@ -39,6 +39,40 @@ fn source(client: ClientId, entry: &str, real: &str) -> Source {
     })
 }
 
+/// The one test that takes the turn itself, which all of them would share.
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn velas_own_update_and_a_platforms_keep_each_other_back() {
+    let agent = TURN.take(Updating::Agent).unwrap();
+    let refused = |turn: Result<Taken<'static>>| turn.err().map(|e| (e.code, e.message));
+    let why = |message: &str| Some((code::BUSY.to_owned(), message.to_owned()));
+    assert_eq!(
+        refused(hold_for_vela()),
+        why("平台 CLI 正在更新，完成后才能更新 Vela")
+    );
+    assert_eq!(
+        refused(TURN.take(Updating::Agent)),
+        why("另一个 Agent 正在更新，请稍候")
+    );
+    drop(agent);
+
+    let vela = hold_for_vela().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let r = Runtime::at(
+        std::sync::Arc::new(crate::runtime::Silent),
+        home.path().to_path_buf(),
+        home.path().join(".codex"),
+    )
+    .unwrap();
+    let error = update_agent(&r, ClientId::Codex).await.unwrap_err();
+    assert_eq!(error.code, code::BUSY);
+    assert_eq!(error.message, "Vela 正在更新，重新启动后才能更新平台 CLI");
+    // Refused, it has not taken the turn from who holds it.
+    assert!(TURN.take(Updating::Agent).is_err());
+    drop(vela);
+    assert!(TURN.take(Updating::Agent).is_ok());
+}
+
 /// A version manager that says nothing.
 fn nothing(_: &Path, _: &str, _: &[(&'static str, OsString)]) -> Option<PathBuf> {
     None

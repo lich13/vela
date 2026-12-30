@@ -14,9 +14,10 @@ beforeEach(() => {
 });
 
 describe("notification permission", () => {
-  it("renders the actual granted or denied state and follows native events", async () => {
+  it("says what stands in the way, follows native events, and says nothing where nothing does", async () => {
     const view = render(<NotificationPermission />);
-    expect(await screen.findByRole("status")).toHaveTextContent("已允许");
+    await act(async () => {});
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     act(() =>
       mock.listeners.get("notification-state")?.({
         permission: "denied",
@@ -41,7 +42,9 @@ describe("notification permission", () => {
     expect(mock.command).toHaveBeenLastCalledWith("notification_permission", {
       request: true,
     });
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("已允许"));
+    await waitFor(() =>
+      expect(screen.queryByRole("status")).not.toBeInTheDocument(),
+    );
     expect(screen.queryByRole("button", { name: "授权" })).not.toBeInTheDocument();
   });
 
@@ -70,7 +73,6 @@ describe("notification permission", () => {
   it("reports test delivery failure and acceptance, shows pending delivery, and opens system settings", async () => {
     const user = userEvent.setup();
     render(<NotificationPermission />);
-    expect(await screen.findByRole("status")).toHaveTextContent("已允许");
     const send = screen.getByRole("button", { name: "发送测试通知" });
 
     mock.command.mockRejectedValueOnce({
@@ -86,7 +88,9 @@ describe("notification permission", () => {
       error: null,
     });
     await user.click(send);
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("系统已接受"));
+    await waitFor(() =>
+      expect(screen.queryByRole("status")).not.toBeInTheDocument(),
+    );
 
     act(() =>
       mock.listeners.get("notification-state")?.({
@@ -95,7 +99,6 @@ describe("notification permission", () => {
         error: null,
       }),
     );
-    expect(screen.getByRole("status")).toHaveTextContent("等待发送");
     expect(send).toBeDisabled();
 
     await user.click(screen.getByRole("button", { name: "系统通知设置" }));

@@ -14,9 +14,8 @@ import { setInstanceState } from "./instance";
 import {
   antigravityAuthState as initialState,
   instanceState,
-  tokyo,
 } from "./test-fixtures";
-import { calls, deferred, mock } from "./test-bridge";
+import { deferred, mock } from "./test-bridge";
 vi.mock(
   "./bridge",
   async () => (await import("./test-bridge")).unaskedBridge,
@@ -91,13 +90,6 @@ describe("AntigravityAccounts", () => {
     expect(
       within(other).getByRole("button", { name: "切换到 OAuth 备号" }),
     ).toBeEnabled();
-    for (const item of [current, other])
-      expect(
-        [...item.querySelectorAll(".menu-popover button")].map(
-          (button) => button.textContent,
-        ),
-      ).toEqual(["重命名", "删除"]);
-
     // Import, credential editing, mode switching and type labels are gone.
     expect(
       screen.queryByRole("button", { name: "导入账号" }),
@@ -369,12 +361,9 @@ describe("AntigravityAccounts", () => {
     );
 
     fireEvent.click(within(row("OAuth 主号")).getByText("重命名"));
-    const rename = screen.getByRole("dialog", { name: "重命名账号" });
-    expect(within(rename).getByLabelText("新名称")).toHaveValue("OAuth 主号");
-    fireEvent.change(within(rename).getByLabelText("新名称"), {
-      target: { value: "改名后的主号" },
-    });
-    fireEvent.click(within(rename).getByRole("button", { name: "保存" }));
+    const field = screen.getByLabelText("重命名 OAuth 主号");
+    fireEvent.change(field, { target: { value: "改名后的主号" } });
+    fireEvent.keyDown(field, { key: "Enter" });
     await waitFor(() =>
       expect(mock.command).toHaveBeenCalledWith("rename_antigravity_account", {
         id: "oauth-1",
@@ -382,9 +371,7 @@ describe("AntigravityAccounts", () => {
         expectedRevision: "rev-2",
       }),
     );
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(field).not.toBeInTheDocument());
     expect(notify).toHaveBeenLastCalledWith("已重命名账号");
 
     fireEvent.click(within(row("改名后的主号")).getByText("删除"));
@@ -400,53 +387,6 @@ describe("AntigravityAccounts", () => {
       expect(screen.queryByText("改名后的主号")).not.toBeInTheDocument(),
     );
     expect(notify).toHaveBeenLastCalledWith("已删除账号");
-  });
-
-  it("offers a copy to another instance only where there is one", async () => {
-    const notify = vi.fn();
-    const items = () =>
-      [...row("OAuth 备号").querySelectorAll(".menu-popover button")].map(
-        (button) => button.textContent,
-      );
-    mock.command.mockImplementation(async (name: string) =>
-      name === "copy_account"
-        ? "skipped"
-        : name === "get_gateway"
-          ? { clientId: "claude", running: false }
-          : initialState,
-    );
-    render(<AntigravityAccounts notify={notify} setError={vi.fn()} />);
-    await screen.findByText("OAuth 备号");
-    // This machine alone has nowhere to copy to.
-    expect(items()).toEqual(["重命名", "删除"]);
-    act(() =>
-      setInstanceState({ ...instanceState("m1"), machines: [tokyo] }),
-    );
-    await screen.findByText("OAuth 备号");
-    expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
-    act(() => setInstanceState({ ...baseInstance, machines: [tokyo] }));
-    await screen.findByText("OAuth 备号");
-    expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
-
-    fireEvent.click(within(row("OAuth 备号")).getByText("复制到其他实例"));
-    const dialog = screen.getByRole("dialog", { name: "复制账号" });
-    expect(within(dialog).queryByRole("note")).not.toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "东京" }));
-    await waitFor(() => expect(notify).toHaveBeenCalledWith("「东京」已有此账号，未改动"));
-    expect(
-      calls("copy_account"),
-    ).toEqual([
-      [
-        "copy_account",
-        {
-          client: "antigravity",
-          accountId: "oauth-2",
-          instance: "local",
-          target: "m1",
-        },
-      ],
-    ]);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("explains how an account appears when none is saved", async () => {
@@ -540,51 +480,5 @@ describe("AntigravityAccounts", () => {
     });
     expect(screen.getByText("最新账号")).toBeInTheDocument();
     expect(screen.queryByText("OAuth 主号")).not.toBeInTheDocument();
-  });
-
-  it("confirms before discarding a dirty Antigravity account rename dialog", async () => {
-    mock.command.mockResolvedValue(initialState);
-    render(<AntigravityAccounts notify={vi.fn()} setError={vi.fn()} />);
-    await screen.findByText("OAuth 主号");
-
-    fireEvent.click(screen.getAllByRole("button", { name: "重命名" })[0]);
-    const renameDialog = await screen.findByRole("dialog", {
-      name: "重命名账号",
-    });
-    const input = within(renameDialog).getByLabelText("新名称");
-    fireEvent.change(input, { target: { value: "未保存的新名称" } });
-
-    fireEvent.click(
-      within(renameDialog).getByRole("button", { name: "关闭对话框" }),
-    );
-    const confirmDialog = await screen.findByRole("dialog", {
-      name: "确认操作",
-    });
-    fireEvent.click(
-      within(confirmDialog).getByRole("button", { name: "取消" }),
-    );
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "确认操作" }),
-      ).not.toBeInTheDocument(),
-    );
-    expect(
-      screen.getByRole("dialog", { name: "重命名账号" }),
-    ).toBeInTheDocument();
-    expect(input).toHaveValue("未保存的新名称");
-
-    fireEvent.click(
-      within(renameDialog).getByRole("button", { name: "关闭对话框" }),
-    );
-    fireEvent.click(
-      within(
-        await screen.findByRole("dialog", { name: "确认操作" }),
-      ).getByRole("button", { name: "放弃修改" }),
-    );
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "重命名账号" }),
-      ).not.toBeInTheDocument(),
-    );
   });
 });

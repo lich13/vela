@@ -17,7 +17,6 @@ use std::time::Duration;
 use tauri::Emitter;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-pub const REPOSITORY_URL: &str = "https://github.com/lich13/vela";
 pub const RELEASES_URL: &str = "https://github.com/lich13/vela/releases";
 /// Told to the windows whenever a check answers.
 pub const EVENT: &str = "app-update";
@@ -43,21 +42,12 @@ const RELAUNCH_FRESH_SECS: u64 = 60 * 60;
 pub struct Info {
     pub has_update: bool,
     pub latest_version: Option<String>,
-    /// The release notes as the feed gives them.
-    pub notes: Option<String>,
-    /// When the release was published, in RFC 3339.
-    pub date: Option<String>,
 }
 impl Info {
     fn of(update: Option<&Update>) -> Self {
         update.map_or_else(Self::default, |update| Self {
             has_update: true,
             latest_version: Some(update.version.clone()),
-            notes: update.body.clone().filter(|notes| !notes.trim().is_empty()),
-            date: update
-                .date
-                .and_then(|date| chrono::DateTime::from_timestamp(date.unix_timestamp(), 0))
-                .map(|date| date.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
         })
     }
 }
@@ -599,7 +589,9 @@ async fn download(update: &Update, mut progress: impl FnMut(u64, Option<u64>)) -
 }
 
 /// Downloads and verifies the release the last check found, and keeps it
-/// until `install_update` is called. Nothing of the running app changes.
+/// until `install_update` is called. Nothing of the running app changes. No
+/// platform's CLI is updated meanwhile: the restart that follows would cut it
+/// off.
 #[tauri::command]
 pub(crate) async fn download_update(
     app: tauri::AppHandle,
@@ -609,6 +601,7 @@ pub(crate) async fn download_update(
 ) -> Result<()> {
     let service = service.inner().clone();
     let update = service.ready(&r, &version)?;
+    let _turn = crate::agent_update::hold_for_vela()?;
     if !service.change(&app, |stage| stage.begin_download(&version))? {
         return Ok(());
     }
@@ -646,6 +639,8 @@ pub(crate) async fn install_update(
 ) -> Result<()> {
     let r = r.inner().clone();
     let service = service.inner().clone();
+    // One begun since the download has it wait, for a later restart.
+    let _turn = crate::agent_update::hold_for_vela()?;
     let (update, bytes) = service.change(&app, |stage| stage.take(&version))?;
     let data = r.data.clone();
     let note = Note {
@@ -708,10 +703,6 @@ pub(crate) fn get_app_update(
     service: tauri::State<'_, Arc<Service>>,
 ) -> View {
     service.view(window.label() == "main")
-}
-
-pub fn open_repository() -> Result<()> {
-    open::that(REPOSITORY_URL).map_err(|_| AppError::new(code::OPEN, "无法打开 GitHub"))
 }
 
 pub fn open_releases() -> Result<()> {
@@ -1069,7 +1060,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(Info::default()).unwrap(),
-            serde_json::json!({"hasUpdate": false, "latestVersion": null, "notes": null, "date": null})
+            serde_json::json!({"hasUpdate": false, "latestVersion": null})
         );
     }
 

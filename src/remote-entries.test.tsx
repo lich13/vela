@@ -174,11 +174,21 @@ it("a server lost and back before it ever showed offline is read again, once", a
   expect(calls("get_login")).toHaveLength(2);
 });
 
+/** Leaves the name of a server not added yet in the window. */
+const draftServer = async () => {
+  answer("list_ssh_hosts", () => []);
+  await userEvent.click(screen.getByLabelText("当前实例：东京"));
+  await userEvent.click(screen.getByRole("button", { name: "管理实例" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "添加服务器" }),
+  );
+  await userEvent.type(screen.getByLabelText("名称"), "大阪");
+};
+
 it("a server back before it ever showed offline leaves the window with an unsaved edit as it is", async () => {
   renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
-  await userEvent.click(screen.getByRole("button", { name: /^设置/ }));
-  await userEvent.click(await screen.findByRole("button", { name: "浅色" }));
+  await draftServer();
   render(<QuickPanel />);
   await waitFor(() => expect(calls("get_state")).toHaveLength(2));
 
@@ -187,18 +197,13 @@ it("a server back before it ever showed offline leaves the window with an unsave
   // The quick panel holds no edit and reads again; the window stays.
   await waitFor(() => expect(calls("get_state")).toHaveLength(3));
   expect(calls("get_login")).toHaveLength(1);
-  expect(
-    within(screen.getByRole("dialog", { name: "设置" })).getByRole("button", {
-      name: "浅色",
-    }),
-  ).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByLabelText("名称")).toHaveValue("大阪");
 });
 
 it("a server that comes back leaves the window with an unsaved edit as it is, and the quick panel reads again", async () => {
   renderAccounts();
   await screen.findAllByRole("button", { name: /^切换到 / });
-  await userEvent.click(screen.getByRole("button", { name: /^设置/ }));
-  await userEvent.click(await screen.findByRole("button", { name: "浅色" }));
+  await draftServer();
   render(<QuickPanel />);
   // Only the window reads the login; both read the accounts.
   await waitFor(() => expect(calls("get_state")).toHaveLength(2));
@@ -207,17 +212,14 @@ it("a server that comes back leaves the window with an unsaved edit as it is, an
   act(() => setInstanceState(instances("m1")));
   await waitFor(() => expect(calls("get_state")).toHaveLength(3));
   expect(calls("get_login")).toHaveLength(1);
-  expect(
-    within(screen.getByRole("dialog", { name: "设置" })).getByRole("button", {
-      name: "浅色",
-    }),
-  ).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByLabelText("名称")).toHaveValue("大阪");
 
   // With the edit gone, the next return starts the window over as well.
-  await userEvent.click(screen.getByRole("button", { name: "保存设置" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "设置" })).not.toBeInTheDocument(),
+  await userEvent.click(screen.getByRole("button", { name: "取消" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "放弃修改" }),
   );
+  await screen.findByRole("dialog", { name: "管理实例" });
   act(() => setInstanceState(away("offline")));
   act(() => setInstanceState(instances("m1")));
   await waitFor(() => expect(calls("get_login")).toHaveLength(2));
@@ -312,7 +314,6 @@ it("the look and the notification switch stay this machine's", async () => {
 
   await userEvent.click(screen.getByRole("button", { name: /^设置/ }));
   await userEvent.click(await screen.findByRole("button", { name: "浅色" }));
-  await userEvent.click(screen.getByRole("button", { name: "保存设置" }));
   await waitFor(() =>
     expect(mock.local).toHaveBeenCalledWith("set_preferences", {
       preferences: { ...own, theme: "light" },

@@ -1876,16 +1876,38 @@ fn the_overview_is_told_what_the_menu_holds_and_whether_it_was_ever_asked() {
 fn the_overview_asks_every_client_of_the_instance_it_was_for_or_none() {
     let mut state = TrayState::default();
     state.apply_instances(&showing(instances::LOCAL));
-    let begun = state.begin_asking(instances::LOCAL).unwrap();
+    let begun = state.begin_asking(instances::LOCAL, None).unwrap();
     assert_eq!(begun.len(), CLIENTS.len());
     // Whatever is shown by the time each is asked, it is this machine's.
     assert!(begun.iter().all(|(_, of, _)| of == instances::LOCAL));
 
     // Shown since, the server is not asked in this machine's place.
     state.apply_instances(&showing("srv-1"));
-    let error = state.begin_asking(instances::LOCAL).unwrap_err();
+    let error = state.begin_asking(instances::LOCAL, None).unwrap_err();
     assert_eq!(error.code, code::STALE);
     assert!(!state.any_reading());
+}
+
+#[test]
+fn an_accounts_page_asks_its_own_client_alone() {
+    let mut state = TrayState::default();
+    state.apply_instances(&showing(instances::LOCAL));
+    let begun = state.begin_asking(instances::LOCAL, Some(Client::Pi));
+    let begun: Vec<_> = begun.unwrap().into_iter().map(|(c, ..)| c).collect();
+    assert_eq!(begun, [Client::Pi]);
+    let read = state.official(instances::LOCAL).clients;
+    let reading: Vec<_> = read.iter().filter(|c| c.reading).collect();
+    assert_eq!(reading.len(), 1);
+    assert_eq!(reading[0].client, Client::Pi);
+    // Still being asked: left to answer, and the others are asked all the same.
+    let again = state.begin_asking(instances::LOCAL, Some(Client::Pi));
+    assert!(again.unwrap().is_empty());
+    let rest = state.begin_asking(instances::LOCAL, None).unwrap();
+    assert_eq!(rest.len(), CLIENTS.len() - 1);
+    // Not in the place of a server shown since.
+    state.apply_instances(&showing("srv-1"));
+    let error = state.begin_asking(instances::LOCAL, Some(Client::Pi));
+    assert_eq!(error.unwrap_err().code, code::STALE);
 }
 
 #[test]

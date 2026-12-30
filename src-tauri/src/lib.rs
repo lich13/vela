@@ -462,11 +462,6 @@ async fn check_for_updates(
 }
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn open_github() -> Result<()> {
-    update::open_repository()
-}
-#[cfg(feature = "desktop")]
-#[tauri::command]
 fn open_update_release() -> Result<()> {
     update::open_releases()
 }
@@ -1118,7 +1113,6 @@ pub fn run() {
             update::get_app_update,
             update::download_update,
             update::install_update,
-            open_github,
             open_update_release,
             main_window::frontend_ready
         ])
