@@ -1084,6 +1084,7 @@ struct PanelHeader: View, Equatable {
             }
             .buttonStyle(PanelButton(palette: palette, kind: freeze.frozen ? .primary : .filled))
             .disabled(freeze.disabled)
+            .fixedSize()
             if !instances.isEmpty { instanceMenu }
             HStack(spacing: 0) {
                 Button(action: { store.dispatch("togglePinned") }) {
@@ -1397,8 +1398,12 @@ struct SpeedDial: View {
                         .font(.panel(.xs))
                         .foregroundColor(palette.muted)
                     HStack(alignment: .firstTextBaseline, spacing: 1) {
+                        // A word in place of a number keeps between the marks.
                         Text(dial.reading).font(.panel(.lg, .semibold).monospacedDigit())
                             .foregroundColor(palette.ink)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(width: dial.unit.isEmpty ? 56 : nil)
                         Text(dial.unit).font(.panel(.xs)).foregroundColor(palette.muted)
                     }
                 }
@@ -1580,6 +1585,8 @@ struct LongWaits: View, Equatable {
                 }
                 Text("\(wait.phaseText) · \(wait.timingText)")
                     .foregroundColor(palette.muted)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let received = wait.receivedText, let rate = wait.rateText {
                     Text("\(received) · \(rate)").foregroundColor(palette.muted)
                 }
@@ -1739,10 +1746,15 @@ struct ProviderRow: View, Equatable {
         Button(action: {
             store.act(byQueue ? "toggleProviderQueue" : "selectProvider", ["id": provider.id])
         }) {
-            Text(byQueue ? provider.queueLabel : provider.selectLabel)
-                .font(.panel(.sm, .medium))
-                .foregroundColor(inUse ? palette.accent : palette.ink)
-                .frame(width: 42)
+            ZStack {
+                // As wide as any row's, so that they stand in a column.
+                ForEach([t("已入队"), t("未入队"), t("已选择"), t("选择")], id: \.self) { Text($0).hidden() }
+                Text(byQueue ? provider.queueLabel : provider.selectLabel)
+            }
+            .font(.panel(.sm, .medium))
+            .foregroundColor(inUse ? palette.accent : palette.ink)
+            .frame(minWidth: 42)
+            .fixedSize()
         }
         .buttonStyle(PanelButton(palette: palette, kind: inUse ? .tinted : .filled, padding: 5))
         .disabled(busy)
@@ -1766,7 +1778,10 @@ struct ProviderRow: View, Equatable {
                     store.openMain("logs", more)
                 }) {
                     HStack(spacing: 3) {
-                        Text(alert).truncationMode(.tail)
+                        Text(alert)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
                         Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
                     }
                     .foregroundColor(palette.warning)
@@ -1788,29 +1803,49 @@ struct ProviderRow: View, Equatable {
         }
         .font(.panel(.xs, .medium).monospacedDigit())
         .lineLimit(1)
-        .frame(height: 16)
+        .frame(minHeight: 16)
     }
 
+    /// The limits beside the policies, or on a line of their own where the
+    /// words of the language shown leave them no room there.
     private var settings: some View {
-        HStack(spacing: 4) {
-            if provider.showCodexPolicies {
-                policy(t("压缩后"), provider.handoffAfterCompaction, "handoffAfterCompaction")
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                if provider.showCodexPolicies {
+                    policy(t("压缩后"), provider.handoffAfterCompaction, "handoffAfterCompaction")
+                }
+                if provider.showNewThreads {
+                    policy(t("新线程"), provider.takeNewThreads, "takeNewThreads")
+                }
+                if limitsBeside { limits }
+                Spacer(minLength: 0)
+                icon(t("编辑 API"), action: "edit") {
+                    Image(systemName: "square.and.pencil").font(.panel(.sm)).foregroundColor(palette.muted)
+                }
+                icon(t("连接测试"), action: "testing") {
+                    ConnectionTestPulseIcon(color: palette.muted)
+                }
             }
-            if provider.showNewThreads {
-                policy(t("新线程"), provider.takeNewThreads, "takeNewThreads")
-            }
-            limit(provider.concurrencyLabel, "concurrency", provider.maxConcurrency > 0)
-            limit(provider.rpmLabel, "rpm", provider.maxRpm > 0)
-            Spacer(minLength: 0)
-            icon(t("编辑 API"), action: "edit") {
-                Image(systemName: "square.and.pencil").font(.panel(.sm)).foregroundColor(palette.muted)
-            }
-            icon(t("连接测试"), action: "testing") {
-                ConnectionTestPulseIcon(color: palette.muted)
-            }
+            if !limitsBeside { HStack(spacing: 4) { limits } }
         }
         .fixedSize(horizontal: false, vertical: true)
         .disabled(busy)
+    }
+
+    private var limitsBeside: Bool {
+        guard provider.showCodexPolicies, provider.showNewThreads else { return true }
+        let words = [t("压缩后"), t("新线程"), provider.concurrencyLabel, provider.rpmLabel].joined()
+        let font = NSFont.systemFont(ofSize: PanelType.xs.rawValue, weight: .medium)
+        let marks: CGFloat = provider.handoffAfterCompaction || provider.takeNewThreads ? 24 : 0
+        // The padding of the four, what is between them, and the two icons.
+        let around: CGFloat = 4 * 14 + 5 * 4 + 2 * 24 + marks
+        return (words as NSString).size(withAttributes: [.font: font]).width + around <= 354
+    }
+
+    @ViewBuilder
+    private var limits: some View {
+        limit(provider.concurrencyLabel, "concurrency", provider.maxConcurrency > 0)
+        limit(provider.rpmLabel, "rpm", provider.maxRpm > 0)
     }
 
     private func policy(_ label: String, _ on: Bool, _ field: String) -> some View {
@@ -2006,10 +2041,12 @@ struct PanelFooter: View, Equatable {
                 }
             }
             .buttonStyle(PanelButton(palette: palette, padding: 6))
+            .fixedSize()
             Button(t("管理供应商")) {
                 store.openMain("gateway", store.clientId.isEmpty ? [:] : ["clientId": store.clientId])
             }
             .buttonStyle(PanelButton(palette: palette, padding: 6))
+            .fixedSize()
             Spacer(minLength: 4)
             if let controls = controls {
                 if controls.showClamshell { clamshell(controls) }
@@ -2025,7 +2062,10 @@ struct PanelFooter: View, Equatable {
 
     private func clamshell(_ controls: ControlsCardModel) -> some View {
         HStack(spacing: 6) {
-            Text(t("合盖不休眠")).accessibilityHidden(true)
+            Text(t("合盖不休眠"))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .accessibilityHidden(true)
             if controls.clamshellReadError != nil {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.panel(.xs))
@@ -2386,7 +2426,10 @@ struct QuotaSheet: View {
 
     private func cells(_ first: String, _ rest: String...) -> some View {
         HStack {
-            Text(first).foregroundColor(palette.muted).frame(width: 44, alignment: .leading)
+            Text(first)
+                .minimumScaleFactor(0.8)
+                .foregroundColor(palette.muted)
+                .frame(width: 44, alignment: .leading)
             ForEach(Array(rest.enumerated()), id: \.offset) { _, text in
                 Text(text).frame(maxWidth: .infinity, alignment: .trailing)
             }
