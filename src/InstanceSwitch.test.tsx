@@ -1,5 +1,6 @@
 import {
   act,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -216,6 +217,106 @@ it("edits a server in place", async () => {
     }),
   );
   expect(await dialog.findByText("tokyo · 备用 tokyo-lan")).toBeInTheDocument();
+});
+
+/** What is under the pointer, once asked for there. */
+const under = (on: Element) => {
+  fireEvent.contextMenu(on);
+  const menu = document.querySelector<HTMLElement>(".context-menu")!;
+  const items = [...menu.querySelectorAll("button")];
+  return {
+    names: items.map((item) => item.textContent),
+    item: (name: string) => within(menu).getByRole("button", { name }),
+  };
+};
+
+it("writes a server's name over in place, and keeps a refused one there with why", async () => {
+  serve({ machines: [{ ...tokyo, fallbackHost: "tokyo-lan" }] });
+  const user = userEvent.setup();
+  const dialog = await manage(user);
+  await waitFor(() => expect(calls("get_instances")).toHaveLength(1));
+  // Changed by another window: it is read again, and Enter saves it then.
+  commit({});
+  await user.dblClick(dialog.getByText("东京"));
+  await user.keyboard("机房{Enter}");
+  expect(await dialog.findByRole("alert")).toHaveTextContent(
+    "实例列表已更新，请重试",
+  );
+  expect(dialog.getByLabelText("重命名 东京")).toHaveValue("机房");
+  await waitFor(() => expect(calls("get_instances")).toHaveLength(2));
+  await user.keyboard("{Enter}");
+  expect(await dialog.findByText("机房")).toBeInTheDocument();
+  expect(calls("save_instance").at(-1)).toEqual([
+    "save_instance",
+    {
+      expectedRevision: "r2",
+      machine: { ...tokyo, name: "机房", fallbackHost: "tokyo-lan" },
+    },
+  ]);
+  expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("offers what can be done with a server under the pointer", async () => {
+  serve({
+    machines: [tokyo, { ...tokyo, id: "m2", name: "大阪", sshHost: "osaka" }],
+    active: "m2",
+    connection: connection("connected"),
+  });
+  const user = userEvent.setup();
+  const dialog = await manage(user);
+  const all = ["测试连接", "重命名", "编辑", "复制 SSH 别名", "删除"];
+  expect(under(dialog.getByText("大阪")).names).toEqual(all);
+  const menu = under(dialog.getByText("东京"));
+  expect(menu.names).toEqual(["切换", ...all]);
+
+  await user.click(menu.item("测试连接"));
+  expect(await dialog.findByRole("status")).toHaveTextContent(
+    "「东京」连接成功，服务器版本 v0.41.0",
+  );
+  expect(calls("test_instance")).toEqual([
+    [
+      "test_instance",
+      { kind: "linux", sshHost: "tokyo", fallbackHost: null, useSudo: false },
+    ],
+  ]);
+  await user.click(under(dialog.getByText("东京")).item("复制 SSH 别名"));
+  await waitFor(() =>
+    expect(dialog.getByRole("status")).toHaveTextContent("已复制 tokyo"),
+  );
+  expect(await navigator.clipboard.readText()).toBe("tokyo");
+  await user.click(under(dialog.getByText("东京")).item("重命名"));
+  expect(dialog.getByLabelText("重命名 东京")).toHaveFocus();
+  await user.keyboard("{Escape}");
+  await user.click(under(dialog.getByText("东京")).item("编辑"));
+  expect(dialog.getByLabelText("名称")).toHaveFocus();
+  await user.click(dialog.getByRole("button", { name: "取消" }));
+
+  await user.click(under(dialog.getByText("东京")).item("切换"));
+  await waitFor(() => expect(currentInstance()).toBe("m1"));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("offers the servers, and a lost one again, under the pointer on the instance shown", async () => {
+  serve({
+    active: "m1",
+    machines: [tokyo],
+    connection: connection("offline", "连接已断开"),
+  });
+  const user = userEvent.setup();
+  render(<InstanceSwitch confirm={confirm} />);
+  const shown = () => screen.getByLabelText("当前实例：东京");
+  const menu = under(shown());
+  expect(menu.names).toEqual(["重试连接", "管理实例"]);
+  await user.click(menu.item("重试连接"));
+  await waitFor(() =>
+    expect(screen.getByRole("status")).toHaveTextContent("已连接"),
+  );
+  const connected = under(shown());
+  expect(connected.names).toEqual(["管理实例"]);
+  await user.click(connected.item("管理实例"));
+  expect(
+    await screen.findByRole("dialog", { name: "管理实例" }),
+  ).toBeInTheDocument();
 });
 
 it("offers the aliases of the SSH configuration and saves the ones chosen", async () => {

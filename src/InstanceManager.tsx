@@ -1,13 +1,25 @@
 import { tr } from "./i18n";
 import { useEffect, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  ArrowRightLeft,
+  Copy,
+  Pencil,
+  Plug,
+  Plus,
+  Settings2,
+  Trash2,
+} from "lucide-react";
 import { command } from "./bridge";
 import type { Machine } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
+import { openMenu } from "./context-menu";
+import { copyText } from "./copy";
+import { MenuItem } from "./DetailsMenu";
 import { useDirtyReport } from "./draft-report";
 import { setInstanceState, useInstance } from "./instance";
-import { reloadInstances } from "./InstanceSwitch";
+import { reloadInstances, type Select } from "./InstanceSwitch";
 import Modal from "./Modal";
+import NameInput, { renamedBy } from "./NameInput";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
 import { useWindowDialog } from "./window-dialogs";
@@ -38,7 +50,6 @@ function AliasField({
   hosts,
   optional = false,
   disabled,
-  hint,
   onChange,
 }: {
   label: string;
@@ -47,7 +58,6 @@ function AliasField({
   /** May be left empty: the list then offers not to use one. */
   optional?: boolean;
   disabled: boolean;
-  hint?: string;
   onChange: (value: string) => void;
 }) {
   /** Set once the user picks one of the two; until then the value decides. */
@@ -82,7 +92,6 @@ function AliasField({
           ))}
           <option value={typeIt}>{tr`手动输入…`}</option>
         </select>
-        {hint && <small>{hint}</small>}
       </label>
     );
   return (
@@ -91,7 +100,7 @@ function AliasField({
       <span className="instance-alias">
         <input
           value={value}
-          placeholder={optional ? tr`可留空` : undefined}
+          placeholder={optional ? tr`可留空` : tr`~/.ssh/config 里的 Host`}
           disabled={disabled}
           spellCheck={false}
           autoCapitalize="off"
@@ -116,21 +125,25 @@ function AliasField({
           </button>
         )}
       </span>
-      {hint && <small>{hint}</small>}
     </label>
   );
 }
 
-/** The servers this app can control over SSH: add, edit, test and delete. */
+/** The servers this app can control over SSH: add, name, edit, test and delete. */
 export default function InstanceManager({
+  select,
   close,
   onDirtyChange,
 }: {
+  /** Shows another instance as choosing it in the sidebar does. */
+  select: Select["select"];
   close: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { state } = useInstance();
   const [draft, setDraft] = useState<Draft | null>(null);
+  /** The server whose name is being written over. */
+  const [renaming, setRenaming] = useState("");
   const [savedDraft, setSavedDraft] = useState("");
   /** What is in flight, as the status line shows it. */
   const [busy, setBusy] = useState("");
@@ -141,16 +154,24 @@ export default function InstanceManager({
   useEffect(() => {
     void reloadInstances().catch((e) => setError(errorOf(e).message));
   }, []);
+  /** Reads the list again when it turns out to have changed elsewhere. */
+  const upToDate = async (fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (e) {
+      if (errorOf(e).code === "CONFLICT")
+        await reloadInstances().catch(() => {});
+      throw e;
+    }
+  };
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
     setError("");
     setTested("");
     try {
-      await fn();
+      await upToDate(fn);
     } catch (e) {
       setError(errorOf(e).message);
-      if (errorOf(e).code === "CONFLICT")
-        await reloadInstances().catch(() => {});
     } finally {
       setBusy("");
     }
@@ -206,15 +227,109 @@ export default function InstanceManager({
         }),
       );
     });
+  const editMachine = (machine: Machine) =>
+    edit({ ...machine, fallbackHost: machine.fallbackHost ?? "" });
+  const rename = (machine: Machine) => (name: string) =>
+    upToDate(async () =>
+      setInstanceState(
+        await command("save_instance", {
+          expectedRevision: state.revision,
+          machine: { ...machine, name },
+        }),
+      ),
+    );
+  const items = (machine: Machine) => (
+    <>
+      {machine.id !== state.active && (
+        <MenuItem
+          icon={ArrowRightLeft}
+          disabled={!!busy}
+          onPick={() => {
+            // How that goes is told in the sidebar.
+            close();
+            void select(machine.id);
+          }}
+        >
+          {tr`切换`}
+        </MenuItem>
+      )}
+      <MenuItem
+        icon={Plug}
+        disabled={!!busy}
+        onPick={() =>
+          void run(tr`正在测试连接…`, async () => {
+            const { id: _, name, ...target } = machine;
+            const { version } = await command("test_instance", target);
+            setTested(tr`「${name}」连接成功，服务器版本 v${version}`);
+          })
+        }
+      >
+        {tr`测试连接`}
+      </MenuItem>
+      <MenuItem
+        icon={Pencil}
+        disabled={!!busy}
+        onPick={() => setRenaming(machine.id)}
+      >
+        {tr`重命名`}
+      </MenuItem>
+      <MenuItem
+        icon={Settings2}
+        disabled={!!busy}
+        onPick={() => editMachine(machine)}
+      >
+        {tr`编辑`}
+      </MenuItem>
+      <MenuItem
+        icon={Copy}
+        onPick={() => {
+          setError("");
+          void copyText(machine.sshHost).then(
+            () => setTested(tr`已复制 ${machine.sshHost}`),
+            (e) => setError(errorOf(e).message),
+          );
+        }}
+      >
+        {tr`复制 SSH 别名`}
+      </MenuItem>
+      <MenuItem
+        icon={Trash2}
+        danger
+        disabled={!!busy}
+        onPick={() => void remove(machine)}
+      >
+        {tr`删除`}
+      </MenuItem>
+    </>
+  );
+  const status = (busy || tested) && <p role="status">{busy || tested}</p>;
   if (!draft)
     return (
       <Modal title={tr`管理实例`} close={close} busy={!!busy} compact>
         {state.machines.length ? (
           <ul className="instance-machines" aria-label={tr`服务器`}>
             {state.machines.map((machine) => (
-              <li key={machine.id}>
+              <li
+                key={machine.id}
+                onContextMenu={(e) => openMenu(e, items(machine))}
+              >
                 <div>
-                  <strong>{machine.name}</strong>
+                  {renaming === machine.id ? (
+                    <NameInput
+                      value={machine.name}
+                      label={tr`重命名 ${machine.name}`}
+                      maxLength={64}
+                      save={rename(machine)}
+                      done={() => setRenaming("")}
+                    />
+                  ) : (
+                    <strong
+                      tabIndex={0}
+                      {...renamedBy(() => setRenaming(machine.id))}
+                    >
+                      {machine.name}
+                    </strong>
+                  )}
                   <span>
                     {[
                       machine.kind === "mac" && "Mac",
@@ -230,12 +345,7 @@ export default function InstanceManager({
                   className="icon-button"
                   aria-label={tr`编辑 ${machine.name}`}
                   disabled={!!busy}
-                  onClick={() =>
-                    edit({
-                      ...machine,
-                      fallbackHost: machine.fallbackHost ?? "",
-                    })
-                  }
+                  onClick={() => editMachine(machine)}
                 >
                   <Pencil size={14} />
                 </button>
@@ -252,10 +362,9 @@ export default function InstanceManager({
             ))}
           </ul>
         ) : (
-          <p className="confirmation-message">
-            {tr`还没有服务器。添加后可以经 SSH 查看和操作服务器上的 Vela。`}
-          </p>
+          <p className="confirmation-message">{tr`还没有服务器`}</p>
         )}
+        {status}
         {error && (
           <p className="form-error" role="alert">
             {error}
@@ -314,7 +423,9 @@ export default function InstanceManager({
       >
         <label>
           {tr`名称`}
+          {/* The dialog is open by now: it is no longer the one to focus this. */}
           <input
+            autoFocus
             value={draft.name}
             maxLength={64}
             disabled={!!busy}
@@ -344,7 +455,6 @@ export default function InstanceManager({
           value={draft.sshHost}
           hosts={hosts}
           disabled={!!busy}
-          hint={tr`填 ~/.ssh/config 里的 Host 名称`}
           onChange={(sshHost) => change({ sshHost })}
         />
         <AliasField
@@ -356,7 +466,10 @@ export default function InstanceManager({
           onChange={(fallbackHost) => change({ fallbackHost })}
         />
         {draft.kind === "linux" && (
-          <label className="check-label instance-sudo">
+          <label
+            className="check-label instance-sudo"
+            title={tr`登录用户不是 root 时勾选`}
+          >
             <input
               type="checkbox"
               checked={draft.useSudo}
@@ -364,10 +477,9 @@ export default function InstanceManager({
               onChange={(e) => change({ useSudo: e.target.checked })}
             />
             {tr`使用 sudo`}
-            <small>{tr`登录用户不是 root 时勾选`}</small>
           </label>
         )}
-        {(busy || tested) && <p role="status">{busy || tested}</p>}
+        {status}
         {error && (
           <p className="form-error" role="alert">
             {error}
