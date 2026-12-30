@@ -240,7 +240,11 @@ export default function Usage({
     (view.entryKey === ownEntryKey || keyOptions.includes(view.entryKey));
   const entryKey = keyKnown ? view.entryKey : "";
   const modelOptions = useMemo(
-    () => (models ?? []).map(({ id }) => id).sort(),
+    () =>
+      (models ?? [])
+        .map(({ id }) => id)
+        .filter((id) => id !== "unknown")
+        .sort(),
     [models],
   );
   const filter = (of: UsageSpan): UsageFilter => ({

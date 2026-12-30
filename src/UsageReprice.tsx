@@ -157,7 +157,7 @@ export function RepriceStatus({
           <progress value={progress.done} max={progress.total || 1} />
         </>
       ) : (
-        <span>{tr`已重算 ${numeric(progress.done)} 个历史请求`}</span>
+        <span>{tr`已重算 ${numeric(progress.done)} 条历史记录`}</span>
       )}
     </div>
   );

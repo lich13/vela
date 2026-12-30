@@ -162,6 +162,18 @@ it("says beside a model that a long context, a faster answer or another's price 
         data: pricing.models["gpt-long"],
       },
       {
+        model: "gpt-quick",
+        name: null,
+        source: "models_dev",
+        matchedModel: "gpt-quick",
+        matchedBy: "exact",
+        data: {
+          input_cost_per_token: "0.000001",
+          input_cost_per_token_fast: "0.000005",
+          output_cost_per_token_fast: "0.000006",
+        },
+      },
+      {
         model: "fixture-alias",
         name: null,
         source: "sub2api",
@@ -170,7 +182,7 @@ it("says beside a model that a long context, a faster answer or another's price 
         data: { input_cost_per_token: "0.000001" },
       },
     ],
-    total: 2,
+    total: 3,
   }));
   render(<Pricing />);
   await screen.findByRole("button", { name: "gpt-long" });
@@ -178,10 +190,12 @@ it("says beside a model that a long context, a faster answer or another's price 
     "title",
     "上下文超过 200K：输入 $3，输出 $4",
   );
-  expect(screen.getByText("fast")).toHaveAttribute(
-    "title",
+  expect(
+    screen.getAllByText("fast").map((tag) => tag.getAttribute("title")),
+  ).toEqual([
     "fast 与 priority 按 2.5 倍计价",
-  );
+    "fast 与 priority：输入 $5，输出 $6",
+  ]);
   expect(screen.getByText("按 gpt-alpha 计价")).toBeInTheDocument();
 });
 
@@ -336,7 +350,7 @@ it("tells what a changed price makes of history, and prices it anew only where t
     reprice: { done: 312, total: 312, finishedAt: 1, error: null },
   };
   act(() => mock.listeners.get("pricing-state")?.(pricing));
-  expect(await screen.findByText("已重算 312 个历史请求")).toBeInTheDocument();
+  expect(await screen.findByText("已重算 312 条历史记录")).toBeInTheDocument();
 
   // Left unasked for, history stays what it was.
   editor = await open("gpt-beta");

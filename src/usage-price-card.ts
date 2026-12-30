@@ -150,16 +150,18 @@ export function formFault(form: PriceForm): string | null {
 /** What else a card has prices for, beside the usual ones: what and how much. */
 export function extrasOf(card: Card): { long?: string; fast?: string } {
   const form = formOf(card);
-  const own = Object.keys(card).filter((key) => priority.test(key));
-  const at = (key: string) => perMillion(card[key]);
+  const own = Object.keys(card).some((key) => priority.test(key));
+  // Each source has its own word for a faster answer.
+  const at = (rate: Rate) =>
+    perMillion(card[`${rate}_priority`] ?? card[`${rate}_fast`]);
   return {
     long:
       form.threshold &&
       tr`上下文超过 ${form.threshold}K：输入 $${form.long.input_cost_per_token || form.rates.input_cost_per_token}，输出 $${form.long.output_cost_per_token || form.rates.output_cost_per_token}`,
     fast: form.fast
       ? tr`fast 与 priority 按 ${form.fast} 倍计价`
-      : own.length > 0
-        ? tr`fast 与 priority：输入 $${at("input_cost_per_token_priority")}，输出 $${at("output_cost_per_token_priority")}`
+      : own
+        ? tr`fast 与 priority：输入 $${at("input_cost_per_token")}，输出 $${at("output_cost_per_token")}`
         : undefined,
   };
 }

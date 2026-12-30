@@ -406,6 +406,13 @@ it("tells how many succeeded and failed behind a rate, those cut short on neithe
     "成功 1,470 · 错误 30",
   );
   expect(screen.getByTitle("没有已知结果的请求")).toHaveTextContent("—");
+  // What named no model cannot be asked for by its name.
+  expect(within(table()).getByText("未知模型").tagName).toBe("TD");
+  expect(
+    within(screen.getByLabelText("模型"))
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["全部模型", "partly"]);
 });
 
 it("keeps the figures of before, dimmed, until those of other filters are read", async () => {

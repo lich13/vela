@@ -125,11 +125,14 @@ const UsageBreakdown = memo(function UsageBreakdown({
             const tone = colour?.(id);
             const label = name(id);
             const tokens = tokenTotal(t.tokens);
+            // The rest summed, and what named no model, have no name to be
+            // asked for by.
+            const listed = id !== "" && id !== "unknown";
             return (
               <tr
                 key={id}
-                className={id ? "is-link" : undefined}
-                onClick={id ? () => onOpen(id) : undefined}
+                className={listed ? "is-link" : undefined}
+                onClick={listed ? () => onOpen(id) : undefined}
               >
                 <td title={label}>
                   {tone && (
@@ -139,7 +142,7 @@ const UsageBreakdown = memo(function UsageBreakdown({
                       aria-hidden="true"
                     />
                   )}
-                  {id ? (
+                  {listed ? (
                     <button
                       type="button"
                       title={tr`查看 ${label} 的请求`}
