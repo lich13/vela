@@ -200,8 +200,8 @@ pub(super) struct Offer {
 impl Service {
     /// What prices are told apart by: the prices, and the model a request is
     /// priced as.
-    fn price_stamp(&self, prices: &pricing::Pricing) -> String {
-        format!("{}:{}", prices.stamp(), self.settings().pricing_model)
+    fn price_stamp(prices: &pricing::Pricing, preference: &str) -> String {
+        format!("{}:{preference}", prices.stamp())
     }
     /// What pricing `scope` anew would come to. Writes nothing.
     pub fn preview_reprice(&self, mut scope: Scope) -> Result<Preview> {
@@ -213,8 +213,8 @@ impl Service {
             Some(config) => self.prices()?.trying(config)?,
             None => self.prices()?.frozen(),
         };
-        let stamp = self.price_stamp(&prices);
         let preference = self.settings().pricing_model;
+        let stamp = Self::price_stamp(&prices, &preference);
         let job = Job {
             pricing: &prices,
             preference: &preference,
@@ -244,11 +244,14 @@ impl Service {
     /// at its end.
     pub fn reprice(&self, token: &str, report: impl Fn(bool) + Send + 'static) -> Result<()> {
         let prices = self.prices()?.frozen();
+        // Held on to as the prices are: what is set from now on is not what
+        // was tried.
+        let preference = self.settings().pricing_model;
         let scope = {
             let offer = self.0.offer.lock();
             let offer = offer
                 .as_ref()
-                .filter(|o| o.token == token && o.prices == self.price_stamp(&prices))
+                .filter(|o| o.token == token && o.prices == Self::price_stamp(&prices, &preference))
                 .ok_or_else(|| failure("价格、设置或重算范围已变化，请重新试算"))?;
             offer.scope.clone()
         };
@@ -260,7 +263,8 @@ impl Service {
         let service = self.clone();
         std::thread::spawn(move || {
             let mut progress = Progress::default();
-            let result = service.price_history(&prices, &scope, &mut progress, &report);
+            let result =
+                service.price_history(&prices, &preference, &scope, &mut progress, &report);
             match result {
                 Ok(()) => *service.0.offer.lock() = None,
                 Err(error) => progress.error = Some(error.message),
@@ -276,15 +280,15 @@ impl Service {
     fn price_history(
         &self,
         prices: &pricing::Pricing,
+        preference: &str,
         scope: &Scope,
         progress: &mut Progress,
         report: &impl Fn(bool),
     ) -> Result<()> {
         let _guard = self.0.backfill_lock.lock();
-        let preference = self.settings().pricing_model;
         let job = Job {
             pricing: prices,
-            preference: &preference,
+            preference,
             scope: Some(scope),
         };
         let rids = self.read(|store| store.records_to_price(&job))?;

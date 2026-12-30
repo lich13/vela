@@ -219,7 +219,14 @@ fn settings_not_saved_are_tried_only() {
 
 #[test]
 fn history_is_priced_anew_by_one_at_a_time() {
-    let (_dir, service, _) = history();
+    let (_dir, service, at) = history();
+    // One that costs more by the model asked for.
+    let other = Attempt {
+        requested_model: Some("fixture-two".into()),
+        ..asked("other", "proxy", "fixture-one", at + 4000, Some("5"))
+    };
+    let other = record("other", "proxy", at + 4000, vec![other]);
+    service.query(|db| db.write_batch(&[other], None)).unwrap();
     let token = service.preview_reprice(Scope::default()).unwrap().token;
     let token = token.unwrap();
     let (told, ended) = mpsc::channel();
@@ -234,9 +241,13 @@ fn history_is_priced_anew_by_one_at_a_time() {
         assert!(second.message.contains("正在重算"));
         let running = service.prices().unwrap().view().reprice.unwrap();
         assert!(running.finished_at.is_none());
+        // What is set meanwhile is not what was tried.
+        let mut settings = service.settings();
+        settings.pricing_model = "request".into();
+        service.configure(settings).unwrap();
     }
     while !ended.recv_timeout(Duration::from_secs(30)).unwrap() {}
-    assert_eq!(cost(&service), "5");
+    assert_eq!(cost(&service), "6");
 }
 
 #[test]

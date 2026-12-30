@@ -152,7 +152,7 @@ pub fn trend(
     // the sum of a day is in no hour of it.
     let slotted = if unit == Unit::Hour { "kind<>1" } else { "1" };
     let sql = format!("{}, panels(panel) AS (VALUES('totals'),('archived'),('series'),('point'))
-      SELECT panel,CASE WHEN panel IN ('series','point') THEN {id} ELSE '' END series,CASE panel WHEN 'point' THEN usage_slot(time,?{of}) ELSE 0 END slot,{}
+      SELECT panel,CASE WHEN panel IN ('series','point') THEN {id} ELSE '' END series,CASE WHEN panel='point' AND m.kind IS NOT NULL THEN usage_slot(time,?{of}) ELSE 0 END slot,{}
       FROM panels LEFT JOIN m ON CASE panel WHEN 'archived' THEN kind=1 WHEN 'point' THEN {slotted} ELSE 1 END
       GROUP BY panel,series,slot HAVING panel='totals' OR count(m.kind)>0",
         cte.replace("m AS (", "m AS MATERIALIZED ("),

@@ -230,14 +230,15 @@ pub fn shorter(id: &str) -> Option<(&str, Option<&'static str>)> {
 /// Fills in the cache prices a card leaves out, which is not the same as the
 /// nothing it may say they cost: with those of the bundled card of the model,
 /// then those `other` source has. One neither has is an input token's
-/// (`Quote::calculate`).
-pub fn complete(model: &str, data: &mut Value, other: impl FnOnce() -> Option<Value>) {
+/// (`Quote::calculate`). A price that is the user's `own` says what it says.
+pub fn complete(model: &str, data: &mut Value, own: bool, other: impl FnOnce() -> Option<Value>) {
     let model = canonical(model);
     if let Some(model) = model.as_deref().filter(|m| premium(m)) {
         // A cache written costs a quarter more than what it is written from.
         // A card of the 5.6 family says nothing where it has not been told.
         let told = rate(data, WRITE);
-        if told.is_none() || model.starts_with("gpt-5.6-") && told.is_some_and(|v| v.is_zero()) {
+        let untold = !own && model.starts_with("gpt-5.6-") && told.is_some_and(|v| v.is_zero());
+        if told.is_none() || untold {
             if let Some(input) = rate(data, INPUT) {
                 set(data, WRITE, input * Decimal::new(125, 2));
             }

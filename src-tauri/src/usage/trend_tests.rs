@@ -218,6 +218,29 @@ fn a_day_kept_as_a_sum_is_in_no_hour_and_told_of() {
 }
 
 #[test]
+fn nothing_is_shown_of_a_time_with_nothing_in_it() {
+    let (_dir, mut db) = store();
+    let start = local_boundary(AT, 0, 0);
+    let filters = [
+        Filter::default(),
+        between(start, start + DAY - 1),
+        between(start - 200 * DAY, start + DAY - 1),
+    ];
+    for f in &filters {
+        let trend = db.trend(f, Split::Model).unwrap();
+        assert!(trend.series.is_empty() && trend.previous.is_none());
+        assert_eq!((trend.totals.requests, trend.archived), (0, 0));
+    }
+    // Nor by the hour of a day kept as a sum only.
+    db.write_batch(&[one("old", local_boundary(AT, 0, 9))], None)
+        .unwrap();
+    db.archive_batch(&["old".into()]).unwrap();
+    let trend = db.trend(&filters[1], Split::Model).unwrap();
+    assert_eq!((trend.unit, trend.archived), (Unit::Hour, 1));
+    assert!(trend.series.iter().all(|s| s.points.is_empty()));
+}
+
+#[test]
 fn the_time_before_is_as_long_and_known_only_after_the_first_record() {
     let (_dir, mut db) = store();
     let at = local_boundary(AT, 0, 9);

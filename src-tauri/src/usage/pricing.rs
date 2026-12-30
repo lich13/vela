@@ -663,8 +663,14 @@ impl Pricing {
     fn look(&self, model: Option<&str>, at: i64) -> (Quote, bool) {
         let s = self.state.read();
         let original = model.unwrap_or("");
+        // A card that says too little to price anything leaves it to the rest
+        // of the name, as it does to an alias.
+        let prices = |quote: &Quote| {
+            let card = quote.data.as_ref();
+            card.is_some_and(|card| quote.source == "models.dev" || complete(card))
+        };
         let (quote, mut declined) = self.listed(&s, original, at);
-        if quote.data.is_some() {
+        if prices(&quote) {
             return (quote, false);
         }
         let mut name = original;
@@ -677,7 +683,8 @@ impl Pricing {
             tier = tier.or(served);
             let mut found;
             (found, declined) = self.listed(&s, name, at);
-            if let Some(data) = &mut found.data {
+            let known = prices(&found);
+            if let Some(data) = found.data.as_mut().filter(|_| known) {
                 data["price_match"] = serde_json::json!({"matchedBy":"suffix","model":found.model});
                 if let Some(tier) = tier {
                     data["price_match"]["tier"] = tier.into();
@@ -797,7 +804,7 @@ impl Pricing {
             };
         };
         let mut data = card.clone();
-        builtin_pricing::complete(&canonical, &mut data, || {
+        builtin_pricing::complete(&canonical, &mut data, source == "fixed", || {
             let (card, _) = self.models_dev.price(&canonical)?;
             Some(crate::models_dev::rates(&card, 0, false)?.0)
         });
@@ -1299,7 +1306,8 @@ impl Quote {
         let long_rate = data
             .get("cache_creation_input_token_cost_above_1hr")
             .and_then(|v| decimal(&number_text(v)));
-        let breakdown = long_rate.is_some_and(|long| long > short_rate.unwrap_or_default());
+        let breakdown = long_rate
+            .is_some_and(|long| self.source == "fixed" || long > short_rate.unwrap_or_default());
         if standard && !breakdown {
             charge(
                 "cache_creation_input_token_cost",
@@ -1525,12 +1533,17 @@ mod tests {
             |input: &str| json!({"input_cost_per_token":input,"output_cost_per_token":"0.01"});
         let p = listing(
             dir.path(),
-            json!({"fixture-nova":card("0.001"),"fixture-nova-mini-fast":card("0.004"),"grok-9.9":card("0.001")}),
+            json!({
+                "fixture-nova":card("0.001"),"fixture-nova-mini-fast":card("0.004"),"grok-9.9":card("0.001"),
+                "fixture-nova-max":{"mode":"chat","max_tokens":1000}
+            }),
         );
         for (model, expected) in [
             ("fixture-nova-2026-08-13", "2"),
             ("vendor/Fixture-Nova-1017-high", "2"),
             ("fixture-nova:thinking", "2"),
+            // Nor is a card a price that tells none.
+            ("fixture-nova-max", "2"),
             // The tier is part of the price still.
             ("vendor/fixture-nova-1017--flex", "1"),
             ("fixture-nova-fast", "4"),
@@ -1651,6 +1664,43 @@ mod tests {
                 "{model}"
             );
         }
+    }
+    #[test]
+    fn a_price_of_the_users_own_costs_what_it_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let card = |write: Value, hour: Value| {
+            json!({
+                "input_cost_per_token":"0.001","output_cost_per_token":"0.01",
+                "cache_creation_input_token_cost":write,
+                "cache_creation_input_token_cost_above_1hr":hour
+            })
+        };
+        let luna = card(json!(0), json!(0));
+        let p = listing(dir.path(), json!({"gpt-5.6-luna":luna}));
+        let written = |hour: u64| Tokens {
+            input: Some(0),
+            output: Some(0),
+            cache_write: Some(1000),
+            cache_write_1h: Some(hour),
+            cache_write_5m: Some(1000 - hour),
+            ..Tokens::default()
+        };
+        let cost = |model: &str, hour: u64| {
+            let quote = p.quote(Some(model));
+            quote.calculate(&written(hour), None).unwrap().cost
+        };
+        // The synced card says nothing where it has not been told.
+        assert_eq!(cost("gpt-5.6-luna", 0), "1.25");
+        set(&p, |c| {
+            c.fixed.insert("gpt-5.6-luna".into(), luna.clone());
+            let shorter = card(json!("0.002"), json!("0.001"));
+            c.fixed.insert("fixture-kept".into(), shorter);
+            let free = card(json!("0.002"), json!(0));
+            c.fixed.insert("fixture-free".into(), free);
+        });
+        assert_eq!(cost("gpt-5.6-luna", 0), "0");
+        assert_eq!(cost("fixture-kept", 400), "1.6");
+        assert_eq!(cost("fixture-free", 400), "1.2");
     }
     #[test]
     fn deepseek_goes_by_the_synced_table_and_its_time_of_day() {
