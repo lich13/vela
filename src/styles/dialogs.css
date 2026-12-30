@@ -69,12 +69,6 @@
   margin-bottom: 20px;
 }
 
-.delete-copy {
-  margin: 0 0 22px;
-  font-size: var(--text-md);
-  overflow-wrap: anywhere;
-}
-
 .device-code {
   text-align: center;
   border: 1px solid var(--line);
@@ -120,11 +114,6 @@
   margin-left: 0;
 }
 
-.settings-groups fieldset {
-  margin: 0;
-  padding: 0;
-}
-
 .settings-groups .form-error {
   margin: 0;
   padding: 0 12px 8px;
@@ -162,23 +151,12 @@
   color: var(--muted);
 }
 
-.settings-save {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 20px;
-  border-top: 1px solid var(--line);
-}
-
-.settings-save .form-error {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-}
-
-.settings-save .primary {
+/* Under all of them, where it is seen whichever of them it is about. */
+.settings-error {
   flex: none;
-  margin-left: auto;
+  margin: 0;
+  padding: 10px 20px;
+  border-top: 1px solid var(--line);
 }
 
 /* A row for each instance, a column for each platform. */
@@ -208,47 +186,15 @@
   font-size: var(--text-sm);
 }
 
-.app-update-chevron {
-  transition: transform 120ms ease;
-}
-
-.app-update-chevron.open {
-  transform: rotate(90deg);
-}
-
-.app-update {
-  display: grid;
-  gap: 10px;
-  padding: 10px 12px;
-  border-top: 1px solid var(--line);
-}
-
-.app-update > * {
-  margin: 0;
-}
-
-.app-update + .group-row {
-  border-top: 1px solid var(--line);
-}
-
-.app-update-notes {
-  max-height: 160px;
-  overflow-y: auto;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
-  font-size: var(--text-sm);
-  line-height: 1.55;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 /* Settings: the platforms' CLIs, under the row that checks them */
 .agent-updates {
   display: grid;
   gap: 2px;
   padding: 4px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.agent-updates + .group-row {
   border-top: 1px solid var(--line);
 }
 
@@ -260,19 +206,6 @@
   padding: 4px 0;
 }
 
-.agent-updates-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 32px;
-}
-
-.agent-updates-head > button:only-child {
-  margin-left: auto;
-}
-
-.agent-updates-instance,
 .agent-updates-empty {
   color: var(--muted);
   font-size: var(--text-sm);
@@ -282,7 +215,7 @@
   display: grid;
   /* The versions are read; the command is copied, so it is the one cut short.
      A note under them is wrapped, and widens none. */
-  grid-template-columns: minmax(96px, auto) 1fr auto auto minmax(0, auto);
+  grid-template-columns: minmax(96px, auto) 1fr auto minmax(0, auto);
   align-items: center;
   gap: 4px 10px;
   padding: 6px 0;
@@ -301,22 +234,9 @@
   white-space: nowrap;
 }
 
-.agent-update-status,
-.agent-update-source {
+.agent-update-status {
   font-size: var(--text-sm);
   white-space: nowrap;
-}
-
-.agent-update-source {
-  color: var(--muted);
-}
-
-.agent-update-status.available {
-  color: var(--accent);
-}
-
-.agent-update-status.upToDate {
-  color: var(--success);
 }
 
 .agent-update-status.unknown {
@@ -329,6 +249,7 @@
 }
 
 .agent-update-action {
+  grid-column: 4;
   display: inline-flex;
   justify-content: flex-end;
   gap: 6px;
@@ -401,27 +322,6 @@
   overflow-wrap: anywhere;
 }
 
-.app-update-progress {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.app-update-progress progress {
-  flex: 1;
-  height: 6px;
-  accent-color: var(--accent);
-}
-
-.app-update-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 /* Shared main-window helpers: FailureRuleDialog */
 .failure-rule-dialog form {
   display: grid;
@@ -477,7 +377,8 @@
   white-space: nowrap;
 }
 
-.instance-machines span {
+.instance-machines strong + span,
+.instance-machines .name-input + span {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   color: var(--muted);
@@ -510,13 +411,18 @@
   width: 16px;
 }
 
-.instance-form [role="status"],
-.instance-form .form-error {
+.instance-machines ~ [role="status"],
+.instance-form :is([role="status"], .form-error) {
   margin: 0;
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
 
+.instance-machines ~ [role="status"] {
+  margin-top: 10px;
+}
+
+.instance-machines ~ [role="status"],
 .instance-form [role="status"] {
   color: var(--muted);
 }

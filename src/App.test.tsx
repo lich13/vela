@@ -41,50 +41,7 @@ import { refreshPage } from "./page-refresh";
 import { providerTestingPreview } from "./provider-testing-preview";
 import { clients } from "./ClientSelection";
 import { setInstanceState } from "./instance";
-import type {
-  AntigravityAuthState,
-  ClaudeAuthState,
-  InstanceState,
-} from "./bridge-contracts";
-const claudeAuth: ClaudeAuthState = {
-  revision: "claude-1",
-  loginPresent: true,
-  loginUnidentified: false,
-  accounts: [
-    {
-      id: "claude-a",
-      name: "Claude 工作账号",
-      email: "w@example.invalid",
-      organization: null,
-      plan: "Max 20x",
-      current: true,
-      expired: false,
-      updatedAt: 1,
-    },
-  ],
-};
-const antigravityAuth: AntigravityAuthState = {
-  revision: "ag-1",
-  oauthPresent: true,
-  oauthEmail: "ag@example.invalid",
-  oauthAuthMethod: "google-oauth",
-  accounts: [
-    {
-      id: "ag-a",
-      name: "Antigravity 账号",
-      email: "ag@example.invalid",
-      sourceType: "google-oauth",
-      current: true,
-      updatedAt: 1,
-      credentialRevision: "ag-cred-1",
-    },
-  ],
-};
-/** Has the commands answer with a Claude and an Antigravity account as well. */
-const withClientAccounts = () => {
-  answer("get_claude_auth_state", () => structuredClone(claudeAuth));
-  answer("get_antigravity_auth_state", () => structuredClone(antigravityAuth));
-};
+import type { InstanceState } from "./bridge-contracts";
 let state: ViewState;
 let doc: ConfigDocument;
 let pendingImports: import("./bridge-contracts").PendingImport[];
@@ -196,17 +153,11 @@ beforeEach(() => {
           return structuredClone(state);
         }
         case "check_for_updates":
-          return {
-            hasUpdate: false,
-            latestVersion: "0.12.1",
-            notes: null,
-            date: null,
-          };
+          return { hasUpdate: false, latestVersion: "0.12.1" };
         case "get_app_update":
           return { update: null, install: null, relaunch: null };
         case "notification_permission":
           return { permission: "granted", error: null };
-        case "open_github":
         case "open_update_release":
           return;
         case "switch_account":
@@ -239,284 +190,276 @@ const openSettings = async (user: UserEvent) => {
 };
 
 describe("settings presentation", () => {
-  it("removes path controls and previews the selected theme immediately", async () => {
+  it("takes the look on as it is chosen, and saves it with what the settings do not show", async () => {
     const user = userEvent.setup();
     renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await openSettings(user);
     expect(screen.queryByText("Codex 配置目录")).not.toBeInTheDocument();
-    expect(screen.queryByText("Claude Code 配置目录")).not.toBeInTheDocument();
     expect(screen.queryByText("Codex CLI 路径")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "浅色" }));
     expect(document.documentElement.dataset.theme).toBe("light");
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith("set_preferences", {
+        preferences: { ...state.preferences, theme: "light" },
+      }),
+    );
     await user.click(screen.getByRole("button", { name: "关闭对话框" }));
-    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    await openSettings(user);
+    expect(screen.getByRole("button", { name: "浅色" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 
-  it("persists the selected theme while retaining hidden path preferences", async () => {
+  it("saves one choice after another, each on top of what is held by then", async () => {
     const user = userEvent.setup();
+    const first = deferred();
+    const put = mocks.command.getMockImplementation()!;
+    let waits = true;
+    answer("set_preferences", async (args) => {
+      if (waits) {
+        waits = false;
+        await first.promise;
+      }
+      return put("set_preferences", args);
+    });
     renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await openSettings(user);
+    const reminders = screen.getByRole("switch", { name: "系统提醒" });
     await user.click(screen.getByRole("button", { name: "浅色" }));
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
-    await waitFor(() =>
-      expect(mocks.command).toHaveBeenCalledWith("set_preferences", {
-        preferences: expect.objectContaining({
-          theme: "light",
-          codexHome: "/test/.codex",
-          cliPath: "",
-        }),
-      }),
-    );
-    expect(document.documentElement.dataset.theme).toBe("light");
-    await openSettings(user);
-    expect(screen.getByRole("button", { name: "浅色" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(reminders);
+    // Both show at once, and the settings can be left meanwhile.
+    expect(reminders).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "关闭对话框" }));
+    // Another window changes something else before the first is through.
+    state.preferences = { ...state.preferences, quotaRefreshSeconds: 90 };
+    await waitFor(() => expect(calls("set_preferences")).toHaveLength(1));
+    await act(async () => first.resolve());
+    await waitFor(() => expect(calls("set_preferences")).toHaveLength(2));
+    expect(calls("set_preferences")[1][1].preferences).toMatchObject({
+      theme: "light",
+      systemNotifications: false,
+    });
+    expect(state.preferences).toMatchObject({
+      theme: "light",
+      systemNotifications: false,
+    });
   });
 
-  it("checks updates and opens the fixed GitHub project", async () => {
+  it("goes back to what is held where a choice is not saved, and saves the next one", async () => {
+    const user = userEvent.setup();
+    const put = mocks.command.getMockImplementation()!;
+    answer("set_preferences", () => {
+      throw { code: "IO", message: "设置无法写入" };
+    });
+    renderAccounts();
+    await screen.findByRole("heading", { name: "账号", level: 1 });
+    await openSettings(user);
+    await user.click(screen.getByRole("switch", { name: "系统提醒" }));
+    // Once, in the settings and not over the page as well.
+    expect(await screen.findByRole("alert")).toHaveTextContent("设置无法写入");
+    expect(screen.getByRole("switch", { name: "系统提醒" })).toBeChecked();
+
+    answer("set_preferences", (args) => put("set_preferences", args));
+    await user.click(screen.getByRole("switch", { name: "自动检查更新" }));
+    await waitFor(() =>
+      expect(state.preferences).toMatchObject({
+        autoCheckUpdates: false,
+        systemNotifications: true,
+      }),
+    );
+    expect(
+      screen.getByRole("switch", { name: "自动检查更新" }),
+    ).not.toBeChecked();
+  });
+
+  it("asks before another language drops what is unsaved", async () => {
+    const user = userEvent.setup();
+    renderAccounts();
+    await screen.findByRole("heading", { name: "账号", level: 1 });
+    await user.click(screen.getByRole("button", { name: "配置" }));
+    fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
+      target: { value: 'model="draft"' },
+    });
+    await openSettings(user);
+    await user.selectOptions(screen.getByLabelText("语言"), "en");
+    const ask = await screen.findByRole("dialog", { name: "确认操作" });
+    expect(ask).toHaveTextContent(
+      "切换语言会重新载入窗口，放弃未保存的修改？",
+    );
+    await user.click(within(ask).getByRole("button", { name: "取消" }));
+    expect(screen.getByLabelText("语言")).toHaveValue("system");
+    expect(calls("set_preferences")).toHaveLength(0);
+  });
+
+  it("checks for a version, and opens what is new in the latest one", async () => {
     const user = userEvent.setup();
     renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await openSettings(user);
     await user.click(screen.getByRole("button", { name: "检查更新" }));
     expect(await screen.findByText("已是最新版本")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "GitHub" }));
-    expect(mocks.command).toHaveBeenCalledWith("open_github");
+    await user.click(screen.getByRole("button", { name: "更新内容" }));
+    expect(mocks.command).toHaveBeenCalledWith("open_update_release");
   });
 
   describe("app update", () => {
-    const newer = {
-      hasUpdate: true,
-      latestVersion: "9.9.0",
-      notes: "- 应用内更新\n- 修复问题",
-      date: "2026-01-01T00:00:00Z",
-    };
-    type Commands = Partial<
-      Record<"download_update" | "install_update", (args: never) => unknown>
-    >;
-    /** Answers the update commands with `view` and `commands`. */
+    const newer = { hasUpdate: true, latestVersion: "9.9.0" };
+    /** Answers the update commands, with `view` held as the window opens. */
     const updates = (
-      commands: Commands,
-      view: unknown = { update: null, install: null, relaunch: null },
+      commands: Partial<
+        Record<"download_update" | "install_update", () => unknown>
+      > = {},
+      install: unknown = null,
     ) => {
-      answer("check_for_updates", () => newer);
-      answer("get_app_update", () => view);
+      answer("get_app_update", () => ({
+        update: newer,
+        install,
+        relaunch: null,
+      }));
       for (const name of ["download_update", "install_update"] as const)
-        answer(name, (args) => commands[name]?.(args as never));
-    };
-    const openRelease = async (user: UserEvent) => {
-      await openSettings(user);
-      await user.click(screen.getByRole("button", { name: "检查更新" }));
-      await user.click(
-        await screen.findByRole("button", { name: /更新到 v9\.9\.0/ }),
-      );
-    };
-    const openUpdate = async (user: ReturnType<typeof userEvent.setup>) => {
-      renderAccounts();
-      await screen.findByRole("heading", { name: "账号", level: 1 });
-      await openRelease(user);
+        answer(name, () => commands[name]?.());
     };
     const moved = (install: unknown) =>
       act(() => mocks.listeners.get("app-update-install")!(install));
-    const confirm = async (
-      user: ReturnType<typeof userEvent.setup>,
-      choice: string,
-    ) => {
-      const ask = await screen.findByRole("dialog", { name: "确认操作" });
-      const text = ask.textContent;
-      await user.click(within(ask).getByRole("button", { name: choice }));
-      await waitFor(() =>
-        expect(
-          screen.queryByRole("dialog", { name: "确认操作" }),
-        ).not.toBeInTheDocument(),
-      );
-      return text;
-    };
+    /** The button over the settings' own, which one press updates with. */
+    const button = (name: string) => screen.findByRole("button", { name });
+    const asked = () => screen.queryByRole("dialog", { name: "确认操作" });
 
-    it("shows the notes, asks first, reports the download and restarts", async () => {
+    it("downloads, installs and restarts with one press in the sidebar, and tells how far that is", async () => {
       const user = userEvent.setup();
-      let finish: () => void = () => {};
+      const downloaded = deferred();
+      const restarted = deferred();
       updates({
-        download_update: () => new Promise<void>((resolve) => (finish = resolve)),
-        install_update: () => new Promise<void>(() => {}),
+        download_update: () => downloaded.promise,
+        install_update: () => restarted.promise,
       });
-      await openUpdate(user);
-      expect(screen.getByText(/应用内更新/)).toHaveClass("app-update-notes");
-      await user.click(screen.getByRole("button", { name: "下载并重新启动" }));
-      const asked = await confirm(user, "下载并重新启动");
-      expect(asked).toContain("会停止网关并重新启动 Vela，进行中的请求会中断");
-      expect(asked).not.toContain("未保存的修改会丢失");
-      await waitFor(() =>
-        expect(mocks.command).toHaveBeenCalledWith("download_update", {
-          version: "9.9.0",
-        }),
-      );
+      renderAccounts();
+      const update = await button("更新到 v9.9.0");
+      expect(update.closest(".sidebar")).not.toBeNull();
+      expect(update).toHaveAttribute("title", "进行中的请求会中断");
+      await user.click(update);
+      expect(asked()).toBeNull();
+      expect(calls("download_update")).toEqual([
+        ["download_update", { version: "9.9.0" }],
+      ]);
+      expect(update).toBeDisabled();
       moved({ phase: "downloading", version: "9.9.0", received: 25, total: 100 });
-      expect(screen.getByRole("button", { name: "下载并重新启动" })).toBeDisabled();
-      expect(screen.getByRole("button", { name: "检查更新" })).toBeDisabled();
+      expect(update).toHaveTextContent("正在下载 25%");
       expect(screen.getByRole("progressbar", { name: "下载进度" })).toHaveAttribute(
         "value",
         "25",
       );
-      expect(screen.getByText("25%")).toBeInTheDocument();
       moved({
         phase: "downloading",
         version: "9.9.0",
         received: 3 * 1024 * 1024,
         total: null,
       });
-      expect(screen.getByText("已下载 3.0 MB")).toBeInTheDocument();
+      expect(update).toHaveTextContent("已下载 3.0 MB");
+      expect(calls("install_update")).toHaveLength(0);
       moved({ phase: "downloaded", version: "9.9.0" });
-      await act(async () => finish());
-      // Nothing unsaved: the restart follows without asking again.
-      await waitFor(() =>
-        expect(mocks.command).toHaveBeenCalledWith("install_update", {
-          version: "9.9.0",
-        }),
-      );
-      expect(screen.queryByRole("dialog", { name: "确认操作" })).not.toBeInTheDocument();
+      await act(async () => downloaded.resolve());
+      // Nothing is unsaved: the restart follows without a question.
+      expect(asked()).toBeNull();
+      expect(calls("install_update")).toEqual([
+        ["install_update", { version: "9.9.0" }],
+      ]);
       moved({ phase: "installing", version: "9.9.0" });
-      expect(screen.getByText("正在安装并重新启动…")).toBeInTheDocument();
+      expect(update).toHaveTextContent("正在重新启动…");
       expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      await act(async () => restarted.resolve());
+    });
+
+    it("asks before the restart where something is unsaved, and keeps it for later when declined", async () => {
+      const user = userEvent.setup();
+      const downloaded = deferred();
+      updates({ download_update: () => downloaded.promise });
+      renderAccounts();
+      await user.click(await button("更新到 v9.9.0"));
+      expect(asked()).toBeNull();
+      // Edited while it downloads.
+      await user.click(screen.getByRole("button", { name: "配置" }));
+      fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
+        target: { value: 'model="draft"' },
+      });
+      moved({ phase: "downloaded", version: "9.9.0" });
+      await act(async () => downloaded.resolve());
+      const answerAsked = async (choice: string) => {
+        const ask = await screen.findByRole("dialog", { name: "确认操作" });
+        expect(ask).toHaveTextContent(
+          "更新已下载，重新启动会丢弃未保存的修改。",
+        );
+        await user.click(within(ask).getByRole("button", { name: choice }));
+        await waitFor(() => expect(asked()).toBeNull());
+      };
+      await answerAsked("取消");
+      expect(calls("install_update")).toHaveLength(0);
+      expect(screen.getByLabelText("TOML 编辑器")).toHaveValue('model="draft"');
+
+      const restart = await button("重新启动");
+      expect(restart).toBeEnabled();
+      await user.click(restart);
+      await answerAsked("重新启动");
+      await waitFor(() => expect(calls("install_update")).toHaveLength(1));
+    });
+
+    it("tells why an update stopped, and tries it again", async () => {
+      const user = userEvent.setup();
+      updates({
+        download_update: () => {
+          throw { code: "BUSY", message: "平台 CLI 正在更新，完成后才能更新 Vela" };
+        },
+      });
+      renderAccounts();
+      await user.click(await button("更新到 v9.9.0"));
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "平台 CLI 正在更新，完成后才能更新 Vela",
+      );
+      updates();
+      await user.click(await button("重试更新"));
+      await waitFor(() => expect(calls("install_update")).toHaveLength(1));
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
 
-    it("does nothing when the restart is not confirmed", async () => {
+    it("has the same button in the settings, wherever the download was begun", async () => {
       const user = userEvent.setup();
-      updates({});
-      await openUpdate(user);
-      await user.click(screen.getByRole("button", { name: "下载并重新启动" }));
-      await confirm(user, "取消");
-      expect(mocks.command).not.toHaveBeenCalledWith(
-        "download_update",
-        expect.anything(),
-      );
-      expect(screen.getByRole("button", { name: "下载并重新启动" })).toBeEnabled();
-    });
-
-    it("says unsaved edits are lost, and asks again for those made during the download", async () => {
-      const user = userEvent.setup();
-      let finish: () => void = () => {};
-      updates({
-        download_update: () => new Promise<void>((resolve) => (finish = resolve)),
-      });
-      await openUpdate(user);
-      // An edit in the settings themselves.
-      await user.click(screen.getByRole("checkbox", { name: "自动检查更新" }));
-      await user.click(screen.getByRole("button", { name: "下载并重新启动" }));
-      expect(await confirm(user, "取消")).toContain("未保存的修改会丢失");
-
-      await user.click(screen.getByRole("checkbox", { name: "自动检查更新" }));
-      await user.click(screen.getByRole("button", { name: "下载并重新启动" }));
-      expect(await confirm(user, "下载并重新启动")).not.toContain(
-        "未保存的修改会丢失",
-      );
-      moved({ phase: "downloading", version: "9.9.0", received: 1, total: 4 });
-      // Edited while it downloads.
-      await user.click(screen.getByRole("checkbox", { name: "自动检查更新" }));
-      moved({ phase: "downloaded", version: "9.9.0" });
-      await act(async () => finish());
-      const asked = await confirm(user, "取消");
-      expect(asked).toContain("更新已下载");
-      expect(asked).toContain("未保存的修改会丢失");
-      expect(mocks.command).not.toHaveBeenCalledWith(
-        "install_update",
-        expect.anything(),
-      );
-      expect(screen.getByRole("checkbox", { name: "自动检查更新" })).not.toBeChecked();
-      expect(screen.getByText("已下载，重新启动后完成更新")).toBeInTheDocument();
-      // Kept for later: restarting from it always asks.
-      await user.click(screen.getByRole("checkbox", { name: "自动检查更新" }));
-      await user.click(screen.getByRole("button", { name: "重新启动并安装" }));
-      expect(await confirm(user, "重新启动")).not.toContain("未保存的修改会丢失");
-      await waitFor(() =>
-        expect(mocks.command).toHaveBeenCalledWith("install_update", {
-          version: "9.9.0",
-        }),
-      );
-    });
-
-    it("shows where an install stands after the settings are closed and opened again", async () => {
-      const user = userEvent.setup();
-      updates({ download_update: () => new Promise<void>(() => {}) });
-      await openUpdate(user);
-      // The check tells every window, as the app does.
-      act(() => mocks.listeners.get("app-update")!(newer));
-      await user.click(screen.getByRole("button", { name: "下载并重新启动" }));
-      await confirm(user, "下载并重新启动");
-      moved({ phase: "downloading", version: "9.9.0", received: 50, total: 100 });
-      await user.click(screen.getByRole("button", { name: "关闭对话框" }));
+      updates();
+      renderAccounts();
+      await button("更新到 v9.9.0");
       await openSettings(user);
-      // Open on its own, and no second download can start.
-      expect(screen.getByRole("button", { name: /更新到 v9\.9\.0/ })).toHaveAttribute(
-        "aria-expanded",
-        "true",
-      );
-      expect(screen.getByText("50%")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "下载并重新启动" })).toBeDisabled();
+      const settings = () =>
+        within(screen.getByRole("dialog", { name: "设置" }));
+      expect(
+        settings().getByRole("button", { name: "更新到 v9.9.0" }),
+      ).toBeEnabled();
+      moved({ phase: "downloading", version: "9.9.0", received: 50, total: 100 });
+      expect(
+        settings().getByRole("button", { name: /^正在下载 50%/ }),
+      ).toBeDisabled();
+      expect(settings().getByRole("button", { name: "检查更新" })).toBeDisabled();
+      // Failed on its own, as from before the window opened.
       moved({
         phase: "failed",
         version: "9.9.0",
         error: "下载更新失败，请检查网络后重试",
       });
-      await user.click(screen.getByRole("button", { name: "关闭对话框" }));
-      await openSettings(user);
-      expect(await screen.findByRole("alert")).toHaveTextContent(
+      expect(settings().getByRole("alert")).toHaveTextContent(
         "下载更新失败，请检查网络后重试",
       );
-      expect(screen.getByRole("button", { name: "下载并重新启动" })).toBeEnabled();
+      expect(
+        settings().getByRole("button", { name: "重试更新" }),
+      ).toBeEnabled();
     });
 
     it("picks up an install the app holds when the window opens", async () => {
-      const user = userEvent.setup();
-      updates(
-        {},
-        {
-          update: newer,
-          install: { phase: "downloaded", version: "9.9.0" },
-          relaunch: null,
-        },
-      );
+      updates({}, { phase: "downloaded", version: "9.9.0" });
       renderAccounts();
-      await screen.findByRole("img", { name: "新版本 v9.9.0" });
-      await openSettings(user);
-      expect(
-        await screen.findByText("已下载，重新启动后完成更新"),
-      ).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "重新启动并安装" })).toBeEnabled();
-    });
-
-    it("keeps the release page after a failed update", async () => {
-      const user = userEvent.setup();
-      updates({
-        download_update: () => {
-          throw { code: "UPDATE", message: "更新包签名校验失败，已停止更新" };
-        },
-      });
-      await openUpdate(user);
-      await user.click(screen.getByRole("button", { name: "下载并重新启动" }));
-      await confirm(user, "下载并重新启动");
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        "更新包签名校验失败，已停止更新",
-      );
-      expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "下载并重新启动" })).toBeEnabled();
-      await user.click(screen.getByRole("button", { name: "在 GitHub 查看" }));
-      expect(mocks.command).toHaveBeenCalledWith("open_update_release");
-    });
-
-    it("marks the version in the sidebar from a check made before the window opened", async () => {
-      const user = userEvent.setup();
-      updates({}, { update: newer, install: null, relaunch: null });
-      renderAccounts();
-      const dot = await screen.findByRole("img", { name: "新版本 v9.9.0" });
-      expect(dot).toHaveAttribute("title", "新版本 v9.9.0");
-      await openSettings(user);
-      // The settings page has the release without checking again.
-      expect(
-        await screen.findByRole("button", { name: /更新到 v9\.9\.0/ }),
-      ).toBeInTheDocument();
+      expect(await button("重新启动")).toBeEnabled();
       expect(mocks.command).not.toHaveBeenCalledWith("check_for_updates");
     });
 
@@ -527,67 +470,28 @@ describe("settings presentation", () => {
       await screen.findByRole("heading", { name: "账号", level: 1 });
       await waitFor(() => expect(mocks.listeners.has("app-update")).toBe(true));
       act(() => mocks.listeners.get("app-update")!(newer));
-      expect(screen.getByRole("img", { name: "新版本 v9.9.0" })).toBeInTheDocument();
+      expect(await button("更新到 v9.9.0")).toBeInTheDocument();
       await act(async () =>
         late.resolve({
-          update: { ...newer, hasUpdate: false, latestVersion: "0.60.0" },
+          update: { hasUpdate: false, latestVersion: "0.60.0" },
           install: null,
           relaunch: null,
         }),
       );
-      expect(screen.getByRole("img", { name: "新版本 v9.9.0" })).toBeInTheDocument();
+      expect(await button("更新到 v9.9.0")).toBeInTheDocument();
     });
 
-    it("tells what the update before this launch came to", async () => {
-      updates(
-        {},
-        {
-          update: null,
-          install: null,
-          relaunch: { version: "9.9.0", error: null },
-        },
-      );
+    it.each([
+      [null, "已更新到 v9.9.0"],
+      ["安装更新失败，仍在使用当前版本", "安装更新失败，仍在使用当前版本"],
+    ])("tells what the update before this launch came to, failing with %s", async (error, told) => {
+      answer("get_app_update", () => ({
+        update: null,
+        install: null,
+        relaunch: { version: "9.9.0", error },
+      }));
       renderAccounts();
-      expect(await screen.findByText("已更新到 v9.9.0")).toBeInTheDocument();
-    });
-
-    it("shows why the update before this launch failed", async () => {
-      updates(
-        {},
-        {
-          update: null,
-          install: null,
-          relaunch: { version: "9.9.0", error: "安装更新失败，仍在使用当前版本" },
-        },
-      );
-      renderAccounts();
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        "安装更新失败，仍在使用当前版本",
-      );
-    });
-
-    it("saves the automatic check alone and asks before dropping it", async () => {
-      const user = userEvent.setup();
-      renderAccounts();
-      await screen.findByRole("heading", { name: "账号", level: 1 });
-      await openSettings(user);
-      const toggle = screen.getByRole("checkbox", { name: "自动检查更新" });
-      expect(toggle).toBeChecked();
-      await user.click(toggle);
-      await user.click(screen.getByRole("button", { name: "关闭对话框" }));
-      const ask = await screen.findByRole("dialog", { name: "确认操作" });
-      expect(ask).toHaveTextContent("放弃未保存的修改？");
-      await user.click(within(ask).getByRole("button", { name: "取消" }));
-      await user.click(screen.getByRole("button", { name: "保存设置" }));
-      await waitFor(() =>
-        expect(mocks.command).toHaveBeenCalledWith("set_preferences", {
-          preferences: expect.objectContaining({
-            autoCheckUpdates: false,
-            theme: "dark",
-            systemNotifications: true,
-          }),
-        }),
-      );
+      expect(await screen.findByText(told)).toBeInTheDocument();
     });
 
     describe("with a server shown", () => {
@@ -609,8 +513,8 @@ describe("settings presentation", () => {
         mocks.local.mockReset();
       };
 
-      it("still marks this app's own update when the server does not answer", async () => {
-        updates({}, { update: newer, install: null, relaunch: null });
+      it("still offers this app's own update when the server does not answer", async () => {
+        updates();
         answer("get_state", () => {
           throw { code: "INSTANCE", message: "无法连接东京" };
         });
@@ -618,9 +522,7 @@ describe("settings presentation", () => {
         setInstanceState(server("offline"));
         const view = renderAccounts();
         try {
-          expect(
-            await screen.findByRole("img", { name: "新版本 v9.9.0" }),
-          ).toBeInTheDocument();
+          expect(await button("更新到 v9.9.0")).toBeInTheDocument();
           // Why, once: neither the page nor the freeze says it as well.
           expect(
             await screen.findByText(`「${tokyo.name}」已离线：无法连接`),
@@ -652,11 +554,11 @@ describe("settings presentation", () => {
           await openSettings(user);
           expect(screen.getByText("正在读取本机设置…")).toBeInTheDocument();
           expect(
-            screen.queryByRole("checkbox", { name: "自动检查更新" }),
+            screen.queryByRole("switch", { name: "自动检查更新" }),
           ).not.toBeInTheDocument();
           await act(async () => ownRead(own));
           expect(
-            await screen.findByRole("checkbox", { name: "自动检查更新" }),
+            await screen.findByRole("switch", { name: "自动检查更新" }),
           ).toBeChecked();
         } finally {
           view.unmount();
@@ -790,8 +692,8 @@ describe("user workflows", () => {
     );
     const close = dialog.getByRole("button", { name: "关闭对话框" });
     expect(close).toBeEnabled();
-    await user.click(dialog.getByRole("button", { name: "删除账号" }));
-    expect(close).toBeDisabled();
+    await user.click(dialog.getByRole("button", { name: "删除" }));
+    expect(dialog.getByRole("button", { name: "取消" })).toBeDisabled();
     await user.click(close);
     await user.keyboard("{Escape}");
     await act(async () => {
@@ -821,6 +723,7 @@ describe("user workflows", () => {
       // This machine alone has nowhere to copy to.
       expect(await items("个人账号")).toEqual([
         "重命名",
+        "复制邮箱",
         "使用官方账号",
         "设备码刷新",
         "删除",
@@ -829,21 +732,19 @@ describe("user workflows", () => {
       // Nor does a server sign in to an account.
       expect(await items("个人账号")).toEqual([
         "重命名",
+        "复制邮箱",
         "使用官方账号",
-        "复制到其他实例",
+        "复制到「本机」",
         "删除",
       ]);
       // An API key is not a login another instance takes.
-      expect(await items("工作账号")).toEqual(["重命名", "删除"]);
+      expect(await items("工作账号")).toEqual(["切换", "重命名", "删除"]);
 
       await user.click(
         within(
           screen.getByText("个人账号").closest<HTMLElement>(".account-row")!,
-        ).getByText("复制到其他实例"),
+        ).getByText("复制到「本机」"),
       );
-      const dialog = within(screen.getByRole("dialog", { name: "复制账号" }));
-      expect(dialog.queryByRole("note")).not.toBeInTheDocument();
-      await user.click(dialog.getByRole("button", { name: "本机" }));
       expect(mocks.command).toHaveBeenCalledWith("copy_account", {
         client: "codex",
         accountId: "a",
@@ -853,75 +754,31 @@ describe("user workflows", () => {
       expect(
         await screen.findByText("「本机」已有此账号，已更新登录"),
       ).toHaveClass("toast");
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     } finally {
       view.unmount();
       setInstanceState(instanceState());
       mocks.local.mockReset();
     }
   });
-  it("asks before a client switch drops the rename draft of the Claude or the Antigravity accounts", async () => {
+  it("writes the name of a Codex account over in place, and tells there why it was refused", async () => {
     const user = userEvent.setup();
-    withClientAccounts();
+    answer("rename_account", () => {
+      throw { code: "NAME", message: "名称已被使用" };
+    });
     renderAccounts();
-    await screen.findByRole("heading", { name: "账号", level: 1 });
-    const client = (name: string) =>
-      within(screen.getByRole("navigation", { name: "客户端" })).getByRole(
-        "button",
-        { name },
-      );
-    const draft = async (account: string) => {
-      await user.click(
-        within(
-          (await screen.findByText(account)).closest<HTMLElement>(
-            ".account-row",
-          )!,
-        ).getByText("重命名"),
-      );
-      const input = within(
-        await screen.findByRole("dialog", { name: "重命名账号" }),
-      ).getByLabelText("新名称");
-      await user.type(input, "（草稿）");
-      return input;
-    };
-    const decide = async (choice: "取消" | "放弃修改") => {
-      const confirm = await screen.findByRole("dialog", { name: "确认操作" });
-      expect(confirm).toHaveTextContent("切换客户端会丢弃未保存的表单。");
-      await user.click(within(confirm).getByRole("button", { name: choice }));
-      await waitFor(() =>
-        expect(
-          screen.queryByRole("dialog", { name: "确认操作" }),
-        ).not.toBeInTheDocument(),
-      );
-    };
-
-    await user.click(client("Claude Code"));
-    const input = await draft("Claude 工作账号");
-    await user.click(client("Antigravity"));
-    await decide("取消");
-    expect(client("Claude Code")).toHaveAttribute("aria-pressed", "true");
-    expect(input).toHaveValue("Claude 工作账号（草稿）");
-
-    await user.click(client("Antigravity"));
-    await decide("放弃修改");
-    expect(client("Antigravity")).toHaveAttribute("aria-pressed", "true");
-    expect(
-      screen.queryByRole("dialog", { name: "重命名账号" }),
-    ).not.toBeInTheDocument();
-
-    await draft("Antigravity 账号");
-    await user.click(client("Claude Code"));
-    await decide("放弃修改");
-    expect(client("Claude Code")).toHaveAttribute("aria-pressed", "true");
-    expect(await screen.findByText("Claude 工作账号")).toBeInTheDocument();
-
-    await draft("Claude 工作账号");
-    await user.click(client("Codex"));
-    await decide("放弃修改");
-    expect(client("Codex")).toHaveAttribute("aria-pressed", "true");
-    expect(
-      screen.queryByRole("dialog", { name: "重命名账号" }),
-    ).not.toBeInTheDocument();
+    await user.dblClick(await screen.findByText("工作账号"));
+    await user.keyboard("新名称{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("名称已被使用");
+    answer("rename_account", ({ id, name }) => ({
+      ...state,
+      accounts: state.accounts.map((a) => (a.id === id ? { ...a, name } : a)),
+    }));
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("新名称")).toBeInTheDocument();
+    expect(calls("rename_account").at(-1)).toEqual([
+      "rename_account",
+      { id: "b", name: "新名称" },
+    ]);
   });
   it("opens on the overview, and shows a notice whichever page it is on", async () => {
     render(<App />);
@@ -1320,28 +1177,18 @@ describe("user workflows", () => {
         ).getByRole("button", { name: choice }),
       );
 
-    it("closes the settings that would lie over the page, and takes their theme back", async () => {
+    it("closes the settings that would lie over the page", async () => {
       const user = userEvent.setup();
       renderAccounts();
       await screen.findByRole("heading", { name: "账号", level: 1 });
       await openSettings(user);
-      await user.click(screen.getByRole("button", { name: "浅色" }));
-      expect(document.documentElement.dataset.theme).toBe("light");
-
       await send("provider-settings", toProvider);
-      await answerAsked("取消");
-      expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
-      expect(document.documentElement.dataset.theme).toBe("light");
-
-      await send("provider-settings", toProvider);
-      await answerAsked("放弃修改");
       expect(await screen.findByLabelText("base_url")).toBeInTheDocument();
       expect(
         screen.queryByRole("dialog", { name: "设置" }),
       ).not.toBeInTheDocument();
-      expect(document.documentElement.dataset.theme).toBe("dark");
     });
-    it("closes an import, the server list and a copy, and calls a sign-in off", async () => {
+    it("closes an import and the server list, and calls a sign-in off", async () => {
       const user = userEvent.setup();
       answer("start_login", () => ({
         phase: "waiting",
@@ -1418,7 +1265,11 @@ describe("user workflows", () => {
       renderAccounts();
       await user.click(await screen.findByLabelText("管理 工作账号"));
       await user.click(screen.getAllByRole("button", { name: "删除" })[1]);
-      await user.click(await screen.findByRole("button", { name: "删除账号" }));
+      await user.click(
+        within(
+          await screen.findByRole("dialog", { name: "删除账号" }),
+        ).getByRole("button", { name: "删除" }),
+      );
       await send("navigate", "settings");
       expect(
         screen.queryByRole("dialog", { name: "设置" }),
@@ -1445,13 +1296,9 @@ describe("user workflows", () => {
         await screen.findByRole("dialog", { name: "设置" }),
       ).toBeInTheDocument();
       expect(screen.getByLabelText("TOML 编辑器")).toHaveValue('model="draft"');
-      // Asked for again, the settings keep what was changed in them.
-      await user.click(screen.getByRole("button", { name: "浅色" }));
-      await send("navigate", "settings");
       expect(
         screen.queryByRole("dialog", { name: "确认操作" }),
       ).not.toBeInTheDocument();
-      expect(document.documentElement.dataset.theme).toBe("light");
     });
     describe("by a clicked notice", () => {
       const notice = {
@@ -1463,22 +1310,13 @@ describe("user workflows", () => {
       const heading = (name: string) =>
         screen.findByRole("heading", { name, level: 1 });
 
-      it("shows the page of the instance shown, or the app's own", async () => {
+      it("shows the page of the instance shown", async () => {
         renderAccounts();
         await heading("账号");
         await send("notice-target", { ...notice, page: "logs" });
         expect(await heading("日志")).toBeInTheDocument();
         await send("notice-target", { ...notice, page: "accounts" });
         expect(await heading("账号")).toBeInTheDocument();
-        await send("notice-target", {
-          ...notice,
-          instance: null,
-          page: "settings",
-          clientId: null,
-        });
-        expect(
-          await screen.findByRole("dialog", { name: "设置" }),
-        ).toBeInTheDocument();
         expect(calls("select_instance")).toHaveLength(0);
       });
 
@@ -1809,23 +1647,6 @@ describe("quota and notification settings", () => {
       screen.queryByRole("button", { name: "保存刷新设置" }),
     ).not.toBeInTheDocument();
   });
-
-  it("persists the system notification switch with the same preferences save", async () => {
-    const user = userEvent.setup();
-    renderAccounts();
-    await screen.findByRole("heading", { name: "账号", level: 1 });
-    await openSettings(user);
-    const notifications = screen.getByRole("checkbox", { name: "系统提醒" });
-    expect(notifications).toBeChecked();
-    await user.click(notifications);
-    expect(notifications).not.toBeChecked();
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
-    await waitFor(() =>
-      expect(mocks.command).toHaveBeenLastCalledWith("set_preferences", {
-        preferences: expect.objectContaining({ systemNotifications: false }),
-      }),
-    );
-  });
 });
 
 it("shows association errors recorded before frontend event subscriptions", async () => {
@@ -1919,14 +1740,14 @@ describe("window lifecycle and close draft guard", () => {
     );
   });
 
-  it("restores hidden main window before confirming unsaved settings or Antigravity drafts on close", async () => {
+  it("restores a hidden main window before asking about what is unsaved as it closes", async () => {
     const user = userEvent.setup();
     renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
-
-    // Open Settings and modify theme without saving -> dirty dialog draft
-    await openSettings(user);
-    await user.click(screen.getByRole("button", { name: "浅色" }));
+    await user.click(screen.getByRole("button", { name: "配置" }));
+    fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
+      target: { value: 'model="draft"' },
+    });
 
     await act(async () => {
       void mocks.listeners.get("main-close-requested")?.({ hidden: true });
@@ -1958,41 +1779,6 @@ describe("window lifecycle and close draft guard", () => {
     );
     await waitFor(() =>
       expect(mocks.command).toHaveBeenCalledWith("close_main"),
-    );
-  });
-
-  it("confirms before closing Settings modal when non-theme settings are dirty", async () => {
-    const user = userEvent.setup();
-    renderAccounts();
-    await screen.findByRole("heading", { name: "账号", level: 1 });
-
-    await openSettings(user);
-    const settingsDialog = await screen.findByRole("dialog", { name: "设置" });
-    await user.click(within(settingsDialog).getByLabelText("系统提醒"));
-
-    await user.click(
-      within(settingsDialog).getByRole("button", { name: "关闭对话框" }),
-    );
-    const confirmDialog = await screen.findByRole("dialog", {
-      name: "确认操作",
-    });
-    await user.click(
-      within(confirmDialog).getByRole("button", { name: "取消" }),
-    );
-    expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
-
-    await user.click(
-      within(settingsDialog).getByRole("button", { name: "关闭对话框" }),
-    );
-    await user.click(
-      within(
-        await screen.findByRole("dialog", { name: "确认操作" }),
-      ).getByRole("button", { name: "放弃修改" }),
-    );
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "设置" }),
-      ).not.toBeInTheDocument(),
     );
   });
 });

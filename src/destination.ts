@@ -51,7 +51,7 @@ export function noticeDestination({
   clientId,
   providerId,
 }: NoticeTarget): Destination {
-  if (page === "settings" || !clientId) return { page };
+  if (!clientId) return { page };
   if (page === "accounts") return { page, clientId };
   if (page === "logs")
     return { page, event: { id: null, clientId, providerId } };

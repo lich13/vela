@@ -106,10 +106,6 @@ export type AppError = {
 export type UpdateInfo = {
   hasUpdate: boolean;
   latestVersion: string | null;
-  /** The release notes the release feed gives. */
-  notes: string | null;
-  /** When the release was published, RFC 3339. */
-  date: string | null;
 };
 /** Where the install of a release stands, whichever window asked for it. */
 export type AppInstall =

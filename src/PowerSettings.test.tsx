@@ -88,6 +88,6 @@ it("disables management for an isolated native app and hides unsupported devices
   mock.command.mockResolvedValueOnce({ ...initial, supported: false });
   render(<PowerSettings />);
   await waitFor(() =>
-    expect(screen.queryByText("电源助手")).not.toBeInTheDocument(),
+    expect(screen.queryByText("合盖不休眠助手")).not.toBeInTheDocument(),
   );
 });

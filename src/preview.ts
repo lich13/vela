@@ -39,13 +39,8 @@ const previewParams = new URLSearchParams(location.search);
 const previewTheme = previewParams.get("theme");
 /** `?update=1` shows a newer release than this one. */
 const previewUpdate = previewParams.has("update")
-  ? {
-      hasUpdate: true,
-      latestVersion: "9.9.0",
-      notes: "- 应用内直接更新\n- 修复若干问题",
-      date: "2026-01-01T00:00:00Z",
-    }
-  : { hasUpdate: false, latestVersion: "0.12.1", notes: null, date: null };
+  ? { hasUpdate: true, latestVersion: "9.9.0" }
+  : { hasUpdate: false, latestVersion: "0.12.1" };
 let previewInstall: AppInstall | null = null;
 function installMoved(install: AppInstall) {
   previewInstall = install;
@@ -406,7 +401,7 @@ export async function run(
     });
     throw error;
   }
-  if (name === "open_github" || name === "open_update_release") return;
+  if (name === "open_update_release") return;
   if (usageCommands.includes(name)) return usagePreview(name, args, emit);
   if (powerCommands.includes(name)) return powerPreview(name, args, emit);
   if (agentCommands.includes(name)) return agentPreview(name, args);

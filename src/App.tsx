@@ -42,7 +42,11 @@ import LoadFailure from "./LoadFailure";
 import SidebarFreeze, { FreezeProvider } from "./MainFreeze";
 import { AppModal } from "./Modal";
 import Overview from "./Overview";
-import { useOwnPreferences } from "./own-preferences";
+import {
+  useOwnPreferences,
+  usePreferenceChanges,
+  type PreferenceChange,
+} from "./own-preferences";
 import { preferClient } from "./preferred-client";
 import { flushTestPrompt } from "./provider-test-prompt";
 import ProviderImports from "./ProviderImports";
@@ -50,6 +54,7 @@ import QuickJump from "./QuickJump";
 import { shortcut, useShortcuts } from "./shortcuts";
 import { subscriptions } from "./subscriptions";
 import { useTransientError } from "./transient-error";
+import UpdateButton, { UpdateError } from "./UpdateButton";
 import {
   closeWindowDialogs,
   useWindowDialog,
@@ -59,7 +64,6 @@ import {
   errorOf,
   type AppInstall,
   type ClientId,
-  type Preferences,
   type UpdateInfo,
   type ViewState,
 } from "./types";
@@ -95,14 +99,11 @@ const isPage = (name: string): name is Page =>
 const DRAFTS = [
   "gateway",
   "usage",
-  "dialog",
   "accounts",
   "instance",
   "imports",
 ] as const;
 type Draft = (typeof DRAFTS)[number];
-/** Those of the dialogs that lie over whichever page is shown. */
-const OVER_PAGES: readonly Draft[] = ["dialog", "instance"];
 /** What the window is asked when the server it shows comes back. */
 type ShellHandle = { unsaved: () => boolean };
 
@@ -167,9 +168,6 @@ function Shell({
     null,
   );
   const [message, setMessage] = useState("");
-  const [themePreview, setThemePreview] = useState<Preferences["theme"] | null>(
-    null,
-  );
   const [systemDark, setSystemDark] = useState(
     window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
@@ -182,7 +180,9 @@ function Shell({
     state?.error && state.error !== dismissedStateError
       ? said(state.error)
       : "";
-  const bannerError = error || visibleStateError;
+  // What fails while the settings lie over the page is told in them.
+  const settingsShown = settings && !!state;
+  const bannerError = (!settingsShown && error) || visibleStateError;
   const pageRef = useRef(page);
   pageRef.current = page;
   const settingsOpen = useRef(settings);
@@ -217,10 +217,6 @@ function Shell({
   }, []);
   const anyUnsaved = useCallback(() => unsaved(true) || hasDrafts(), [unsaved]);
   const readAgain = useRef(() => {});
-  const settingsCloseDirty = useRef(false);
-  const settingsCloseDraftChanged = useCallback((value: boolean) => {
-    settingsCloseDirty.current = value;
-  }, []);
   const closingMain = useRef(false);
   // Restarting for an update asks first when anything holds an edit.
   useEffect(() => watchDrafts(anyUnsaved), [anyUnsaved]);
@@ -259,10 +255,7 @@ function Shell({
       settleDrafts(tr`切换实例会丢弃未保存的修改。`),
     [unsaved],
   );
-  const closeSettings = () => {
-    setThemePreview(null);
-    setSettings(false);
-  };
+  const closeSettings = () => setSettings(false);
   useWindowDialog(closeSettings);
   // The order in which the window was asked to go somewhere, and the latest
   // of these it went to.
@@ -284,7 +277,8 @@ function Shell({
       const dropped =
         windowDialogsUnsaved() ||
         (stays
-          ? OVER_PAGES.some((name) => drafts.current.has(name))
+          ? // The one that lies over whichever page is shown.
+            drafts.current.has("instance")
           : unsaved());
       if (dropped && !(await confirmAction(question))) return false;
       if (!stays && !(await settleDrafts(question))) return false;
@@ -362,7 +356,7 @@ function Shell({
     async (target: NoticeTarget) => {
       const { instance } = target;
       const to = noticeDestination(target);
-      if (instance === null || instance === currentInstance()) return go(to);
+      if (instance === currentInstance()) return go(to);
       ahead.current = to;
       await switchInstance.current?.(instance);
       // The user stayed, or the server does not answer.
@@ -397,11 +391,9 @@ function Shell({
   );
   const confirmReload = useCallback(
     async () =>
-      !(
-        hasDrafts() ||
-        [...drafts.current].some((name) => name !== "dialog")
-      ) || confirmAction(tr`切换语言会重新载入窗口，放弃未保存的修改？`),
-    [],
+      !anyUnsaved() ||
+      confirmAction(tr`切换语言会重新载入窗口，放弃未保存的修改？`),
+    [anyUnsaved],
   );
   useEffect(() => {
     let disposed = (gone.current = false);
@@ -538,14 +530,25 @@ function Shell({
     return () => clearTimeout(t);
   }, [message]);
 
-  const [preferences, keepPreferences] = useOwnPreferences(
-    state?.preferences,
-    failed,
+  const [saved, keepOwn] = useOwnPreferences(state?.preferences, failed);
+  // Saved on this machine, which is not what a server's pages show.
+  const keep = useCallback(
+    (next: ViewState) => (remote ? keepOwn(next.preferences) : setState(next)),
+    [remote, keepOwn, setState],
   );
-  const selectedTheme = themePreview ?? preferences?.theme ?? "system";
+  const [preferences, choose] = usePreferenceChanges(saved, keep);
+  const changePreferences = (change: PreferenceChange) =>
+    choose(change).then(
+      () => true,
+      (e) => {
+        failed(e);
+        return false;
+      },
+    );
+  const selectedTheme = preferences?.theme ?? "system";
   const theme: "dark" | "light" =
     selectedTheme !== "system" ? selectedTheme : systemDark ? "dark" : "light";
-  const themeKnown = Boolean(preferences || themePreview);
+  const themeKnown = !!preferences;
   useEffect(() => {
     // Starting over for another instance keeps the theme until its state arrives.
     if (themeKnown || !document.documentElement.dataset.theme)
@@ -627,6 +630,10 @@ function Shell({
   };
   const offline = instance.connection.status === "offline";
   const server = instance.machines.find((m) => m.id === instance.active)?.name;
+  const release = appUpdate?.hasUpdate && {
+    version: appUpdate.latestVersion ?? "",
+    install: appInstall,
+  };
   return (
     <div className="app-shell">
       <aside className="sidebar" data-tauri-drag-region="deep">
@@ -657,6 +664,12 @@ function Shell({
         </nav>
         <div className="sidebar-bottom">
           <SidebarFreeze />
+          {release && (
+            <>
+              <UpdateError {...release} />
+              <UpdateButton {...release} />
+            </>
+          )}
           <button
             type="button"
             data-nav="settings"
@@ -667,17 +680,7 @@ function Shell({
           >
             <Settings size={16} />
             {tr`设置`}
-            <span className="version">
-              {appUpdate?.hasUpdate && (
-                <span
-                  className="update-dot"
-                  role="img"
-                  aria-label={tr`新版本 v${appUpdate.latestVersion}`}
-                  title={tr`新版本 v${appUpdate.latestVersion}`}
-                />
-              )}
-              v{version}
-            </span>
+            <span className="version">v{version}</span>
           </button>
         </div>
       </aside>
@@ -740,39 +743,21 @@ function Shell({
           close={() => setJumping(false)}
         />
       )}
-      {settings && state && (
+      {settingsShown && (
         <Suspense fallback={null}>
-          <AppModal
-            title={tr`设置`}
-            onClose={() => {
-              void (async () => {
-                if (
-                  settingsCloseDirty.current &&
-                  !(await confirmAction(tr`放弃未保存的修改？`))
-                )
-                  return;
-                closeSettings();
-              })();
-            }}
-          >
+          <AppModal title={tr`设置`} onClose={closeSettings}>
             {/* With a server shown, the form waits for this machine's own
                 preferences rather than starting from the server's. */}
             {preferences ? (
               <SettingsForm
                 preferences={preferences}
-                onThemePreview={setThemePreview}
-                onDirtyChange={draftChanged.dialog}
-                onCloseDirtyChange={settingsCloseDraftChanged}
+                change={changePreferences}
+                error={error}
+                failed={failed}
                 confirmPlatformChange={confirmPlatformChange}
                 confirmReload={confirmReload}
                 appUpdate={appUpdate}
                 appInstall={appInstall}
-                onDone={(s) => {
-                  // Saved on this machine, which is not what a server's pages show.
-                  if (remote) keepPreferences(s.preferences);
-                  else setState(s);
-                  closeSettings();
-                }}
               />
             ) : (
               <p className="modal-content settings-update-status" role="status">
