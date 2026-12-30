@@ -1,6 +1,7 @@
 use crate::errors::code;
 use crate::{
     core::exchange,
+    i18n::tr,
     instances::on,
     power, process_control,
     storage::{self, AppError, Result},
@@ -194,7 +195,7 @@ pub async fn preview_account_import(
         let Some(files) = app
             .dialog()
             .file()
-            .set_title("选择 Codex、Sub2API 或 CLIProxyAPI 账号文件")
+            .set_title(tr!("选择 Codex、Sub2API 或 CLIProxyAPI 账号文件"))
             .add_filter("JSON", &["json"])
             .blocking_pick_files()
         else {
@@ -242,7 +243,7 @@ pub async fn prepare_account_template(
         let Some(file) = app
             .dialog()
             .file()
-            .set_title("选择独立的 Sub2API OAuth 模板")
+            .set_title(tr!("选择独立的 Sub2API OAuth 模板"))
             .add_filter("JSON", &["json"])
             .blocking_pick_file()
         else {
@@ -290,7 +291,7 @@ pub async fn export_accounts(
         let file = if chosen == "cliproxyapi" {
             app.dialog()
                 .file()
-                .set_title("选择 CLIProxyAPI 账号导出目录")
+                .set_title(tr!("选择 CLIProxyAPI 账号导出目录"))
                 .blocking_pick_folder()
         } else if chosen == "sub2api" {
             app.dialog()

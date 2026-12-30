@@ -411,9 +411,9 @@ mod desktop {
                 .dialog()
                 .file()
                 .set_title(if request.clean {
-                    "导出账单并清理明细"
+                    crate::i18n::tr!("导出账单并清理明细")
                 } else {
-                    "导出账单"
+                    crate::i18n::tr!("导出账单")
                 })
                 .set_file_name(&default_name)
                 .add_filter("CSV", &["csv"])

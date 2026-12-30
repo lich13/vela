@@ -161,7 +161,7 @@ impl<A: Serialize + DeserializeOwned + 'static> Exchange<A> {
             let Some(file) = app
                 .dialog()
                 .file()
-                .set_title(format!("选择 Vela 导出的 {} 账号文件", self.app))
+                .set_title(crate::i18n::tr!("选择 Vela 导出的 {} 账号文件", self.app))
                 .add_filter("JSON", &["json"])
                 .blocking_pick_file()
             else {
