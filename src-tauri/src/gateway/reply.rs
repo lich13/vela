@@ -1,6 +1,7 @@
 //! What the gateway answers of its own accord: its errors, in the shape and
 //! words each client's protocol reads them in.
 use super::{
+    attempt::told_seconds,
     english::{english, sentence, English},
     held_stream::{openai_error_code, Call},
     replay::{self, WireBody},
@@ -250,7 +251,7 @@ pub(super) fn refused(
         .or(otherwise.as_ref().map(English::as_str))
         .unwrap_or(sentence(basis));
     let mut body = call.answer(status, kind, message);
-    let wait = wait.map(|wait| wait.as_secs().max(1));
+    let wait = wait.map(|wait| told_seconds(wait).max(1));
     if matches!(call, Call::Responses | Call::Chat) {
         body["error"]["code"] = given(&details.upstream_code)
             .unwrap_or(refusal_code(status, basis))

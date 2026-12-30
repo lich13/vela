@@ -960,6 +960,21 @@ async fn an_upstream_s_chinese_errors_reach_codex_in_english_on_its_socket() {
     }
 }
 
+/// A part of a second is told as a whole one: a client is not to ask again
+/// before the provider would have it.
+#[test]
+fn a_wait_is_told_in_whole_seconds_that_do_not_fall_short_of_it() {
+    let details = Details {
+        error_basis: Some(ErrorBasis::Rpm),
+        ..Default::default()
+    };
+    for (wait, told) in [(1250, "2"), (2000, "2"), (0, "1")] {
+        let wait = Some(Duration::from_millis(wait));
+        let response = reply::refused(Call::Responses, None, &details, false, None, wait);
+        assert_eq!(response.headers()["retry-after"], told);
+    }
+}
+
 #[test]
 fn a_model_is_listed_by_its_id_where_it_is_named_in_chinese() {
     let mut listed = json!({

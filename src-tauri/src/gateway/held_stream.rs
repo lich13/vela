@@ -268,7 +268,7 @@ async fn response_error_frame(
             .get(header::RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
             .and_then(super::circuit::retry_after)
-            .map(|wait| wait.as_secs().max(1)),
+            .map(|wait| super::attempt::told_seconds(wait).max(1)),
         resets_at: None,
     };
     // Inside a stream pi sees no status, and of Chat's error no more than
@@ -610,6 +610,13 @@ mod tests {
         let said = told(Call::Gemini, upstream(limited), super::ClientId::Agy).await;
         assert!(said.contains(r#""code":429"#), "{said}");
         assert!(said.contains(r#""retryDelay":"90s""#), "{said}");
+        // A part of a second is told as a whole one.
+        let mut part = upstream(limited);
+        part.headers_mut()
+            .insert("retry-after", "1.25".parse().unwrap());
+        let said = told(Call::Chat, part, super::ClientId::Grok).await;
+        assert!(said.contains(r#""retry_after":2"#), "{said}");
+        assert!(said.contains("try again in 2s"), "{said}");
         // Said by the provider, the wait is not said twice.
         let words = r#"{"error":{"message":"Slow down, try again in 5s"}}"#;
         let said = told(Call::Chat, upstream(words), super::ClientId::Grok).await;
