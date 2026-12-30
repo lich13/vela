@@ -19,7 +19,7 @@ const rated = <T>(of: (rate: Rate) => T) =>
   >;
 
 /** A decimal number with its point moved, digit by digit: 3 is 0.000003 by -6. */
-export function shiftDecimal(raw: unknown, shift: number): string | null {
+function shiftDecimal(raw: unknown, shift: number): string | null {
   if (raw == null) return null;
   const match = /^(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(
     String(raw).trim(),

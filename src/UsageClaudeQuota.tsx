@@ -74,7 +74,7 @@ function ClaudeWindow({
         </WindowStats>
       )}
       {shares.length > 0 && (
-        <ul className="usage-claude-shares" aria-label={tr`${window.label} 来源`}>
+        <ul className="usage-claude-shares" aria-label={tr`${said(window.label)} 来源`}>
           {shares.map((item) => (
             <li key={item.key} title={tr`占已用 ${share(item.percent)}`}>
               <span>{item.name}</span>
@@ -194,7 +194,7 @@ export default function UsageClaudeQuota({
       {!quota && <p className="usage-empty">{tr`正在读取官方额度…`}</p>}
       {quota?.error && (
         <p className="form-error" role="alert">
-          {quota.error}
+          {said(quota.error)}
         </p>
       )}
       {quota && foreign && windows.length === 0 && (

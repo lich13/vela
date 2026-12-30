@@ -205,6 +205,14 @@
   margin: 1px 0 0 -4px;
   padding: 1px 4px;
   font-size: var(--text-xs);
+  text-align: start;
+  white-space: normal;
+}
+
+.usage-figure .skeleton {
+  width: 72px;
+  height: 14px;
+  margin-bottom: 4px;
 }
 
 .usage-exact-value {
@@ -226,6 +234,11 @@
 .usage-board > section {
   padding: 10px 16px 12px;
   border-top: 1px solid var(--line);
+}
+
+/* As tall as the chart that comes there. */
+.usage-board-wait {
+  height: 262px;
 }
 
 .usage-board-head {
@@ -425,9 +438,14 @@
   text-overflow: ellipsis;
 }
 
+/* Beside the swatch, and cut by itself: a button is cut whole or not at all. */
 .usage-breakdown td:first-child > button {
+  max-width: calc(100% - 16px);
+  overflow: hidden;
   font-weight: 500;
   text-align: left;
+  text-overflow: ellipsis;
+  vertical-align: middle;
 }
 
 .usage-breakdown .is-link:hover td:first-child > button {
@@ -523,6 +541,13 @@
   line-height: 14px;
 }
 
+/* Columns end between pixels: each head reaches over the seam. */
+.usage-table thead th:not(:last-child) {
+  box-shadow:
+    0 1px 0 var(--line),
+    1px 0 0 var(--surface-subtle);
+}
+
 .usage-table thead th:first-child {
   border-top-left-radius: 9px;
 }
@@ -602,6 +627,20 @@
   width: 38%;
   min-width: 132px;
   max-width: 0;
+}
+
+@container (max-width: 760px) {
+  .usage-request-table :is(th, td) {
+    padding: 0 5px;
+  }
+
+  .usage-request-table [data-field="provider"] {
+    min-width: 92px;
+  }
+
+  .usage-request-table [data-field="model"] {
+    min-width: 124px;
+  }
 }
 
 .usage-request-table :is(strong, small) {
@@ -901,12 +940,12 @@
   width: 40%;
   min-width: 150px;
   max-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* What is said beside a name goes under it where there is no room. */
+  white-space: normal;
 }
 
 .usage-price-table td > .tag {
-  margin-left: 6px;
+  margin: 1px 4px 1px 0;
 }
 
 .usage-price-table .usage-price-from {
@@ -921,6 +960,7 @@
 
 .usage-model-button {
   max-width: 100%;
+  margin-right: 6px;
   padding: 3px 0;
   overflow: hidden;
   color: var(--ink);

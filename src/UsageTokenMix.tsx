@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import "./styles/usage-clients.css";
 import { dollars } from "./usage-format";
 import {
@@ -37,7 +37,11 @@ type Part = {
  */
 function partsOf(client: string, stats: AntigravityUsageStats): Part[] {
   if (client === "antigravity")
-    return stats.families.map((one) => ({ ...one, id: one.family }));
+    return stats.families.map((one) => ({
+      ...one,
+      id: one.family,
+      label: said(one.label),
+    }));
   if (client !== "pi") return [];
   return (stats.providers ?? []).map((one) => ({
     ...one,

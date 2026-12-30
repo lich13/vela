@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import "./styles/usage-clients.css";
 import { useState } from "react";
 import Speedometer from "./Speedometer";
@@ -149,7 +149,7 @@ export default function UsageTracks({
           was last read for it. */}
       {error && (!currentAccountId || account?.id === currentAccountId) && (
         <p className="form-error" role="alert">
-          {error}
+          {said(error)}
         </p>
       )}
       {account && (

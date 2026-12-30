@@ -93,7 +93,7 @@ export const previewUnused: Record<string, Card> = Object.fromEntries(
   ]),
 );
 
-export type Flow = {
+type Flow = {
   client: string;
   provider: string;
   model: string;
@@ -167,7 +167,7 @@ type Cell = {
 };
 const hour = 3_600_000;
 /** How long the preview keeps its requests one by one. */
-export const keptDays = 60;
+const keptDays = 60;
 let cells: Cell[] | undefined;
 function history(): Cell[] {
   if (cells) return cells;

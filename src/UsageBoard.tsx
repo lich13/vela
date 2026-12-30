@@ -1,7 +1,6 @@
 import { tr } from "./i18n";
 import { useEffect, useMemo, useRef } from "react";
 import { ChartColumnStacked, Table2 } from "lucide-react";
-import Skeleton from "./Skeleton";
 import UsageBreakdown from "./UsageBreakdown";
 import UsageFigures from "./UsageFigures";
 import UsageTrendChart, { UsageTrendTable } from "./UsageTrendChart";
@@ -180,18 +179,31 @@ export default function UsageBoard({
   };
   const label = tr`各时段的${metrics.find(([id]) => id === metric)![1]}，按${kinds[split]}拆分`;
   const read = charted ? trend : sums;
-  if (!read) return <Skeleton rows={6} />;
+  const figures = (
+    <UsageFigures
+      totals={totals}
+      previous={shown?.previous}
+      span={{ start: span.start, end: span.end ?? Date.now() }}
+      estimated={!charted}
+      onUnpriced={onPrices}
+    />
+  );
+  if (!read)
+    return (
+      <div
+        className="group usage-board"
+        role="status"
+        aria-label={tr`正在读取…`}
+      >
+        {figures}
+        {charted && <section className="usage-board-wait" />}
+      </div>
+    );
   const none = (charted ? trend!.totals : sums!.totals).requests === 0;
   return (
     <>
       <div className="group usage-board">
-        <UsageFigures
-          totals={totals}
-          previous={shown?.previous}
-          span={{ start: span.start, end: span.end ?? Date.now() }}
-          estimated={!charted}
-          onUnpriced={onPrices}
-        />
+        {figures}
         {trend && charted && !none && (
           <section aria-label={label}>
             <div className="usage-board-head">

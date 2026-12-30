@@ -115,7 +115,7 @@ export default function UsagePiQuota({
       {!quota && <p className="usage-empty">{tr`正在读取官方额度…`}</p>}
       {quota?.error && (
         <p className="form-error" role="alert">
-          {quota.error}
+          {said(quota.error)}
         </p>
       )}
       {quota && !quota.error && groups.length === 0 && (

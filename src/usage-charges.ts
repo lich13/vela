@@ -4,7 +4,7 @@ import { seconds } from "./usage-format";
 import { numeric, type Attempt } from "./usage-types";
 
 /** What one thing a request used comes to: so many, at so much each. */
-export type Charge = {
+type Charge = {
   id: string;
   name: string;
   /** The part of the price list its rate is of. */

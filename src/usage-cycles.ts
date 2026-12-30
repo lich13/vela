@@ -1,4 +1,4 @@
-import { localeTag, tr } from "./i18n";
+import { localeTag, said, tr } from "./i18n";
 import type { ClaudeUsageQuota } from "./usage-types";
 
 /** A stretch of time Claude counts an account's use over, to narrow the page to. */
@@ -131,7 +131,7 @@ export function claudeCycles(quota: ClaudeUsageQuota | null): ClaudeCycles {
       week: weekBounds
         ? null
         : quota.error && !quota.windows.length
-          ? quota.error
+          ? said(quota.error)
           : tr`没有进行中的 7d 周期`,
       current: month ? null : tr`Claude Code 没有记录订阅建立时间`,
       past: past.length ? null : tr`还没有过往的订阅周期`,

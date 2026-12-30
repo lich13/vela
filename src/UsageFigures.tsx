@@ -32,7 +32,8 @@ function Figure({
   children,
 }: {
   label: string;
-  value: string;
+  /** None while it is being read. */
+  value: string | undefined;
   exact?: string;
   was?: string | null;
   /** From when to when `was` is of. */
@@ -53,7 +54,7 @@ function Figure({
           if (event.key === "Escape") setFocused(false);
         }}
       >
-        {value}
+        {value ?? <span className="skeleton" />}
       </strong>
       {focused && exact && (
         <span className="usage-exact-value" role="tooltip">
@@ -99,7 +100,7 @@ export default function UsageFigures({
     <div className="usage-figures">
       <Figure
         label={estimated ? tr`估算费用` : tr`费用（牌价）`}
-        value={t ? dollars(t.cost) : "—"}
+        value={t && dollars(t.cost)}
         exact={t && `$${t.cost}`}
         was={
           t &&
@@ -124,7 +125,7 @@ export default function UsageFigures({
       </Figure>
       <Figure
         label="Token"
-        value={compact(tokens)}
+        value={t && compact(tokens)}
         exact={tokens == null ? undefined : numeric(tokens)}
         was={
           tokensBefore
@@ -138,7 +139,7 @@ export default function UsageFigures({
       />
       <Figure
         label={tr`缓存命中率`}
-        value={percent(cached)}
+        value={t && percent(cached)}
         exact={
           t &&
           (cached == null
@@ -150,7 +151,7 @@ export default function UsageFigures({
       />
       <Figure
         label={tr`成功率`}
-        value={percent(succeeded)}
+        value={t && percent(succeeded)}
         exact={
           t &&
           (succeeded == null
@@ -166,7 +167,7 @@ export default function UsageFigures({
       />
       <Figure
         label={tr`平均首字`}
-        value={firstTokenLabel(averageFirstToken(t))}
+        value={t && firstTokenLabel(averageFirstToken(t))}
         exact={t && firstTokenTitle(t)}
         was={
           firstBefore == null
