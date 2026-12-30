@@ -1,7 +1,7 @@
 //! Read-only model discovery. Shares connection policy, never business admission.
 use super::{
     circuit, connector,
-    english::english,
+    english::{self, english},
     quota::{now, Query},
     replay,
 };
@@ -295,6 +295,7 @@ pub(super) fn local_list(
             }
         }
     }
+    english::models(&mut value);
     Some(
         hyper::Response::builder()
             .header(header::CONTENT_TYPE, "application/json")
@@ -502,12 +503,13 @@ pub(super) async fn gemini_list(
             ));
         }
     }
+    let mut value = serde_json::json!({ "models": models });
+    english::models(&mut value);
     Some(
         hyper::Response::builder()
             .header(header::CONTENT_TYPE, "application/json")
             .body(replay::full(
-                serde_json::to_vec(&serde_json::json!({ "models": models }))
-                    .expect("model list JSON"),
+                serde_json::to_vec(&value).expect("model list JSON"),
             ))
             .expect("model list response"),
     )
@@ -604,6 +606,8 @@ fn normalized_codex_query(raw: &str) -> Option<String> {
 /// (openai/codex rust-v0.169.0, models-manager/prompt.md, Apache-2.0).
 const CODEX_PROMPT: &str = include_str!("codex_prompt.md");
 const CODEX_VERSION: &str = "0.169.0";
+/// What Codex is told of a model no catalog describes.
+const OFFERED: &str = "Offered through the Vela gateway";
 /// The current provider answered nothing usable; another try may.
 struct Unavailable;
 
@@ -924,7 +928,7 @@ fn codex_merge(
             let mut entry = template.clone();
             entry["slug"] = id.as_str().into();
             entry["display_name"] = name.unwrap_or_else(|| id.clone()).into();
-            entry["description"] = "Vela 网关提供的模型".into();
+            entry["description"] = OFFERED.into();
             entry["visibility"] = "list".into();
             if let Some(context) = meta.as_ref().and_then(|m| m.context) {
                 entry["context_window"] = context.into();
@@ -942,7 +946,7 @@ fn codex_merge(
             let mut entry = serde_json::json!({
                 "slug": id,
                 "display_name": name.unwrap_or_else(|| id.clone()),
-                "description": "Vela 网关提供的模型",
+                "description": OFFERED,
                 "supported_reasoning_levels": [],
                 "shell_type": "shell_command",
                 "visibility": "list",
@@ -990,7 +994,9 @@ fn codex_merge(
         }
         entries.push(entry);
     }
-    serde_json::json!({ "models": entries })
+    let mut catalog = serde_json::json!({ "models": entries });
+    english::models(&mut catalog);
+    catalog
 }
 /// The models a provider lists that generate, and what its list declared each
 /// model it named serves, where the list is Gemini's own.
@@ -1665,6 +1671,38 @@ mod tests {
         assert_eq!(list[1]["context_window"], 272_000);
         assert_eq!(efforts(&list[1]), ["low", "medium", "high"]);
         assert_eq!(list[1]["default_reasoning_level"], "medium");
+    }
+    /// The agent is told no name or description in another script: a model's
+    /// is its id. The provider's own catalog is left as it is.
+    #[test]
+    fn codex_catalog_names_a_model_by_its_id_where_its_provider_does_in_chinese() {
+        let upstream = [serde_json::json!({
+            "slug": "fixture-a", "display_name": "通用模型", "description": "日常编码",
+            "base_instructions": "fixture",
+            "supported_reasoning_levels": [
+                {"effort": "low", "description": "快速"},
+                {"effort": "high", "description": "fixture high"}]
+        })];
+        let models = ["fixture-a".to_owned(), "fixture-new".to_owned()];
+        let meta = |id: &str| {
+            (id == "fixture-new").then(|| crate::models_dev::Metadata {
+                model: id.into(),
+                name: Some("新模型".into()),
+                ..Default::default()
+            })
+        };
+        for upstream in [&upstream[..], &[]] {
+            let value = codex_merge(&models, upstream, meta, |_| None);
+            for entry in value["models"].as_array().unwrap() {
+                assert_eq!(entry["display_name"], entry["slug"]);
+                let described = entry["description"].as_str().unwrap();
+                assert!(described == OFFERED || entry["slug"] == described);
+                for level in entry["supported_reasoning_levels"].as_array().unwrap() {
+                    let described = level["description"].as_str().unwrap();
+                    assert!(described.is_ascii() && !described.is_empty());
+                }
+            }
+        }
     }
     #[tokio::test]
     async fn union_is_ordered_exact_and_client_isolated_with_paginated_anthropic_lists() {

@@ -3,7 +3,7 @@ use super::{
     attempt::{follows, Selection, Trail},
     circuit,
     connector::{self, BoxError},
-    english::{self, english, unsized_and_plain, Audience, Filter},
+    english::{self, english, unsized_and_plain, Audience, Body, Filter},
     health_settlement::observe_protocol,
     held_stream::Call,
     model::{Delegated, RetryClass, Settings},
@@ -3542,13 +3542,18 @@ impl Exchange<'_> {
         let end_at_stop = ends_at_message_stop(&route, status, &response_parts.headers);
         // A stream may say an error at any time; any other answer says one
         // only where it was read as one already.
-        let events = event_stream(&response_parts.headers);
-        let english = (events || protocol.explicit_failure())
-            .then(|| {
-                let encoding = content_encoding(&response_parts.headers).unwrap_or("");
-                Filter::new(self.audience(), encoding, events)
-            })
-            .flatten();
+        let said = if event_stream(&response_parts.headers) {
+            Some(Body::Events)
+        } else if protocol.explicit_failure() {
+            Some(Body::Failure)
+        } else {
+            super::gemini::asks_models(&self.parts.method, self.parts.uri.path())
+                .then_some(Body::Models)
+        };
+        let english = said.and_then(|body| {
+            let encoding = content_encoding(&response_parts.headers).unwrap_or("");
+            Filter::new(self.audience(), encoding, body)
+        });
         if english.is_some() {
             unsized_and_plain(&mut response_parts.headers);
         }

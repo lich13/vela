@@ -1,5 +1,5 @@
 //! Grok's native model configuration. Credentials and transaction snapshots stay in Rust.
-use super::takeover::Pair;
+use super::{english::foreign, takeover::Pair};
 use crate::errors::code;
 use crate::storage::{self, AppError, Result};
 use serde::{Deserialize, Serialize};
@@ -765,7 +765,8 @@ pub(super) fn catalog(text: &str, models: Option<&[CatalogModel]>) -> Result<Str
         let mut table = base.clone().expect("copies need the managed model");
         table.decor_mut().clear();
         table["model"] = value(&model.id);
-        table["name"] = value(model.name.as_deref().unwrap_or(&model.id));
+        let name = model.name.as_deref().filter(|name| !foreign(name));
+        table["name"] = value(name.unwrap_or(&model.id));
         table.remove("context_window");
         if let Some(context) = model.context.and_then(|n| i64::try_from(n).ok()) {
             table["context_window"] = value(context);

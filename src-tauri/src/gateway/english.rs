@@ -234,6 +234,36 @@ fn any_text(value: &Value, test: &dyn Fn(&str) -> bool) -> bool {
         _ => false,
     }
 }
+/// A list of models, or one of them, as an agent is given it: a name or a
+/// description in another script gives way to the id, which it is asked for
+/// by.
+pub(super) fn models(listed: &mut Value) {
+    fn named(item: &mut Value, of: &str) {
+        match item {
+            Value::Array(items) => items.iter_mut().for_each(|item| named(item, of)),
+            Value::Object(object) => {
+                let id = ["slug", "effort", "id", "name"]
+                    .iter()
+                    .find_map(|name| object.get(*name)?.as_str())
+                    .filter(|id| !foreign(id))
+                    .unwrap_or(of);
+                let id = id.strip_prefix("models/").unwrap_or(id).to_owned();
+                for (name, held) in object {
+                    let says = matches!(
+                        name.as_str(),
+                        "name" | "display_name" | "displayName" | "description"
+                    );
+                    if says && held.as_str().is_some_and(foreign) {
+                        *held = id.as_str().into();
+                    }
+                    named(held, &id);
+                }
+            }
+            _ => {}
+        }
+    }
+    named(listed, "");
+}
 /// The members in which an envelope that is an error itself says it.
 const SAID: [&str; 11] = [
     "message",
@@ -664,22 +694,30 @@ pub(super) fn unsized_and_plain(headers: &mut HeaderMap) {
 pub(super) struct Filter {
     audience: Audience,
     decoder: Decoder<Vec<u8>>,
-    /// An answer that is no event stream, known to be a failure: read whole.
-    whole: bool,
+    body: Body,
     /// What came of an event that is not whole yet.
     held: Vec<u8>,
     /// How much of `held` was looked through for the event's end: up to the
     /// start of the last line.
     line: usize,
 }
+/// What the body of an accepted answer is. All but the events are read whole.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Body {
+    Events,
+    /// A failure sent as a success.
+    Failure,
+    /// A provider's own list of its models.
+    Models,
+}
 impl Filter {
     /// `None` for an encoding the gateway cannot read, which goes as it came.
-    pub(super) fn new(audience: Audience, encoding: &str, events: bool) -> Option<Self> {
+    pub(super) fn new(audience: Audience, encoding: &str, body: Body) -> Option<Self> {
         let (decoder, unsupported) = Decoder::new(Vec::new(), encoding);
         (!unsupported).then_some(Self {
             audience,
             decoder,
-            whole: !events,
+            body,
             held: Vec::new(),
             line: 0,
         })
@@ -693,7 +731,7 @@ impl Filter {
             self.decoder.flush()?;
             std::mem::take(self.decoder.sink()).into()
         };
-        if self.whole {
+        if self.body != Body::Events {
             self.held.extend_from_slice(&data);
             return Ok(if self.held.len() > EVENT_LIMIT {
                 std::mem::take(&mut self.held).into()
@@ -749,8 +787,21 @@ impl Filter {
         }
         self.line = 0;
         let held = Bytes::from(std::mem::take(&mut self.held));
-        if self.whole {
-            return self.audience.event(&held).map_or(held, Bytes::from);
+        match self.body {
+            Body::Events => {}
+            Body::Failure => return self.audience.event(&held).map_or(held, Bytes::from),
+            Body::Models => {
+                let Ok(value) = serde_json::from_slice::<Value>(&held) else {
+                    return held;
+                };
+                let mut told = value.clone();
+                models(&mut told);
+                return if told == value {
+                    held
+                } else {
+                    told.to_string().into()
+                };
+            }
         }
         let told = self.events(held);
         let cut = |event: &[u8]| serde_json::from_slice::<Value>(&said(event).1).is_err();
