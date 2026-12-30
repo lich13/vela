@@ -11,6 +11,7 @@ use crate::{
     runtime::Runtime,
     storage::{AppError, Result},
 };
+use parking_lot::Mutex;
 use serde::Serialize;
 use std::{
     ffi::OsString,
@@ -39,8 +40,53 @@ const UPDATE: Duration = Duration::from_secs(10 * 60);
 /// How long a version manager has to say which file its shim starts.
 const WHICH: Duration = Duration::from_secs(5);
 
-/// One update at a time, whichever platform: two at once may share npm.
-static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static TURN: Turn = Turn(Mutex::new(None));
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Updating {
+    Agent,
+    #[cfg(any(feature = "desktop", test))]
+    Vela,
+}
+
+/// What is being updated here, one thing at a time: two platforms at once may
+/// share npm, and Vela's own update restarts the app a platform's runs in.
+struct Turn(Mutex<Option<Updating>>);
+
+/// The turn, until it is dropped.
+pub(crate) struct Taken<'a>(&'a Turn);
+
+impl Turn {
+    fn take(&self, what: Updating) -> Result<Taken<'_>> {
+        let mut held = self.0.lock();
+        let refusal = match (*held, what) {
+            (None, _) => {
+                *held = Some(what);
+                return Ok(Taken(self));
+            }
+            (Some(Updating::Agent), Updating::Agent) => "另一个 Agent 正在更新，请稍候",
+            #[cfg(any(feature = "desktop", test))]
+            (Some(Updating::Agent), Updating::Vela) => "平台 CLI 正在更新，完成后才能更新 Vela",
+            #[cfg(any(feature = "desktop", test))]
+            (Some(Updating::Vela), Updating::Agent) => "Vela 正在更新，重新启动后才能更新平台 CLI",
+            #[cfg(any(feature = "desktop", test))]
+            (Some(Updating::Vela), Updating::Vela) => "更新正在进行",
+        };
+        Err(AppError::new(code::BUSY, refusal))
+    }
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        *self.0 .0.lock() = None;
+    }
+}
+
+/// Keeps the platforms' updates back while Vela's own is on its way.
+#[cfg(feature = "desktop")]
+pub(crate) fn hold_for_vela() -> Result<Taken<'static>> {
+    TURN.take(Updating::Vela)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -541,9 +587,7 @@ fn verdict(
 /// version again through the same entry: only a higher one is an update.
 /// One runs at a time; a server running as root runs none.
 pub(crate) async fn update_agent(r: &Runtime, client: ClientId) -> Result<UpdateOutcome> {
-    let _turn = TURN
-        .try_lock()
-        .map_err(|_| AppError::new(code::BUSY, "另一个 Agent 正在更新，请稍候"))?;
+    let _turn = TURN.take(Updating::Agent)?;
     if locate::as_root() {
         return Err(AppError::new(
             code::UNSUPPORTED,

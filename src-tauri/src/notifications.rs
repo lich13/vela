@@ -54,13 +54,12 @@ pub struct State {
     pub error: Option<String>,
     pub delivery: Delivery,
 }
-/// Where the click on a notification goes: a page of an instance, of one of
-/// its platforms or providers where it is of one.
+/// Where the click on a notification goes, but for opening the window: a page
+/// of an instance, of one of its platforms or providers where it is of one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Target {
-    /// Without one the page is this app's own, whichever instance is shown.
-    pub instance: Option<String>,
+    pub instance: String,
     pub page: Page,
     pub client_id: Option<crate::gateway::ClientId>,
     pub provider_id: Option<String>,
@@ -71,7 +70,6 @@ pub(crate) enum Page {
     Gateway,
     Logs,
     Accounts,
-    Settings,
 }
 fn state(app: &tauri::AppHandle, request: bool) -> State {
     match permission(request, &app.config().identifier) {

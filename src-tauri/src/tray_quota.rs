@@ -812,11 +812,20 @@ impl TrayState {
         begun.collect()
     }
 
-    /// Every client whose accounts on `instance` are to be asked now, unless
-    /// another instance is shown by then.
-    fn begin_asking(&mut self, instance: &str) -> Result<Vec<(Client, String, u64)>> {
+    /// Every client whose accounts on `instance` are to be asked now, or
+    /// `client` alone, unless another instance is shown by then.
+    fn begin_asking(
+        &mut self,
+        instance: &str,
+        client: Option<Client>,
+    ) -> Result<Vec<(Client, String, u64)>> {
         self.shows(instance)?;
-        Ok(self.begin(true))
+        let Some(client) = client else {
+            return Ok(self.begin(true));
+        };
+        let begun = self.begin_reading(client, true);
+        let begun = begun.map(|(instance, generation)| (client, instance, generation));
+        Ok(begun.into_iter().collect())
     }
 
     fn end_reading(&mut self, instance: &str, generation: u64, client: Client) -> bool {
@@ -1707,16 +1716,17 @@ pub(crate) fn get_official_quota(
     tray.state.lock().official(&instance)
 }
 
-/// Asks every official account of `instance` for its quota, as opening the
-/// menu does: one that is still being asked is left to answer. The answers
-/// come as `official-quota`.
+/// Asks every official account of `instance` for its quota, or those of
+/// `client` alone, as opening the menu does: one that is still being asked is
+/// left to answer. The answers come as `official-quota`.
 #[tauri::command]
 pub(crate) async fn refresh_official_quota(
     tray: tauri::State<'_, Arc<Tray>>,
     instance: String,
+    client: Option<Client>,
 ) -> Result<()> {
     tray.resolve();
-    let begun = tray.state.lock().begin_asking(&instance)?;
+    let begun = tray.state.lock().begin_asking(&instance, client)?;
     tray.follow(begun, true);
     Ok(())
 }

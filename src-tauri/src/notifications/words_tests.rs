@@ -157,7 +157,7 @@ fn a_click_goes_where_the_matter_can_be_seen_to() {
     let to = |notice| target(&post(vec![("server", notice)]));
     let at = |page, provider: Option<&str>| {
         Some(Target {
-            instance: Some("server".into()),
+            instance: "server".into(),
             page,
             client_id: Some(ClientId::Codex),
             provider_id: provider.map(Into::into),
@@ -169,13 +169,12 @@ fn a_click_goes_where_the_matter_can_be_seen_to() {
     assert_eq!(to(notice(Reason::LoginExpired)), at(Page::Accounts, None));
     let taken = Notice::new(Reason::ConfigTaken, Some(ClientId::Codex));
     assert_eq!(to(taken), at(Page::Gateway, None));
-    // This app's own, whichever instance is shown.
+    // The window is all there is to open: the update is offered on every page.
     let update = Notice {
         version: Some("9.9.9".into()),
         ..Notice::new(Reason::UpdateAvailable, None)
     };
-    let update = target(&post(vec![(LOCAL, update)])).unwrap();
-    assert_eq!((update.instance, update.page), (None, Page::Settings));
+    assert_eq!(target(&post(vec![(LOCAL, update)])), None);
     let unreachable = Notice::new(Reason::InstanceUnreachable, None);
     assert_eq!(to(unreachable), None);
     // What a click hands back is read as it was written.
