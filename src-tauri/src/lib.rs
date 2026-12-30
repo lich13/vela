@@ -308,8 +308,8 @@ impl runtime::Sink for Host {
     }
 }
 
-/// The menu bar, in the language shown: what AppKit and Tauri would put there
-/// by themselves is in English.
+/// The menu bar, in the language shown: what Tauri would put there by itself
+/// is in English.
 #[cfg(feature = "desktop")]
 #[cfg(target_os = "macos")]
 fn application_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {

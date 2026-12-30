@@ -1669,6 +1669,23 @@ fn what_is_told_in_chinese_is_put_into_the_language_shown() {
     );
 }
 
+#[test]
+fn swift_is_told_the_words_for_a_key_and_its_values() {
+    let told = |key: &str, values: &str| {
+        let (key, values) = (CString::new(key).unwrap(), CString::new(values).unwrap());
+        let told = swift_words(key.as_ptr(), values.as_ptr());
+        // SAFETY: the answer is good until the next on this thread.
+        (!told.is_null()).then(|| unsafe { CStr::from_ptr(told) }.to_str().unwrap().to_owned())
+    };
+    let words = [("其余 {0} 个请求", "{0} more {0|request|requests}")];
+    let more = |values: &str| crate::i18n::in_english(&words, || told("其余 {0} 个请求", values));
+    assert_eq!(more(r#"["1"]"#).as_deref(), Some("1 more request"));
+    assert_eq!(more(r#"["3"]"#).as_deref(), Some("3 more requests"));
+    let unknown = crate::i18n::in_english(&words, || told("收起", "[]"));
+    assert_eq!(unknown, None);
+    assert_eq!(told("其余 {0} 个请求", r#"["1"]"#), None);
+}
+
 /// What Swift writes in Chinese is a key, and is looked up where it is shown.
 #[test]
 fn every_chinese_text_in_swift_is_put_into_the_language_shown() {
