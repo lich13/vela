@@ -7,15 +7,15 @@ use super::{
     failure_rules::Rule,
     held_stream::Call,
     relay::content_encoding,
-    replay::{self, WireBody},
+    replay::{self, Replay, WireBody},
     reply::Said,
     response_decoder::Decoder,
     special, ClientId, Gateway,
 };
 use crate::events::ErrorBasis;
 use bytes::Bytes;
-use http_body_util::{BodyExt, StreamBody};
-use hyper::{body::Frame, header, HeaderMap, Response, StatusCode};
+use http_body_util::BodyExt;
+use hyper::{header, HeaderMap, Response, StatusCode};
 use memchr::memmem;
 use serde_json::{json, Value};
 use std::{borrow::Cow, io, sync::Arc};
@@ -135,7 +135,8 @@ impl Iterator for Unescaped<'_> {
     }
 }
 
-/// The longest error body that is read for what it says.
+/// The longest error body that is read for what it says. A longer one is only
+/// looked through for whether it is English.
 const ERROR_LIMIT: usize = 8 * 1024 * 1024;
 /// The longest event held until it is whole. No error is as long as that.
 const EVENT_LIMIT: usize = 64 * 1024 * 1024;
@@ -236,24 +237,27 @@ fn any_text(value: &Value, test: &dyn Fn(&str) -> bool) -> bool {
 }
 /// A list of models, or one of them, as an agent is given it: a name or a
 /// description in another script gives way to the id, which it is asked for
-/// by.
+/// by and which stays in whatever script it is.
 pub(super) fn models(listed: &mut Value) {
     fn named(item: &mut Value, of: &str) {
         match item {
             Value::Array(items) => items.iter_mut().for_each(|item| named(item, of)),
             Value::Object(object) => {
-                let id = ["slug", "effort", "id", "name"]
-                    .iter()
-                    .find_map(|name| object.get(*name)?.as_str())
-                    .filter(|id| !foreign(id))
-                    .unwrap_or(of);
+                let text = |name| object.get(name).and_then(Value::as_str);
+                let id = ["slug", "effort", "id"].into_iter().find_map(text);
+                // Where nothing else names a model it is asked for by its
+                // name, as in Gemini's list.
+                let by_name = id.is_none() && of.is_empty();
+                let name = text("name").filter(|name| by_name || !foreign(name));
+                let id = id.or(name).unwrap_or(of);
                 let id = id.strip_prefix("models/").unwrap_or(id).to_owned();
                 for (name, held) in object {
                     let says = matches!(
                         name.as_str(),
                         "name" | "display_name" | "displayName" | "description"
                     );
-                    if says && held.as_str().is_some_and(foreign) {
+                    let asked_for = by_name && name == "name";
+                    if says && !asked_for && held.as_str().is_some_and(foreign) {
                         *held = id.as_str().into();
                     }
                     named(held, &id);
@@ -279,10 +283,11 @@ const SAID: [&str; 11] = [
     "description",
 ];
 /// Where an event, or an answer sent as a success, says an error, as JSON
-/// pointers. What the model wrote, a tool gave or the request asked, which
-/// the same object may repeat, is at none of them.
-fn places(value: &Value) -> Vec<String> {
-    fn find(value: &Value, at: &str, depth: usize, found: &mut Vec<String>) {
+/// pointers: at `error`, which the classification found, and wherever else.
+/// What the model wrote, a tool gave or the request asked, which the same
+/// object may repeat, is at none of them.
+fn places(value: &Value, error: &str) -> Vec<String> {
+    fn find(value: &Value, at: &str, error: &str, depth: usize, found: &mut Vec<String>) {
         if depth > 5 {
             return;
         }
@@ -293,8 +298,8 @@ fn places(value: &Value) -> Vec<String> {
             found.push(format!("{at}/error"));
         }
         let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
-        if kind == "error"
-            || kind.ends_with("_error")
+        if at == error
+            || failure_policy::names_error(kind)
             || value.get("success") == Some(&Value::Bool(false))
             || value.get("status").is_some_and(|status| status == "failed")
             || failure_policy::envelope(value, false, 0)
@@ -308,12 +313,12 @@ fn places(value: &Value) -> Vec<String> {
         }
         for name in ["response", "data", "result"] {
             if let Some(inner) = value.get(name).filter(|inner| inner.is_object()) {
-                find(inner, &format!("{at}/{name}"), depth + 1, found);
+                find(inner, &format!("{at}/{name}"), error, depth + 1, found);
             }
         }
     }
     let mut found = Vec::new();
-    find(value, "", 0, &mut found);
+    find(value, "", error, 0, &mut found);
     found
 }
 /// Where the error `failure_policy::envelope` finds in `value` stands.
@@ -503,27 +508,55 @@ impl Audience {
         told
     }
     /// The data of an event, or an answer sent as a success, with the error
-    /// it says in English, or `None` where it can go as it came.
-    pub(super) fn event(&self, data: &[u8]) -> Option<Vec<u8>> {
-        let value = serde_json::from_slice::<Value>(data).ok()?;
-        let at = error_place(&value)?;
+    /// it says in English, or `None` where it can go as it came. `name` is
+    /// the event's, which stands for a type the data does not give and has a
+    /// text for the error's own, as in the gateway's reading of the stream.
+    fn event(&self, name: &str, data: &[u8]) -> Option<Vec<u8>> {
+        let mut value = serde_json::from_slice::<Value>(data).ok();
+        let error = failure_policy::names_error(name);
+        if error && !value.as_ref().is_some_and(Value::is_object) {
+            let text = std::str::from_utf8(data)
+                .ok()
+                .filter(|text| foreign(text))?;
+            let json = value.is_some();
+            let error = json!({"type": "error", "message": value.unwrap_or(text.into())});
+            return Some(match self.value(&error, true)?["message"].take() {
+                Value::String(text) if !json => text.into(),
+                told => told.to_string().into(),
+            });
+        }
+        let value = value.as_mut()?;
+        let named = !name.is_empty() && value.get("type").is_none();
+        if let Some(object) = value.as_object_mut().filter(|_| named) {
+            object.insert("type".into(), name.into());
+        }
+        let mut told = self.value(value, error)?;
+        if named && told["type"] == name {
+            told.as_object_mut()?.remove("type");
+        }
+        Some(told.to_string().into())
+    }
+    /// `event`, of what the data is: where nothing in it says an error, an
+    /// `error` by its event's name is one itself.
+    fn value(&self, value: &Value, error: bool) -> Option<Value> {
+        let at = error_place(value).or(error.then(String::new))?;
         let headers = HeaderMap::new();
         let heard = Heard {
             status: None,
             headers: &headers,
         };
-        let places = places(&value);
+        let places = places(value, &at);
         let foreign = places
             .iter()
             .any(|at| any_text(value.pointer(at).unwrap_or(&Value::Null), &foreign));
-        let error = value.pointer(&at).unwrap_or(&value);
-        let overflow = overflowed(heard.class(&value, &self.rules), error)
+        let error = value.pointer(&at).unwrap_or(value);
+        let overflow = overflowed(heard.class(value, &self.rules), error)
             && (foreign || !self.knows(None, error));
         if !foreign && !overflow {
             return None;
         }
         let message = self.overflow_words(error);
-        let mut told = self.reworded(heard, &value, &places);
+        let mut told = self.reworded(heard, value, &places);
         if overflow {
             let error = told.pointer_mut(&at)?;
             if !error.is_object() {
@@ -539,29 +572,14 @@ impl Audience {
                 }
             }
         }
-        Some(told.to_string().into())
-    }
-    /// A text sent where an event should be, in English.
-    fn text(&self, text: &str) -> Option<String> {
-        let headers = HeaderMap::new();
-        let heard = Heard {
-            status: Some(400),
-            headers: &headers,
-        };
-        foreign(text).then(|| {
-            word(
-                text,
-                heard.class(&Value::String(text.into()), &self.rules),
-                true,
-            )
-        })
+        Some(told)
     }
     /// A message of a WebSocket's that says an error, in English. A provider
     /// that refused the handshake is quoted in one: its answer is no event,
     /// and all of it is the error.
     pub(super) fn message(&self, data: &[u8]) -> Option<Vec<u8>> {
         if marked(data) {
-            if let Some(told) = self.event(data) {
+            if let Some(told) = self.event("", data) {
                 return Some(told);
             }
         }
@@ -576,33 +594,87 @@ impl Audience {
     }
     /// Why a WebSocket is closed, in English.
     pub(super) fn reason(&self, reason: &str) -> Option<String> {
-        self.text(reason)
+        let headers = HeaderMap::new();
+        let heard = Heard {
+            status: Some(400),
+            headers: &headers,
+        };
+        foreign(reason).then(|| {
+            word(
+                reason,
+                heard.class(&Value::String(reason.into()), &self.rules),
+                true,
+            )
+        })
     }
 }
 
-/// A cheap look at whether `bytes` may say an error: a member, a type or an
-/// event of that name, the state of a failed response, or a code beside no
-/// more than a message. Most of what a model streams has none of them, and
-/// is never parsed.
+/// A cheap look at whether `bytes` may say an error: a member or a type of
+/// that name, an event named for one, the state of a failed response, or a
+/// code beside no more than a message. Most of what a model streams has none
+/// of them, and is never parsed.
 fn marked(bytes: &[u8]) -> bool {
-    memmem::find_iter(bytes, b"error").any(|at| {
-        let (before, after) = (&bytes[..at], &bytes[at + 5..]);
-        match after.first() {
-            Some(b'"') => {
-                let unset = after[1..]
-                    .trim_ascii_start()
-                    .strip_prefix(b":")
-                    .map(<[u8]>::trim_ascii_start)
-                    .is_some_and(|held| held.starts_with(b"null") || held.starts_with(b"false"));
-                !(before.ends_with(b"\"") && unset)
-            }
-            _ => before.trim_ascii_end().ends_with(b"event:"),
-        }
+    memmem::find_iter(bytes, b"error\"").any(|at| {
+        let unset = bytes[at + 6..]
+            .trim_ascii_start()
+            .strip_prefix(b":")
+            .map(<[u8]>::trim_ascii_start)
+            .is_some_and(|held| held.starts_with(b"null") || held.starts_with(b"false"));
+        !(bytes[..at].ends_with(b"\"") && unset)
+    }) || memmem::find_iter(bytes, b"event:").any(|at| {
+        let line = lines(&bytes[at + 6..]).next().unwrap_or_default();
+        failure_policy::names_error(event_name(line))
     }) || [&b"failed\""[..], b"\"success\"", b"\"code\""]
         .iter()
         .any(|mark| memmem::find(bytes, mark).is_some())
 }
 
+/// What an error body says, as it comes out of its encoding: all of it up to
+/// `ERROR_LIMIT`, and of a longer one whether it says anything in another
+/// script.
+#[derive(Default)]
+struct Text {
+    held: Vec<u8>,
+    long: bool,
+    foreign: bool,
+}
+impl Text {
+    /// Looks through what is held and lets go of it, but for as much of its
+    /// end as may be the start of a letter or of its escapes.
+    fn look(&mut self) {
+        let (text, whole) = match std::str::from_utf8(&self.held) {
+            Ok(text) => (text, true),
+            Err(error) => (
+                std::str::from_utf8(&self.held[..error.valid_up_to()]).unwrap_or_default(),
+                error.error_len().is_none(),
+            ),
+        };
+        self.foreign |= !whole || foreign(text);
+        let kept = text.floor_char_boundary(text.len().saturating_sub(r"\ud842\udfb".len()));
+        self.held.drain(..kept);
+    }
+    /// The body to tell the client of, or `None` for a long one in English.
+    fn told(mut self) -> Option<Vec<u8>> {
+        if !self.long {
+            return Some(self.held);
+        }
+        self.look();
+        self.foreign.then(|| UNREADABLE.into())
+    }
+}
+impl io::Write for Text {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.held.extend_from_slice(data);
+        if self.held.len() > ERROR_LIMIT {
+            self.long = true;
+            self.look();
+        }
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 /// The answer with an error status as `client` is told it: the bytes and
 /// headers it came with where they are in the Latin script. The gateway's
 /// own errors are English already.
@@ -615,7 +687,7 @@ pub(super) async fn told(
     if response.status().as_u16() < 400 || response.extensions().get::<Said>().is_some() {
         return response;
     }
-    let (mut parts, mut body) = response.into_parts();
+    let (mut parts, body) = response.into_parts();
     // A server may word the status line itself, and a header.
     if parts
         .extensions
@@ -636,36 +708,31 @@ pub(super) async fn told(
     for name in worded {
         parts.headers.remove(name);
     }
-    let (mut data, mut trailers, mut whole) = (Vec::new(), None, true);
-    while let Some(frame) = body.frame().await {
-        match frame.map(Frame::into_data) {
-            Ok(Ok(bytes)) if data.len() + bytes.len() <= ERROR_LIMIT => {
-                data.extend_from_slice(&bytes)
-            }
-            Ok(Err(frame)) => trailers = frame.into_trailers().ok(),
-            Ok(Ok(_)) | Err(_) => {
-                whole = false;
-                break;
-            }
-        }
-    }
     let encoding = content_encoding(&parts.headers).unwrap_or("");
-    let said = if whole {
-        replay::decode_prefix(&data, encoding, ERROR_LIMIT).unwrap_or(UNREADABLE.into())
+    let (mut decoder, unsupported) = Decoder::new(Text::default(), encoding);
+    let mut readable = !unsupported;
+    let body = body.map_err(io::Error::other).boxed_unsync();
+    let captured = Replay::capture_observed(body, &gateway.0.spool, None, |data| {
+        readable = readable && decoder.feed(data).is_ok();
+    })
+    .await;
+    // One that was cut off is read as far as it came.
+    let ended = decoder.flush().and_then(|()| decoder.finish()).is_ok();
+    let text = std::mem::take(decoder.sink());
+    readable &= ended || text.long || !text.held.is_empty();
+    let body = captured.ok().filter(|_| readable);
+    let said = if body.is_some() {
+        text.told()
     } else {
-        UNREADABLE.into()
+        Some(UNREADABLE.into())
     };
-    let rules = &gateway.request_state().store.settings.custom_failure_rules[..];
-    let audience = Audience::new(client, path, rules.into());
-    let Some((status, kind, told)) = audience.body(parts.status, &parts.headers, &said) else {
-        let body = match trailers {
-            None => replay::full(data),
-            Some(trailers) => StreamBody::new(futures_util::stream::iter([
-                Ok(Frame::data(data.into())),
-                Ok(Frame::trailers(trailers)),
-            ]))
-            .boxed_unsync(),
-        };
+    let told = said.and_then(|said| {
+        // Copied, so that no other request waits for the state meanwhile.
+        let rules = gateway.request_state().store.settings.custom_failure_rules[..].into();
+        Audience::new(client, path, rules).body(parts.status, &parts.headers, &said)
+    });
+    let Some((status, kind, told)) = told else {
+        let body = body.map_or_else(replay::empty, |body| body.body());
         return Response::from_parts(parts, body);
     };
     if status != parts.status {
@@ -697,9 +764,10 @@ pub(super) struct Filter {
     body: Body,
     /// What came of an event that is not whole yet.
     held: Vec<u8>,
-    /// How much of `held` was looked through for the event's end: up to the
-    /// start of the last line.
+    /// Where the last line of `held` starts.
     line: usize,
+    /// How much of `held` was looked through for that line's end.
+    seen: usize,
 }
 /// What the body of an accepted answer is. All but the events are read whole.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -720,6 +788,7 @@ impl Filter {
             body,
             held: Vec::new(),
             line: 0,
+            seen: 0,
         })
     }
     /// What can be sent of the body now that `data` came.
@@ -748,33 +817,40 @@ impl Filter {
         self.held.extend_from_slice(&data);
         let mut held = std::mem::take(&mut self.held);
         let ready = self.ready(&held);
-        if ready == 0 && held.len() > EVENT_LIMIT {
-            self.line = 0;
+        if ready > 0 {
+            self.held = held.split_off(ready);
+            return Ok(self.events(held.into()));
+        }
+        if held.len() > EVENT_LIMIT {
+            (self.line, self.seen) = (0, 0);
             return Ok(held.into());
         }
-        self.held = held.split_off(ready);
-        Ok(self.events(held.into()))
+        self.held = held;
+        Ok(Bytes::new())
     }
     /// How much of `data` is whole events, comments and blank lines. A line
     /// that ends in a carriage return is not over until what follows shows
-    /// whether a line feed is part of its end. `line` is left at the start of
-    /// the last line of what stays.
+    /// whether a line feed is part of its end. `line` and `seen` are left as
+    /// they are of what stays.
     fn ready(&mut self, data: &[u8]) -> usize {
         let mut ready = 0;
-        while let Some(end) = memchr::memchr2(b'\r', b'\n', &data[self.line..]) {
-            let end = self.line + end;
-            let next = match (data[end], data.get(end + 1)) {
-                (b'\r', None) => break,
-                (b'\r', Some(b'\n')) => end + 2,
+        loop {
+            let end = memchr::memchr2(b'\r', b'\n', &data[self.seen..]);
+            self.seen = end.map_or(data.len(), |end| self.seen + end);
+            let end = self.seen;
+            let next = match (data.get(end), data.get(end + 1)) {
+                (None, _) | (Some(b'\r'), None) => break,
+                (Some(b'\r'), Some(b'\n')) => end + 2,
                 _ => end + 1,
             };
             let comment = ready == self.line && data[self.line] == b':';
             if end == self.line || comment {
                 ready = next;
             }
-            self.line = next;
+            (self.line, self.seen) = (next, next);
         }
         self.line -= ready;
+        self.seen -= ready;
         ready
     }
     /// What is still held, once no more comes: an answer read whole, or an
@@ -785,11 +861,11 @@ impl Filter {
             let last = std::mem::take(self.decoder.sink());
             self.held.extend(last);
         }
-        self.line = 0;
+        (self.line, self.seen) = (0, 0);
         let held = Bytes::from(std::mem::take(&mut self.held));
         match self.body {
             Body::Events => {}
-            Body::Failure => return self.audience.event(&held).map_or(held, Bytes::from),
+            Body::Failure => return self.audience.event("", &held).map_or(held, Bytes::from),
             Body::Models => {
                 let Ok(value) = serde_json::from_slice::<Value>(&held) else {
                     return held;
@@ -838,12 +914,7 @@ impl Filter {
     /// that has to be: its other lines are kept, and its data is one line.
     fn one(&self, event: &[u8]) -> Option<Vec<u8>> {
         let (name, data) = said(event);
-        let told = self.audience.event(&data).or_else(|| {
-            let text = std::str::from_utf8(&data).ok()?;
-            let error = name == b"error" && serde_json::from_str::<Value>(text).is_err();
-            Some(self.audience.text(text).filter(|_| error)?.into())
-        })?;
-        let mut told = Some(told);
+        let mut told = Some(self.audience.event(name, &data)?);
         let mut out = Vec::with_capacity(event.len());
         for line in lines(event) {
             let Some((b"data", _)) = field(line) else {
@@ -863,8 +934,8 @@ impl Filter {
     }
 }
 /// The name of an event and its data.
-fn said(event: &[u8]) -> (&[u8], Vec<u8>) {
-    let (mut name, mut data) = (&b""[..], Vec::new());
+fn said(event: &[u8]) -> (&str, Vec<u8>) {
+    let (mut name, mut data) = ("", Vec::new());
     for line in lines(event) {
         match field(line) {
             Some((b"data", value)) => {
@@ -873,11 +944,15 @@ fn said(event: &[u8]) -> (&[u8], Vec<u8>) {
                 }
                 data.extend_from_slice(value);
             }
-            Some((b"event", value)) => name = value,
+            Some((b"event", value)) => name = event_name(value),
             _ => {}
         }
     }
     (name, data)
+}
+/// What the line that names an event calls it.
+fn event_name(value: &[u8]) -> &str {
+    std::str::from_utf8(value).unwrap_or_default().trim()
 }
 /// The lines of an event, each with what ends it.
 fn lines(event: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -918,6 +993,7 @@ fn field(line: &[u8]) -> Option<(&[u8], &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn letters_of_another_script_are_told_from_signs_and_accents() {
@@ -949,6 +1025,52 @@ mod tests {
         ] {
             assert!(!foreign(text), "{text}");
         }
+    }
+
+    /// A letter of a long text, or an escape of one, may come cut in two where
+    /// what was read so far is let go of.
+    #[test]
+    fn a_long_text_is_looked_through_across_its_pieces() {
+        let said = |words: &str, cut: usize| {
+            let mut text = Text::default();
+            text.write_all(&vec![b'x'; ERROR_LIMIT + 1 - cut]).unwrap();
+            for piece in [&words.as_bytes()[..cut], &words.as_bytes()[cut..]] {
+                text.write_all(piece).unwrap();
+            }
+            assert!(text.held.len() < 64);
+            text.told()
+        };
+        for words in ["余", r"\u4f59", r"\ud842\udfb7"] {
+            for cut in 1..words.len() {
+                assert!(said(words, cut).is_some(), "{words} at {cut}");
+            }
+        }
+        assert_eq!(said("—", 1), None);
+        assert_eq!(said(r"\ud83d\ude00", 6), None);
+    }
+
+    /// However long an event is, what came of it is neither moved nor looked
+    /// through again until its end comes.
+    #[test]
+    fn a_long_event_is_held_in_place_while_it_comes() {
+        let audience = Audience::new(ClientId::Codex, "/v1/responses", Vec::new().into());
+        let mut filter = Filter::new(audience, "", Body::Events).unwrap();
+        let mut told = filter.feed("data: {\"delta\":\"".into()).unwrap().len();
+        filter.held.reserve(1 << 20);
+        let at = filter.held.as_ptr();
+        for _ in 0..64 {
+            told += filter.feed(vec![b'x'; 4096].into()).unwrap().len();
+            assert_eq!(filter.held.as_ptr(), at);
+            assert_eq!(filter.seen, filter.held.len());
+        }
+        assert_eq!(told, 0);
+        // A line's end may come cut in two.
+        assert!(filter.feed("\"}\r".into()).unwrap().is_empty());
+        assert_eq!(filter.seen, filter.held.len() - 1);
+        assert!(filter.feed("\n\r".into()).unwrap().is_empty());
+        let event = filter.feed("\ndata: ".into()).unwrap();
+        assert_eq!(event.len(), 16 + 64 * 4096 + 2 + 4);
+        assert_eq!(filter.held, b"data: ");
     }
 
     #[test]

@@ -159,7 +159,8 @@ async fn each_class_is_told_in_words_that_are_read_as_it_wherever_they_are_said(
                     message,
                     ..details.clone()
                 };
-                let response = reply::refused(call, None, &details, false, None, None);
+                let response =
+                    reply::refused(call, None, &details, false, None, Default::default());
                 let (parts, body) = response.into_parts();
                 let body = body.collect().await.unwrap().to_bytes();
                 assert_eq!(
@@ -311,6 +312,40 @@ async fn an_error_in_the_latin_script_goes_as_it_came() {
     assert_eq!(status, 429);
     assert!(!headers.contains_key("content-encoding"));
     assert_eq!(told, sentence(Some(ErrorBasis::UnknownRateLimit)));
+}
+
+/// A long error goes as it came too, once it was looked through to its end:
+/// what is compressed small may be long, and say the most of it last.
+#[tokio::test]
+async fn a_long_error_is_looked_through_to_its_end() {
+    let words = "fixture words ".repeat((9 << 20) / 14);
+    for encoding in ENCODINGS {
+        for end in ["", "余额不足", r"\u4f59\u989d\u4e0d\u8db3"] {
+            let body = format!(r#"{{"error":{{"message":"{words}{end}","code":"fixture"}}}}"#);
+            let raw = encoded(encoding, body.as_bytes());
+            let response = Response::builder()
+                .status(429)
+                .header("content-type", "application/json")
+                .header("content-encoding", encoding)
+                .header("retry-after", "7")
+                .body(raw.clone())
+                .unwrap();
+            let had = response.headers().clone();
+            let (status, headers, said) = told(ClientId::Codex, "/v1/responses", response).await;
+            assert_eq!(status, 429);
+            assert_eq!(headers["retry-after"], "7");
+            if end.is_empty() {
+                assert_eq!(headers, had);
+                assert!(said == raw, "{encoding}: {} bytes", said.len());
+            } else {
+                assert!(
+                    said == sentence(Some(ErrorBasis::UnknownRateLimit)),
+                    "{encoding}: {} bytes",
+                    said.len()
+                );
+            }
+        }
+    }
 }
 
 /// An overflow is told as each client's own service says one: at that the
@@ -503,6 +538,62 @@ fn an_error_within_a_stream_is_told_in_english_and_the_rest_goes_as_it_came() {
             // A stream with no error in it but in what the model wrote.
             assert_eq!(told(ClientId::Claude, "/v1/messages", anthropic), anthropic);
         }
+    }
+}
+
+/// The class the gateway's own reading of a stream has its error of.
+fn heard(stream: &str) -> Option<ErrorBasis> {
+    let mut protocol = super::protocol::Protocol::new(true);
+    protocol.response(200, true, "identity");
+    protocol.feed(stream.as_bytes());
+    protocol.finish(Some(200), crate::errors::code::OK);
+    protocol.observation.error.error_basis
+}
+/// An event may say by its name alone that what it holds is an error, which
+/// is how the gateway reads it itself.
+#[test]
+fn an_error_that_only_its_event_names_is_told_in_english() {
+    let billing = sentence(Some(ErrorBasis::Billing));
+    let fault = sentence(Some(ErrorBasis::ServiceError));
+    let busy = sentence(Some(ErrorBasis::Capacity));
+    let message = |words: &str| json!({ "message": words }).to_string();
+    let within = |words: &str| {
+        json!({"response": {"id": "fixture", "instructions": "说中文", "message": words}})
+            .to_string()
+    };
+    // A type of its own that says nothing of an error.
+    let typed = |words: &str| json!({"type": "fixture", "message": words}).to_string();
+    for (name, said, told) in [
+        ("error", message("余额不足"), message(billing)),
+        (" error ", message("余额不足"), message(billing)),
+        ("response.failed", message("余额不足"), message(billing)),
+        ("response.failed", within("余额不足"), within(billing)),
+        ("overloaded_error", message("出错了"), message(busy)),
+        ("error", typed("余额不足"), typed(billing)),
+        ("error", "出错了".into(), fault.into()),
+        ("response.failed", "余额不足".into(), billing.into()),
+        ("error", "\"余额不足\"".into(), format!("\"{billing}\"")),
+    ] {
+        let event = |data: &str| format!("event: {name}\nid: 9\ndata: {data}\n\n");
+        let (was, expected) = (event(&said), event(&told));
+        for size in [1, 7, 1 << 20] {
+            let said = streamed(ClientId::Codex, "/v1/responses", "", was.as_bytes(), size);
+            assert_eq!(said, expected);
+        }
+        assert_eq!(heard(&was), heard(&expected), "{was}");
+    }
+    let long = "event: error\ndata: {\"message\":\"上下文长度超限\"}\n\n";
+    let said = streamed(ClientId::Claude, "/v1/messages", "", long.as_bytes(), 16);
+    assert!(said.contains("prompt is too long"), "{said}");
+    for event in [
+        "event: message\ndata: {\"message\":\"你好\"}\n\n",
+        "event: response.output_text.delta\ndata: {\"delta\":\"event: error 余额不足\"}\n\n",
+        "event: response.completed\ndata: 你好\n\n",
+        "event: error\ndata: {\"message\":\"insufficient balance\"}\n\n",
+        "event: error\ndata: insufficient balance:\ndata: prompt is too long\n\n",
+    ] {
+        let said = streamed(ClientId::Codex, "/v1/responses", "", event.as_bytes(), 16);
+        assert_eq!(said, event);
     }
 }
 
@@ -873,6 +964,72 @@ async fn an_upstream_s_chinese_errors_reach_codex_in_english_on_its_socket() {
     }
 }
 
+/// When a limit is over is not when to ask again: Codex tells its user the
+/// one, and a refusal inside an answer sent as a success says both.
+#[tokio::test]
+async fn a_limit_inside_a_success_is_told_with_the_time_the_provider_resets_it() {
+    use super::test_support::{form, loopback};
+    let resets = crate::storage::now_secs() + 60;
+    for (named, again, told) in [
+        (json!({"resets_at": resets}), "300", Some(resets)),
+        (json!({"retry_after": u64::MAX}), "300", None),
+    ] {
+        let mut error = json!({"type": "usage_limit_reached", "message": "已达到使用上限"});
+        error
+            .as_object_mut()
+            .unwrap()
+            .extend(named.as_object().unwrap().clone());
+        let upstream = loopback::serve(move |_| {
+            let body = json!({ "error": error }).to_string();
+            async move {
+                Response::builder()
+                    .header("content-type", "application/json")
+                    .header("retry-after", again)
+                    .body(replay::full(body))
+                    .unwrap()
+            }
+        })
+        .await;
+        let (dir, gateway) =
+            loopback::fixture(vec![format!("http://127.0.0.1:{upstream}/v1")]).await;
+        // Asked for whole answers, the gateway does not wait the limit out.
+        let provider = gateway.view().providers[0].clone();
+        let whole = json!({"id": provider.id, "baseUrl": provider.base_url, "token": "", "bufferCompleteResponse": true});
+        loopback::update(&gateway, &dir, form(whole));
+        let mut settings = gateway.view().settings;
+        settings.max_retries = 0;
+        loopback::update(&gateway, &dir, super::Edit::Settings { settings });
+        loopback::start(&gateway, &dir).await;
+        let request = json!({"model": "fixture-model", "input": "fixture"});
+        let response = loopback::request(&gateway, "fixture-limit", request.to_string()).await;
+        assert_eq!(response.status(), 429);
+        let wait = response.headers()["retry-after"].clone();
+        let said = loopback::response_value(response).await;
+        assert_eq!(said["error"]["type"], "usage_limit_reached", "{said}");
+        assert_eq!(said["error"]["resets_at"].as_u64(), told, "{said}");
+        assert_eq!(wait == "300", told.is_some(), "{wait:?}");
+        gateway.stop().await.unwrap();
+    }
+}
+
+/// A part of a second is told as a whole one: a client is not to ask again
+/// before the provider would have it.
+#[test]
+fn a_wait_is_told_in_whole_seconds_that_do_not_fall_short_of_it() {
+    let details = Details {
+        error_basis: Some(ErrorBasis::Rpm),
+        ..Default::default()
+    };
+    for (wait, told) in [(1250, "2"), (2000, "2"), (0, "1")] {
+        let again = reply::Again {
+            wait: Some(Duration::from_millis(wait)),
+            ..Default::default()
+        };
+        let response = reply::refused(Call::Responses, None, &details, false, None, again);
+        assert_eq!(response.headers()["retry-after"], told);
+    }
+}
+
 #[test]
 fn a_model_is_listed_by_its_id_where_it_is_named_in_chinese() {
     let mut listed = json!({
@@ -894,6 +1051,36 @@ fn a_model_is_listed_by_its_id_where_it_is_named_in_chinese() {
             ],
             "models": [
                 {"name": "models/fixture-c", "displayName": "fixture-c", "description": "fixture-c"},
+            ],
+        })
+    );
+}
+
+/// An id is what the model is asked for by, in whatever script: it stays, and
+/// a name in another script gives way to it even so.
+#[test]
+fn a_model_whose_id_is_chinese_keeps_it_and_is_shown_by_it() {
+    let mut listed = json!({
+        "data": [
+            {"id": "中文模型", "display_name": "中文模型", "details": {"name": "通用系列"}},
+            {"id": "fixture-a", "details": {"name": "通用系列"}},
+        ],
+        "models": [
+            {"slug": "中文模型", "display_name": "通用模型", "description": "支持图片"},
+            {"name": "models/中文模型", "displayName": "通用模型"},
+        ],
+    });
+    english::models(&mut listed);
+    assert_eq!(
+        listed,
+        json!({
+            "data": [
+                {"id": "中文模型", "display_name": "中文模型", "details": {"name": "中文模型"}},
+                {"id": "fixture-a", "details": {"name": "fixture-a"}},
+            ],
+            "models": [
+                {"slug": "中文模型", "display_name": "中文模型", "description": "中文模型"},
+                {"name": "models/中文模型", "displayName": "中文模型"},
             ],
         })
     );

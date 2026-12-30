@@ -970,12 +970,12 @@ Codex 连接失败与 5xx 共用同商短重试：连接拒绝、建连超时、
 网关发给客户端的错误只用英文，HTTP、SSE 与 WebSocket 都一样：
 
 - **网关自己的错误**：一律是英文句子，界面与日志仍显示所选语言的说明。
-- **上游的错误**：全是拉丁文字的 HTTP 错误逐字节原样返回。含中文等其他文字的（包括 JSON 转义、嵌套的 JSON 和压缩过的正文），把这些文字换成同一类别的英文句子，例如“余额不足”换成 `The provider has an insufficient balance; check its billing.`；状态码、`type`、`code`、`resets_at` 和 `Retry-After` 保留。原文照旧记在日志详情里。
+- **上游的错误**：全是拉丁文字的 HTTP 错误逐字节原样返回。含中文等其他文字的（包括 JSON 转义、嵌套的 JSON 和压缩过的正文），把这些文字换成同一类别的英文句子，例如“余额不足”换成 `The provider has an insufficient balance; check its billing.`；状态码、`type`、`code`、`resets_at` 和 `Retry-After` 保留；正文超过 8 MiB 的整体换成一句，只保留状态码和响应头。原文照旧记在日志详情里。
 - **对话超过上下文窗口**：改用各客户端认得的写法（Claude Code 的 `prompt is too long`、Codex 的 `context_length_exceeded`），让它们自动压缩。只在上游明确这样说时改写；请求体过大、输出超限不算。
-- **模型列表**：供应商用中文写的模型名称或说明换成模型 ID。
+- **模型列表**：供应商用中文写的模型名称或说明换成模型 ID；ID 本身是中文时保留原样，名称也显示这个 ID。
 - 模型的回答、思考内容与工具结果一字不动。
 
-以下情况不改写：Responses 以外的 WebSocket 隧道、不带 `alt=sse` 的 Gemini 流式响应、网关无法解码的压缩格式，以及单个超过 64 MiB 的事件。模型 ID 本身是中文时保留原样。
+以下情况不改写：Responses 以外的 WebSocket 隧道、不带 `alt=sse` 的 Gemini 流式响应、成功响应使用网关无法解码的压缩格式，以及单个超过 64 MiB 的事件。
 
 ## 自定义匹配
 
