@@ -1193,17 +1193,14 @@ pub(crate) fn usage_vault(data_dir: &Path) -> Result<(Vec<UsageAccount>, UsageTi
     Ok((accounts, timeline))
 }
 
-/// Whether the login of the account last seen signed in has run out, by the
-/// end kept with it. Nothing is asked of Anthropic.
-pub(crate) fn login_expired(data_dir: &Path) -> bool {
-    let Ok(vault) = load_vault(&data_dir.join(live::VAULT_FILE)) else {
-        return false;
-    };
-    let current = vault.activations.last().map(|span| span.account.as_str());
+/// Whether the login of the account signed in has run out, by the end kept
+/// with it. `None` where none is known to be: how one stands that nobody uses
+/// is no news. Nothing is asked of Anthropic.
+pub(crate) fn login_expired(data_dir: &Path) -> Option<bool> {
+    let vault = load_vault(&data_dir.join(live::VAULT_FILE)).ok()?;
     let mut entries = vault.entries.iter();
-    entries
-        .find(|entry| Some(entry.identity().key().as_str()) == current)
-        .is_some_and(|entry| entry.item(true).expired)
+    let current = entries.find(|entry| Some(&entry.id) == vault.active_id.as_ref())?;
+    Some(current.item(true).expired)
 }
 
 pub async fn get_claude_auth_state(r: &Runtime) -> Result<ClaudeAuthState> {

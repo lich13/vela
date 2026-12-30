@@ -653,12 +653,14 @@ impl Runtime {
         for (gateway, before) in gateways.iter().zip(watches) {
             gateway.watch_client(before);
         }
-        self.diagnostics.notices().stand(
-            gateway::ClientId::Claude,
-            None,
-            crate::notice::Reason::LoginExpired,
-            claude_auth::login_expired(&self.data),
-        );
+        if let Some(expired) = claude_auth::login_expired(&self.data) {
+            self.diagnostics.notices().stand(
+                gateway::ClientId::Claude,
+                None,
+                crate::notice::Reason::LoginExpired,
+                expired,
+            );
+        }
     }
     /// One round of the poll of Antigravity's login. One newly found in use is
     /// taken to have been so since `since`, or since now.
