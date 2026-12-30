@@ -7,15 +7,15 @@ use super::{
     failure_rules::Rule,
     held_stream::Call,
     relay::content_encoding,
-    replay::{self, WireBody},
+    replay::{self, Replay, WireBody},
     reply::Said,
     response_decoder::Decoder,
     special, ClientId, Gateway,
 };
 use crate::events::ErrorBasis;
 use bytes::Bytes;
-use http_body_util::{BodyExt, StreamBody};
-use hyper::{body::Frame, header, HeaderMap, Response, StatusCode};
+use http_body_util::BodyExt;
+use hyper::{header, HeaderMap, Response, StatusCode};
 use memchr::memmem;
 use serde_json::{json, Value};
 use std::{borrow::Cow, io, sync::Arc};
@@ -135,7 +135,8 @@ impl Iterator for Unescaped<'_> {
     }
 }
 
-/// The longest error body that is read for what it says.
+/// The longest error body that is read for what it says. A longer one is only
+/// looked through for whether it is English.
 const ERROR_LIMIT: usize = 8 * 1024 * 1024;
 /// The longest event held until it is whole. No error is as long as that.
 const EVENT_LIMIT: usize = 64 * 1024 * 1024;
@@ -623,6 +624,52 @@ fn marked(bytes: &[u8]) -> bool {
         .any(|mark| memmem::find(bytes, mark).is_some())
 }
 
+/// What an error body says, as it comes out of its encoding: all of it up to
+/// `ERROR_LIMIT`, and of a longer one whether it says anything in another
+/// script.
+#[derive(Default)]
+struct Text {
+    held: Vec<u8>,
+    long: bool,
+    foreign: bool,
+}
+impl Text {
+    /// Looks through what is held and lets go of it, but for as much of its
+    /// end as may be the start of a letter or of its escapes.
+    fn look(&mut self) {
+        let (text, whole) = match std::str::from_utf8(&self.held) {
+            Ok(text) => (text, true),
+            Err(error) => (
+                std::str::from_utf8(&self.held[..error.valid_up_to()]).unwrap_or_default(),
+                error.error_len().is_none(),
+            ),
+        };
+        self.foreign |= !whole || foreign(text);
+        let kept = text.floor_char_boundary(text.len().saturating_sub(r"\ud842\udfb".len()));
+        self.held.drain(..kept);
+    }
+    /// The body to tell the client of, or `None` for a long one in English.
+    fn told(mut self) -> Option<Vec<u8>> {
+        if !self.long {
+            return Some(self.held);
+        }
+        self.look();
+        self.foreign.then(|| UNREADABLE.into())
+    }
+}
+impl io::Write for Text {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.held.extend_from_slice(data);
+        if self.held.len() > ERROR_LIMIT {
+            self.long = true;
+            self.look();
+        }
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 /// The answer with an error status as `client` is told it: the bytes and
 /// headers it came with where they are in the Latin script. The gateway's
 /// own errors are English already.
@@ -635,7 +682,7 @@ pub(super) async fn told(
     if response.status().as_u16() < 400 || response.extensions().get::<Said>().is_some() {
         return response;
     }
-    let (mut parts, mut body) = response.into_parts();
+    let (mut parts, body) = response.into_parts();
     // A server may word the status line itself, and a header.
     if parts
         .extensions
@@ -656,36 +703,30 @@ pub(super) async fn told(
     for name in worded {
         parts.headers.remove(name);
     }
-    let (mut data, mut trailers, mut whole) = (Vec::new(), None, true);
-    while let Some(frame) = body.frame().await {
-        match frame.map(Frame::into_data) {
-            Ok(Ok(bytes)) if data.len() + bytes.len() <= ERROR_LIMIT => {
-                data.extend_from_slice(&bytes)
-            }
-            Ok(Err(frame)) => trailers = frame.into_trailers().ok(),
-            Ok(Ok(_)) | Err(_) => {
-                whole = false;
-                break;
-            }
-        }
-    }
     let encoding = content_encoding(&parts.headers).unwrap_or("");
-    let said = if whole {
-        replay::decode_prefix(&data, encoding, ERROR_LIMIT).unwrap_or(UNREADABLE.into())
+    let (mut decoder, unsupported) = Decoder::new(Text::default(), encoding);
+    let mut readable = !unsupported;
+    let body = body.map_err(io::Error::other).boxed_unsync();
+    let captured = Replay::capture_observed(body, &gateway.0.spool, None, |data| {
+        readable = readable && decoder.feed(data).is_ok();
+    })
+    .await;
+    // One that was cut off is read as far as it came.
+    let ended = decoder.flush().and_then(|()| decoder.finish()).is_ok();
+    let text = std::mem::take(decoder.sink());
+    readable &= ended || text.long || !text.held.is_empty();
+    let body = captured.ok().filter(|_| readable);
+    let said = if body.is_some() {
+        text.told()
     } else {
-        UNREADABLE.into()
+        Some(UNREADABLE.into())
     };
-    let rules = &gateway.request_state().store.settings.custom_failure_rules[..];
-    let audience = Audience::new(client, path, rules.into());
-    let Some((status, kind, told)) = audience.body(parts.status, &parts.headers, &said) else {
-        let body = match trailers {
-            None => replay::full(data),
-            Some(trailers) => StreamBody::new(futures_util::stream::iter([
-                Ok(Frame::data(data.into())),
-                Ok(Frame::trailers(trailers)),
-            ]))
-            .boxed_unsync(),
-        };
+    let told = said.and_then(|said| {
+        let rules = &gateway.request_state().store.settings.custom_failure_rules[..];
+        Audience::new(client, path, rules.into()).body(parts.status, &parts.headers, &said)
+    });
+    let Some((status, kind, told)) = told else {
+        let body = body.map_or_else(replay::empty, |body| body.body());
         return Response::from_parts(parts, body);
     };
     if status != parts.status {
@@ -937,6 +978,7 @@ fn field(line: &[u8]) -> Option<(&[u8], &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn letters_of_another_script_are_told_from_signs_and_accents() {
@@ -968,6 +1010,28 @@ mod tests {
         ] {
             assert!(!foreign(text), "{text}");
         }
+    }
+
+    /// A letter of a long text, or an escape of one, may come cut in two where
+    /// what was read so far is let go of.
+    #[test]
+    fn a_long_text_is_looked_through_across_its_pieces() {
+        let said = |words: &str, cut: usize| {
+            let mut text = Text::default();
+            text.write_all(&vec![b'x'; ERROR_LIMIT + 1 - cut]).unwrap();
+            for piece in [&words.as_bytes()[..cut], &words.as_bytes()[cut..]] {
+                text.write_all(piece).unwrap();
+            }
+            assert!(text.held.len() < 64);
+            text.told()
+        };
+        for words in ["余", r"\u4f59", r"\ud842\udfb7"] {
+            for cut in 1..words.len() {
+                assert!(said(words, cut).is_some(), "{words} at {cut}");
+            }
+        }
+        assert_eq!(said("—", 1), None);
+        assert_eq!(said(r"\ud83d\ude00", 6), None);
     }
 
     #[test]

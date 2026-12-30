@@ -313,6 +313,40 @@ async fn an_error_in_the_latin_script_goes_as_it_came() {
     assert_eq!(told, sentence(Some(ErrorBasis::UnknownRateLimit)));
 }
 
+/// A long error goes as it came too, once it was looked through to its end:
+/// what is compressed small may be long, and say the most of it last.
+#[tokio::test]
+async fn a_long_error_is_looked_through_to_its_end() {
+    let words = "fixture words ".repeat((9 << 20) / 14);
+    for encoding in ENCODINGS {
+        for end in ["", "余额不足", r"\u4f59\u989d\u4e0d\u8db3"] {
+            let body = format!(r#"{{"error":{{"message":"{words}{end}","code":"fixture"}}}}"#);
+            let raw = encoded(encoding, body.as_bytes());
+            let response = Response::builder()
+                .status(429)
+                .header("content-type", "application/json")
+                .header("content-encoding", encoding)
+                .header("retry-after", "7")
+                .body(raw.clone())
+                .unwrap();
+            let had = response.headers().clone();
+            let (status, headers, said) = told(ClientId::Codex, "/v1/responses", response).await;
+            assert_eq!(status, 429);
+            assert_eq!(headers["retry-after"], "7");
+            if end.is_empty() {
+                assert_eq!(headers, had);
+                assert!(said == raw, "{encoding}: {} bytes", said.len());
+            } else {
+                assert!(
+                    said == sentence(Some(ErrorBasis::UnknownRateLimit)),
+                    "{encoding}: {} bytes",
+                    said.len()
+                );
+            }
+        }
+    }
+}
+
 /// An overflow is told as each client's own service says one: at that the
 /// client compacts the conversation, and not at another status or code.
 #[tokio::test]
