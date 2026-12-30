@@ -327,6 +327,13 @@ export function useTreePatches({
       return node ? plain(node) : undefined;
     },
     secret: (path) => (live && nodeAt(live, path))?.kind === "secret",
+    kept: (path) => {
+      const node = live && nodeAt(live, path);
+      return !(
+        node &&
+        (leaf(node) || (node.kind === "array" && node.items.every(leaf)))
+      );
+    },
     flush: () => schedule(),
     change: (path, value, debounced) => {
       const key = JSON.stringify(path);

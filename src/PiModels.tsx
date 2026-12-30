@@ -9,8 +9,8 @@ import {
   Reset,
   SecretInput,
   Setting,
-  secretRow,
-  sourceOnly,
+  SecretRow,
+  SourceOnly,
   type Editing,
 } from "./config-controls";
 import ConfigForm, { setting } from "./ConfigForm";
@@ -114,7 +114,7 @@ function Text({
   const secret = editing.secret(path);
   if (value !== undefined && typeof value !== "string")
     return secret ? (
-      secretRow
+      <SecretRow path={path} />
     ) : (
       <code title={JSON.stringify(value)}>{JSON.stringify(value)}</code>
     );
@@ -272,9 +272,11 @@ function Models({ path, editing }: { path: Path; editing: Editing }) {
                 const name = typeof row?.id === "string" ? row.id : `${i + 1}`;
                 const cost = object(row?.cost);
                 return (
-                  <tr key={i}>
+                  <tr key={i} {...setting(at)}>
                     {!row ? (
-                      <td colSpan={12}>{sourceOnly}</td>
+                      <td colSpan={12}>
+                        <SourceOnly path={at} />
+                      </td>
                     ) : (
                       <>
                         <td>
@@ -494,7 +496,7 @@ function Provider({
               <div
                 className="group-row setting-row"
                 key={key}
-                {...setting(field.path)}
+                {...setting(field.path, { own: true })}
               >
                 <label title={hint}>{label}</label>
                 <div className="setting-value">
@@ -538,13 +540,16 @@ function Provider({
       <Models path={[...at, "models"]} editing={editing} />
       {provider.modelOverrides !== undefined && (
         <div className="group">
-          <div className="group-row setting-row">
+          <div
+            className="group-row setting-row"
+            {...setting([...at, "modelOverrides"])}
+          >
             <span title={tr`覆盖内置模型的设置，键为模型 ID`}>{tr`模型覆盖`}</span>
             <div className="setting-value">
               {models && (
                 <span className="node-count">{Object.keys(models).length}</span>
               )}
-              {sourceOnly}
+              <SourceOnly path={[...at, "modelOverrides"]} />
             </div>
           </div>
         </div>
@@ -582,6 +587,7 @@ export default function PiModels({
   return (
     <ConfigForm
       label="provider"
+      editing={editing}
       groups={ids.map((id) => [id, id] as const)}
       entries={() =>
         ids.filter((id) => !managed(id)).flatMap((id) =>
@@ -604,7 +610,7 @@ export default function PiModels({
               </p>
             )}
             {value.providers !== undefined && !providers ? (
-              sourceOnly
+              <SourceOnly path={["providers"]} />
             ) : shown === undefined ? (
               <div className="empty">{tr`暂无 provider`}</div>
             ) : managed(shown) ? (
@@ -623,7 +629,7 @@ export default function PiModels({
                 {provider ? (
                   <Provider id={shown} provider={provider} editing={editing} />
                 ) : (
-                  sourceOnly
+                  <SourceOnly path={["providers", shown]} />
                 )}
               </>
             )}

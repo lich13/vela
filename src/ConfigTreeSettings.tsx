@@ -9,8 +9,8 @@ import {
   Sections,
   Settings,
   SubTabs,
-  secretRow,
-  sourceOnly,
+  SecretRow,
+  SourceOnly,
   type Editing,
 } from "./config-controls";
 import {
@@ -33,8 +33,6 @@ import Skeleton from "./Skeleton";
 /** The groups of a file that are none of its keys. */
 const everything = ":all";
 const plainKeys = ":plain";
-/** A table where a form expects a value is edited in the structure tree. */
-const inTree = tr`在“全部设置”中编辑`;
 
 const tableGroup = (spec: NamedTables) => spec.path.join(".");
 
@@ -188,7 +186,9 @@ function AddField({
           onChange={(e) => setDraft(e.target.value)}
         />
       )}
-      {credential && <span className="config-readonly">{tr`凭据在原文中编辑`}</span>}
+      {credential && (
+        <SourceOnly path={path}>{tr`凭据在原文中编辑`}</SourceOnly>
+      )}
       <button className="secondary" disabled={!valid}>
         {tr`添加`}
       </button>
@@ -280,7 +280,7 @@ function TreeNode({
   if (node.kind === "secret")
     return (
       <Row path={path} description={desc}>
-        {secretRow}
+        <SecretRow path={path} />
       </Row>
     );
   if (node.kind === "other")
@@ -289,7 +289,7 @@ function TreeNode({
         <code className="config-tree-text" title={node.text}>
           {node.text}
         </code>
-        {sourceOnly}
+        <SourceOnly path={path} />
       </Row>
     );
   if (leaf(node))
@@ -311,7 +311,7 @@ function TreeNode({
   if (item)
     return (
       <Row path={path} description={desc}>
-        {sourceOnly}
+        <SourceOnly path={path} />
       </Row>
     );
   return (
@@ -438,7 +438,7 @@ function Table({
             key={field.path.join(".")}
             field={field}
             editing={editing}
-            fixedText={inTree}
+            inTree
           />
         )}
       </Sections>
@@ -452,11 +452,11 @@ function Table({
             <label title={hint ? tr`${hint}（${key}）` : key}>{label}</label>
             <div className="setting-value">
               {node.entries.some(([k]) => k === key) ? (
-                secretRow
+                <SecretRow path={[...path, key]} />
               ) : (
                 <>
                   <span className="config-readonly">{tr`未设置`}</span>
-                  {sourceOnly}
+                  <SourceOnly path={[...path, key]} />
                 </>
               )}
             </div>
@@ -497,7 +497,7 @@ function Tables({
     return (
       <div className="group">
         <Row path={spec.path} description={describe?.(spec.path)}>
-          {sourceOnly}
+          <SourceOnly path={spec.path} />
         </Row>
       </div>
     );
@@ -521,15 +521,15 @@ function Tables({
       )}
       {others.length > 0 && (
         <div className="group">
-          {others.map(([name, node]) => (
-            <Row
-              key={name}
-              path={[...spec.path, name]}
-              description={describe?.([...spec.path, name])}
-            >
-              {node.kind === "secret" ? secretRow : sourceOnly}
-            </Row>
-          ))}
+          {others.map(([name, node]) => {
+            const path = [...spec.path, name];
+            const Hint = node.kind === "secret" ? SecretRow : SourceOnly;
+            return (
+              <Row key={name} path={path} description={describe?.(path)}>
+                <Hint path={path} />
+              </Row>
+            );
+          })}
         </div>
       )}
       {current && (
@@ -666,6 +666,7 @@ export default function ConfigTreeSettings({
   return (
     <ConfigForm
       label={tr`配置分组`}
+      editing={editing}
       groups={groups}
       entries={() =>
         !live
@@ -727,7 +728,7 @@ export default function ConfigTreeSettings({
               <Settings
                 fields={fields[group]}
                 editing={editing}
-                fixedText={inTree}
+                inTree
               />
             ) : spec ? (
               <Tables key={group} spec={spec} tree={live} tab={tab} {...rest} />
@@ -751,7 +752,9 @@ export default function ConfigTreeSettings({
               )
             ) : (
               <div className="group">
-                <Row path={[tr`配置`]}>{sourceOnly}</Row>
+                <div className="group-row">
+                  <SourceOnly path={[]} />
+                </div>
               </div>
             )}
           </>

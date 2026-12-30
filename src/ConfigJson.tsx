@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import {
   get,
+  holdsManaged,
   managed,
   patch,
   sensitive,
@@ -14,7 +15,7 @@ import {
   Remove,
   Scalar,
   SubTabs,
-  secretRow,
+  SecretRow,
   sourceOnlySecret,
   type Editing,
 } from "./config-controls";
@@ -126,10 +127,7 @@ export function JsonNode({
   const remove = (
     <Remove
       label={tr`删除 ${name}`}
-      disabled={
-        editing.guarded &&
-        (managed(path) || (path.length === 1 && path[0] === "env"))
-      }
+      disabled={editing.guarded && holdsManaged(path)}
       onClick={() => editing.change(path, undefined)}
     />
   );
@@ -169,7 +167,7 @@ export function JsonNode({
         {value === null ? (
           <code>null</code>
         ) : sourceOnlySecret(path, value, editing) ? (
-          secretRow
+          <SecretRow path={path} />
         ) : (
           <Scalar
             value={value}
@@ -380,6 +378,7 @@ export function JsonSettings({
   return (
     <ConfigForm
       label={label}
+      editing={editing}
       groups={[...new Set([...Object.keys(fields), advanced])].map(
         curatedGroup,
       )}

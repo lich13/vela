@@ -425,6 +425,9 @@ export const sensitive = (path: Path) =>
 export const managed = (path: Path) =>
   path[0] === "env" &&
   (path[1] === "ANTHROPIC_BASE_URL" || path[1] === "ANTHROPIC_AUTH_TOKEN");
+/** Whether taking `path` away takes one of those along. */
+export const holdsManaged = (path: Path) =>
+  managed(path) || (path.length === 1 && path[0] === "env");
 function redact(
   value: Json,
   path: Path = [],

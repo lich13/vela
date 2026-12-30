@@ -31,7 +31,8 @@ import {
   type DecorationSet,
 } from "@codemirror/view";
 import { createScanner, ScanError, SyntaxKind } from "jsonc-parser";
-import { sensitive } from "./claude-settings";
+import { sensitive, type Path } from "./claude-settings";
+import { placeOf } from "./config-place";
 import { errorOf } from "./types";
 
 const externalChange = Annotation.define<boolean>();
@@ -601,7 +602,10 @@ function buildTheme(theme: "light" | "dark", mode: "json" | "toml" | "yaml") {
   );
 }
 
-export type CodeMirrorSurfaceProps =
+export type CodeMirrorSurfaceProps = {
+  /** The setting it opens on, in place of the top. */
+  at?: Path;
+} & (
   | {
       mode: "yaml";
       ariaLabel: string;
@@ -623,7 +627,8 @@ export type CodeMirrorSurfaceProps =
       onSave: () => void;
       validateText: (text: string) => Promise<void>;
       onChange: (value: string) => void;
-    };
+    }
+);
 
 export default function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -752,6 +757,15 @@ export default function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     });
     viewRef.current = view;
     initialConfigRef.current = true;
+    if (props.at) {
+      const { doc } = view.state;
+      const at = placeOf(props.mode, doc.toString(), props.at);
+      view.dispatch({
+        selection: { anchor: at },
+        effects: EditorView.scrollIntoView(at, { y: "center" }),
+      });
+      view.focus();
+    }
 
     return () => {
       viewRef.current = null;

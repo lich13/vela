@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
+import { askMenu, pickItem, shutMenu } from "./test-context-menu";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Field } from "./claude-settings";
 import { codexTables, type NamedTables } from "./config-fields";
@@ -954,7 +955,9 @@ it("表单字段遇到表值时指向“全部设置”，而不是原文", asyn
     />,
   );
   const row = (await screen.findByText("审批策略")).closest(".setting-row")!;
-  expect(row).toHaveTextContent("在“全部设置”中编辑");
+  const there = within(row as HTMLElement).getByRole("button", {
+    name: "在“全部设置”中编辑",
+  });
   expect(row).not.toHaveTextContent("在原文中编辑");
   expect(row).not.toHaveTextContent("决定执行命令前的确认时机");
   expect(screen.getByText("审批策略")).toHaveAttribute(
@@ -962,8 +965,11 @@ it("表单字段遇到表值时指向“全部设置”，而不是原文", asyn
     "决定执行命令前的确认时机",
   );
   // The table is editable there.
-  await user.click(screen.getByRole("button", { name: "全部设置" }));
-  await user.click(screen.getByRole("button", { name: "approval_policy" }));
+  await user.click(there);
+  expect(screen.getByRole("button", { name: "全部设置" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
   expect(
     screen.getByRole("switch", {
       name: "approval_policy.granular.sandbox_approval",
@@ -1197,4 +1203,20 @@ it("精选列表的一项改完离开输入框后显示新值，不等结构树�
   expect(item).toHaveValue("b");
   await act(async () => reads["base+"]());
   expect(item).toHaveValue("b");
+});
+
+it("右键菜单只对表单能删的项给出删除，凭据和特殊值不给复制值", async () => {
+  await everything();
+  const row = (name: string) => screen.getByText(name).closest(".group-row")!;
+  expect(askMenu(row("name"))).toEqual([
+    "删除",
+    "复制键名",
+    "复制值",
+    "在原文中定位",
+  ]);
+  pickItem("删除");
+  await waitFor(() => expect(patches()).toEqual([[["name"], null]]));
+  for (const name of ["api_key", "created"])
+    expect(askMenu(row(name))).toEqual(["复制键名", "在原文中定位"]);
+  shutMenu();
 });
