@@ -597,6 +597,36 @@ fn an_error_that_only_its_event_names_is_told_in_english() {
     }
 }
 
+/// Whatever an error calls what it says, but for what it may repeat of the
+/// request and the answer.
+#[test]
+fn an_error_says_nothing_in_another_script_under_any_name() {
+    let billing = sentence(Some(ErrorBasis::Billing));
+    let error = |words: &str| {
+        json!({
+            "type": "error", "error_msg": words, "tip": {"zh": [words]}, "a/b~c": words,
+            "model": "中文模型", "message": words
+        })
+    };
+    let failed = |words: &str| {
+        json!({
+            "type": "response.failed", "message": words,
+            "response": {"status": "failed", "instructions": "说中文", "user": "用户", "message": words}
+        })
+    };
+    let partial = |words: &str| json!({"success": false, "output": "你好", "message": words});
+    for (said, told) in [
+        (error("余额不足"), error(billing)),
+        (failed("余额不足"), failed(billing)),
+        (partial("余额不足"), partial(billing)),
+    ] {
+        let event = |data: &Value| format!("data: {data}\n\n");
+        let was = event(&said);
+        let said = streamed(ClientId::Codex, "/v1/responses", "", was.as_bytes(), 16);
+        assert_eq!(said, event(&told));
+    }
+}
+
 #[test]
 fn what_a_stream_ends_in_is_told_or_left_out_where_it_was_cut() {
     let told = |body: &str, size| {

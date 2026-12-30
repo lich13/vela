@@ -268,7 +268,8 @@ pub(super) fn models(listed: &mut Value) {
     }
     named(listed, "");
 }
-/// The members in which an envelope that is an error itself says it.
+/// The members in which an envelope that is an error itself says it, where it
+/// may repeat what the model wrote or the request asked.
 const SAID: [&str; 11] = [
     "message",
     "msg",
@@ -282,6 +283,23 @@ const SAID: [&str; 11] = [
     "errorMessage",
     "description",
 ];
+/// Whether `value`, which is an error itself, may hold more than that.
+fn repeats(value: &Value) -> bool {
+    let is = |name: &str, said: &str| value.get(name).is_some_and(|held| held == said);
+    is("type", "response.failed")
+        || is("status", "failed")
+        || [
+            "input",
+            "instructions",
+            "output",
+            "content",
+            "delta",
+            "choices",
+            "candidates",
+        ]
+        .iter()
+        .any(|name| value.get(*name).is_some())
+}
 /// Where an event, or an answer sent as a success, says an error, as JSON
 /// pointers: at `error`, which the classification found, and wherever else.
 /// What the model wrote, a tool gave or the request asked, which the same
@@ -305,10 +323,18 @@ fn places(value: &Value, error: &str) -> Vec<String> {
             || failure_policy::envelope(value, false, 0)
                 .is_some_and(|error| std::ptr::eq(error, value))
         {
+            let all = !repeats(value);
+            let members = value.as_object().into_iter().flatten();
+            let said = members.filter(|(name, held)| match name.as_str() {
+                // Looked at below, or above.
+                "response" | "data" | "result" if held.is_object() => false,
+                "error" | "model" | "id" => false,
+                name => all || SAID.contains(&name),
+            });
             found.extend(
-                SAID.iter()
-                    .filter(|name| value.get(**name).is_some())
-                    .map(|name| format!("{at}/{name}")),
+                said.map(|(name, _)| {
+                    format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"))
+                }),
             );
         }
         for name in ["response", "data", "result"] {
