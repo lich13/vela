@@ -561,12 +561,15 @@ fn an_error_that_only_its_event_names_is_told_in_english() {
         json!({"response": {"id": "fixture", "instructions": "说中文", "message": words}})
             .to_string()
     };
+    // A type of its own that says nothing of an error.
+    let typed = |words: &str| json!({"type": "fixture", "message": words}).to_string();
     for (name, said, told) in [
         ("error", message("余额不足"), message(billing)),
         (" error ", message("余额不足"), message(billing)),
         ("response.failed", message("余额不足"), message(billing)),
         ("response.failed", within("余额不足"), within(billing)),
         ("overloaded_error", message("出错了"), message(busy)),
+        ("error", typed("余额不足"), typed(billing)),
         ("error", "出错了".into(), fault.into()),
         ("response.failed", "余额不足".into(), billing.into()),
         ("error", "\"余额不足\"".into(), format!("\"{billing}\"")),

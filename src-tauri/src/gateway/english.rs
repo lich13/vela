@@ -513,13 +513,14 @@ impl Audience {
     /// text for the error's own, as in the gateway's reading of the stream.
     fn event(&self, name: &str, data: &[u8]) -> Option<Vec<u8>> {
         let mut value = serde_json::from_slice::<Value>(data).ok();
-        if failure_policy::names_error(name) && !value.as_ref().is_some_and(Value::is_object) {
+        let error = failure_policy::names_error(name);
+        if error && !value.as_ref().is_some_and(Value::is_object) {
             let text = std::str::from_utf8(data)
                 .ok()
                 .filter(|text| foreign(text))?;
             let json = value.is_some();
             let error = json!({"type": "error", "message": value.unwrap_or(text.into())});
-            return Some(match self.value(&error)?["message"].take() {
+            return Some(match self.value(&error, true)?["message"].take() {
                 Value::String(text) if !json => text.into(),
                 told => told.to_string().into(),
             });
@@ -529,15 +530,16 @@ impl Audience {
         if let Some(object) = value.as_object_mut().filter(|_| named) {
             object.insert("type".into(), name.into());
         }
-        let mut told = self.value(value)?;
+        let mut told = self.value(value, error)?;
         if named && told["type"] == name {
             told.as_object_mut()?.remove("type");
         }
         Some(told.to_string().into())
     }
-    /// `event`, of what the data is.
-    fn value(&self, value: &Value) -> Option<Value> {
-        let at = error_place(value)?;
+    /// `event`, of what the data is: where nothing in it says an error, an
+    /// `error` by its event's name is one itself.
+    fn value(&self, value: &Value, error: bool) -> Option<Value> {
+        let at = error_place(value).or(error.then(String::new))?;
         let headers = HeaderMap::new();
         let heard = Heard {
             status: None,
