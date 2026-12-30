@@ -1731,7 +1731,7 @@ fn fixed_prices_override_catalog_selection_and_aliases_resolve_to_fixed_models()
     let config = Config {
         auto_update: false,
         selected: Some(BTreeSet::new()),
-        excluded: BTreeSet::from(["gpt-4o".into()]),
+        excluded: BTreeSet::new(),
         fixed: BTreeMap::from([(
             "gpt-4o".into(),
             json!({"input_cost_per_token": "0.1", "output_cost_per_token": "0.2"}),
@@ -1746,25 +1746,34 @@ fn fixed_prices_override_catalog_selection_and_aliases_resolve_to_fixed_models()
         ..Tokens::default()
     };
     for model in ["gpt-4o", "fixture-alias"] {
-        let snapshot = prices
-            .quote(Some(model), "1")
-            .calculate(&tokens, None)
-            .unwrap();
+        let snapshot = prices.quote(Some(model)).calculate(&tokens, None).unwrap();
         assert_eq!(snapshot.source, "fixed");
         assert_eq!(snapshot.model, "gpt-4o");
         assert_eq!(snapshot.cost, "2");
     }
     assert!(prices
-        .quote(Some("fixture-unknown"), "1")
+        .quote(Some("fixture-unknown"))
         .calculate(&tokens, None)
         .is_none());
+    // What the user wants not priced has no price, fixed or not, and has the
+    // same one again once that is taken back.
+    let trying = |excluded: &[&str]| {
+        let mut config = prices.view().config;
+        config.excluded = excluded.iter().map(|id| (*id).into()).collect();
+        prices.trying(config).unwrap()
+    };
+    let declined = trying(&["gpt-4o"]);
+    assert!(declined.quote(Some("gpt-4o")).data.is_none());
+    assert!(declined.quote(Some("fixture-alias")).data.is_none());
+    assert!(declined.declines("gpt-4o") && !declined.declines("fixture-unknown"));
+    assert_eq!(trying(&[]).quote(Some("gpt-4o")).source, "fixed");
     assert!(prices.configure(Config::default(), &view.revision).is_err());
     assert_eq!(prices.view().revision, saved.revision);
     let reopened = Pricing::new(dir.path()).unwrap();
     assert_eq!(
         cost(
             reopened
-                .quote(Some("fixture-alias"), "1")
+                .quote(Some("fixture-alias"))
                 .calculate(&tokens, None)
         ),
         "2"
@@ -1785,13 +1794,20 @@ fn backfill_preserves_priced_history_and_original_multipliers_in_details_and_dai
     let mut priced = record("fixture-priced", "codex", "proxy", at - 1000);
     priced.attempts[0].tokens.cache_read = None;
     priced.attempts[0].cost_multiplier = "2".into();
-    priced.attempts[0].price = prices
-        .quote(Some("gpt-fixture"), "2")
-        .calculate(&priced.attempts[0].tokens, None);
+    // As versions with a multiplier of the user's kept it.
+    priced.attempts[0].price = super::pricing::Quote {
+        multiplier: "2".into(),
+        ..prices.quote(Some("gpt-fixture"))
+    }
+    .calculate(&priced.attempts[0].tokens, None);
     let historical_snapshot = serde_json::to_value(&priced.attempts[0].price).unwrap();
     assert_eq!(priced.cost().unwrap().to_string(), "2.4");
     let mut pending = record("fixture-pending", "claude", "claude", at - 2000);
-    pending.attempts[0].pricing_model = Some("fixture-future-model".into());
+    let model = Some("fixture-future-model".to_owned());
+    pending.attempts[0].requested_model = model.clone();
+    pending.attempts[0].response_model = model.clone();
+    pending.attempts[0].pricing_model = model;
+    // What an earlier version was set to multiply by is of no account.
     pending.attempts[0].cost_multiplier = "3".into();
     pending.attempts[0].tokens = Tokens {
         input: Some(10),
@@ -1829,12 +1845,12 @@ fn backfill_preserves_priced_history_and_original_multipliers_in_details_and_dai
             historical_snapshot
         );
         let pending = store.detail("fixture-pending").unwrap();
-        assert_eq!(pending.cost().unwrap().to_string(), "12");
-        assert_eq!(pending.attempts[0].price.as_ref().unwrap().multiplier, "3");
+        assert_eq!(pending.cost().unwrap().to_string(), "4");
+        assert_eq!(pending.attempts[0].price.as_ref().unwrap().multiplier, "1");
         let totals = store.dashboard(&all_time()).unwrap().totals;
         assert_eq!(totals.requests, 3);
         assert_eq!(totals.unpriced, 0);
-        assert_eq!(totals.cost, "30.4");
+        assert_eq!(totals.cost, "10.4");
     }
 }
 
@@ -1866,8 +1882,14 @@ fn backfill_batches_allow_writes_retry_and_freeze_prices() {
             )],
         );
         let frozen = prices.frozen();
-        let mut cursor = super::store::BackfillCursor::default();
-        assert!(store.backfill_batch(&frozen, &mut cursor).unwrap());
+        let job = super::store::Job {
+            pricing: &frozen,
+            preference: "response",
+            scope: None,
+        };
+        let rids = store.records_to_price(&job).unwrap();
+        let (first, rest) = rids.split_at(super::store::BATCH);
+        store.price_records(&job, first).unwrap();
         assert_eq!(store.dashboard(&all_time()).unwrap().totals.unpriced, 129);
         store
             .write_batch(
@@ -1889,12 +1911,15 @@ fn backfill_batches_allow_writes_retry_and_freeze_prices() {
         );
         let target = "v12_rows";
         store.connection.execute_batch(&format!("CREATE TRIGGER fixture_backfill_fail BEFORE UPDATE ON {target} BEGIN SELECT RAISE(ABORT,'fixture failure'); END;")).unwrap();
-        assert!(store.backfill_batch(&frozen, &mut cursor).is_err());
+        assert!(store.price_records(&job, rest).is_err());
         store
             .connection
             .execute_batch("DROP TRIGGER fixture_backfill_fail")
             .unwrap();
-        while store.backfill_batch(&frozen, &mut cursor).unwrap() {}
+        store.price_records(&job, rest).unwrap();
+        // What came in meanwhile is the next round's.
+        assert_eq!(store.dashboard(&all_time()).unwrap().totals.unpriced, 1);
+        store.backfill(&frozen).unwrap();
         let totals = store.dashboard(&all_time()).unwrap().totals;
         assert_eq!(totals.requests, 258);
         assert_eq!(totals.unpriced, 0);
@@ -1979,7 +2004,7 @@ fn archived_proxy_receipts_survive_reimports_and_session_rebuilds() {
         attempt.response_id = exact_response.then(|| safe_id("fixture-receipt-message"));
         attempt.tokens = parse_tokens(&message["message"]["usage"], true);
         attempt.price = prices
-            .quote(Some("claude-fixture"), "1")
+            .quote(Some("claude-fixture"))
             .calculate(&attempt.tokens, None);
         store
             .write_batch(std::slice::from_ref(&proxy), None)
@@ -2112,7 +2137,7 @@ fn archived_codex_receipt_prevents_recount_when_source_moves_to_archive() {
 }
 
 #[test]
-fn claude_message_growth_keeps_persisted_price_basis_and_multiplier() {
+fn claude_message_growth_keeps_persisted_price_basis() {
     let (dir, mut store, prices) = fixture();
     let root = dir.path().join("home");
     let path = root.join("projects/fixture/main.jsonl");
@@ -2140,22 +2165,11 @@ fn claude_message_growth_keeps_persisted_price_basis_and_multiplier() {
             ),
         ],
     );
-    let initial_settings = Settings {
-        multiplier: "2".into(),
-        ..Settings::default()
-    };
-    sessions::sync(
-        &mut store,
-        &prices,
-        &initial_settings,
-        "claude",
-        &root,
-        false,
-    )
-    .unwrap();
+    let settings = Settings::default();
+    sessions::sync(&mut store, &prices, &settings, "claude", &root, false).unwrap();
     let original = store.logs(&Filter::default()).unwrap().rows.remove(0);
     let snapshot = original.attempts[0].price.clone().unwrap();
-    assert_eq!(snapshot.cost, "2.24");
+    assert_eq!(snapshot.cost, "1.12");
     assert!(snapshot.basis.is_some());
     drop(store);
     let mut store = Store::open(dir.path()).unwrap();
@@ -2169,11 +2183,7 @@ fn claude_message_growth_keeps_persisted_price_basis_and_multiplier() {
             }),
         )],
     );
-    let updated_settings = Settings {
-        multiplier: "3".into(),
-        ..Settings::default()
-    };
-    for (output, expected) in [(9, "2.52"), (12, "2.64")] {
+    for (output, expected) in [(9, "1.26"), (12, "1.32")] {
         append_jsonl(
             &path,
             &[claude_message(
@@ -2185,21 +2195,13 @@ fn claude_message_growth_keeps_persisted_price_basis_and_multiplier() {
                 true,
             )],
         );
-        let report = sessions::sync(
-            &mut store,
-            &prices,
-            &updated_settings,
-            "claude",
-            &root,
-            false,
-        )
-        .unwrap();
+        let report =
+            sessions::sync(&mut store, &prices, &settings, "claude", &root, false).unwrap();
         assert_eq!(report.imported, 1);
         let row = store.detail(&original.id).unwrap();
         let price = row.attempts[0].price.as_ref().unwrap();
         assert!(row.completed);
         assert_eq!(row.attempts[0].tokens.output, Some(output));
-        assert_eq!(row.attempts[0].cost_multiplier, "2");
         assert_eq!(price.cost, expected);
         assert_eq!(price.multiplier, snapshot.multiplier);
         assert_eq!(price.version, snapshot.version);
@@ -2208,7 +2210,7 @@ fn claude_message_growth_keeps_persisted_price_basis_and_multiplier() {
         assert_ne!(
             cost(
                 prices
-                    .quote(Some("claude-fixture"), "3")
+                    .quote(Some("claude-fixture"))
                     .calculate(&row.tokens(), None)
             ),
             expected

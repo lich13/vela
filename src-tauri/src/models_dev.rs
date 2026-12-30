@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SOURCE: &str = "https://models.dev/api.json";
+pub(crate) const SOURCE: &str = "https://models.dev/api.json";
 const DOWNLOAD_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -457,6 +457,10 @@ impl Catalog {
             sync: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
+    /// Which index this is, none before one was read.
+    pub fn version(&self) -> Option<String> {
+        self.state.read().version.clone()
+    }
     pub fn view(&self) -> View {
         self.ensure_loaded();
         let state = self.state.read();
@@ -496,7 +500,7 @@ impl Catalog {
         }
         self.refresh_from(true, source).await
     }
-    async fn refresh_from(&self, force: bool, source: &str) -> Result<View> {
+    pub(crate) async fn refresh_from(&self, force: bool, source: &str) -> Result<View> {
         let began = Instant::now();
         let _guard = self.sync.lock().await;
         self.ensure_loaded();
@@ -925,6 +929,33 @@ fn resolve_candidates<'a>(
         return Some((canonical, "canonical"));
     }
     (!found.is_empty()).then_some((found, "normalized"))
+}
+
+/// Every rate of a price: of any length of the context, of those longer than
+/// each tier begins at (`…_above_<n>k_tokens`), and of its fast service.
+pub fn listed(data: &Value) -> Option<Value> {
+    let (mut all, _) = rates(data, 0, false)?;
+    let into = all.as_object_mut()?;
+    let cost = &data["models_dev_cost"];
+    let begin = match cost["tiers"].as_array() {
+        Some(tiers) => tiers
+            .iter()
+            .filter_map(|tier| tier["tier"]["size"].as_u64())
+            .collect(),
+        None if cost.get("context_over_200k").is_some() => vec![200_000],
+        None => Vec::new(),
+    };
+    for size in begin {
+        if let Some((Value::Object(band), Some(_))) = rates(data, size + 1, false) {
+            for (key, rate) in band {
+                into.insert(format!("{key}_above_{}k_tokens", size / 1000), rate);
+            }
+        }
+    }
+    if let Some((Value::Object(fast), _)) = rates(data, 0, true) {
+        into.extend(fast);
+    }
+    Some(all)
 }
 
 /// Select one complete price band. Missing fields never borrow another band's
@@ -1418,7 +1449,7 @@ mod tests {
             ..Default::default()
         };
         for attempt in &mut record.attempts {
-            attempt.price = attempt.calculate_price(prices, "antigravity");
+            attempt.price_again(prices, "antigravity", "response");
             assert!(attempt.price.is_none());
         }
         service
@@ -1503,7 +1534,7 @@ mod tests {
             ..Default::default()
         };
         record.attempts[0].price = prices
-            .quote(Some("fixture-price"), "1")
+            .quote(Some("fixture-price"))
             .calculate(&record.attempts[0].tokens, None);
         let mut missing = record.clone();
         missing.id = "fixture-missing-price".into();

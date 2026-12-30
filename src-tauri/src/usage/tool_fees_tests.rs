@@ -1,4 +1,4 @@
-// 覆盖服务端工具费：四家的非流式与流式响应、倍率、xAI 上游报价、Gemini 两代、DeepSeek 不另计、订阅记 0、委派请求，以及实时结算、历史补价与去重重算一致。
+// 覆盖服务端工具费：四家的非流式与流式响应、倍率、xAI 上游报价、Gemini 两代、DeepSeek 不另计、订阅按牌价并另作标记、委派请求，以及实时结算、历史补价与去重重算一致。
 //! What the tools a provider ran itself add to an attempt's price, read
 //! from responses shaped as each provider documents them. Fixtures are
 //! synthetic and hold no user data.
@@ -118,9 +118,9 @@ fn openai_charges_the_searches_it_counts_or_else_its_search_calls() {
 #[test]
 fn xai_takes_the_cost_it_reports_as_the_whole_price() {
     let body = json!({"id": "resp_xai", "object": "response", "model": "grok-fixture", "usage": {"input_tokens": 1000, "output_tokens": 500, "num_server_side_tools_used": 3, "cost_in_usd_ticks": 158_300_000u64, "server_side_tool_usage_details": {"web_search_calls": 1, "x_search_calls": 2, "x_posts_fetched": 44, "x_users_fetched": 3}}});
-    let price = charged(&attempt(&metered(&[body]), "2"), "grok");
-    // 0.01583 dollars, times the multiplier, tokens and tools and all.
-    assert_eq!(price.cost, "0.03166");
+    let price = charged(&attempt(&metered(&[body]), "1"), "grok");
+    // 0.01583 dollars, tokens and tools and all.
+    assert_eq!(price.cost, "0.01583");
     assert_eq!(price.source, "upstream");
     assert_eq!(price.version, "upstream-cost-v1");
     assert!(price.rates.is_empty());
@@ -204,7 +204,7 @@ fn deepseek_charges_nothing_for_the_tools_it_runs_within_a_conversation() {
 }
 
 #[test]
-fn the_cost_multiplier_scales_tools_as_it_does_tokens() {
+fn a_price_kept_with_a_multiplier_scales_tools_as_it_does_tokens() {
     let body = json!({"id": "msg_fixture", "type": "message", "model": "claude-fixture", "usage": {"input_tokens": 1000, "output_tokens": 500, "server_tool_use": {"web_search_requests": 2}}});
     let price = charged(&attempt(&metered(&[body]), "2"), "claude");
     assert_eq!(price.multiplier, "2");
@@ -213,27 +213,15 @@ fn the_cost_multiplier_scales_tools_as_it_does_tokens() {
 }
 
 #[test]
-fn a_subscription_costs_nothing_and_keeps_its_counts() {
+fn a_subscription_is_charged_as_any_other_and_marked() {
     let body = json!({"id": "resp_sub", "object": "response", "model": "gpt-fixture", "usage": {"input_tokens": 1000, "output_tokens": 500}, "tool_usage": {"web_search": {"num_requests": 2}}});
-    let mut a = attempt(&metered(&[body]), "3");
-    a.subscription = true;
+    let mut a = attempt(&metered(&[body]), "1");
     let price = charged(&a, "codex");
-    assert_eq!(
-        price,
-        PriceSnapshot {
-            version: "subscription-v1".into(),
-            source: "subscription".into(),
-            model: "gpt-fixture".into(),
-            multiplier: "3".into(),
-            rates: Default::default(),
-            cost: "0".into(),
-            basis: Some(json!({"subscription": true})),
-        }
-    );
-    assert_eq!(a.tool_use.as_ref().unwrap().web_search, 2);
-    assert_eq!(a.tokens.output, Some(500));
+    assert_eq!(price.cost, "0.022");
+    a.subscription = true;
+    assert_eq!(charged(&a, "codex"), price);
 
-    // A search of Codex's own on a subscription costs nothing either.
+    // So is a search of Codex's own on one.
     let search = Attempt {
         operation: Operation::WebSearch,
         subscription: true,
@@ -244,7 +232,7 @@ fn a_subscription_costs_nothing_and_keeps_its_counts() {
     let price = search.charge(None, "codex").unwrap();
     assert_eq!(
         (price.cost.as_str(), price.model.as_str()),
-        ("0", "web_search")
+        ("0.01", "web_search")
     );
 }
 
@@ -389,6 +377,7 @@ fn live_pricing_a_late_price_and_a_merge_agree() {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());
     fixed(service.prices().unwrap());
+    // What an earlier version was set to multiply by is of no account.
     let mut settings: Settings = service.settings();
     settings.multiplier = "2".into();
     service.configure(settings).unwrap();
@@ -407,15 +396,17 @@ fn live_pricing_a_late_price_and_a_merge_agree() {
         .cloned()
         .unwrap();
     let price = saved.price.clone().expect("priced as it ended");
-    // (0.001 + 0.001 + 2 × 0.01) × 2
-    assert_eq!(price.cost, "0.044");
-    assert_eq!(fees(&price)["cost"], "0.04");
+    // 0.001 + 0.001 + 2 × 0.01
+    assert_eq!(price.cost, "0.022");
+    assert_eq!(fees(&price)["cost"], "0.02");
+    assert_eq!((&*price.multiplier, &*saved.cost_multiplier), ("1", "1"));
 
     // An attempt priced later is priced alike.
-    assert_eq!(
-        saved.calculate_price(service.prices().unwrap(), "claude"),
-        Some(price.clone())
-    );
+    let mut late = saved.clone();
+    late.price = None;
+    late.price_again(service.prices().unwrap(), "claude", "response");
+    assert_eq!(late.price, saved.price);
+    assert_eq!(late.pricing_basis, saved.pricing_basis);
     // So is one merged with a session's record, from the rates its own
     // snapshot kept.
     let kept = Quote {
@@ -487,12 +478,12 @@ fn a_late_price_from_the_store_adds_the_tools_as_live_pricing_does() {
         .expect("priced late");
     let live = record.attempts[0]
         .charge(
-            Some(&pricing.quote_at(Some("claude-fixture"), "2", at)),
+            Some(&pricing.quote_at(Some("claude-fixture"), at)),
             "claude",
         )
         .unwrap();
     assert_eq!(late, live);
-    assert_eq!(late.cost, "0.044");
+    assert_eq!(late.cost, "0.022");
 }
 
 #[test]
@@ -521,7 +512,7 @@ fn a_merge_with_a_session_prices_the_tools_from_the_sessions_rates() {
             transport: "session".into(),
             tokens: tokens.clone(),
             price: pricing
-                .quote_at(Some("claude-fixture"), "1", at)
+                .quote_at(Some("claude-fixture"), at)
                 .calculate(&tokens, None),
             ..Attempt::default()
         }],
@@ -532,13 +523,13 @@ fn a_merge_with_a_session_prices_the_tools_from_the_sessions_rates() {
     let a = &merged.attempts[0];
     assert_eq!(a.pricing_model.as_deref(), Some("claude-fixture"));
     let price = a.price.clone().expect("priced from the session's rates");
-    // The session's rates, the gateway's multiplier, and the two searches.
-    assert_eq!(price.cost, "0.044");
-    assert_eq!(fees(&price)["cost"], "0.04");
+    // The session's rates and the two searches.
+    assert_eq!(price.cost, "0.022");
+    assert_eq!(fees(&price)["cost"], "0.02");
     assert_eq!(
         Some(price),
         a.charge(
-            Some(&pricing.quote_at(Some("claude-fixture"), "2", at)),
+            Some(&pricing.quote_at(Some("claude-fixture"), at)),
             "claude"
         )
     );

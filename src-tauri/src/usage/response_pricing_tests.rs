@@ -59,6 +59,7 @@ fn fixed_prices(service: &Service) {
 fn priced_attempt(service: &Service, selection: &str) -> (String, String, String, String) {
     let mut settings: Settings = service.settings();
     settings.pricing_model = selection.into();
+    // What an earlier version was set to multiply by is of no account.
     settings.multiplier = "2".into();
     service.configure(settings).unwrap();
 
@@ -89,7 +90,7 @@ fn priced_attempt(service: &Service, selection: &str) -> (String, String, String
 }
 
 #[test]
-fn request_and_response_pricing_settings_choose_the_configured_model_and_multiplier() {
+fn request_and_response_pricing_settings_choose_the_configured_model() {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());
     fixed_prices(&service);
@@ -100,7 +101,7 @@ fn request_and_response_pricing_settings_choose_the_configured_model_and_multipl
             "fixture-response-model".into(),
             "fixture-request-model".into(),
             "fixture-request-model".into(),
-            "1.6".into(),
+            "0.8".into(),
         )
     );
     assert_eq!(
@@ -109,7 +110,7 @@ fn request_and_response_pricing_settings_choose_the_configured_model_and_multipl
             "fixture-response-model".into(),
             "fixture-response-model".into(),
             "fixture-response-model".into(),
-            "16".into(),
+            "8".into(),
         )
     );
 }
@@ -121,7 +122,6 @@ fn sparse_final_meter_preserves_response_model_and_prices_cumulative_usage() {
     fixed_prices(&service);
     let mut settings = service.settings();
     settings.pricing_model = "response".into();
-    settings.multiplier = "2".into();
     service.configure(settings).unwrap();
 
     let trace = service.begin("codex", Some("fixture-request-model"));
@@ -160,7 +160,7 @@ fn sparse_final_meter_preserves_response_model_and_prices_cumulative_usage() {
     assert_eq!(saved.tokens.input, Some(2));
     assert_eq!(saved.tokens.output, Some(3));
     assert_eq!(saved.status, Some(200));
-    assert_eq!(saved.price.as_ref().unwrap().cost, "16");
+    assert_eq!(saved.price.as_ref().unwrap().cost, "8");
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn missing_response_price_or_usage_remains_unpriced_with_known_metadata() {
         ),
         ("fixture-response-model", Tokens::default()),
     ] {
-        let trace = service.begin("codex", Some("fixture-request-model"));
+        let trace = service.begin("codex", Some("fixture-unpriced-request-model"));
         let mut attempt = trace.attempt("fixture-provider", false, "http");
         let meter = Meter {
             model: Some(model.into()),
@@ -219,10 +219,6 @@ fn successful_search_is_priced_once_per_request_without_token_usage() {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());
     fixed_prices(&service);
-    let mut settings = service.settings();
-    settings.multiplier = "2.5".into();
-    service.configure(settings).unwrap();
-
     for path in ["/v1/alpha/search", "/alpha/search", "/v1/alpha/search/"] {
         let trace = service.begin_operation("codex", None, Operation::for_path(path), None);
         let mut attempt = trace.attempt("fixture-provider", false, "http");
@@ -236,8 +232,8 @@ fn successful_search_is_priced_once_per_request_without_token_usage() {
 
         let price = saved.price.as_ref().unwrap();
         assert_eq!(price.model, "web_search");
-        assert_eq!(price.multiplier, "2.5");
-        assert_eq!(price.cost, "0.025");
+        assert_eq!(price.multiplier, "1");
+        assert_eq!(price.cost, "0.01");
         assert_eq!(
             price.rates.get("cost_per_request").map(String::as_str),
             Some("0.01")
@@ -253,13 +249,13 @@ fn successful_search_is_priced_once_per_request_without_token_usage() {
             attempts: vec![saved],
             ..Record::default()
         };
-        assert_eq!(row.cost().unwrap().to_string(), "0.025");
+        assert_eq!(row.cost().unwrap().to_string(), "0.01");
         let mut totals = Totals::default();
         totals.add_record(&row);
         assert_eq!(totals.requests, 1);
         assert_eq!(totals.attempts, 1);
         assert_eq!(totals.unpriced, 0);
-        assert_eq!(totals.cost, "0.025");
+        assert_eq!(totals.cost, "0.01");
         assert_eq!(totals.tokens.total(), None);
     }
 }

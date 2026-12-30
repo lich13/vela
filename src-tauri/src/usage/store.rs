@@ -12,7 +12,7 @@ mod rebuild;
 mod write;
 
 pub(super) use archive::rejudge_daily;
-pub(super) use backfill::BackfillCursor;
+pub(super) use backfill::{Job, BATCH};
 pub use read::{Dashboard, Group, Page};
 use rebuild::cursors_of;
 pub(super) use write::claude_failure_through_gateway;
@@ -24,12 +24,55 @@ pub(super) fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
 }
 pub struct Store {
     pub(super) connection: Connection,
-    overview_cache: OverviewCache,
-    source_counts_cache: SourceCountsCache,
+    shared: Shared,
     maintenance_deferred: Cell<Option<&'static str>>,
 }
-pub type OverviewCache = Arc<Mutex<Option<(String, Dashboard)>>>;
-pub type SourceCountsCache = Arc<Mutex<(Option<u64>, BTreeMap<String, (u64, u64, i64)>)>>;
+/// What every connection of an instance shares: the prices its questions go
+/// by, and the answers to the latest of them.
+#[derive(Clone, Default)]
+pub struct Shared {
+    prices: Option<super::pricing::Pricing>,
+    dashboards: Recent<Dashboard>,
+    trends: Recent<super::trend::Trend>,
+    /// How many requests a filter lists.
+    counts: Recent<u64>,
+    source_counts: SourceCounts,
+}
+impl Shared {
+    pub fn new(prices: Option<super::pricing::Pricing>) -> Self {
+        Self {
+            prices,
+            ..Self::default()
+        }
+    }
+}
+type SourceCounts = Arc<Mutex<(Option<u64>, BTreeMap<String, (u64, u64, i64)>)>>;
+/// The latest few answers, the last asked for first.
+#[derive(Clone)]
+struct Recent<T>(Arc<Mutex<Vec<(String, T)>>>);
+impl<T> Default for Recent<T> {
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+impl<T: Clone> Recent<T> {
+    /// A page asks a chart, a table and what came before for each filter it
+    /// is shown by; a window or two go back and forth between a few.
+    const KEPT: usize = 8;
+    fn get(&self, key: String, answer: impl FnOnce() -> Result<T>) -> Result<T> {
+        let mut kept = self.0.lock();
+        if let Some(at) = kept.iter().position(|(k, _)| *k == key) {
+            kept[..=at].rotate_right(1);
+            return Ok(kept[0].1.clone());
+        }
+        drop(kept);
+        let value = answer()?;
+        let mut kept = self.0.lock();
+        kept.truncate(Self::KEPT - 1);
+        kept.insert(0, (key, value.clone()));
+        Ok(value)
+    }
+}
 /// A cursor's body is compressed (`usage_compress`); the identifiers of a
 /// receipt are keys (`usage_key`), as those of a stored record are, the
 /// gateway key its request came in with among them.
@@ -124,8 +167,7 @@ impl Store {
     fn over(connection: Connection) -> Self {
         Self {
             connection,
-            overview_cache: Default::default(),
-            source_counts_cache: Default::default(),
+            shared: Default::default(),
             maintenance_deferred: Cell::default(),
         }
     }
@@ -242,21 +284,10 @@ impl Store {
         }
         storage_v12::compact_diagnostics(&self.connection)
     }
-    pub fn with_caches(
-        mut self,
-        overview: OverviewCache,
-        source_counts: SourceCountsCache,
-    ) -> Self {
-        self.overview_cache = overview;
-        self.source_counts_cache = source_counts;
-        self
-    }
-    pub fn reader_with_caches(
-        dir: &Path,
-        overview: OverviewCache,
-        source_counts: SourceCountsCache,
-    ) -> Result<Self> {
-        Ok(Self::reader(dir)?.with_caches(overview, source_counts))
+    pub fn sharing(mut self, shared: Shared) -> Result<Self> {
+        query::ask_prices(&self.connection, shared.prices.clone())?;
+        self.shared = shared;
+        Ok(self)
     }
     pub fn snapshot<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         db(self.connection.execute_batch("BEGIN DEFERRED;"))?;
@@ -372,8 +403,19 @@ mod test_support {
         }
         pub fn backfill(&mut self, pricing: &Pricing) -> Result<()> {
             let prices = pricing.frozen();
-            let mut cursor = BackfillCursor::default();
-            while self.backfill_batch(&prices, &mut cursor)? {}
+            let job = Job {
+                pricing: &prices,
+                preference: "response",
+                scope: None,
+            };
+            for rids in self.records_to_price(&job)?.chunks(BATCH) {
+                self.price_records(&job, rids)?;
+            }
+            self.subscriptions_priced()?;
+            let mut after = String::new();
+            while let Some(last) = self.price_rollups(&job, &after)? {
+                after = last;
+            }
             Ok(())
         }
         pub fn rebuild(

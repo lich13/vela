@@ -1,10 +1,11 @@
 //! What a provider charges for the tools it runs itself inside a model's
 //! response, on top of the response's tokens, and the one rule an attempt is
-//! priced by wherever it is priced: as it ends, later where it ended without
-//! a price, and when a gateway record is merged with a session's.
+//! priced by wherever it is priced: as it ends, as it is read of a session,
+//! later where it ended without a price or its price is worked out anew, in a
+//! bill, and when a gateway record is merged with a session's.
 use super::{
-    model::{decimal, Attempt, Evidence, Operation, PriceSnapshot, ToolUse},
-    pricing::Quote,
+    model::{decimal, one, Attempt, Evidence, Operation, PriceSnapshot, ToolUse},
+    pricing::{Pricing, Quote},
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -25,9 +26,9 @@ pub(crate) enum Vendor {
     DeepSeek,
 }
 
-/// What one use of each tool costs in US dollars, before the cost
-/// multiplier, at each vendor. A tool a vendor runs whose cost its response
-/// does not tell has no row and is counted, not priced: Anthropic's code
+/// What one use of each tool costs in US dollars at each vendor. A tool a
+/// vendor runs whose cost its response does not tell has no row and is
+/// counted, not priced: Anthropic's code
 /// execution, charged by the hour of its container. DeepSeek has no rows:
 /// whatever it counts is free.
 const RATES: &[(Vendor, &str, &str)] = &[
@@ -164,7 +165,8 @@ fn items(vendor: Vendor, t: &ToolUse) -> Vec<(&'static str, u32, Option<Decimal>
 }
 
 /// Adds to the price of a model's tokens what the tools its response ran
-/// cost at `vendor`, times the price's multiplier: each priced tool's rate
+/// cost at `vendor`, times the multiplier of a price kept from when there was
+/// one: each priced tool's rate
 /// joins the rates as `tool_<name>`, and the basis keeps under `tool_fees`
 /// the vendor, each tool's count and rate, and what they added.
 fn add_fees(price: &mut PriceSnapshot, vendor: Vendor, t: &ToolUse) -> Option<()> {
@@ -212,23 +214,89 @@ fn add_fees(price: &mut PriceSnapshot, vendor: Vendor, t: &ToolUse) -> Option<()
 }
 
 impl Attempt {
-    /// What the attempt costs, by the one rule each pricing of it follows:
-    /// as it ends, later where it ended without a price, and when a gateway
-    /// record is merged with a session's. `quote` holds the prices of the
-    /// tokens of its model; `client` is the request's.
+    /// Prices the attempt, of a request of `client`'s, as it is recorded, and
+    /// files it under the model it is priced as.
+    pub fn price(&mut self, pricing: &Pricing, client: &str, preference: &str) {
+        let (model, basis, mapping) = self.resolve(pricing, client, preference, None);
+        self.pricing_model = model.clone();
+        self.settle(pricing, client, model, basis, mapping);
+    }
+    /// Prices an attempt already recorded by the prices and the settings of
+    /// now. The model it is filed under is the one it was used as, and stays.
+    /// Tells whether the user wants what it is priced as not priced.
+    pub fn price_again(&mut self, pricing: &Pricing, client: &str, preference: &str) -> bool {
+        let filed = self.pricing_model.clone();
+        let (model, basis, mapping) = self.resolve(pricing, client, preference, filed.as_deref());
+        self.settle(pricing, client, model, basis, mapping)
+    }
+    fn asked_for(&self) -> Option<&str> {
+        self.upstream_model
+            .as_deref()
+            .or(self.requested_model.as_deref())
+    }
+    fn resolve(
+        &self,
+        pricing: &Pricing,
+        client: &str,
+        preference: &str,
+        filed: Option<&str>,
+    ) -> (Option<String>, String, Option<String>) {
+        pricing.resolve(
+            client,
+            self.provider.as_deref(),
+            self.asked_for().or(filed),
+            self.response_model.as_deref(),
+            preference,
+        )
+    }
+    fn settle(
+        &mut self,
+        pricing: &Pricing,
+        client: &str,
+        model: Option<String>,
+        basis: String,
+        mapping: Option<String>,
+    ) -> bool {
+        self.cost_multiplier = one();
+        self.mapping_revision = mapping;
+        // What a Grok prompt came to over several calls has no one price.
+        let priced = |model: Option<&str>| {
+            if self.transport == "session_prompt" {
+                return None;
+            }
+            let quote = (!self.operation.tool()).then(|| pricing.quote_at(model, self.started_at));
+            self.charge(quote.as_ref(), client)
+        };
+        let mut price = priced(model.as_deref());
+        let declined = price.is_none()
+            && model
+                .as_deref()
+                .is_some_and(|model| pricing.declines(model));
+        // A response that names a model nothing prices is charged as what
+        // was asked for, unless the user wants that model not priced.
+        let asked = self
+            .asked_for()
+            .filter(|asked| basis == "response" && Some(*asked) != model.as_deref() && !declined);
+        let by_request = price.is_none() && {
+            price = asked.and_then(|asked| priced(Some(asked)));
+            price.is_some()
+        };
+        self.price = price;
+        self.pricing_basis = Some(if by_request { "request".into() } else { basis });
+        declined
+    }
+    /// What the attempt costs. `quote` holds the prices of the tokens of its
+    /// model; `client` is the request's.
     ///
-    /// An attempt an account of a subscription served costs nothing. A
-    /// tool's request is charged by the request. A model's response that
-    /// says what it cost (xAI's `cost_in_usd_ticks`) costs that, times the
-    /// multiplier, tokens and tools and all. Any other is charged its
-    /// tokens, the prompt of its tools' results (Gemini's
-    /// `toolUsePromptTokenCount`) as input among them, and then what the
-    /// tools its provider ran cost. An attempt whose tokens cannot be priced
-    /// has no price, whatever its tools cost.
+    /// A tool's request is charged by the request. A model's response that
+    /// says what it cost (xAI's `cost_in_usd_ticks`) costs that, tokens and
+    /// tools and all. Any other is charged its tokens, the prompt of its
+    /// tools' results (Gemini's `toolUsePromptTokenCount`) as input among
+    /// them, and then what the tools its provider ran cost. An attempt whose
+    /// tokens cannot be priced has no price, whatever its tools cost. One an
+    /// account of a subscription served is charged as any other is, and
+    /// marked (`Attempt::subscription`).
     pub fn charge(&self, quote: Option<&Quote>, client: &str) -> Option<PriceSnapshot> {
-        if self.subscription {
-            return Some(self.subscription_price());
-        }
         if self.operation.tool() {
             return self.request_price(client);
         }
@@ -237,7 +305,7 @@ impl Attempt {
             .as_ref()
             .filter(|_| self.operation == Operation::Model);
         if let Some(cost) = tools.and_then(|t| t.upstream_cost_usd) {
-            return self.upstream_price(cost);
+            return Some(self.upstream_price(cost));
         }
         let mut tokens = self.tokens.clone();
         if let Some(extra) = tools.and_then(|t| t.tool_prompt_tokens) {
@@ -250,35 +318,22 @@ impl Attempt {
         }
         Some(price)
     }
-    /// The price of an attempt a subscription served: nothing, marked as
-    /// such.
-    fn subscription_price(&self) -> PriceSnapshot {
-        PriceSnapshot {
-            version: "subscription-v1".into(),
-            source: "subscription".into(),
-            model: self.grouping_model().unwrap_or_default().into(),
-            multiplier: self.cost_multiplier.clone(),
-            rates: Default::default(),
-            cost: "0".into(),
-            basis: Some(json!({"subscription": true})),
-        }
-    }
     /// The price of an attempt whose response said what it cost, `cost` US
     /// dollars.
-    fn upstream_price(&self, cost: Decimal) -> Option<PriceSnapshot> {
-        let multiplier = decimal(&self.cost_multiplier)?;
-        Some(PriceSnapshot {
+    fn upstream_price(&self, cost: Decimal) -> PriceSnapshot {
+        let cost = cost.normalize().to_string();
+        PriceSnapshot {
             version: "upstream-cost-v1".into(),
             source: "upstream".into(),
             model: self.pricing_model.clone().unwrap_or_default(),
-            multiplier: self.cost_multiplier.clone(),
+            multiplier: one(),
             rates: Default::default(),
-            cost: cost.checked_mul(multiplier)?.normalize().to_string(),
+            cost: cost.clone(),
             basis: Some(json!({
-                "upstream_cost_usd": cost.normalize().to_string(),
+                "upstream_cost_usd": cost,
                 "reported_as": "cost_in_usd_ticks",
             })),
-        })
+        }
     }
 }
 

@@ -566,13 +566,14 @@ pub(super) fn scan_client_attempts_with(
     operation: Option<&str>,
     mut visit: impl FnMut(AntigravityAttemptRow) -> Result<()>,
 ) -> Result<()> {
+    let unpriced = query::unpriced("a", "usage_value(m.value)");
     // A request's attempts come together and in turn. What the order is by
     // is also selected, the ordinal last: SQLite reads the view of both
     // attempt tables by the requests of the range only when it is.
-    let mut stmt = db(c.prepare_cached(
+    let mut stmt = db(c.prepare_cached(&format!(
         "SELECT r.rid,r.session,r.time,CASE WHEN a.ordinal=r.last THEN 1 ELSE 0 END,
          usage_value(m.value),a.shape,shape_value.value,a.body,
-         a.inclusive_input,a.input,a.output,a.cache_read,a.cache_write,a.cost,a.unpriced,
+         a.inclusive_input,a.input,a.output,a.cache_read,a.cache_write,a.cost,{unpriced},
          usage_value(p.value),a.operation,r.compaction,a.ordinal
          FROM v12_records r
          JOIN v12_all_attempts a ON a.owner=r.rid
@@ -581,8 +582,8 @@ pub(super) fn scan_client_attempts_with(
          LEFT JOIN v12_dictionary shape_value ON shape_value.id=a.shape
          WHERE r.client=usage_label(?3) AND r.effective=1 AND r.time>=?1 AND r.time<=?2
            AND (?4 IS NULL OR r.entry IN (SELECT usage_key(value) FROM json_each(?4)))
-         ORDER BY r.rid,a.ordinal",
-    ))?;
+         ORDER BY r.rid,a.ordinal"
+    )))?;
     let mut diagnostics = diagnostics::ScanCache::default();
     let mut shapes: std::collections::BTreeMap<i64, std::sync::Arc<StatsShape>> =
         std::collections::BTreeMap::new();

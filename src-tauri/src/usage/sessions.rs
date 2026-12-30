@@ -306,10 +306,6 @@ trait Source {
     }
     /// The requests that a line written at `at` tells of.
     fn read(&mut self, v: &Value, c: &mut Cursor, at: i64) -> Vec<Record>;
-    /// Whether what its requests consumed can be priced.
-    fn priced(&self) -> bool {
-        true
-    }
     /// Does what is left once every file has been read.
     fn finish(&mut self, _round: &mut Round) {}
 }
@@ -559,7 +555,7 @@ impl Round<'_> {
                 continue;
             };
             for r in source.read(&v, c, at) {
-                self.add(rows, r, source.priced())?;
+                self.add(rows, r)?;
             }
             // A complete final JSON can be imported before the writer adds
             // its newline. Hold the byte cursor; stable IDs make replay safe.
@@ -571,27 +567,9 @@ impl Round<'_> {
     }
     /// Prices a request and puts it with the others of its file, where of two
     /// tellings of the same one that goes further stays.
-    fn add(
-        &mut self,
-        rows: &mut BTreeMap<String, Record>,
-        mut r: Record,
-        priced: bool,
-    ) -> Result<()> {
+    fn add(&mut self, rows: &mut BTreeMap<String, Record>, mut r: Record) -> Result<()> {
         for a in &mut r.attempts {
-            a.cost_multiplier = self.settings.multiplier.clone();
-            a.pricing_model = a.response_model.clone().or(a.requested_model.clone());
-            a.pricing_basis = Some("estimated_import_snapshot".into());
-            a.price = priced
-                .then(|| {
-                    self.pricing
-                        .quote_at(
-                            a.pricing_model.as_deref(),
-                            &self.settings.multiplier,
-                            a.started_at,
-                        )
-                        .calculate(&a.tokens, a.price_tier())
-                })
-                .flatten();
+            a.price(self.pricing, &r.client, &self.settings.pricing_model);
         }
         if self.rebuild && rows.len() >= BATCH {
             let batch: Vec<_> = std::mem::take(rows).into_values().collect();

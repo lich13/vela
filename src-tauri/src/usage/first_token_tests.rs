@@ -462,7 +462,7 @@ fn source_filters_never_borrow_gateway_timing_for_deduplicated_sessions() {
             }
             for (source, requests, sum, samples, cost, unpriced) in [
                 (None, 3, 80, 2, "4.2", 0),
-                (Some("proxy"), 2, 80, 2, "1.4", 1),
+                (Some("proxy"), 2, 80, 2, "1.4", 0),
                 (Some("sessions"), 2, 0, 0, "2.8", 0),
             ] {
                 let dashboard = store.dashboard(&filter(source)).unwrap();

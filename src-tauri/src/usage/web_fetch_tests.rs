@@ -82,15 +82,12 @@ fn a_fetch_is_spelt_and_grouped_under_its_own_name() {
 fn a_dsh_search_or_fetch_is_charged_only_for_a_response_that_holds_something() {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());
-    let mut settings = service.settings();
-    settings.multiplier = "2".into();
-    service.configure(settings).unwrap();
 
     for (operation, name, version) in [
         (Operation::WebSearch, "web_search", "web-search-v1"),
         (Operation::WebFetch, "web_fetch", "web-fetch-v1"),
     ] {
-        for (billable, quantity, cost) in [(Some(true), 1, "0.0015"), (Some(false), 0, "0")] {
+        for (billable, quantity, cost) in [(Some(true), 1, "0.00075"), (Some(false), 0, "0")] {
             let trace = service.begin_operation("dsh", None, operation, None);
             let mut attempt = trace.attempt("fixture-provider", false, "http");
             attempt.update(
@@ -245,7 +242,7 @@ fn history_without_a_price_gets_the_one_a_live_request_gets() {
         );
     }
     let totals = live.dashboard(&Filter::default()).unwrap().totals;
-    assert_eq!((totals.requests, totals.unpriced), (7, 1));
+    assert_eq!((totals.requests, totals.unpriced), (7, 0));
     assert_eq!(decimal(&totals.cost), decimal("0.0215"));
 
     // Priced after they went into a day's rollups: the sums are the same.
@@ -256,7 +253,7 @@ fn history_without_a_price_gets_the_one_a_live_request_gets() {
         .unwrap();
     archived.backfill(&pricing).unwrap();
     let late = archived.dashboard(&Filter::default()).unwrap().totals;
-    assert_eq!((late.requests, late.unpriced), (7, 1));
+    assert_eq!((late.requests, late.unpriced), (7, 0));
     assert_eq!(decimal(&late.cost), decimal("0.0215"));
 }
 

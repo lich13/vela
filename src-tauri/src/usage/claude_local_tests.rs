@@ -995,7 +995,7 @@ fn direct_session_usage_counts_a_retried_and_an_unpriced_request_once() {
         service
             .prices()
             .unwrap()
-            .quote(Some("claude-sonnet-4-6"), "1")
+            .quote(Some("claude-sonnet-4-6"))
             .calculate(tokens, None)
     };
     // Priced, and it says how much of its output was thinking.

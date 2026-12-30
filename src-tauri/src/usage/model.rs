@@ -8,7 +8,7 @@ use std::str::FromStr;
 use super::tool_use::ToolTally;
 pub use super::tool_use::{Evidence, ToolUse};
 
-fn one() -> String {
+pub(super) fn one() -> String {
     "1".into()
 }
 pub use crate::storage::now_ms as now;
@@ -1526,7 +1526,6 @@ impl Attempt {
         {
             return None;
         }
-        let multiplier = decimal(&self.cost_multiplier)?;
         let counted = self.tool_use.as_ref();
         let quantity = match rate.unit {
             ToolUnit::Request => u64::from(self.billable != Some(false)),
@@ -1537,7 +1536,7 @@ impl Attempt {
         let operation = self.operation.as_str();
         let key = rate.unit.key(rate.per);
         let price = decimal(rate.price)?;
-        let mut cost = price * Decimal::from(quantity) * multiplier;
+        let mut cost = price * Decimal::from(quantity);
         if rate.per != 1 {
             // A rate for many units is a fraction of a cent for one: kept to
             // a millionth of a millionth of a dollar.
@@ -1560,31 +1559,11 @@ impl Attempt {
             version: rate.version.into(),
             source: "endpoint".into(),
             model: operation.into(),
-            multiplier: self.cost_multiplier.clone(),
+            multiplier: one(),
             rates: std::collections::BTreeMap::from([(key, rate.price.into())]),
             cost,
             basis: Some(basis),
         })
-    }
-    /// The price of an attempt of a request of `client`'s as it is worked
-    /// out now, for one that has none yet, by the rule it is charged by as
-    /// it ends (`charge`).
-    pub fn calculate_price(
-        &self,
-        pricing: &super::pricing::Pricing,
-        client: &str,
-    ) -> Option<PriceSnapshot> {
-        if self.transport == "session_prompt" {
-            return None;
-        }
-        let quote = (!self.operation.tool()).then(|| {
-            pricing.quote_at(
-                self.pricing_model.as_deref(),
-                &self.cost_multiplier,
-                self.started_at,
-            )
-        });
-        self.charge(quote.as_ref(), client)
     }
 }
 /// Whether a request succeeded, as far as its source says: `None` where it
@@ -1848,10 +1827,20 @@ pub struct Filter {
     /// The id of a handed-out gateway key, or `OWN_ENTRY_KEY` for everything
     /// that came in with none.
     pub entry_key: Option<String>,
+    /// For a list: the provider and the model may be those of any attempt of
+    /// a request, and not only of the one that completed it.
+    pub any_attempt: bool,
+    /// The keys pi reaches other clients' providers with, as a JSON list.
+    /// What pi is asked about is then all it set off, those requests among
+    /// it (`Store::whole`).
+    #[serde(skip)]
+    pub linked: Option<String>,
 }
 /// Stands for the client's own key wherever a key's id is asked for or
 /// answered; the ids of the handed-out ones are UUIDs.
 pub const OWN_ENTRY_KEY: &str = "default";
+/// What requests that name no model are grouped under.
+pub(super) const UNKNOWN_MODEL: &str = "unknown";
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Totals {

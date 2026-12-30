@@ -1,6 +1,20 @@
 //! What was used over time, split by model, provider, client or key.
-use super::model::{Filter, Totals};
+use super::{
+    model::{decimal, Filter, Totals, OWN_ENTRY_KEY, UNKNOWN_MODEL},
+    query,
+    store::db,
+};
+use crate::storage::Result;
+use chrono::{Datelike, Months, NaiveDate, TimeZone};
+use rusqlite::{types::Value, Connection};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const HOUR: i64 = 3_600_000;
+const DAY: i64 = 24 * HOUR;
+/// How many series are told apart.
+const SERIES: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,7 +26,6 @@ pub enum Split {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)] // Until the query below is written.
 pub enum Unit {
     Hour,
     Day,
@@ -38,17 +51,205 @@ pub struct Trend {
     pub totals: Totals,
     /// The costliest first.
     pub series: Vec<Series>,
-    /// The same filter over as long a time right before.
+    /// The same filter over as long a time right before. None where the
+    /// filter has no beginning, or nothing is known of then.
     pub previous: Option<Totals>,
     pub detail_since: i64,
-    /// Requests that are counted but no longer kept one by one.
+    /// Requests that are counted but no longer kept one by one: no hour has
+    /// them.
     pub archived: u64,
 }
+
+/// The unit a time from `start` to `end` is looked at by, and where each slot
+/// of it begins by the clock of this machine. A day or a month is as long as
+/// that clock has it, whatever it is set forward or back by.
+fn slots(start: i64, end: i64) -> (Unit, Vec<i64>) {
+    let date = |at: i64| {
+        chrono::Local
+            .timestamp_millis_opt(at)
+            .single()
+            .map_or(NaiveDate::MIN, |t| t.date_naive())
+    };
+    let begin = |date: NaiveDate| query::local_day_start(date).map(|t| t.timestamp_millis());
+    let long = end.saturating_sub(start);
+    if long <= 48 * HOUR {
+        let first = query::bucket(start, HOUR);
+        return (
+            Unit::Hour,
+            (0..)
+                .map(|n| first + n * HOUR)
+                .take_while(|at| *at <= end)
+                .collect(),
+        );
+    }
+    let (unit, first) = if long <= 124 * DAY {
+        (Unit::Day, date(start))
+    } else {
+        let date = date(start);
+        (Unit::Month, date.with_day(1).unwrap_or(date))
+    };
+    let next = |date: &NaiveDate| match unit {
+        Unit::Month => date.checked_add_months(Months::new(1)),
+        _ => date.succ_opt(),
+    };
+    let starts = std::iter::successors(Some(first), next)
+        .map_while(begin)
+        .take_while(|at| *at <= end)
+        .collect();
+    (unit, starts)
+}
+
+fn known_before(c: &Connection, start: i64) -> Result<bool> {
+    db(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM v12_rows WHERE time<?1) OR EXISTS(SELECT 1 FROM daily WHERE day<?1)",
+        [start],
+        |r| r.get(0),
+    ))
+}
+/// What `f` counts, and nothing of whose it is.
+fn totals(c: &Connection, f: &Filter) -> Result<Totals> {
+    let (cte, args) = query::selection(f);
+    let sql = format!("{cte} SELECT {} FROM m", query::sums(f));
+    db(
+        c.query_row(&sql, rusqlite::params_from_iter(args.iter()), |r| {
+            query::totals(r, 0)
+        }),
+    )
+}
+
+/// `f` over time, up to `end`.
 pub fn trend(
-    _: &rusqlite::Connection,
-    _: &Filter,
-    _: Split,
-    _: i64,
-) -> crate::storage::Result<Trend> {
-    Err(super::model::failure("用量趋势尚未提供"))
+    c: &Connection,
+    f: &Filter,
+    split: Split,
+    end: i64,
+    detail_since: i64,
+) -> Result<Trend> {
+    let (cte, mut args) = query::selection(f);
+    let start = match f.start.filter(|start| *start > 0) {
+        Some(start) => start,
+        None => db(c.query_row(
+            &format!("{cte} SELECT min(time) FROM selected"),
+            rusqlite::params_from_iter(args.iter()),
+            |r| r.get::<_, Option<i64>>(0),
+        ))?
+        .unwrap_or(end),
+    }
+    .min(end);
+    let (unit, starts) = slots(start, end);
+    args.push(Value::Text(
+        serde_json::to_string(&starts).unwrap_or_default(),
+    ));
+    let of = args.len();
+    let id = match split {
+        Split::Model => format!("coalesce(model,'{UNKNOWN_MODEL}')"),
+        Split::Provider => "coalesce(provider,'session')".into(),
+        Split::Client => "usage_label(client)".into(),
+        Split::EntryKey => format!("coalesce(entry_key,'{OWN_ENTRY_KEY}')"),
+    };
+    // Each row is counted in the whole, in its series and in its slot of it,
+    // as `query::dashboard` counts one in each of its panels. What is only
+    // the sum of a day is in no hour of it.
+    let slotted = if unit == Unit::Hour { "kind<>1" } else { "1" };
+    let sql = format!("{}, panels(panel) AS (VALUES('totals'),('archived'),('series'),('point'))
+      SELECT panel,CASE WHEN panel IN ('series','point') THEN {id} ELSE '' END series,CASE panel WHEN 'point' THEN usage_slot(time,?{of}) ELSE 0 END slot,{}
+      FROM panels LEFT JOIN m ON CASE panel WHEN 'archived' THEN kind=1 WHEN 'point' THEN {slotted} ELSE 1 END
+      GROUP BY panel,series,slot HAVING panel='totals' OR count(m.kind)>0",
+        cte.replace("m AS (", "m AS MATERIALIZED ("),
+        query::sums(f));
+    let mut statement = db(c.prepare(&sql))?;
+    let rows = db(
+        statement.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, usize>(2)?,
+                query::totals(r, 3)?,
+            ))
+        }),
+    )?;
+    let mut whole = Totals::default();
+    let mut archived = 0;
+    let mut found: BTreeMap<String, (Totals, Points)> = BTreeMap::new();
+    for row in rows {
+        let (panel, id, slot, sum) = db(row)?;
+        match panel.as_str() {
+            "totals" => whole = sum,
+            "archived" => archived = sum.requests,
+            "series" => found.entry(id).or_default().0 = sum,
+            _ => found.entry(id).or_default().1.add(slot, &sum),
+        }
+    }
+    let previous = match f.start.filter(|start| *start > 0) {
+        Some(start) if known_before(c, start)? => Some(totals(
+            c,
+            &Filter {
+                start: Some(start.saturating_sub(end - start + 1).max(0)),
+                end: Some(start - 1),
+                ..f.clone()
+            },
+        )?),
+        _ => None,
+    };
+    Ok(Trend {
+        unit,
+        slots: starts,
+        end,
+        totals: whole,
+        series: ranked(found),
+        previous,
+        detail_since,
+        archived,
+    })
+}
+
+/// What each slot of a series comes to: its cost, tokens and requests.
+#[derive(Default)]
+struct Points(BTreeMap<usize, (Decimal, u64, u64)>);
+impl Points {
+    fn add(&mut self, slot: usize, sum: &Totals) {
+        let (cost, tokens, requests) = self.0.entry(slot).or_default();
+        *cost += decimal(&sum.cost).unwrap_or_default();
+        *tokens += sum.tokens.total().unwrap_or(0);
+        *requests += sum.requests;
+    }
+}
+/// The series, the costliest first, and the ones past the last told apart as
+/// one without a name.
+fn ranked(found: BTreeMap<String, (Totals, Points)>) -> Vec<Series> {
+    let weight = |sum: &Totals| {
+        (
+            decimal(&sum.cost).unwrap_or_default(),
+            sum.tokens.total().unwrap_or(0),
+            sum.requests,
+        )
+    };
+    let mut found: Vec<_> = found.into_iter().collect();
+    found.sort_by_cached_key(|(id, (sum, _))| (std::cmp::Reverse(weight(sum)), id.clone()));
+    let rest = found.split_off(found.len().min(SERIES));
+    if !rest.is_empty() {
+        let mut others = (Totals::default(), Points::default());
+        for (_, (sum, points)) in rest {
+            others.0.add(&sum);
+            for (slot, (cost, tokens, requests)) in points.0 {
+                let into = others.1 .0.entry(slot).or_default();
+                *into = (into.0 + cost, into.1 + tokens, into.2 + requests);
+            }
+        }
+        found.push((String::new(), others));
+    }
+    found
+        .into_iter()
+        .map(|(id, (totals, points))| Series {
+            id,
+            totals,
+            points: points
+                .0
+                .into_iter()
+                .map(|(slot, (cost, tokens, requests))| {
+                    (slot, cost.normalize().to_string(), tokens, requests)
+                })
+                .collect(),
+        })
+        .collect()
 }

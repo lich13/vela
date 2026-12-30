@@ -799,15 +799,7 @@ fn tokens(u: &Value) -> Tokens {
 }
 fn price(record: &mut Record, pricing: &Pricing, settings: &Settings) {
     for a in &mut record.attempts {
-        a.cost_multiplier = settings.multiplier.clone();
-        a.pricing_model = a
-            .response_model
-            .clone()
-            .or_else(|| a.requested_model.clone());
-        a.price = pricing
-            .quote_at(a.pricing_model.as_deref(), &a.cost_multiplier, a.started_at)
-            .calculate(&a.tokens, a.price_tier());
-        a.pricing_basis = Some("estimated_import_snapshot".into());
+        a.price(pricing, "antigravity", &settings.pricing_model);
         a.annotate_availability("antigravity");
     }
 }

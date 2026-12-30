@@ -877,18 +877,10 @@ fn source_counts_uses_partial_covering_index_and_caches_by_data_version() {
 }
 
 #[test]
-fn backfill_handles_nul_digest_deepseek_models_and_incremental_pack_skips_repack_vacuum() {
+fn backfill_prices_what_a_subscription_served_and_incremental_pack_skips_repack_vacuum() {
     use super::super::model::PriceSnapshot;
     use super::super::pricing::Pricing;
     use std::collections::BTreeMap;
-
-    let nul_model = (0..10_000u32)
-        .map(|n| format!("deepseek/deepseek-chat-{n:04}"))
-        .find(|m| {
-            let blob = storage_v12::dictionary_blob(&serde_json::json!(m)).unwrap();
-            blob[..32].contains(&0)
-        })
-        .expect("a deepseek model with 0x00 in its 32-byte digest prefix");
 
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
@@ -897,17 +889,18 @@ fn backfill_handles_nul_digest_deepseek_models_and_incremental_pack_skips_repack
         "billing_engine": "models_dev_fixture",
         "models_dev_match": {"providers": ["deepseek"], "model": "deepseek-chat", "matchedBy": "alias"}
     });
-    let mut rec = logical_record("fixture-deepseek-nul", "proxy", "resp-ds-nul", 1_000, BASE);
-    rec.attempts[0].requested_model = Some(nul_model.clone());
-    rec.attempts[0].response_model = Some(nul_model.clone());
-    rec.attempts[0].pricing_model = Some(nul_model.clone());
+    let mut rec = logical_record("fixture-free", "proxy", "resp-free", 1_000, BASE);
+    let model = Some("deepseek/deepseek-chat".to_owned());
+    rec.attempts[0].requested_model = model.clone();
+    rec.attempts[0].response_model = model.clone();
+    rec.attempts[0].pricing_model = model;
     rec.attempts[0].price = Some(PriceSnapshot {
-        version: "v-old".into(),
-        source: "models.dev".into(),
+        version: "subscription-v1".into(),
+        source: "subscription".into(),
         model: "deepseek/deepseek-chat".into(),
         multiplier: "1".into(),
         rates: BTreeMap::from([("input".into(), "0.000009".into())]),
-        cost: "0.009".into(),
+        cost: "0".into(),
         basis: Some(basis.clone()),
     });
     store.write_batch(&[rec], None).unwrap();
@@ -921,7 +914,7 @@ fn backfill_handles_nul_digest_deepseek_models_and_incremental_pack_skips_repack
         "attempt shape detaches price.basis into price_bases"
     );
     assert_eq!(
-        store.detail("fixture-deepseek-nul").unwrap().attempts[0]
+        store.detail("fixture-free").unwrap().attempts[0]
             .price
             .as_ref()
             .and_then(|p| p.basis.clone()),
@@ -944,19 +937,15 @@ fn backfill_handles_nul_digest_deepseek_models_and_incremental_pack_skips_repack
     );
 
     store.backfill(&pricing).unwrap();
-    let upgraded = store.detail("fixture-deepseek-nul").unwrap();
-    assert_ne!(
-        upgraded.attempts[0]
-            .price
-            .as_ref()
-            .map(|p| p.source.as_str()),
-        Some("models.dev"),
-        "0x00 digest prefix must not truncate deepseek model lookup during backfill"
-    );
+    let upgraded = store.detail("fixture-free").unwrap();
+    let price = upgraded.attempts[0].price.as_ref().unwrap();
+    assert_eq!(price.source, "sub2api");
+    assert!(price.cost != "0" && upgraded.attempts[0].pricing_model.is_some());
 }
 
 /// An overview in short: its totals, then the requests of each provider,
-/// model, key and source, those without a price after them.
+/// model, key and source, those without a price after them, which neither a
+/// tool's nor a Grok prompt is.
 fn told(dashboard: &Dashboard) -> String {
     let total = &dashboard.totals;
     let count = |n: Option<u64>| n.map_or("-".into(), |n| n.to_string());
@@ -1067,28 +1056,28 @@ fn an_overview_counts_each_request_once_by_every_filter() {
     let expected = [
         (
             Filter::default(),
-            r#"32 requests in 40, 8 well, 4348 in 190 out 18 read, 0.16 and 20 unpriced; session=16/8 provider-0=4/4 provider-1=2/4 provider-2=2/0 provider-3=2/2 provider-5=2/4 provider-6=2/0 provider-7=2/2; web_search=12/10 model-0=4/0 model-3=4/4 model-6=4/0 model-1=2/2 model-2=2/0 model-5=2/2 model-7=2/2 model-retry=0/4; default=24/16 key=8/4; {"codex": 16, "proxy": 16}"#,
+            r#"32 requests in 40, 8 well, 4348 in 190 out 18 read, 0.16 and 12 unpriced; session=16/4 provider-0=4/2 provider-1=2/0 provider-2=2/0 provider-3=2/2 provider-5=2/2 provider-6=2/0 provider-7=2/2; web_search=12/0 model-0=4/0 model-3=4/4 model-6=4/0 model-1=2/2 model-2=2/0 model-5=2/2 model-7=2/2 model-retry=0/4; default=24/10 key=8/2; {"codex": 16, "proxy": 16}"#,
         ),
         (
             Filter {
                 source: Some("proxy".into()),
                 ..Filter::default()
             },
-            r#"16 requests in 24, 8 well, 2572 in 108 out - read, 0.08 and 12 unpriced; provider-0=4/4 provider-1=2/4 provider-2=2/0 provider-3=2/2 provider-5=2/4 provider-6=2/0 provider-7=2/2; web_search=6/6 model-0=2/0 model-3=2/2 model-5=2/2 model-6=2/0 model-7=2/2 model-retry=0/4; default=8/8 key=8/4; {"proxy": 16}"#,
+            r#"16 requests in 24, 8 well, 2572 in 108 out - read, 0.08 and 8 unpriced; provider-0=4/2 provider-1=2/0 provider-2=2/0 provider-3=2/2 provider-5=2/2 provider-6=2/0 provider-7=2/2; web_search=6/0 model-0=2/0 model-3=2/2 model-5=2/2 model-6=2/0 model-7=2/2 model-retry=0/4; default=8/6 key=8/2; {"proxy": 16}"#,
         ),
         (
             Filter {
                 source: Some("sessions".into()),
                 ..Filter::default()
             },
-            r#"22 requests in 22, 0 well, 2418 in 108 out 18 read, 0.08 and 14 unpriced; session=22/14; web_search=6/4 model-0=4/2 model-6=4/2 model-1=2/2 model-2=2/0 model-3=2/2 model-7=2/2; default=22/14; {"codex": 22}"#,
+            r#"22 requests in 22, 0 well, 2418 in 108 out 18 read, 0.08 and 10 unpriced; session=22/10; web_search=6/0 model-0=4/2 model-6=4/2 model-1=2/2 model-2=2/0 model-3=2/2 model-7=2/2; default=22/10; {"codex": 22}"#,
         ),
         (
             Filter {
                 source: Some("grok_sessions".into()),
                 ..Filter::default()
             },
-            r#"8 requests in 12, 0 well, 1334 in 60 out - read, 0.04 and 6 unpriced; session=8/8; model-1=2/2 model-2=2/0 model-4=2/0 web_search=2/2 model-retry=0/4; default=8/6; {"grok": 8}"#,
+            r#"8 requests in 12, 0 well, 1334 in 60 out - read, 0.04 and 0 unpriced; session=8/0; model-1=2/0 model-2=2/0 model-4=2/0 web_search=2/0 model-retry=0/0; default=8/0; {"grok": 8}"#,
         ),
         (
             Filter {
@@ -1096,7 +1085,7 @@ fn an_overview_counts_each_request_once_by_every_filter() {
                 model: Some("fixture-model-retry".into()),
                 ..Filter::default()
             },
-            r#"4 requests in 4, 0 well, 458 in 24 out - read, 0 and 4 unpriced; session=4/4; model-retry=4/4; default=4/4; {"grok": 4}"#,
+            r#"4 requests in 4, 0 well, 458 in 24 out - read, 0 and 0 unpriced; session=4/0; model-retry=4/0; default=4/0; {"grok": 4}"#,
         ),
         (
             Filter {
@@ -1112,14 +1101,14 @@ fn an_overview_counts_each_request_once_by_every_filter() {
                 provider: Some("fixture-provider-0".into()),
                 ..Filter::default()
             },
-            r#"4 requests in 8, 4 well, 864 in 24 out - read, 0.04 and 4 unpriced; provider-0=4/4; model-0=2/0 web_search=2/2 model-retry=0/2; key=4/4; {"proxy": 4}"#,
+            r#"4 requests in 8, 4 well, 864 in 24 out - read, 0.04 and 2 unpriced; provider-0=4/2; model-0=2/0 web_search=2/0 model-retry=0/2; key=4/2; {"proxy": 4}"#,
         ),
         (
             Filter {
                 client: Some("fixture-client-3".into()),
                 ..Filter::default()
             },
-            r#"6 requests in 6, 0 well, 666 in 36 out - read, 0 and 6 unpriced; session=4/4 provider-3=2/2; model-3=4/4 web_search=2/2; default=6/6; {"codex": 4, "proxy": 2}"#,
+            r#"6 requests in 6, 0 well, 666 in 36 out - read, 0 and 4 unpriced; session=4/2 provider-3=2/2; model-3=4/4 web_search=2/0; default=6/4; {"codex": 4, "proxy": 2}"#,
         ),
         (
             Filter {
@@ -1127,28 +1116,28 @@ fn an_overview_counts_each_request_once_by_every_filter() {
                 start: Some(recent),
                 ..Filter::default()
             },
-            r#"6 requests in 8, 2 well, 880 in 40 out - read, 0.03 and 4 unpriced; session=3/2 provider-0=1/1 provider-1=1/2 provider-2=1/0; web_search=6/5; default=4/3 key=2/1; {"codex": 3, "proxy": 3}"#,
+            r#"6 requests in 8, 2 well, 880 in 40 out - read, 0.03 and 0 unpriced; session=3/0 provider-0=1/0 provider-1=1/0 provider-2=1/0; web_search=6/0; default=4/0 key=2/0; {"codex": 3, "proxy": 3}"#,
         ),
         (
             Filter {
                 entry_key: Some(OWN_ENTRY_KEY.into()),
                 ..Filter::default()
             },
-            r#"24 requests in 28, 4 well, 3052 in 140 out 6 read, 0.08 and 16 unpriced; session=16/8 provider-1=2/4 provider-3=2/2 provider-5=2/4 provider-7=2/2; web_search=8/8 model-3=4/4 model-0=2/0 model-1=2/2 model-2=2/0 model-5=2/2 model-6=2/0 model-7=2/2 model-retry=0/2; default=24/16 key=8/4; {"codex": 16, "proxy": 8}"#,
+            r#"24 requests in 28, 4 well, 3052 in 140 out 6 read, 0.08 and 10 unpriced; session=16/4 provider-1=2/0 provider-3=2/2 provider-5=2/2 provider-7=2/2; web_search=8/0 model-3=4/4 model-0=2/0 model-1=2/2 model-2=2/0 model-5=2/2 model-6=2/0 model-7=2/2 model-retry=0/2; default=24/10 key=8/2; {"codex": 16, "proxy": 8}"#,
         ),
         (
             Filter {
                 entry_key: Some("fixture-key".into()),
                 ..Filter::default()
             },
-            r#"8 requests in 12, 4 well, 1296 in 50 out 12 read, 0.08 and 4 unpriced; provider-0=4/4 provider-2=2/0 provider-6=2/0; web_search=4/2 model-0=2/0 model-6=2/0 model-retry=0/2; default=24/16 key=8/4; {"proxy": 8}"#,
+            r#"8 requests in 12, 4 well, 1296 in 50 out 12 read, 0.08 and 2 unpriced; provider-0=4/2 provider-2=2/0 provider-6=2/0; web_search=4/0 model-0=2/0 model-6=2/0 model-retry=0/2; default=24/10 key=8/2; {"proxy": 8}"#,
         ),
         (
             Filter {
                 entry_key: Some("fixture-unknown-key".into()),
                 ..Filter::default()
             },
-            "0 requests in 0, 0 well, - in - out - read, 0 and 0 unpriced; ; ; default=24/16 key=8/4; {}",
+            "0 requests in 0, 0 well, - in - out - read, 0 and 0 unpriced; ; ; default=24/10 key=8/2; {}",
         ),
     ];
     for (filter, expected) in expected {
