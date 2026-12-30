@@ -1,4 +1,4 @@
-import { listOf, said, tr } from "./i18n";
+import { listOf, said, sense, tr } from "./i18n";
 import { dateTime } from "./short-time";
 import { flushTestPrompt, useTestPrompt } from "./provider-test-prompt";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -471,7 +471,7 @@ export default function ProviderTesting({
     intervalValue! <= (detection?.mode === "smart" ? 30 : 525600);
   const endpointSelect = (value: string, change: (value: string) => void) => (
     <label className="provider-test-field provider-test-full">
-      <span>{tr`端点`}</span>
+      <span>{tr`端点${sense}`}</span>
       <select
         aria-label={tr`测试端点`}
         value={value}

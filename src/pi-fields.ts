@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { sense, tr } from "./i18n";
 import type { Field, Json, Path } from "./claude-settings";
 import { describeFromFields } from "./config-descriptions";
 
@@ -13,7 +13,7 @@ export type PiField = Field & {
 };
 
 const levels: [string, string][] = [
-  ["off", tr`关闭`],
+  ["off", tr`关闭${sense}`],
   ["minimal", tr`最低`],
   ["low", tr`低`],
   ["medium", tr`中`],
@@ -28,7 +28,7 @@ const queue: [string, string][] = [
 const detection: [Json, string][] = [
   ["auto", tr`自动检测`],
   [true, tr`开启`],
-  [false, tr`关闭`],
+  [false, tr`关闭${sense}`],
 ];
 const budget = (level: string, label: string): PiField => ({
   path: ["thinkingBudgets", level],
@@ -84,7 +84,7 @@ export const piFields: Record<string, PiField[]> = {
       options: [
         ["idle", tr`运行中及空闲 30 分钟内`],
         ["streaming", tr`仅运行中`],
-        ["off", tr`关闭`],
+        ["off", tr`关闭${sense}`],
       ],
       hint: tr`保持 provider 的提示缓存预热，仅在预计省下的缓存费用足够时发送；只在全局设置中生效`,
     },
@@ -292,7 +292,7 @@ export const piFields: Record<string, PiField[]> = {
       kind: "select",
       initial: false,
       choices: [
-        [false, tr`关闭`],
+        [false, tr`关闭${sense}`],
         [true, tr`隐藏标题与资源列表`],
         ["header", tr`只保留标题`],
       ],
@@ -436,7 +436,7 @@ export const piFields: Record<string, PiField[]> = {
         ["auto", tr`自动检测`],
         ["kitty", "kitty"],
         ["iterm2", "iTerm2"],
-        [false, tr`关闭`],
+        [false, tr`关闭${sense}`],
       ],
       hint: tr`覆盖内联图片协议检测`,
       section: tr`终端`,

@@ -1,4 +1,4 @@
-import { said, tr } from "./i18n";
+import { said, sense, tr } from "./i18n";
 import { ChevronRight, Network, Plus, SlidersHorizontal } from "lucide-react";
 import {
   useCallback,
@@ -458,7 +458,7 @@ function GatewayContent({
       >
         <div className="gateway-list" ref={list}>
           <div className="group-heading">
-            <h2>{tr`供应商`}</h2>
+            <h2>{tr`供应商${sense}`}</h2>
             {state.waitingRequests > 0 && (
               <span className="status-pill warning">
                 {tr`等待 ${state.waitingRequests}`}

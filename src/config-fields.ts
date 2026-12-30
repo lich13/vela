@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { sense, tr } from "./i18n";
 import type { Field } from "./claude-settings";
 import type { ConfigClientId } from "./types";
 
@@ -80,7 +80,7 @@ const summaries: [string, string][] = [
   ["auto", tr`自动`],
   ["concise", tr`简洁`],
   ["detailed", tr`详细`],
-  ["none", tr`关闭`],
+  ["none", tr`关闭${sense}`],
 ];
 const verbosities: [string, string][] = [
   ["low", tr`低`],
@@ -97,7 +97,7 @@ const sandboxes: [string, string][] = [
   ["danger-full-access", tr`完全访问（危险）`],
 ];
 const searches: [string, string][] = [
-  ["disabled", tr`关闭`],
+  ["disabled", tr`关闭${sense}`],
   ["cached", tr`缓存`],
   ["indexed", tr`索引`],
   ["live", tr`实时`],

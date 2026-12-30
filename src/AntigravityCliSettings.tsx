@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { sense, tr } from "./i18n";
 import type { Field } from "./claude-settings";
 import { Settings } from "./config-controls";
 import { describeFromFields } from "./config-descriptions";
@@ -81,7 +81,7 @@ const antigravityCliFields: Record<string, Field[]> = {
         ["fast", tr`快`],
         ["medium", tr`中`],
         ["slow", tr`慢`],
-        ["off", tr`关闭`],
+        ["off", tr`关闭${sense}`],
       ],
     },
     {

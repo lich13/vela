@@ -974,8 +974,8 @@ it("formats cycle reset and refresh timestamps to the second and tolerates older
   });
   render(<QuotaInfo provider={provider} quota={q} refresh={() => {}} />);
   expect(screen.getByText("14:05:07")).toBeInTheDocument();
-  expect(screen.getByText("重置 11/29 19:15:37")).toBeInTheDocument();
-  expect(screen.getByText("重置 2027/01/01 08:30:05")).toBeInTheDocument();
+  expect(screen.getByText("11/29 19:15:37 重置")).toBeInTheDocument();
+  expect(screen.getByText("2027/01/01 08:30:05 重置")).toBeInTheDocument();
 
   // Older servers whose `gateway-freeze` lacks `"agy"` default `agy` to unfrozen without throwing.
   mock.freeze.mockResolvedValue({

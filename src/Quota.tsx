@@ -373,7 +373,7 @@ function QuotaPlans({ plans, label = tr`周期` }: { plans: QuotaPlan[]; label?:
   return <table className="quota-plan-table">
     <thead><tr><th scope="col">{label}{unit && <span className="quota-unit">{said(unit)}</span>}</th><th scope="col">{tr`剩余`}</th><th scope="col">{tr`已用 / 上限`}</th></tr></thead>
     <tbody>{plans.map((p, i) => <tr key={i}>
-      <th scope="row"><span>{said(p.name)}</span>{p.resetAt && <time title={date(p.resetAt) || p.resetAt}>{tr`重置 ${resetTime(p.resetAt) || p.resetAt}`}</time>}</th>
+      <th scope="row"><span>{said(p.name)}</span>{p.resetAt && <time title={date(p.resetAt) || p.resetAt}>{tr`${resetTime(p.resetAt) || p.resetAt} 重置`}</time>}</th>
       <td>{p.unlimited ? tr`无限制` : value(p.remaining, p)}</td>
       <td>{value(p.used, p)}<span className="quota-separator"> / </span>{p.unlimited ? "∞" : value(p.total, p)}</td>
     </tr>)}</tbody>

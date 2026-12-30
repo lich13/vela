@@ -2247,10 +2247,10 @@ it("offers a reset beside what a tripped circuit says, and beside nothing else",
   expect(await screen.findByText("熔断 · 等待28秒")).toBeInTheDocument();
   expect(screen.getByText("并发已满 · 1/1")).toBeInTheDocument();
   expect(
-    screen.queryByRole("button", { name: `${full.name} 重置` }),
+    screen.queryByRole("button", { name: `重置 ${full.name}` }),
   ).toBeNull();
   await user.click(
-    screen.getByRole("button", { name: `${tripped.name} 重置` }),
+    screen.getByRole("button", { name: `重置 ${tripped.name}` }),
   );
   expect(calls("update_gateway").map(([, args]) => args.edit)).toEqual([
     { op: "reset", id: tripped.id },

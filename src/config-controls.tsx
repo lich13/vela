@@ -1,4 +1,4 @@
-import { slot, tr, woven } from "./i18n";
+import { sense, slot, tr, woven } from "./i18n";
 import {
   useLayoutEffect,
   useRef,
@@ -102,7 +102,7 @@ function Switch({
         disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
       />
-      <span>{unset ? tr`默认` : on ? tr`开启` : tr`关闭`}</span>
+      <span>{unset ? tr`默认` : on ? tr`开启` : tr`关闭${sense}`}</span>
     </span>
   );
 }

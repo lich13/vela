@@ -152,7 +152,7 @@ function ProviderRow({
             <button
               type="button"
               className="provider-reset"
-              aria-label={tr`${p.name} 重置`}
+              aria-label={tr`重置 ${p.name}`}
               title={tr`重置熔断`}
               disabled={disabled}
               onClick={pick("reset")}

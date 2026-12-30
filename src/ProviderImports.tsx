@@ -1,4 +1,4 @@
-import { said, tr } from "./i18n";
+import { said, sense, tr } from "./i18n";
 import { subscriptions } from "./subscriptions";
 import { useCallback, useEffect, useState } from "react";
 import { command } from "./bridge";
@@ -124,7 +124,7 @@ export default function ProviderImports({
         <dl className="import-preview">
           <div>
             <dt>
-              <label htmlFor="import-client">{tr`平台`}</label>
+              <label htmlFor="import-client">{tr`平台${sense}`}</label>
             </dt>
             <dd>
               <select

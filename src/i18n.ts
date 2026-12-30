@@ -86,6 +86,13 @@ export function tr(parts: TemplateStringsArray, ...values: unknown[]): string {
     : fill(found, values);
 }
 
+/**
+ * Nothing to see. It sets a text apart from the same one in another sense, for
+ * the languages that have two words for it: a switch that is off (`关闭` with
+ * it) from the button that closes a window.
+ */
+export const sense = "";
+
 type Said = string | false | null | undefined;
 const joined = (by: string, latin: string) => (texts: readonly Said[]) =>
   texts.filter(Boolean).join(locale === "en" ? latin : by);
