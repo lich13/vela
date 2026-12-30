@@ -1369,3 +1369,18 @@ async fn a_handed_out_key_is_counted_under_antigravity_and_stays_out_of_the_envi
     assert_eq!(seen.lock().len(), 4);
     assert_eq!(std::fs::read_to_string(f.environment()).unwrap(), written);
 }
+
+#[tokio::test]
+async fn an_upstream_s_chinese_errors_reach_antigravity_in_english() {
+    let port = english_tests::chinese_upstream().await;
+    let f = fixture().await;
+    f.save(&format!("http://127.0.0.1:{port}"));
+    f.start().await;
+    let path = "/v1beta/models/gemini-fixture:streamGenerateContent?alt=sse";
+    english_tests::is_told_in_english(
+        &f.agy,
+        path,
+        |prompt| json!({"contents": [{"role": "user", "parts": [{"text": prompt}]}]}),
+    )
+    .await;
+}

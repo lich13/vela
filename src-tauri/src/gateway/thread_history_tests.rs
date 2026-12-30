@@ -14,7 +14,6 @@ use crate::gateway::{
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use hyper::{
-    body::Incoming,
     header::{HeaderMap, HeaderValue},
     Request, Response,
 };
@@ -44,7 +43,7 @@ async fn request_with_headers(
     path: &str,
     body: Vec<u8>,
     headers: &HeaderMap,
-) -> Response<Incoming> {
+) -> Response<replay::WireBody> {
     let client: Client<_, replay::WireBody> = Client::builder(TokioExecutor::new()).build(
         super::super::connector::Connector::new(Duration::from_secs(2), 0),
     );
@@ -62,7 +61,7 @@ async fn request_with_headers(
     for (name, value) in headers {
         request.headers_mut().append(name.clone(), value.clone());
     }
-    client.request(request).await.unwrap()
+    test_support::english(client.request(request).await.unwrap()).await
 }
 
 fn automatic(gateway: &Gateway, dir: &tempfile::TempDir) {

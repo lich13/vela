@@ -113,10 +113,8 @@ impl Fixture {
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        tokio::time::timeout(Duration::from_secs(10), request.send())
-            .await
-            .unwrap()
-            .unwrap()
+        let response = tokio::time::timeout(Duration::from_secs(10), request.send()).await;
+        crate::gateway::test_support::in_english(response.unwrap().unwrap()).await
     }
     async fn get(&self, path: &str) -> u16 {
         let request = reqwest::Client::builder()
@@ -816,4 +814,34 @@ async fn a_test_before_pi_has_asked_anything_carries_the_installed_pi_s_agent() 
     assert_eq!(target.headers["x-goog-api-key"], "fixture-key-0");
     assert!(!target.headers.contains_key(header::AUTHORIZATION));
     assert!(!target.headers.contains_key("x-api-key"));
+}
+
+#[tokio::test]
+async fn an_upstream_s_chinese_errors_reach_pi_in_english_in_each_of_its_protocols() {
+    let port = crate::gateway::english_tests::chinese_upstream().await;
+    let message = |name: &'static str| move |prompt: &str| json!({"model": "fixture-model", "stream": true, name: [{"role": "user", "content": prompt}]});
+    for (protocol, base, path) in [
+        ("responses", "/v1", "/v1/responses"),
+        ("chat_completions", "/v1", "/v1/chat/completions"),
+        ("messages", "/v1", "/v1/messages"),
+        (
+            "gemini_native",
+            "",
+            "/v1beta/models/fixture-model:streamGenerateContent?alt=sse",
+        ),
+    ] {
+        let f = fixture().await;
+        f.save(
+            protocol,
+            format!("http://127.0.0.1:{port}{base}"),
+            json!({}),
+        );
+        f.start().await;
+        let name = if protocol == "responses" {
+            "input"
+        } else {
+            "messages"
+        };
+        crate::gateway::english_tests::is_told_in_english(&f.pi, path, message(name)).await;
+    }
 }

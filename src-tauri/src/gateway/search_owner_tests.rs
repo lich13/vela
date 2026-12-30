@@ -14,7 +14,7 @@ use crate::usage::{
 };
 use bytes::Bytes;
 use http_body_util::BodyExt;
-use hyper::{body::Incoming, Request, Response, StatusCode};
+use hyper::{Request, Response, StatusCode};
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use parking_lot::Mutex;
 use serde_json::json;
@@ -44,7 +44,7 @@ async fn search_request(
     path: &str,
     headers: &[(&str, &str)],
     body: &[u8],
-) -> Response<Incoming> {
+) -> Response<super::super::replay::WireBody> {
     let client: Client<_, super::super::replay::WireBody> = Client::builder(TokioExecutor::new())
         .build(super::super::connector::Connector::new(
             Duration::from_secs(3),
@@ -62,17 +62,13 @@ async fn search_request(
     for (key, value) in headers {
         request = request.header(*key, *value);
     }
-    client
-        .request(
-            request
-                .body(super::super::replay::full(body.to_vec()))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
+    let request = request
+        .body(super::super::replay::full(body.to_vec()))
+        .unwrap();
+    super::super::test_support::english(client.request(request).await.unwrap()).await
 }
 
-async fn response_bytes(response: Response<Incoming>) -> Bytes {
+async fn response_bytes(response: Response<super::super::replay::WireBody>) -> Bytes {
     tokio::time::timeout(Duration::from_secs(5), response.into_body().collect())
         .await
         .expect("fixture search response timed out")

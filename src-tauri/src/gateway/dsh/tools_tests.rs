@@ -97,7 +97,7 @@ fn asked(provider: usize, path: &str) -> (usize, String) {
 impl Fixture {
     async fn send(&self, method: reqwest::Method, path: &str, body: &[u8]) -> reqwest::Response {
         let token = self.gateway.0.inner.lock().store.local_token.clone();
-        reqwest::Client::builder()
+        let response = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(8))
             .build()
@@ -115,7 +115,8 @@ impl Fixture {
             .body(body.to_vec())
             .send()
             .await
-            .unwrap()
+            .unwrap();
+        crate::gateway::test_support::in_english(response).await
     }
     async fn tool(&self, path: &str, body: &[u8]) -> reqwest::Response {
         self.send(reqwest::Method::POST, path, body).await

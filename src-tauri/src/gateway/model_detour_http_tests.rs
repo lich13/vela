@@ -57,7 +57,11 @@ async fn request_body(request: Request<Incoming>) -> Vec<u8> {
         .to_vec()
 }
 
-async fn bounded_request(gateway: &Gateway, thread: &str, body: Vec<u8>) -> Response<Incoming> {
+async fn bounded_request(
+    gateway: &Gateway,
+    thread: &str,
+    body: Vec<u8>,
+) -> Response<super::super::replay::WireBody> {
     tokio::time::timeout(
         Duration::from_secs(5),
         super::thread_request(gateway, "/v1/responses", thread, body),
@@ -66,7 +70,7 @@ async fn bounded_request(gateway: &Gateway, thread: &str, body: Vec<u8>) -> Resp
     .expect("fixture HTTP request timed out")
 }
 
-async fn bounded_response_body(response: Response<Incoming>) -> Bytes {
+async fn bounded_response_body(response: Response<super::super::replay::WireBody>) -> Bytes {
     tokio::time::timeout(Duration::from_secs(5), super::response_bytes(response))
         .await
         .expect("fixture HTTP response body timed out")

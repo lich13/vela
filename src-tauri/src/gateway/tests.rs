@@ -322,7 +322,7 @@ async fn request(
     path: &str,
     body: Vec<u8>,
     headers: Vec<(&str, &str)>,
-) -> Response<Incoming> {
+) -> Response<WireBody> {
     let client: HttpClient =
         Client::builder(TokioExecutor::new()).build(Connector::new(Duration::from_secs(2), 0));
     let (token, port) = {
@@ -336,7 +336,8 @@ async fn request(
     for (k, v) in headers {
         req = req.header(k, v);
     }
-    client.request(req.body(full(body)).unwrap()).await.unwrap()
+    let request = req.body(full(body)).unwrap();
+    test_support::english(client.request(request).await.unwrap()).await
 }
 pub(super) type ResetSender = hyper::client::conn::http1::SendRequest<WireBody>;
 

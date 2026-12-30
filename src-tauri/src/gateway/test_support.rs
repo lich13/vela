@@ -1,6 +1,11 @@
 //! Entry points on the gateway that only tests call, and the fixtures that
 //! several test files share.
-use super::{model_health::Models, replay::RequestHints, *};
+use super::{
+    model_health::Models,
+    replay::{RequestHints, WireBody},
+    *,
+};
+use http_body_util::BodyExt;
 use hyper::HeaderMap;
 use std::io::Write;
 impl Gateway {
@@ -250,6 +255,65 @@ pub(crate) fn route(provider: Provider) -> Route {
     }
 }
 
+/// Fails for an event, or a line of one, that says an error in another script
+/// than Latin.
+pub(crate) fn event_in_english(event: &[u8]) {
+    let event = String::from_utf8_lossy(event);
+    let data = event.strip_prefix("data:").unwrap_or(&event);
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
+        return;
+    };
+    let whole = (value["type"] == "error").then_some(&value);
+    for error in [whole, value.get("error"), value.pointer("/response/error")] {
+        let error = error.map(ToString::to_string).unwrap_or_default();
+        assert!(!super::english::foreign(&error), "{error}");
+    }
+}
+/// The answer as a client was given it, which is let on only where the error
+/// it says, in its head, its body or an event, is in the Latin script.
+pub(crate) async fn english<B>(response: hyper::Response<B>) -> hyper::Response<WireBody>
+where
+    B: hyper::body::Body<Data = bytes::Bytes> + Send + 'static,
+    B::Error: Into<super::connector::BoxError>,
+{
+    let (parts, body) = response.into_parts();
+    let body = body.map_err(Into::into);
+    if parts.status.as_u16() < 400 {
+        let events = relay::event_stream(&parts.headers);
+        let mut line = Vec::new();
+        let body = body.map_frame(move |frame| {
+            for byte in frame.data_ref().filter(|_| events).into_iter().flatten() {
+                if *byte == b'\n' {
+                    event_in_english(&line);
+                    line.clear();
+                } else {
+                    line.push(*byte);
+                }
+            }
+            frame
+        });
+        return hyper::Response::from_parts(parts, body.boxed_unsync());
+    }
+    for (name, value) in &parts.headers {
+        let value = String::from_utf8_lossy(value.as_bytes());
+        assert!(!super::english::foreign(&value), "{name}: {value}");
+    }
+    let body = body.collect().await.map_err(|error| error.to_string());
+    let body = body.unwrap().to_bytes();
+    let encoding = relay::content_encoding(&parts.headers).unwrap_or("");
+    let said = replay::decode_prefix(&body, encoding, 1 << 20).unwrap();
+    let said = String::from_utf8(said).unwrap();
+    assert!(!super::english::foreign(&said), "{said}");
+    hyper::Response::from_parts(parts, replay::full(body))
+}
+/// `english`, of what reqwest was answered.
+pub(crate) async fn in_english(response: reqwest::Response) -> reqwest::Response {
+    let response = english(hyper::Response::<reqwest::Body>::from(response)).await;
+    response
+        .map(|body| reqwest::Body::wrap_stream(body.into_data_stream()))
+        .into()
+}
+
 /// Loopback upstreams and a Codex gateway configured to use them.
 pub(crate) mod loopback {
     use crate::gateway::{
@@ -483,7 +547,7 @@ pub(crate) mod loopback {
         gateway: &Gateway,
         session: &str,
         body: impl AsRef<[u8]>,
-    ) -> Response<Incoming> {
+    ) -> Response<WireBody> {
         let client: Client<_, WireBody> = Client::builder(TokioExecutor::new()).build(
             crate::gateway::connector::Connector::new(Duration::from_secs(3), 0),
         );
@@ -499,7 +563,7 @@ pub(crate) mod loopback {
             .header("session_id", session)
             .body(replay::full(Bytes::copy_from_slice(body.as_ref())))
             .unwrap();
-        client.request(req).await.unwrap()
+        super::english(client.request(req).await.unwrap()).await
     }
 
     /// Posts `body` to `path` on the gateway under the thread id.
@@ -508,7 +572,7 @@ pub(crate) mod loopback {
         path: &str,
         thread: &str,
         body: Vec<u8>,
-    ) -> Response<Incoming> {
+    ) -> Response<WireBody> {
         let client: Client<_, WireBody> = Client::builder(TokioExecutor::new()).build(
             crate::gateway::connector::Connector::new(Duration::from_secs(3), 0),
         );
@@ -524,14 +588,14 @@ pub(crate) mod loopback {
             .header("thread-id", thread)
             .body(replay::full(body))
             .unwrap();
-        client.request(request).await.unwrap()
+        super::english(client.request(request).await.unwrap()).await
     }
 
-    pub(crate) async fn response_bytes(response: Response<Incoming>) -> Bytes {
+    pub(crate) async fn response_bytes(response: Response<WireBody>) -> Bytes {
         response.into_body().collect().await.unwrap().to_bytes()
     }
 
-    pub(crate) async fn response_value(response: Response<Incoming>) -> serde_json::Value {
+    pub(crate) async fn response_value(response: Response<WireBody>) -> serde_json::Value {
         serde_json::from_slice(&response_bytes(response).await).unwrap()
     }
 
@@ -564,11 +628,23 @@ pub(crate) mod loopback {
         .unwrap()
     }
 
+    /// The next frame, which fails where it says an error in another script
+    /// than Latin.
     pub(crate) async fn next_frame(ws: &mut yawc::TcpWebSocket) -> yawc::Frame {
-        tokio::time::timeout(Duration::from_secs(8), ws.next())
+        let frame = tokio::time::timeout(Duration::from_secs(8), ws.next())
             .await
             .expect("fixture WebSocket timed out")
-            .expect("fixture WebSocket closed")
+            .expect("fixture WebSocket closed");
+        frame_in_english(&frame);
+        frame
+    }
+    fn frame_in_english(frame: &yawc::Frame) {
+        if frame.opcode() == yawc::OpCode::Close {
+            let reason = frame.close_reason().ok().flatten().unwrap_or_default();
+            assert!(!crate::gateway::english::foreign(reason), "{reason}");
+        } else {
+            super::event_in_english(frame.payload());
+        }
     }
     /// The next frame that is not a ping or a pong, within `wait`.
     pub(crate) async fn next_data_frame(
@@ -583,6 +659,7 @@ pub(crate) mod loopback {
             if frame.opcode().is_control() && frame.opcode() != yawc::OpCode::Close {
                 continue;
             }
+            frame_in_english(&frame);
             return frame;
         }
     }

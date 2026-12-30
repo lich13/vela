@@ -106,6 +106,7 @@ pub(super) async fn send(
     .await
     .unwrap()
     .unwrap();
+    let response = crate::gateway::test_support::english(response).await;
     (response.status().as_u16(), response_bytes(response).await)
 }
 /// What the fixture's provider at `index` takes over. `Some("")` takes a kind

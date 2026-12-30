@@ -108,10 +108,8 @@ async fn send(
     if let Some((content_type, body)) = body {
         request = request.header("content-type", content_type).body(body);
     }
-    tokio::time::timeout(WAIT, request.send())
-        .await
-        .unwrap()
-        .unwrap()
+    let response = tokio::time::timeout(WAIT, request.send()).await;
+    super::test_support::in_english(response.unwrap().unwrap()).await
 }
 
 async fn recorded(service: &crate::usage::Service, count: usize) -> Vec<Record> {

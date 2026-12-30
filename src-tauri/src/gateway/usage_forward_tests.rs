@@ -110,7 +110,7 @@ fn dequeue(f: &Fixture) {
     f.edit(Edit::QueueProvider { id, queued: false });
 }
 
-async fn request(gateway: &Gateway, path: &str, body: &[u8]) -> Response<Incoming> {
+async fn request(gateway: &Gateway, path: &str, body: &[u8]) -> Response<WireBody> {
     request_within(gateway, path, body, WAIT).await
 }
 
@@ -120,7 +120,7 @@ async fn request_within(
     path: &str,
     body: &[u8],
     wait: Duration,
-) -> Response<Incoming> {
+) -> Response<WireBody> {
     let client: HttpClient =
         Client::builder(TokioExecutor::new()).build(Connector::new(Duration::from_secs(2), 0));
     let token = gateway.0.inner.lock().store.local_token.clone();
@@ -134,13 +134,15 @@ async fn request_within(
         .header("content-type", "application/json")
         .body(full(body.to_vec()))
         .unwrap();
-    tokio::time::timeout(wait, client.request(request))
-        .await
-        .unwrap()
-        .unwrap()
+    let response = tokio::time::timeout(wait, client.request(request)).await;
+    super::test_support::english(response.unwrap().unwrap()).await
 }
 
-async fn response_bytes(response: Response<Incoming>) -> Bytes {
+async fn response_bytes<B>(response: Response<B>) -> Bytes
+where
+    B: hyper::body::Body,
+    B::Error: std::fmt::Debug,
+{
     tokio::time::timeout(WAIT, response.into_body().collect())
         .await
         .unwrap()
@@ -1422,3 +1424,21 @@ mod claude_threads_tests;
 
 #[path = "entry_key_usage_tests.rs"]
 mod entry_key_usage_tests;
+
+#[tokio::test]
+async fn an_upstream_s_chinese_errors_reach_codex_claude_code_and_grok_in_english() {
+    let port = super::english_tests::chinese_upstream().await;
+    for (client, path, stream) in [
+        (ClientId::Codex, "/v1/responses", "input"),
+        (ClientId::Claude, "/v1/messages", "messages"),
+        (ClientId::Grok, "/v1/responses", "input"),
+    ] {
+        let fixture = Fixture::new(client, &[format!("http://127.0.0.1:{port}/v1")]).await;
+        fixture.start().await;
+        super::english_tests::is_told_in_english(&fixture.gateway, path, |prompt| {
+            json!({"model": "fixture-model", "stream": true, stream: [{"role": "user", "content": prompt}]})
+        })
+        .await;
+        fixture.stop().await;
+    }
+}

@@ -580,6 +580,42 @@ mod tests {
         }
     }
 
+    /// The head of the answer is not seen inside a stream already opened.
+    #[tokio::test]
+    async fn what_the_head_would_have_said_is_said_in_the_error() {
+        let upstream = |body: &str| {
+            hyper::Response::builder()
+                .status(429)
+                .header("retry-after", "90")
+                .body(super::super::replay::full(body.to_owned()))
+                .unwrap()
+        };
+        let limited = r#"{"error":{"type":"usage_limit_reached","message":"The usage limit was reached.","resets_at":1893456000}}"#;
+        for (call, at) in [
+            (Call::Responses, "/response/error"),
+            (Call::Messages, "/error"),
+            (Call::Chat, "/error"),
+        ] {
+            let said = told(call, upstream(limited), super::ClientId::Codex).await;
+            let (_, said) = said.split_once("data: ").unwrap();
+            let said: serde_json::Value = serde_json::from_str(said).unwrap();
+            let error = said.pointer(at).unwrap();
+            assert_eq!(error["status"], 429, "{said}");
+            assert_eq!(error["retry_after"], 90, "{said}");
+            assert_eq!(error["resets_at"], 1_893_456_000, "{said}");
+            // The words Codex reads the wait in.
+            let words = "The usage limit was reached. Please try again in 90s.";
+            assert_eq!(error["message"], words);
+        }
+        let said = told(Call::Gemini, upstream(limited), super::ClientId::Agy).await;
+        assert!(said.contains(r#""code":429"#), "{said}");
+        assert!(said.contains(r#""retryDelay":"90s""#), "{said}");
+        // Said by the provider, the wait is not said twice.
+        let words = r#"{"error":{"message":"Slow down, try again in 5s"}}"#;
+        let said = told(Call::Chat, upstream(words), super::ClientId::Grok).await;
+        assert_eq!(said.matches("try again in").count(), 1, "{said}");
+    }
+
     #[tokio::test]
     async fn a_client_gone_while_an_answer_that_is_no_stream_is_read_gets_it_given_back() {
         use http_body_util::{BodyExt, StreamBody};

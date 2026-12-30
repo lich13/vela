@@ -15,7 +15,7 @@ fn allow(g: &Gateway, t: &tempfile::TempDir, n: usize, models: Option<Vec<&str>>
         },
     );
 }
-async fn body(response: Response<Incoming>) -> Bytes {
+async fn body(response: Response<WireBody>) -> Bytes {
     response.into_body().collect().await.unwrap().to_bytes()
 }
 

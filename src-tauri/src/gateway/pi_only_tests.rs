@@ -110,7 +110,7 @@ impl Fixture {
         gateway.0.inner.lock().store.local_token.clone()
     }
     async fn send(&self, token: &str) -> reqwest::Response {
-        reqwest::Client::builder()
+        let response = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(15))
             .build()
@@ -123,7 +123,8 @@ impl Fixture {
             .json(&json!({"model": "c-one", "input": "fixture"}))
             .send()
             .await
-            .unwrap()
+            .unwrap();
+        super::test_support::in_english(response).await
     }
     /// A Responses WebSocket opened on Codex's gateway with `token`, or
     /// `None` when the gateway does not let it in.

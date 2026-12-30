@@ -5,6 +5,7 @@ use super::{
     protocol::{Protocol, Terminal},
 };
 use crate::events::{Details, ErrorBasis, HealthScope};
+use http_body_util::BodyExt;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -113,5 +114,90 @@ fn every_upstream_error_is_read_and_handled_as_ruled() {
         }
     }
     assert!(ids.len() > 700, "{}", ids.len());
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// What a client is told of a sample: the answer as it leaves the gateway.
+async fn told(
+    gateway: &super::Gateway,
+    client: super::ClientId,
+    path: &str,
+    sample: &Sample,
+) -> Sample {
+    use super::english::{self, Audience, Body, Filter};
+    let mut response = hyper::Response::builder().status(sample.status);
+    for (name, value) in &sample.headers {
+        response = response.header(name, value);
+    }
+    let response = response
+        .body(super::replay::full(sample.body.clone()))
+        .unwrap();
+    let response = english::told(gateway, client, path, response).await;
+    let status = response.status().as_u16();
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+        .collect();
+    let mut body = response.into_body().collect().await.unwrap().to_bytes();
+    if status < 400 {
+        let kind = if sample.stream {
+            Body::Events
+        } else {
+            Body::Failure
+        };
+        let audience = Audience::new(client, path, Vec::new().into());
+        let mut filter = Filter::new(audience, "", kind).unwrap();
+        body = [filter.feed(body).unwrap(), filter.rest()].concat().into();
+    }
+    Sample {
+        id: sample.id.clone(),
+        status,
+        headers,
+        body: String::from_utf8(body.to_vec()).unwrap(),
+        stream: sample.stream,
+        basis: sample.basis,
+        handling: sample.handling,
+        gap: None,
+    }
+}
+
+/// A gateway that is another's provider reads its errors as the first one
+/// read them itself, whatever script they were in.
+#[tokio::test]
+async fn every_upstream_error_is_told_in_english_and_read_again_as_what_it_was() {
+    use super::ClientId;
+    let dir = tempfile::tempdir().unwrap();
+    let gateway = super::Gateway::new(dir.path().to_path_buf()).unwrap();
+    let (mut wrong, mut worded) = (vec![], 0);
+    for line in CORPUS.lines() {
+        let sample: Sample = serde_json::from_str(line).unwrap();
+        for (client, path) in [
+            (ClientId::Claude, "/v1/messages"),
+            (ClientId::Codex, "/v1/responses"),
+            (ClientId::Grok, "/v1/chat/completions"),
+            (ClientId::Agy, "/v1beta/models/fixture:generateContent"),
+        ] {
+            let said = told(&gateway, client, path, &sample).await;
+            let same = (said.status, &said.body) == (sample.status, &sample.body);
+            worded += usize::from(!same);
+            // What the model wrote goes as it came, whatever its script.
+            if sample.handling != Handling::Ok && super::english::foreign(&said.body) {
+                wrong.push(format!("{}\t{}", sample.id, said.body));
+            }
+            let (details, terminal) = read(&said);
+            let got = (
+                details.error_basis,
+                handling(said.status, &details, terminal),
+            );
+            if !same && got != (sample.basis, sample.handling) {
+                wrong.push(format!(
+                    "{}\t{client:?}\t{:?}, not {:?}\t{:?}, not {:?}\t{}\n\t{}",
+                    sample.id, got.0, sample.basis, got.1, sample.handling, sample.body, said.body
+                ));
+            }
+        }
+    }
+    assert!(worded > 200, "{worded}");
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
