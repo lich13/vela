@@ -297,6 +297,9 @@ impl Runtime {
         // Told, round after round of the polling below, that someone is
         // watching: whatever rests for want of a watcher goes on.
         let watched = Arc::new(tokio::sync::Notify::new());
+        // Listened to before the gateways come back: what stops one of them
+        // is told once.
+        self.watch_notices();
         {
             let r = self.clone();
             tokio::spawn(async move { r.resume_clients().await });
@@ -323,7 +326,6 @@ impl Runtime {
         for gateway in self.gateways() {
             gateway.report_diagnostics();
         }
-        self.watch_notices();
         {
             let freeze = self.gateway.freeze_gate();
             let mut freeze_events = freeze.subscribe();
@@ -602,14 +604,14 @@ impl Runtime {
         Ok(())
     }
 
-    /// Passes on what there is to notify of, and looks for what no request
-    /// tells of: every minute at the clients' files and logins, every ten at
-    /// what is left of the providers' quotas.
+    /// Passes on what there is to notify of from here on, and looks for what
+    /// no request tells of: every minute at the clients' files and logins,
+    /// every ten at what is left of the providers' quotas.
     fn watch_notices(self: &Arc<Self>) {
         let notices = self.diagnostics.notices().clone();
         let sink = self.sink.clone();
+        let mut told = notices.subscribe();
         tokio::spawn(async move {
-            let mut told = notices.subscribe();
             let run = notices.run().to_owned();
             loop {
                 match told.recv().await {
@@ -1721,8 +1723,9 @@ mod poll_tests {
             .unwrap();
 
         tokio::time::pause();
+        // What is told right after is passed on, as what stops a gateway
+        // that comes back is.
         runtime.watch_notices();
-        tokio::task::yield_now().await;
         // The looks are made on threads of their own, which no paused clock
         // waits for.
         let settled = async || {
