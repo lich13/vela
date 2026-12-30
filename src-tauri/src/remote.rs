@@ -44,6 +44,8 @@ const CALL: Duration = Duration::from_secs(60);
 const AGENT_UPDATE: Duration = Duration::from_secs(11 * 60);
 /// A fingerprint bank is megabytes the server has to download first.
 const BANK_UPDATE: Duration = Duration::from_secs(5 * 60);
+/// What pricing history anew would come to is worked out over all of it.
+const REPRICE_TRIAL: Duration = Duration::from_secs(5 * 60);
 /// How long the first alias has to answer before the fallback is dialed
 /// beside it.
 const HEAD_START: Duration = Duration::from_secs(2);
@@ -75,6 +77,7 @@ fn patience(name: &str) -> Duration {
     match name {
         "update_agent" => AGENT_UPDATE,
         "provider_test_update_bank" => BANK_UPDATE,
+        "preview_reprice" => REPRICE_TRIAL,
         _ => CALL,
     }
 }
