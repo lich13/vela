@@ -1,4 +1,6 @@
 pub(crate) mod antigravity;
+#[cfg(test)]
+mod antigravity_repair_tests;
 // Only the desktop app has somewhere to save a bill.
 #[cfg(feature = "desktop")]
 mod billing;
@@ -987,6 +989,16 @@ impl sessions::Repository for SessionStore {
     fn repair_claude_errors(&mut self, pricing: &Pricing) -> Result<()> {
         self.service
             .query(|db| db.repair_claude_errors(pricing))
+            .map(|_| ())
+    }
+    fn repair_antigravity_models(
+        &mut self,
+        learned: &antigravity::Learned,
+        pricing: &Pricing,
+        settings: &Settings,
+    ) -> Result<()> {
+        self.service
+            .query(|db| db.repair_antigravity_models(learned, pricing, &settings.pricing_model))
             .map(|_| ())
     }
     fn cursor(&self, id: &str) -> Result<Option<String>> {

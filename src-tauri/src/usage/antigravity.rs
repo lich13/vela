@@ -503,7 +503,7 @@ struct LearnedModel {
 /// resolve after a model is withdrawn.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct Learned {
+pub struct Learned {
     fetched_at: i64,
     models: BTreeMap<String, LearnedModel>,
 }
@@ -583,6 +583,31 @@ impl Learned {
     fn listed(&self, id: &str) -> Option<(String, &str)> {
         let shown = self.models.get(id)?.display_name.as_deref()?;
         Some((Self::base(id, [Some(shown), None]), shown))
+    }
+    /// The priced model a label stands for, whatever effort it is shown with.
+    /// None where the app lists two models under it, as it has done.
+    pub(super) fn named(&self, shown: &str) -> Option<String> {
+        fn plain(name: &str) -> &str {
+            strip_display_effort_suffix(name).map_or(name, |(name, _)| name)
+        }
+        let shown = plain(shown.trim());
+        let mut models = self.models.iter().filter_map(|(id, entry)| {
+            let name = entry.display_name.as_deref()?;
+            plain(name)
+                .eq_ignore_ascii_case(shown)
+                .then(|| Self::base(id, [Some(name), None]))
+        });
+        let model = models.next()?;
+        models.all(|other| other == model).then_some(model)
+    }
+    /// Gives an attempt that names no model the one its label stands for.
+    fn name_by_label(&self, a: &mut Attempt) {
+        if a.requested_model.is_none() && a.response_model.is_none() {
+            a.response_model = a
+                .model_display_name
+                .as_deref()
+                .and_then(|shown| self.named(shown));
+        }
     }
 }
 
@@ -1188,6 +1213,7 @@ fn record(
             a.parse_reasons.push("reasoning_exceeds_output".into());
         }
         normalize_attempt(&mut a);
+        learned.name_by_label(&mut a);
         r.finished_at = completed_at;
         r.attempts.push(a);
     }
@@ -2257,6 +2283,7 @@ fn scan_file(
                     ..Attempt::default()
                 };
                 normalize_attempt(&mut attempt);
+                learned.name_by_label(&mut attempt);
                 let mut r = Record {
                     id: id.clone(),
                     client: "antigravity".into(),
@@ -2408,6 +2435,13 @@ pub fn sync(
         known.lock().end_round();
     }
     connected?;
+    // Every file that is left has been read by now. With no list yet, what
+    // was kept without a model waits for one.
+    if !learned.models.is_empty() {
+        if let Err(error) = store.repair_antigravity_models(&learned, &pricing, settings) {
+            report.failed(&error);
+        }
+    }
     report.phase = if report.errors == 0 {
         "done"
     } else {
