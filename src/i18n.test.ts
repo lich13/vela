@@ -73,6 +73,23 @@ describe("said", () => {
     expect(said("default：连接超时")).toBe("default: Connection timed out");
   });
 
+  it("knows a sentence of its own within another, and leaves the rest", () => {
+    setWords("en", {}, {
+      "{0} 在 {1} 秒内没有应答": "{0} did not answer within {1} s",
+      "无法确认结果（{0}），请刷新": "Could not confirm the result ({0}). Reload.",
+      "{0} 失败": "{0} failed",
+      模型: "Model",
+    });
+    expect(said("无法确认结果（tokyo 在 60 秒内没有应答），请刷新")).toBe(
+      "Could not confirm the result (tokyo did not answer within 60 s). Reload.",
+    );
+    expect(said("模型 失败")).toBe("Model failed");
+    // Too little of it is Vela's to say whose words they are.
+    expect(said("无法确认结果（某某 失败），请刷新")).toBe(
+      "Could not confirm the result (某某 失败). Reload.",
+    );
+  });
+
   it("leaves what it does not know as it came", () => {
     setWords("en", {}, { "{0} 天后到期": "Expires in {0} days" });
     for (const text of ["3 天前到期", "upstream said no", ""])

@@ -354,9 +354,7 @@ pub(super) fn missing_recovery(text: &str) -> AppError {
     let profile = api_profile(text).ok();
     let selected = profile
         .as_ref()
-        .and_then(|p| crate::events::safe_model(&p.selected))
-        .map(|name| format!("模型 {name}"))
-        .unwrap_or_else(|| "受管 API 模型".into());
+        .and_then(|p| crate::events::safe_model(&p.selected));
     let address = match profile.as_ref().and_then(|p| p.address_source) {
         Some("modelApi") => "api_base_url",
         Some("environment") => "GROK_MODELS_BASE_URL 环境变量",
@@ -381,12 +379,15 @@ pub(super) fn missing_recovery(text: &str) -> AppError {
     };
     // Refer to the configured directory without embedding a private path, URL
     // or credential in the error. The selected model name uses the log sanitizer.
-    AppError::new(
-        code::RECOVERY,
-        &format!(
-            "缺少 Grok 原始连接的恢复依据，已保留当前配置。请打开设置中当前选择的 Grok 目录下的 config.toml，将{selected}使用的 {address} 和 {credential} 恢复为原供应商后重试"
+    let message = match selected {
+        Some(name) => format!(
+            "缺少 Grok 原始连接的恢复依据，已保留当前配置。请打开设置中当前选择的 Grok 目录下的 config.toml，将模型 {name} 使用的 {address} 和 {credential} 恢复为原供应商后重试"
         ),
-    )
+        None => format!(
+            "缺少 Grok 原始连接的恢复依据，已保留当前配置。请打开设置中当前选择的 Grok 目录下的 config.toml，将受管 API 模型使用的 {address} 和 {credential} 恢复为原供应商后重试"
+        ),
+    };
+    AppError::new(code::RECOVERY, &message)
 }
 pub fn fingerprint(text: &str) -> Result<String> {
     let p = api_profile(text)?;

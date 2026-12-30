@@ -108,7 +108,7 @@ fn installation_script(
 ) -> String {
     format!(
         r#"fail() {{
-/usr/bin/printf '{{"error":{{"code":"POWER_INSTALL_%s","message":"%s；未更改注册状态"}},"rollback":"unchanged"}}' "$1" "$2"
+/usr/bin/printf '{{"error":{{"code":"POWER_INSTALL_%s","message":"%s"}},"rollback":"unchanged"}}' "$1" "$2"
 exit 0
 }}
 safe_directory() {{
@@ -119,14 +119,19 @@ case "$mode" in ''|*[!0-7]*) return 1 ;; esac
 /bin/test "$((0$mode & 022))" -eq 0
 }}
 if /bin/test ! -e /Library/PrivilegedHelperTools && /bin/test ! -L /Library/PrivilegedHelperTools; then
-/bin/mkdir -m 755 /Library/PrivilegedHelperTools || fail DIRECTORY '无法创建系统助手目录'
+/bin/mkdir -m 755 /Library/PrivilegedHelperTools || fail DIRECTORY {directory}
 fi
-safe_directory /Library/PrivilegedHelperTools || fail DIRECTORY '系统助手目录权限不安全'
+safe_directory /Library/PrivilegedHelperTools || fail DIRECTORY {unsafe_directory}
 trap '/bin/rm -f -- {stage}' EXIT
-/usr/bin/install -o root -g wheel -m 700 {source} {stage} 2>/dev/null || fail WRITE '无法暂存电源助手'
-/bin/test "$(/usr/bin/shasum -a 256 {stage} | /usr/bin/cut -d ' ' -f 1)" = {digest} || fail SIGNATURE '电源助手载荷校验失败'
-{stage} --install {uid} {app} {hash} {transaction} 2>/dev/null || fail EXECUTION '无法运行电源助手安装程序'
+/usr/bin/install -o root -g wheel -m 700 {source} {stage} 2>/dev/null || fail WRITE {write}
+/bin/test "$(/usr/bin/shasum -a 256 {stage} | /usr/bin/cut -d ' ' -f 1)" = {digest} || fail SIGNATURE {signature}
+{stage} --install {uid} {app} {hash} {transaction} 2>/dev/null || fail EXECUTION {execution}
 "#,
+        directory = quote("无法创建系统助手目录；未更改注册状态"),
+        unsafe_directory = quote("系统助手目录权限不安全；未更改注册状态"),
+        write = quote("无法暂存电源助手；未更改注册状态"),
+        signature = quote("电源助手载荷校验失败；未更改注册状态"),
+        execution = quote("无法运行电源助手安装程序；未更改注册状态"),
         source = quote(&source.to_string_lossy()),
         digest = quote(digest),
         app = quote(APP),

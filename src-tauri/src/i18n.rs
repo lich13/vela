@@ -83,6 +83,8 @@ pub(crate) fn get_language() -> &'static str {
 struct Template {
     parts: Vec<String>,
     to: String,
+    /// How many Chinese characters it has of its own.
+    han: usize,
 }
 struct Words {
     all: HashMap<String, String>,
@@ -98,7 +100,9 @@ impl Words {
             .iter()
             .filter_map(|(key, to)| {
                 let parts = parts(key);
+                let han = |c: &char| ('\u{4e00}'..='\u{9fff}').contains(c);
                 (parts.len() > 1).then(|| Template {
+                    han: parts.iter().flat_map(|p| p.chars()).filter(han).count(),
                     parts,
                     to: to.clone(),
                 })
@@ -214,22 +218,28 @@ fn values<'a>(parts: &[String], text: &'a str) -> Option<Vec<&'a str>> {
     values.push(left.strip_suffix(last.as_str())?);
     Some(values)
 }
+/// How many Chinese characters a template has of its own for a value within
+/// another to be taken for a sentence made from it.
+const SENTENCE: usize = 4;
 /// What Vela said, here or on a server, in the language shown. Only text it
 /// wrote itself is to be handed to this. What is unknown stays as it came. So
 /// do the values within a sentence, a name or an upstream's own words among
-/// them, but for a term of Vela's and for a sentence of its own: one after a
-/// colon at the end, or within a template that is nothing but punctuation.
+/// them, but for a term of Vela's and for a sentence that is plainly its own.
+/// One after a colon at the end, or within a template that is nothing but
+/// punctuation, is looked up like any other.
 pub(crate) fn said(text: &str) -> Cow<'_, str> {
-    let Some(words) = words() else {
-        return Cow::Borrowed(text);
-    };
+    words()
+        .and_then(|words| sentence(words, text, 0))
+        .map_or(Cow::Borrowed(text), Cow::Owned)
+}
+fn sentence(words: &Words, text: &str, own: usize) -> Option<String> {
     if text.is_empty() {
-        return Cow::Borrowed(text);
+        return None;
     }
     if let Some(whole) = words.all.get(text) {
-        return Cow::Borrowed(whole);
+        return Some(whole.clone());
     }
-    for template in &words.templates {
+    for template in words.templates.iter().filter(|t| t.han >= own) {
         let Some(found) = values(&template.parts, text) else {
             continue;
         };
@@ -245,17 +255,13 @@ pub(crate) fn said(text: &str) -> Cow<'_, str> {
                 let opened = at == last
                     && template.parts[last + 1].is_empty()
                     && template.parts[last].ends_with('：');
-                if wordless || opened {
-                    said(value).into_owned()
-                } else {
-                    let term = words.all.get(*value).map_or(*value, String::as_str);
-                    term.to_owned()
-                }
+                let own = if wordless || opened { 0 } else { SENTENCE };
+                sentence(words, value, own).unwrap_or_else(|| (*value).to_owned())
             })
             .collect();
-        return Cow::Owned(fill(&template.to, &told));
+        return Some(fill(&template.to, &told));
     }
-    Cow::Borrowed(text)
+    None
 }
 
 #[cfg(test)]

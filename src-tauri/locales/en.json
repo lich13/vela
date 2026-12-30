@@ -321,7 +321,6 @@
  "custom 的地址和 Token 必须是字符串": "The address and token of custom must be strings",
  "custom 表必须是唯一的独立表，无法安全接管": "custom must be a single table of its own to be taken over safely",
  "env_key 引用的环境变量": "the environment variable env_key refers to",
- "fail() {\n/usr/bin/printf '{\"error\":{\"code\":\"POWER_INSTALL_%s\",\"message\":\"%s；未更改注册状态\"},\"rollback\":\"unchanged\"}' \"$1\" \"$2\"\nexit 0\n}\nsafe_directory() {\n/bin/test ! -L \"$1\" && /bin/test -d \"$1\" || return 1\n/bin/test \"$(/usr/bin/stat -f '%u' \"$1\")\" = 0 || return 1\nmode=$(/usr/bin/stat -f '%Lp' \"$1\") || return 1\ncase \"$mode\" in ''|*[!0-7]*) return 1 ;; esac\n/bin/test \"$((0$mode & 022))\" -eq 0\n}\nif /bin/test ! -e /Library/PrivilegedHelperTools && /bin/test ! -L /Library/PrivilegedHelperTools; then\n/bin/mkdir -m 755 /Library/PrivilegedHelperTools || fail DIRECTORY '无法创建系统助手目录'\nfi\nsafe_directory /Library/PrivilegedHelperTools || fail DIRECTORY '系统助手目录权限不安全'\ntrap '/bin/rm -f -- {0}' EXIT\n/usr/bin/install -o root -g wheel -m 700 {1} {2} 2>/dev/null || fail WRITE '无法暂存电源助手'\n/bin/test \"$(/usr/bin/shasum -a 256 {3} | /usr/bin/cut -d ' ' -f 1)\" = {4} || fail SIGNATURE '电源助手载荷校验失败'\n{5} --install {6} {7} {8} {9} 2>/dev/null || fail EXECUTION '无法运行电源助手安装程序'\n": "fail() {\n/usr/bin/printf '{\"error\":{\"code\":\"POWER_INSTALL_%s\",\"message\":\"%s; the registration was not changed\"},\"rollback\":\"unchanged\"}' \"$1\" \"$2\"\nexit 0\n}\nsafe_directory() {\n/bin/test ! -L \"$1\" && /bin/test -d \"$1\" || return 1\n/bin/test \"$(/usr/bin/stat -f '%u' \"$1\")\" = 0 || return 1\nmode=$(/usr/bin/stat -f '%Lp' \"$1\") || return 1\ncase \"$mode\" in ''|*[!0-7]*) return 1 ;; esac\n/bin/test \"$((0$mode & 022))\" -eq 0\n}\nif /bin/test ! -e /Library/PrivilegedHelperTools && /bin/test ! -L /Library/PrivilegedHelperTools; then\n/bin/mkdir -m 755 /Library/PrivilegedHelperTools || fail DIRECTORY 'Unable to create the system helper directory'\nfi\nsafe_directory /Library/PrivilegedHelperTools || fail DIRECTORY 'The system helper directory has unsafe permissions'\ntrap '/bin/rm -f -- {0}' EXIT\n/usr/bin/install -o root -g wheel -m 700 {1} {2} 2>/dev/null || fail WRITE 'Unable to stage the power helper'\n/bin/test \"$(/usr/bin/shasum -a 256 {3} | /usr/bin/cut -d ' ' -f 1)\" = {4} || fail SIGNATURE 'The power helper payload is not the expected one'\n{5} --install {6} {7} {8} {9} 2>/dev/null || fail EXECUTION 'Unable to run the power helper installer'\n",
  "home patch 覆盖了 profile 配置": "The home patch overrides the profile config",
  "id_token 无法读取，需原始完整 Token": "Couldn't read id_token. The complete original token is needed.",
  "id_token 缺少账号身份": "id_token has no account identity",
@@ -431,7 +430,6 @@
  "{0}：数据目录路径无法写入函数": "{0}: the data directory's path can't be written into the function",
  "{0}；{1}": "{0}; {1}",
  "{\\\"error\\\":{\\\"code\\\":\\\"POWER\\\",\\\"message\\\":\\\"电源响应编码失败\\\"}}": "{\\\"error\\\":{\\\"code\\\":\\\"POWER\\\",\\\"message\\\":\\\"Couldn't encode the power response\\\"}}",
- "、": ", ",
  "上下文或推理档位无效": "The context or reasoning level is invalid",
  "上游 RPM 退避": "Upstream RPM backoff",
  "上游 RPM 限制": "Upstream RPM limit",
@@ -660,7 +658,6 @@
  "取消": "Cancel",
  "取消固定面板": "Unpin panel",
  "受 requirements 限制": "Restricted by requirements",
- "受管 API 模型": "the managed API model",
  "受管地址或 Token 在退出后已被修改，自动恢复已停止": "The managed address or token was changed after Vela quit. Automatic resume has stopped.",
  "受管地址或 Token 已被外部修改": "The managed address or token was changed outside Vela",
  "受管地址或 Token 已被外部修改，已保留现场与事务记录": "The managed address or token was changed outside Vela. The files and transaction record were left as they are.",
@@ -1215,7 +1212,6 @@
  "模型 ID 应为 1–256 字节，不能包含控制字符或通配符": "A model ID must be 1–256 bytes without control characters or wildcards",
  "模型 ID 无效": "The model ID is invalid",
  "模型 ID、来源或数量无效": "The model ID, source or count is invalid",
- "模型 {0}": "Model {0}",
  "模型不可用": "Model unavailable",
  "模型分页参数无效": "Invalid model paging parameters",
  "模型分页标记无效": "Invalid model page token",
@@ -1532,7 +1528,6 @@
  "缺少 ChatGPT account_id": "The ChatGPT account_id is missing",
  "缺少 ChatGPT tokens 或 OPENAI_API_KEY": "ChatGPT tokens or OPENAI_API_KEY is missing",
  "缺少 DSH 配置行": "A DSH config entry is missing",
- "缺少 Grok 原始连接的恢复依据，已保留当前配置。请打开设置中当前选择的 Grok 目录下的 config.toml，将{0}使用的 {1} 和 {2} 恢复为原供应商后重试": "There's no record to restore the original Grok connection from. The current config was kept. Open config.toml in the Grok directory chosen in Settings, change {1} and {2} for {0} back to the original provider, and try again.",
  "缺少 Grok 恢复目标": "There's no Grok target to restore to",
  "缺少 Grok 配置事务": "The Grok config transaction is missing",
  "缺少 access_token 有效期，无法可靠导出": "access_token has no expiry time, so it can't be exported reliably",
@@ -1881,7 +1876,5 @@
  "默认模型未确定，请选择要导入的模型": "The default model is unclear. Choose a model to import.",
  "（由 Vela 网关管理，不在此显示）": "(managed by the Vela gateway, not shown here)",
  "（省略了可能含凭据的输出）": "(output that may contain credentials was left out)",
- "；": "; ",
- "；环境凭据匹配仅适用于当前可见环境，启动环境或项目可能覆盖": "; environment credentials are matched against the current environment only, and the launch environment or project may override them",
- "；读取错误响应中断：{0}": "; reading the error response was interrupted: {0}"
+ "；": "; "
 }

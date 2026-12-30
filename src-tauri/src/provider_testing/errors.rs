@@ -133,9 +133,10 @@ pub(super) async fn response(mut response: reqwest::Response) -> TestError {
     }
     let mut detail = body(Some(status), &String::from_utf8_lossy(&bytes), truncated);
     if let Some(error) = read_error {
+        detail.message.push('；');
         detail
             .message
-            .push_str(&format!("；读取错误响应中断：{error}"));
+            .push_str(&format!("读取错误响应中断：{error}"));
         detail.truncated = true;
     }
     detail

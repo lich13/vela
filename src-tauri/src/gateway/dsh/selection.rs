@@ -341,8 +341,9 @@ fn choose(
                         });
                         // Nothing is matched by the key of a route to DeepSeek.
                         if fallback.is_some() && !official {
+                            warning.push('；');
                             warning.push_str(
-                                "；环境凭据匹配仅适用于当前可见环境，启动环境或项目可能覆盖",
+                                "环境凭据匹配仅适用于当前可见环境，启动环境或项目可能覆盖",
                             );
                         }
                         token = fallback;

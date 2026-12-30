@@ -22,10 +22,17 @@ export const LOCALE_NAMES: Record<Locale, string> = {
 /** Values of a translation stand at `{0}`, `{1}`; `{0|request|requests}` is the word for that count. */
 export type Words = Record<string, string>;
 
+type Template = {
+  parts: string[];
+  to: string;
+  /** How many Chinese characters it has of its own. */
+  han: number;
+};
+
 let locale: Locale = "zh-Hans";
 let words: Words = {};
 let backend: Words = {};
-let templates: { parts: string[]; to: string }[] | undefined;
+let templates: Template[] | undefined;
 
 export const currentLocale = () => locale;
 /** What `Intl` and `lang` call the language shown. */
@@ -106,7 +113,11 @@ const PLACE = /\{\d+\}/;
 const compiled = () =>
   (templates ??= Object.entries(backend)
     .filter(([key]) => PLACE.test(key))
-    .map(([key, to]) => ({ parts: key.split(PLACE), to }))
+    .map(([key, to]) => {
+      const parts = key.split(PLACE);
+      const han = parts.join("").match(/[\u4e00-\u9fff]/g)?.length ?? 0;
+      return { parts, to, han };
+    })
     // The one that says the most itself is the one the text was made from.
     .sort((a, b) => b.parts.join("").length - a.parts.join("").length));
 
@@ -128,11 +139,16 @@ function valuesOf(parts: string[], text: string) {
   return values;
 }
 
-function translated(text: string): string {
+/**
+ * How many Chinese characters a template has of its own for a value within
+ * another to be taken for a sentence made from it.
+ */
+const SENTENCE = 4;
+function sentence(text: string, own = 0): string {
   const whole = backend[text];
-  if (whole !== undefined) return whole;
-  for (const { parts, to } of compiled()) {
-    const values = valuesOf(parts, text);
+  if (whole !== undefined || !text) return whole ?? text;
+  for (const { parts, to, han } of compiled()) {
+    const values = han < own ? undefined : valuesOf(parts, text);
     if (!values) continue;
     const last = values.length - 1;
     const wordless = !/[\p{L}\p{N}]/u.test(parts.join(""));
@@ -140,9 +156,7 @@ function translated(text: string): string {
     return fill(
       to,
       values.map((value, at) =>
-        wordless || (opened && at === last)
-          ? said(value)
-          : (backend[value] ?? value),
+        sentence(value, wordless || (opened && at === last) ? 0 : SENTENCE),
       ),
     );
   }
@@ -156,8 +170,9 @@ const told = new Map<string, string>();
  * What Rust said, in the language shown. Only text Vela itself wrote is to be
  * handed to it. What is unknown stays as it came. So do the values within a
  * sentence, a name or an upstream's own words among them, but for a term of
- * Vela's and for a sentence of its own: one after a colon at the end, or
- * within one that is nothing but punctuation.
+ * Vela's and for a sentence that is plainly its own. One after a colon at the
+ * end, or within one that is nothing but punctuation, is looked up like any
+ * other.
  */
 export function said(text: string): string;
 export function said<T extends string | null | undefined>(text: T): T | string;
@@ -165,7 +180,7 @@ export function said(text: string | null | undefined) {
   if (!text || locale === "zh-Hans") return text;
   let shown = told.get(text);
   if (shown === undefined) {
-    shown = translated(text);
+    shown = sentence(text);
     if (told.size >= 4000) told.clear();
     told.set(text, shown);
   }

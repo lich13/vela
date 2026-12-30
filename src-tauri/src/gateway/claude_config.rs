@@ -330,7 +330,7 @@ pub fn warning(bytes: &[u8]) -> Option<String> {
             keys.push(key);
         }
     }
-    (!keys.is_empty()).then(|| format!("检测到其他认证来源：{}", keys.join("、")))
+    (!keys.is_empty()).then(|| format!("检测到其他认证来源：{}", keys.join(" / ")))
 }
 
 #[cfg(test)]

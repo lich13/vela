@@ -88,3 +88,26 @@ fn a_text_is_said_in_english_with_the_terms_and_the_sentences_within_it() {
     });
     assert_eq!(translated("打开 Vela", &[]), None);
 }
+
+#[test]
+fn a_sentence_of_vela_s_within_another_is_said_too() {
+    let words = [
+        ("{0} 在 {1} 秒内没有应答", "{0} did not answer within {1} s"),
+        (
+            "无法确认结果（{0}），请刷新",
+            "Could not confirm the result ({0}). Reload.",
+        ),
+        ("{0} 失败", "{0} failed"),
+    ];
+    in_english(&words, || {
+        assert_eq!(
+            said("无法确认结果（tokyo 在 60 秒内没有应答），请刷新"),
+            "Could not confirm the result (tokyo did not answer within 60 s). Reload."
+        );
+        // Too little of it is Vela's to say whose words they are.
+        assert_eq!(
+            said("无法确认结果（某某 失败），请刷新"),
+            "Could not confirm the result (某某 失败). Reload."
+        );
+    });
+}
