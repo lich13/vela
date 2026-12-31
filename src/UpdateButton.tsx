@@ -31,11 +31,12 @@ export function UpdateError({ version, install }: Release) {
 }
 
 /**
- * Updates Vela to `version` with one press: downloads it, installs it and
- * restarts. How far that is stands in the button.
+ * Updates Vela to `version` with one press: downloads it, waits for the
+ * requests under way, which a second press does not, installs it and restarts.
+ * How far that is stands in the button.
  */
 export default function UpdateButton({ version, install }: Release) {
-  const { busy, error } = useUpdating();
+  const { busy, waiting, error } = useUpdating();
   const at = install?.version === version ? install.phase : null;
   let label = tr`更新到 v${version}`;
   if (install?.phase === "downloading")
@@ -43,6 +44,7 @@ export default function UpdateButton({ version, install }: Release) {
       ? tr`正在下载 ${Math.min(100, Math.floor((install.received / install.total) * 100))}%`
       : tr`已下载 ${megabytes(install.received)} MB`;
   else if (install?.phase === "installing") label = tr`正在重新启动…`;
+  else if (waiting) label = tr`等请求结束后重启`;
   else if (at === "downloaded") label = tr`重新启动`;
   else if (!busy && (error || at === "failed")) label = tr`重试更新`;
   const Icon = at === "downloaded" || at === "installing" ? RotateCw : Download;
@@ -50,8 +52,12 @@ export default function UpdateButton({ version, install }: Release) {
     <button
       type="button"
       className="primary update-button"
-      disabled={busy || installing(install)}
-      title={tr`进行中的请求会中断`}
+      disabled={(busy && !waiting) || installing(install)}
+      title={
+        waiting
+          ? tr`立即重新启动，进行中的请求会中断`
+          : tr`等进行中的请求结束后重新启动`
+      }
       onClick={() => void updateTo(version)}
     >
       <Icon size={14} />

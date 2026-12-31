@@ -103,29 +103,31 @@ function tellAll(): Told {
 }
 
 /**
+ * Every listener of an event hears it, as in the app: `mock.listeners` holds
+ * one function per event that tells them all, until the last one leaves.
+ */
+const subscribe = vi.fn(async (name: string, listener: Listener) => {
+  const known = mock.listeners.get(name) as Told | undefined;
+  const told = known?.all ? known : tellAll();
+  mock.listeners.set(name, told);
+  told.all.add(listener);
+  return () => {
+    told.all.delete(listener);
+    if (!told.all.size && mock.listeners.get(name) === told) {
+      mock.listeners.delete(name);
+    }
+  };
+});
+
+/**
  * Stands in for `./bridge`:
  * `vi.mock("./bridge", async () => (await import("./test-bridge")).bridge)`.
  */
 export const bridge = {
   preview: false,
   command: mock.command,
-  local: { command: mock.local },
-  /**
-   * Every listener of an event hears it, as in the app: `mock.listeners` holds
-   * one function per event that tells them all, until the last one leaves.
-   */
-  subscribe: vi.fn(async (name: string, listener: Listener) => {
-    const known = mock.listeners.get(name) as Told | undefined;
-    const told = known?.all ? known : tellAll();
-    mock.listeners.set(name, told);
-    told.all.add(listener);
-    return () => {
-      told.all.delete(listener);
-      if (!told.all.size && mock.listeners.get(name) === told) {
-        mock.listeners.delete(name);
-      }
-    };
-  }),
+  local: { command: mock.local, subscribe },
+  subscribe,
 };
 
 /** `bridge` for pages that also read the freeze state: no client is frozen. */

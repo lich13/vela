@@ -194,8 +194,9 @@ it("a server back before it ever showed offline leaves the window with an unsave
 
   act(() => setInstanceState(away("connecting")));
   act(() => setInstanceState(instances("m1")));
-  // The quick panel holds no edit and reads again; the window stays.
-  await waitFor(() => expect(calls("get_state")).toHaveLength(3));
+  // The quick panel holds no edit and starts over; the window stays, and both
+  // read again.
+  await waitFor(() => expect(calls("get_state")).toHaveLength(4));
   expect(calls("get_login")).toHaveLength(1);
   expect(screen.getByLabelText("名称")).toHaveValue("大阪");
 });
@@ -210,19 +211,78 @@ it("a server that comes back leaves the window with an unsaved edit as it is, an
 
   act(() => setInstanceState(away("offline")));
   act(() => setInstanceState(instances("m1")));
-  await waitFor(() => expect(calls("get_state")).toHaveLength(3));
+  await waitFor(() => expect(calls("get_state")).toHaveLength(4));
   expect(calls("get_login")).toHaveLength(1);
   expect(screen.getByLabelText("名称")).toHaveValue("大阪");
 
-  // With the edit gone, the next return starts the window over as well.
+  // With the edit gone, the dialog it was in is still open.
   await userEvent.click(screen.getByRole("button", { name: "取消" }));
   await userEvent.click(
     await screen.findByRole("button", { name: "放弃修改" }),
   );
-  await screen.findByRole("dialog", { name: "管理实例" });
+  const list = await screen.findByRole("dialog", { name: "管理实例" });
+  act(() => setInstanceState(away("offline")));
+  act(() => setInstanceState(instances("m1")));
+  await waitFor(() => expect(calls("get_state")).toHaveLength(6));
+  expect(calls("get_login")).toHaveLength(1);
+  expect(list).toBeInTheDocument();
+  // With nothing open, the next return starts the window over as well.
+  await userEvent.click(within(list).getByRole("button", { name: "关闭" }));
   act(() => setInstanceState(away("offline")));
   act(() => setInstanceState(instances("m1")));
   await waitFor(() => expect(calls("get_login")).toHaveLength(2));
+});
+
+it("a server at another address closes what is open on the one before", async () => {
+  renderAccounts();
+  await screen.findAllByRole("button", { name: /^切换到 / });
+  await userEvent.click(screen.getByLabelText("当前实例：东京"));
+  await userEvent.click(screen.getByRole("button", { name: "管理实例" }));
+  await screen.findByRole("dialog", { name: "管理实例" });
+  const elsewhere = [{ ...tokyo, sshHost: "osaka" }];
+  act(() => setInstanceState({ ...away("offline"), machines: elsewhere }));
+  act(() => setInstanceState({ ...instances("m1"), machines: elsewhere }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
+});
+
+it("names the server in the bar of each page, and this machine in none", async () => {
+  renderAccounts();
+  for (const name of ["账号", "网关", "配置"]) {
+    fireEvent.click(screen.getByRole("button", { name }));
+    const title = await screen.findByRole("heading", { name, level: 1 });
+    expect(within(title.parentElement!).getByText("东京")).toHaveClass("tag");
+  }
+  act(() => setInstanceState(instances("local")));
+  const title = await screen.findByRole("heading", { name: "配置", level: 1 });
+  expect(title.parentElement!.querySelector(".bar-server")).toBeNull();
+});
+
+it("leaves the page alone while another instance is being reached, and gives it back when that fails", async () => {
+  setInstanceState(instances("local"));
+  const reached = deferred<InstanceState>();
+  answer("get_instances", () => instances("local"));
+  answer("select_instance", () => reached.promise);
+  renderAccounts();
+  const page = await screen.findByRole("heading", { name: "账号", level: 1 });
+  const main = page.closest("main")!;
+  expect(main).not.toHaveAttribute("inert");
+  await userEvent.click(screen.getByLabelText("当前实例：本机"));
+  await userEvent.click(screen.getByRole("button", { name: "东京" }));
+  expect(screen.getByLabelText("当前实例：东京")).toBeInTheDocument();
+  expect(main).toHaveAttribute("inert");
+  await act(async () =>
+    reached.reject({ code: "SSH", message: "无法连接 tokyo：超时" }),
+  );
+  expect(main).not.toHaveAttribute("inert");
+  expect(screen.getByLabelText("当前实例：本机")).toBeInTheDocument();
+  expect(screen.getByText("无法连接 tokyo：超时")).toBeInTheDocument();
+  // Going on to another page lets go of it.
+  await userEvent.click(screen.getByRole("button", { name: "配置" }));
+  await waitFor(() =>
+    expect(screen.queryByText("无法连接 tokyo：超时")).not.toBeInTheDocument(),
+  );
 });
 
 it("Antigravity accounts of a server are imported and exported", async () => {

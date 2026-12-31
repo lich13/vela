@@ -41,7 +41,7 @@ import { refreshPage } from "./page-refresh";
 import { providerTestingPreview } from "./provider-testing-preview";
 import { clients } from "./ClientSelection";
 import { setInstanceState } from "./instance";
-import type { InstanceState } from "./bridge-contracts";
+import type { GatewayFreeze, InstanceState } from "./bridge-contracts";
 let state: ViewState;
 let doc: ConfigDocument;
 let pendingImports: import("./bridge-contracts").PendingImport[];
@@ -340,7 +340,7 @@ describe("settings presentation", () => {
       renderAccounts();
       const update = await button("更新到 v9.9.0");
       expect(update.closest(".sidebar")).not.toBeNull();
-      expect(update).toHaveAttribute("title", "进行中的请求会中断");
+      expect(update).toHaveAttribute("title", "等进行中的请求结束后重新启动");
       await user.click(update);
       expect(asked()).toBeNull();
       expect(calls("download_update")).toEqual([
@@ -405,6 +405,133 @@ describe("settings presentation", () => {
       expect(restart).toBeEnabled();
       await user.click(restart);
       await answerAsked("重新启动");
+      await waitFor(() => expect(calls("install_update")).toHaveLength(1));
+    });
+
+    /** The requests this machine has, told of as they change. */
+    const requests = (over: Partial<GatewayFreeze>) => {
+      const usual = mocks.command.getMockImplementation()!;
+      let now = over;
+      answer("get_gateway_freeze", async () => ({
+        ...(await usual("get_gateway_freeze")),
+        ...now,
+      }));
+      return async (next: Partial<GatewayFreeze>, told = true) => {
+        now = next;
+        if (told)
+          await act(async () =>
+            mocks.listeners.get("gateway-freeze")!(
+              await mocks.command("get_gateway_freeze"),
+            ),
+          );
+      };
+    };
+
+    it("waits for the requests under way, and restarts once they are over", async () => {
+      const user = userEvent.setup();
+      updates({
+        download_update: () => moved({ phase: "downloaded", version: "9.9.0" }),
+      });
+      const now = requests({ draining: 2 });
+      renderAccounts();
+      await user.click(await button("更新到 v9.9.0"));
+      const waits = await button("等请求结束后重启");
+      expect(waits).toBeEnabled();
+      expect(waits).toHaveAttribute(
+        "title",
+        "立即重新启动，进行中的请求会中断",
+      );
+      expect(asked()).toBeNull();
+      // One sent on after the other: not over yet.
+      await now({ waiting: 1 });
+      expect(waits).toHaveTextContent("等请求结束后重启");
+      expect(calls("install_update")).toHaveLength(0);
+      await now({});
+      await waitFor(() => expect(calls("install_update")).toHaveLength(1));
+      expect(asked()).toBeNull();
+    });
+
+    it("restarts at once when pressed again, in the settings as in the sidebar", async () => {
+      const user = userEvent.setup();
+      updates();
+      requests({ draining: 1 });
+      renderAccounts();
+      await user.click(await button("更新到 v9.9.0"));
+      await button("等请求结束后重启");
+      await openSettings(user);
+      await user.click(
+        within(screen.getByRole("dialog", { name: "设置" })).getByRole(
+          "button",
+          { name: "等请求结束后重启" },
+        ),
+      );
+      await waitFor(() => expect(calls("install_update")).toHaveLength(1));
+      expect(calls("download_update")).toHaveLength(1);
+    });
+
+    it("looks at the requests again as the window is seen again, and asks about an edit made meanwhile", async () => {
+      const user = userEvent.setup();
+      updates();
+      const now = requests({ draining: 1 });
+      renderAccounts();
+      await user.click(await button("更新到 v9.9.0"));
+      await button("等请求结束后重启");
+      await user.click(screen.getByRole("button", { name: "配置" }));
+      fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
+        target: { value: 'model="draft"' },
+      });
+      // Out of sight the window is told of none of them.
+      await now({}, false);
+      await act(async () => mocks.listeners.get("app-visibility")!(true));
+      const ask = await screen.findByRole("dialog", { name: "确认操作" });
+      expect(ask).toHaveTextContent("更新已下载，重新启动会丢弃未保存的修改。");
+      // Others have begun while it was asked.
+      await now({ draining: 1 });
+      await user.click(within(ask).getByRole("button", { name: "重新启动" }));
+      const waits = await button("等请求结束后重启");
+      // Not waited for any longer, the edit is still not dropped unasked.
+      await user.click(waits);
+      await user.click(
+        within(
+          await screen.findByRole("dialog", { name: "确认操作" }),
+        ).getByRole("button", { name: "取消" }),
+      );
+      expect(await button("更新到 v9.9.0")).toBeEnabled();
+      expect(calls("install_update")).toHaveLength(0);
+      expect(screen.getByLabelText("TOML 编辑器")).toHaveValue('model="draft"');
+    });
+
+    it("asks once about what a freeze holds back, instead of waiting for it", async () => {
+      const user = userEvent.setup();
+      updates({
+        download_update: () => moved({ phase: "downloaded", version: "9.9.0" }),
+      });
+      requests({ frozen: true, queued: 3 });
+      renderAccounts();
+      await user.click(await button("更新到 v9.9.0"));
+      const ask = async () => {
+        const dialog = await screen.findByRole("dialog", { name: "确认操作" });
+        expect(dialog).toHaveTextContent(
+          "有请求因冻结暂存，重新启动会中断它们。",
+        );
+        return within(dialog);
+      };
+      await user.click((await ask()).getByRole("button", { name: "取消" }));
+      expect(calls("install_update")).toHaveLength(0);
+      await user.click(await button("重新启动"));
+      await user.click((await ask()).getByRole("button", { name: "重新启动" }));
+      await waitFor(() => expect(calls("install_update")).toHaveLength(1));
+      expect(asked()).toBeNull();
+    });
+
+    it("goes on where the requests cannot be told", async () => {
+      const user = userEvent.setup();
+      updates();
+      answer("get_gateway_freeze", () => {
+        throw { code: "IO", message: "" };
+      });
+      renderAccounts();
+      await user.click(await button("更新到 v9.9.0"));
       await waitFor(() => expect(calls("install_update")).toHaveLength(1));
     });
 
@@ -531,6 +658,75 @@ describe("settings presentation", () => {
             await screen.findByText("重新连上后会自动读取"),
           ).toBeInTheDocument();
           expect(screen.getAllByText(/无法连接/)).toHaveLength(1);
+        } finally {
+          view.unmount();
+          leave();
+        }
+      });
+
+      it("opens the settings though the server does not answer, and saves what is this machine's own", async () => {
+        const user = userEvent.setup();
+        answer("get_state", () => {
+          throw { code: "INSTANCE", message: "无法连接东京" };
+        });
+        const own = structuredClone(state);
+        mocks.local.mockImplementation(async (name: string, args) => {
+          if (name === "set_preferences") own.preferences = args.preferences;
+          return structuredClone(own);
+        });
+        answer("get_quick", () => ({ pinned: false }));
+        setInstanceState(server("offline"));
+        const view = renderAccounts();
+        try {
+          await openSettings(user);
+          const settings = within(screen.getByRole("dialog", { name: "设置" }));
+          await user.click(
+            await settings.findByRole("button", { name: "浅色" }),
+          );
+          await waitFor(() => expect(own.preferences.theme).toBe("light"));
+          expect(document.documentElement.dataset.theme).toBe("light");
+          expect(
+            settings.getByRole("combobox", { name: "语言" }),
+          ).toBeEnabled();
+          expect(
+            settings.getByRole("switch", { name: "系统提醒" }),
+          ).toBeEnabled();
+          expect(
+            await settings.findByLabelText(`${tokyo.name} Codex`),
+          ).toBeEnabled();
+          // What is asked of the server waits for it.
+          expect(
+            settings.getByText(`「${tokyo.name}」已离线`),
+          ).toBeInTheDocument();
+          expect(
+            settings.getByRole("button", { name: "检查平台 CLI 更新" }),
+          ).toBeDisabled();
+          expect(calls("check_agent_versions")).toHaveLength(0);
+        } finally {
+          view.unmount();
+          leave();
+        }
+      });
+
+      it("keeps an open dialog as the server comes back, and reads what is under it again", async () => {
+        const user = userEvent.setup();
+        mocks.local.mockImplementation(async () => structuredClone(state));
+        setInstanceState(server("connected"));
+        const view = renderAccounts();
+        try {
+          await screen.findByRole("heading", { name: "账号", level: 1 });
+          await openSettings(user);
+          const settings = screen.getByRole("dialog", { name: "设置" });
+          act(() => setInstanceState(server("offline")));
+          const read = (name: string) => calls(name).length;
+          const before = [read("get_state"), read("get_gateway_freeze")];
+          act(() => setInstanceState(server("connected")));
+          await waitFor(() =>
+            expect([read("get_state"), read("get_gateway_freeze")]).toEqual(
+              before.map((n) => n + 1),
+            ),
+          );
+          expect(settings).toBeInTheDocument();
         } finally {
           view.unmount();
           leave();
@@ -1661,20 +1857,31 @@ it("shows association errors recorded before frontend event subscriptions", asyn
 });
 
 describe("global error banner", () => {
-  it("lets an operation error go after eight seconds", async () => {
+  it("keeps an operation error until it is closed or something else is done", async () => {
     renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
+    const fail = () =>
+      act(() => mocks.listeners.get("switch-error")?.({ message: "切换失败" }));
     vi.useFakeTimers();
     try {
-      act(() => mocks.listeners.get("switch-error")?.({ message: "切换失败" }));
+      fail();
+      act(() => vi.advanceTimersByTime(20_000));
       expect(screen.getByText("切换失败")).toBeInTheDocument();
-      act(() => vi.advanceTimersByTime(7999));
-      expect(screen.getByText("切换失败")).toBeInTheDocument();
-      act(() => vi.advanceTimersByTime(1));
-      expect(screen.queryByText("切换失败")).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
+    fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
+    expect(screen.queryByText("切换失败")).not.toBeInTheDocument();
+
+    fail();
+    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    await screen.findByRole("heading", { name: "配置", level: 1 });
+    expect(screen.queryByText("切换失败")).not.toBeInTheDocument();
+    // The app shows a page for the error it just told of.
+    fail();
+    await act(async () => mocks.listeners.get("navigate")?.("accounts"));
+    await screen.findByRole("heading", { name: "账号", level: 1 });
+    expect(screen.getByText("切换失败")).toBeInTheDocument();
   });
 
   it("keeps a backend state error until the state no longer has it", async () => {
@@ -1809,5 +2016,80 @@ describe("window lifecycle and close draft guard", () => {
     await waitFor(() =>
       expect(mocks.command).toHaveBeenCalledWith("close_main"),
     );
+  });
+
+  describe("asked to quit from the menu bar", () => {
+    const quit = () =>
+      act(async () => {
+        void mocks.listeners.get("main-close-requested")?.({ quit: true });
+      });
+    const ask = () => screen.findByRole("dialog", { name: "确认操作" });
+    const opened = async () => {
+      renderAccounts();
+      await screen.findByRole("heading", { name: "账号", level: 1 });
+    };
+    const busy = (over: object) => {
+      const usual = mocks.command.getMockImplementation()!;
+      answer("get_gateway_freeze", async () => ({
+        ...(await usual("get_gateway_freeze")),
+        ...over,
+      }));
+    };
+
+    it("lets the app go at once where nothing would be lost", async () => {
+      await opened();
+      await quit();
+      await waitFor(() => expect(calls("quit_app")).toHaveLength(1));
+      expect(calls("ack_main_close")).toHaveLength(1);
+      expect(calls("close_main")).toHaveLength(0);
+    });
+
+    it("goes on where the requests cannot be told", async () => {
+      answer("get_gateway_freeze", () => {
+        throw { code: "IO", message: "" };
+      });
+      await opened();
+      await quit();
+      await waitFor(() => expect(calls("quit_app")).toHaveLength(1));
+    });
+
+    it("asks about an edit and then about the requests, and can be asked again after a no", async () => {
+      busy({ waiting: 1 });
+      const user = userEvent.setup();
+      await opened();
+      await user.click(screen.getByRole("button", { name: "配置" }));
+      fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
+        target: { value: 'model="draft"' },
+      });
+      await quit();
+      const edit = await ask();
+      expect(edit).toHaveTextContent("退出会丢弃未保存的修改。");
+      // Asked for once more meanwhile, which is told to be heard and no more.
+      await quit();
+      expect(calls("ack_main_close")).toHaveLength(2);
+      await user.click(within(edit).getByRole("button", { name: "取消" }));
+      expect(calls("quit_app")).toHaveLength(0);
+      expect(screen.getByLabelText("TOML 编辑器")).toHaveValue('model="draft"');
+
+      await quit();
+      await user.click(
+        within(await ask()).getByRole("button", { name: "放弃修改" }),
+      );
+      const running = await screen.findByText(
+        "有请求正在进行，退出会中断它们。",
+      );
+      await user.click(
+        within(running.closest("dialog")!).getByRole("button", {
+          name: "取消",
+        }),
+      );
+      expect(calls("quit_app")).toHaveLength(0);
+
+      await quit();
+      await user.click(
+        within(await ask()).getByRole("button", { name: "退出" }),
+      );
+      await waitFor(() => expect(calls("quit_app")).toHaveLength(1));
+    });
   });
 });

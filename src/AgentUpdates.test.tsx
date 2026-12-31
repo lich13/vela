@@ -116,6 +116,9 @@ beforeEach(() => {
 const checking = () => screen.getByRole("button", { name: "检查平台 CLI 更新" });
 const region = () => screen.findByRole("region", { name: "平台 CLI" });
 
+/** Every platform's row, before its version is known. */
+const UNKNOWN = /^Codex—Claude Code—Antigravity—Grok Build—DSH—pi—$/;
+
 /** Checks once the platforms the instance has on are read. */
 const open = async (ui = <AgentUpdates auto={false} />) => {
   const view = render(ui);
@@ -427,6 +430,49 @@ it("checks as it comes to be shown where that is automatic, once the platforms t
   expect(await region()).not.toHaveTextContent("已更新到");
 });
 
+it("has each platform's row before its version is known, and fills it in", async () => {
+  hidden = { local: ["claude", "agy", "dsh", "pi"] };
+  let answered!: (rows: AgentVersion[]) => void;
+  const others = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation((name: string, args?: object) =>
+    name === "check_agent_versions"
+      ? new Promise((done) => {
+          answered = done;
+        })
+      : others(name, args),
+  );
+  render(<AgentUpdates auto />);
+  const panel = await region();
+  const codex = within(panel).getByRole("group", { name: "Codex" });
+  expect(panel).toHaveTextContent(/^Codex—Grok Build—$/);
+  await act(async () => answered([rows[0]]));
+  expect(codex).toHaveTextContent("v0.175.0 → v0.177.4");
+  // Not answered for: as it was.
+  expect(
+    within(panel).getByRole("group", { name: "Grok Build" }),
+  ).toHaveTextContent(/^Grok Build—$/);
+});
+
+it("leaves the versions of a server that does not answer be, and checks them once it does", async () => {
+  const away: InstanceState = {
+    ...instances("m1"),
+    connection: {
+      status: "offline",
+      version: null,
+      error: "连接已断开",
+      unsupported: [],
+    },
+  };
+  setInstanceState(away);
+  render(<AgentUpdates auto />);
+  expect(await region()).toHaveTextContent(/pi—「东京」已离线$/);
+  expect(checking()).toBeDisabled();
+  expect(calls("check_agent_versions")).toHaveLength(0);
+  act(() => setInstanceState(instances("m1")));
+  await waitFor(() => expect(calls("check_agent_versions")).toHaveLength(1));
+  expect(await screen.findByText("v0.175.0 → v0.177.4")).toBeInTheDocument();
+});
+
 it("checks nothing by itself where that is not automatic", async () => {
   render(<AgentUpdates auto={false} />);
   await waitFor(() => expect(checking()).toBeEnabled());
@@ -476,9 +522,7 @@ it("a switch of instance leaves out what was not sent yet, and each instance kee
   expect(calls("update_agent")[0]).toEqual(["update_agent", { client: "codex" }]);
   act(() => setInstanceState(instances("m2")));
   // Nothing is known of this one, and it can be checked meanwhile.
-  expect(
-    screen.queryByRole("region", { name: "平台 CLI" }),
-  ).not.toBeInTheDocument();
+  expect(await region()).toHaveTextContent(UNKNOWN);
   expect(checking()).toBeEnabled();
   await act(async () => finish(result("codex", {})));
   await act(async () => {});
@@ -569,7 +613,5 @@ it("knows nothing of a server that is reached another way from now on", async ()
       machines: [{ ...tokyo, useSudo: true }, osaka],
     }),
   );
-  expect(
-    screen.queryByRole("region", { name: "平台 CLI" }),
-  ).not.toBeInTheDocument();
+  expect(await region()).toHaveTextContent(UNKNOWN);
 });

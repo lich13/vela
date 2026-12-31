@@ -37,7 +37,7 @@ import { hasDrafts, settleDrafts } from "./drafts";
 import { enabledClients, useQuickPreferences } from "./enabled-clients";
 import type { GatewayDialog } from "./gateway-actions";
 import { currentInstance, useInstance } from "./instance";
-import InstanceSwitch, { type Select } from "./InstanceSwitch";
+import InstanceSwitch, { useInstanceSelect } from "./InstanceSwitch";
 import LoadFailure from "./LoadFailure";
 import SidebarFreeze, { FreezeProvider } from "./MainFreeze";
 import { AppModal } from "./Modal";
@@ -48,13 +48,14 @@ import {
   usePreferenceChanges,
   type PreferenceChange,
 } from "./own-preferences";
+import { ownRequests } from "./own-requests";
+import { refreshPage } from "./page-refresh";
 import { preferClient } from "./preferred-client";
 import { flushTestPrompt } from "./provider-test-prompt";
 import ProviderImports from "./ProviderImports";
 import QuickJump from "./QuickJump";
 import { shortcut, useShortcuts } from "./shortcuts";
 import { subscriptions } from "./subscriptions";
-import { useTransientError } from "./transient-error";
 import UpdateButton, { UpdateError } from "./UpdateButton";
 import {
   closeWindowDialogs,
@@ -106,13 +107,16 @@ const DRAFTS = [
 ] as const;
 type Draft = (typeof DRAFTS)[number];
 /** What the window is asked when the server it shows comes back. */
-type ShellHandle = { unsaved: () => boolean };
+type ShellHandle = {
+  /** Whether starting over would drop an edit, or close what is open. */
+  taken: () => boolean;
+};
 
 /**
  * The whole window starts over with the instance it shows, and with a server
- * that comes back after it was lost unless that would drop an edit: the
- * pages then stay as they are, and saving the edit is still checked against
- * what the server holds by then.
+ * that comes back after it was lost unless that would drop an edit or close a
+ * dialog: the pages then stay and are read again, and saving the edit is still
+ * checked against what the server holds by then.
  */
 export default function App() {
   const { switches, returns } = useInstance();
@@ -125,7 +129,7 @@ export default function App() {
   if (seen.returns !== returns)
     setSeen({
       returns,
-      started: seen.started + (shell.current?.unsaved() ? 0 : 1),
+      started: seen.started + (shell.current?.taken() ? 0 : 1),
     });
   return (
     <FreezeProvider key={`${switches}#${seen.started}`}>
@@ -145,7 +149,7 @@ function Shell({
   setPage: (page: Page) => void;
   ahead: RefObject<Destination | null>;
 }) {
-  const { remote, state: instance } = useInstance();
+  const { remote, returns, state: instance } = useInstance();
   // The pages show the platforms this instance has on.
   const quick = useQuickPreferences();
   const enabled = useMemo(
@@ -161,7 +165,8 @@ function Shell({
     showState(next);
   }, []);
   const [settings, setSettings] = useState(false);
-  const [error, setError] = useTransientError();
+  // Of what was done last: it stays until something else is, or it is closed.
+  const [error, setError] = useState("");
   // Without a first state there are no accounts and no configuration to show,
   // so this stays in their place until a state arrives.
   const [loadError, setLoadError] = useState("");
@@ -182,8 +187,7 @@ function Shell({
       ? said(state.error)
       : "";
   // What fails while the settings lie over the page is told in them.
-  const settingsShown = settings && !!state;
-  const bannerError = (!settingsShown && error) || visibleStateError;
+  const bannerError = (!settings && error) || visibleStateError;
   const pageRef = useRef(page);
   pageRef.current = page;
   const settingsOpen = useRef(settings);
@@ -221,7 +225,23 @@ function Shell({
   const closingMain = useRef(false);
   // Restarting for an update asks first when anything holds an edit.
   useEffect(() => watchDrafts(anyUnsaved), [anyUnsaved]);
-  useImperativeHandle(ref, () => ({ unsaved: anyUnsaved }), [anyUnsaved]);
+  useImperativeHandle(
+    ref,
+    () => ({
+      taken: () => anyUnsaved() || !!document.querySelector("dialog[open]"),
+    }),
+    [anyUnsaved],
+  );
+  // The server shown is back, and this shell stayed.
+  const back = useRef(returns);
+  useEffect(() => {
+    if (back.current === returns) return;
+    back.current = returns;
+    const { asked } = reads.current;
+    refreshPage();
+    // The Codex accounts read it with their page.
+    if (reads.current.asked === asked) readAgain.current();
+  }, [returns]);
 
   const [focusEvent, setFocusEvent] = useState<{
     id: string | null;
@@ -248,7 +268,7 @@ function Shell({
   const notify = useCallback((s: string) => setMessage(s), []);
   const failed = useCallback(
     (e: unknown) => setError(errorOf(e).message),
-    [setError],
+    [],
   );
   const leaveInstance = useCallback(
     async () =>
@@ -257,8 +277,19 @@ function Shell({
       settleDrafts(tr`切换实例会丢弃未保存的修改。`),
     [unsaved],
   );
-  const closeSettings = () => setSettings(false);
-  useWindowDialog(closeSettings);
+  const instances = useInstanceSelect(leaveInstance);
+  const { switching, dismiss: dismissSwitch } = instances;
+  /** Lets go of what the last operations failed with. */
+  const clearErrors = useCallback(() => {
+    setError("");
+    dismissSwitch();
+  }, [dismissSwitch]);
+  const closeSettings = () => {
+    setSettings(false);
+    // It was told in them.
+    setError("");
+  };
+  useWindowDialog(() => setSettings(false));
   // The order in which the window was asked to go somewhere, and the latest
   // of these it went to.
   const asked = useRef(0);
@@ -290,15 +321,17 @@ function Shell({
     },
     [unsaved],
   );
+  /** With `keep`, the page is shown for the error that is told over it. */
   const show = useCallback(
-    (next: Page) => {
+    (next: Page, keep = false) => {
+      if (!keep) clearErrors();
       setPage(next);
       if (next !== "config") setConfigDirty(false);
     },
-    [setPage],
+    [setPage, clearErrors],
   );
   const navigate = useCallback(
-    async (next: Page) => {
+    async (next: Page, keep = false) => {
       const stays = next === pageRef.current;
       if (
         !(await leave(
@@ -310,7 +343,7 @@ function Shell({
         stays
       )
         return;
-      show(next);
+      show(next, keep);
       // Only explicit provider navigation asks for one to be shown: coming
       // back to the gateway page later does not.
       setFocusProvider(null);
@@ -320,8 +353,10 @@ function Shell({
   /** Opens the settings over the page shown, which stays as it is. */
   const openSettings = useCallback(async () => {
     if (settingsOpen.current) return;
-    if (await leave(tr`打开设置会丢弃未保存的草稿。`, true)) setSettings(true);
-  }, [leave]);
+    if (!(await leave(tr`打开设置会丢弃未保存的草稿。`, true))) return;
+    clearErrors();
+    setSettings(true);
+  }, [leave, clearErrors]);
   /** Sends the window where something shown in it points. */
   const go = useCallback(
     async (to: Destination) => {
@@ -352,7 +387,8 @@ function Shell({
     },
     [leave, navigate, openSettings, show],
   );
-  const switchInstance = useRef<Select["select"]>(null);
+  const switchInstance = useRef(instances.select);
+  switchInstance.current = instances.select;
   /** Shows what a notice is of, on the instance it is of. */
   const openNotice = useCallback(
     async (target: NoticeTarget) => {
@@ -360,7 +396,7 @@ function Shell({
       const to = noticeDestination(target);
       if (instance === currentInstance()) return go(to);
       ahead.current = to;
-      await switchInstance.current?.(instance);
+      await switchInstance.current(instance);
       // The user stayed, or the server does not answer.
       if (instance !== currentInstance()) ahead.current = null;
     },
@@ -409,7 +445,7 @@ function Shell({
       events.watch("navigate", (p) =>
         p === "settings"
           ? openSettings()
-          : navigate(isPage(p) ? p : "overview"),
+          : navigate(isPage(p) ? p : "overview", true),
       ),
       events.watch("provider-settings", async (p) => {
         if (
@@ -445,6 +481,7 @@ function Shell({
         if (closingMain.current) return;
         closingMain.current = true;
         try {
+          const quitting = !!payload?.quit;
           let wasHidden = Boolean(payload?.hidden) || document.hidden;
           const restoreIfHidden = async () => {
             if (wasHidden) {
@@ -455,13 +492,26 @@ function Shell({
           if (!(await flushTestPrompt(restoreIfHidden))) return;
           if (anyUnsaved()) {
             await restoreIfHidden();
-            const question = tr`关闭窗口会丢弃未保存的修改。`;
+            const question = quitting
+              ? tr`退出会丢弃未保存的修改。`
+              : tr`关闭窗口会丢弃未保存的修改。`;
             if (unsaved(true) && !(await confirmAction(question))) return;
             if (!(await settleDrafts(question))) return;
           }
           // Those not sent yet would go with the window.
           await preferencesSettled();
-          if (!disposed) await command("close_main");
+          if (quitting) {
+            const { running, held } = await ownRequests();
+            if (
+              running + held > 0 &&
+              !(await confirmAction(
+                tr`有请求正在进行，退出会中断它们。`,
+                tr`退出`,
+              ))
+            )
+              return;
+          }
+          if (!disposed) await command(quitting ? "quit_app" : "close_main");
         } catch (e) {
           if (!disposed) failed(e);
         } finally {
@@ -541,14 +591,16 @@ function Shell({
     [remote, keepOwn, setState],
   );
   const [preferences, choose] = usePreferenceChanges(saved, keep);
-  const changePreferences = (change: PreferenceChange) =>
-    choose(change).then(
+  const changePreferences = (change: PreferenceChange) => {
+    setError("");
+    return choose(change).then(
       () => true,
       (e) => {
         failed(e);
         return false;
       },
     );
+  };
   const selectedTheme = preferences?.theme ?? "system";
   const theme: "dark" | "light" =
     selectedTheme !== "system" ? selectedTheme : systemDark ? "dark" : "light";
@@ -646,8 +698,7 @@ function Shell({
           Vela
         </div>
         <InstanceSwitch
-          ref={switchInstance}
-          confirm={leaveInstance}
+          instances={instances}
           onDirtyChange={draftChanged.instance}
         />
         <nav aria-label={tr`主导航`}>
@@ -688,7 +739,7 @@ function Shell({
           </button>
         </div>
       </aside>
-      <main>
+      <main inert={switching}>
         {/* Why the server shown does not answer: here alone, over whatever
             page is left without it. */}
         {offline && (
@@ -747,11 +798,12 @@ function Shell({
           close={() => setJumping(false)}
         />
       )}
-      {settingsShown && (
+      {settings && (
         <Suspense fallback={null}>
           <AppModal title={tr`设置`} onClose={closeSettings}>
             {/* With a server shown, the form waits for this machine's own
-                preferences rather than starting from the server's. */}
+                preferences rather than starting from the server's; whether
+                that answers does not matter to it. */}
             {preferences ? (
               <SettingsForm
                 preferences={preferences}
@@ -765,7 +817,7 @@ function Shell({
               />
             ) : (
               <p className="modal-content settings-update-status" role="status">
-                {tr`正在读取本机设置…`}
+                {(!remote && loadError) || tr`正在读取本机设置…`}
               </p>
             )}
           </AppModal>

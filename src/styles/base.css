@@ -497,6 +497,18 @@ textarea:focus {
   margin-right: 6px;
 }
 
+/* It takes no more than what the bar has left over. */
+.page-bar > .bar-server {
+  display: block;
+  flex: 1 0 36px;
+  min-width: 0;
+  max-width: max-content;
+  margin-left: -8px;
+  overflow: hidden;
+  line-height: 18px;
+  text-overflow: ellipsis;
+}
+
 .page-bar > .bar-end {
   display: flex;
   align-items: center;

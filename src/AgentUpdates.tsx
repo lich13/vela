@@ -79,7 +79,8 @@ function resultLabel(result: AgentUpdateResult): string {
 }
 
 /** The installed version, and the one to update to where there is one. */
-function versions(row: AgentVersion): string {
+function versions(row: AgentVersion | undefined): string {
+  if (!row) return "—";
   if (row.status === "available") return `v${row.installed} → v${row.latest}`;
   if (row.installed) return `v${row.installed}`;
   if (row.latest && row.status !== "missing") return tr`最新 v${row.latest}`;
@@ -92,7 +93,8 @@ const ready = (row: AgentVersion) =>
 /**
  * The CLIs of the platforms the instance shown has on: their versions, the
  * latest ones, and their own updates. With `auto` they are checked as this
- * comes to be shown; an update goes on when it is not any more.
+ * comes to be shown; an update goes on when it is not any more. Each platform
+ * has its row from the start, so that what a check finds moves nothing.
  */
 export default function AgentUpdates({ auto }: { auto: boolean }) {
   const { state, remote } = useInstance();
@@ -105,12 +107,14 @@ export default function AgentUpdates({ auto }: { auto: boolean }) {
   const prefs = useQuickPreferences(failed);
   // None until the preferences say which: all of them would be wrong.
   const enabled = prefs ? enabledClients(prefs, state.active) : null;
-  const busy = checking || updating !== null;
+  const offline = state.connection.status === "offline";
+  const busy = checking || updating !== null || offline;
   // What was last checked by itself. Those turned on while something is under
-  // way are checked after it.
+  // way are checked after it, and all of them once a lost server is back.
   const checked = useRef("");
   const wanted = auto && enabled ? `${place} ${enabled}` : "";
   useEffect(() => {
+    if (offline) checked.current = "";
     if (busy || checked.current === wanted) return;
     checked.current = wanted;
     if (wanted) void checkAgents(place, enabled!);
@@ -118,8 +122,13 @@ export default function AgentUpdates({ auto }: { auto: boolean }) {
   const machine = remote
     ? state.machines.find((m) => m.id === state.active)?.name
     : null;
-  const listed = rows?.filter((row) => enabled?.includes(row.client));
-  const updatable = (listed ?? []).filter(ready).map((row) => row.client);
+  const listed = enabled?.map((client) => ({
+    client,
+    row: rows?.find((row) => row.client === client),
+  }));
+  const updatable = (rows ?? [])
+    .filter((row) => ready(row) && enabled?.includes(row.client))
+    .map((row) => row.client);
   return (
     <>
       <div className="group-row">
@@ -152,15 +161,13 @@ export default function AgentUpdates({ auto }: { auto: boolean }) {
           {enabled?.length === 0 && (
             <p className="agent-updates-empty">{tr`没有启用的平台`}</p>
           )}
-          {listed?.map((row) => {
-            const result = results[row.client];
-            const failure = failures[row.client];
-            const name = clientName(row.client);
-            // Where there is nothing to do, its version says enough.
-            const plain = ["available", "upToDate"].includes(row.status);
+          {listed?.map(({ client, row }) => {
+            const result = results[client];
+            const failure = failures[client];
+            const name = clientName(client);
             return (
               <div
-                key={row.client}
+                key={client}
                 className="agent-update-row"
                 role="group"
                 aria-label={name}
@@ -168,35 +175,39 @@ export default function AgentUpdates({ auto }: { auto: boolean }) {
                 <span className="agent-update-name">{name}</span>
                 <span
                   className="agent-update-versions"
-                  title={[
-                    statusLabel[row.status],
-                    row.source &&
-                      row.status !== "missing" &&
-                      sourceLabel(row.source),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
+                  title={
+                    row &&
+                    [
+                      statusLabel[row.status],
+                      row.source &&
+                        row.status !== "missing" &&
+                        sourceLabel(row.source),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  }
                 >
                   {versions(row)}
                 </span>
-                {!plain && (
+                {/* Where there is nothing to do, its version says enough. */}
+                {row && !["available", "upToDate"].includes(row.status) && (
                   <span className={`agent-update-status ${row.status}`}>
                     {statusLabel[row.status]}
                   </span>
                 )}
                 <span className="agent-update-action">
-                  {ready(row) && (
+                  {row && ready(row) && (
                     <button
                       type="button"
                       className="secondary"
                       disabled={busy}
                       aria-label={tr`更新 ${name}`}
-                      onClick={() => void updateAgents(place, [row.client])}
+                      onClick={() => void updateAgents(place, [client])}
                     >
-                      {updating === row.client ? tr`更新中…` : tr`更新`}
+                      {updating === client ? tr`更新中…` : tr`更新`}
                     </button>
                   )}
-                  {row.command && row.status === "available" && (
+                  {row?.command && row.status === "available" && (
                     <button
                       type="button"
                       className="agent-update-command"
@@ -213,7 +224,7 @@ export default function AgentUpdates({ auto }: { auto: boolean }) {
                     </button>
                   )}
                 </span>
-                {(row.note || row.error) && (
+                {(row?.note || row?.error) && (
                   <span className="agent-update-note">
                     {clauses([said(row.note), said(row.error)])}
                   </span>
@@ -240,10 +251,14 @@ export default function AgentUpdates({ auto }: { auto: boolean }) {
               </div>
             );
           })}
-          {(problem || error) && (
-            <p className="form-error" role="alert">
-              {problem || error}
-            </p>
+          {offline ? (
+            <p className="agent-updates-empty">{tr`「${machine}」已离线`}</p>
+          ) : (
+            (problem || error) && (
+              <p className="form-error" role="alert">
+                {problem || error}
+              </p>
+            )
           )}
         </section>
       )}

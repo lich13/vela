@@ -41,8 +41,8 @@ export async function command<K extends CommandName>(
   throw new Error(tr`请在 Vela 桌面客户端中打开`);
 }
 /**
- * A shared command on this machine whichever instance is shown, for what
- * belongs to this app rather than to the instance.
+ * This machine's own whichever instance is shown, for what belongs to this app
+ * rather than to the instance: a shared command, and a shared event.
  */
 export const local = {
   command<K extends keyof SharedCommands>(
@@ -56,6 +56,15 @@ export const local = {
           run(name, params[0] ?? {}, true),
         ) as Promise<CommandResult<K>>)
       : command(name, ...params);
+  },
+  subscribe<K extends keyof EventMap>(
+    event: K,
+    fn: (payload: EventMap[K]) => void,
+  ): Promise<() => void> {
+    // Its own come under their own name; a server's come as `remote-event`.
+    return native
+      ? listen<EventMap[K]>(event, (e) => fn(e.payload))
+      : subscribe(event, fn);
   },
 };
 

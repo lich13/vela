@@ -11,7 +11,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
-import InstanceSwitch from "./InstanceSwitch";
+import InstanceSwitch, { useInstanceSelect } from "./InstanceSwitch";
 import type { InstanceState, Machine } from "./bridge-contracts";
 import { currentInstance, setInstanceState } from "./instance";
 
@@ -51,10 +51,14 @@ function serve(patch: Partial<InstanceState> = {}) {
 const commit = (patch: Partial<InstanceState>) =>
   (server = { ...server, ...patch, revision: `r${++revision}` });
 const confirm = vi.fn(async () => true);
+/** The sidebar's, as the window has it. */
+function Sidebar(props: { onDirtyChange?: (dirty: boolean) => void }) {
+  return <InstanceSwitch instances={useInstanceSelect(confirm)} {...props} />;
+}
 const openMenu = (user: ReturnType<typeof userEvent.setup>) =>
   user.click(screen.getByLabelText(/^当前实例/));
 async function manage(user: ReturnType<typeof userEvent.setup>) {
-  render(<InstanceSwitch confirm={confirm} />);
+  render(<Sidebar />);
   await openMenu(user);
   await user.click(screen.getByRole("button", { name: "管理实例" }));
   return within(await screen.findByRole("dialog"));
@@ -188,14 +192,18 @@ it("adds a server only once both aliases pass the rule", async () => {
   );
 });
 
-it("requires a name", async () => {
+it("takes the alias for the name of a server that is given none", async () => {
   const user = userEvent.setup();
   const dialog = await manage(user);
   await user.click(dialog.getByRole("button", { name: "添加服务器" }));
   await user.type(dialog.getByLabelText(/^SSH 主机别名/), "tokyo");
+  expect(dialog.getByLabelText("名称")).toHaveAttribute("placeholder", "tokyo");
   await user.click(dialog.getByRole("button", { name: "保存" }));
-  expect(dialog.getByRole("alert")).toHaveTextContent("请填写名称");
-  expect(calls("save_instance")).toHaveLength(0);
+  await waitFor(() =>
+    expect(calls("save_instance")[0][1]).toMatchObject({
+      machine: { id: null, name: "tokyo", sshHost: "tokyo" },
+    }),
+  );
 });
 
 it("edits a server in place", async () => {
@@ -324,7 +332,7 @@ it("offers the servers, and a lost one again, under the pointer on the instance 
     connection: connection("offline", "连接已断开"),
   });
   const user = userEvent.setup();
-  render(<InstanceSwitch confirm={confirm} />);
+  render(<Sidebar />);
   const shown = () => screen.getByLabelText("当前实例：东京");
   const menu = under(shown());
   expect(menu.names).toEqual(["重试连接", "管理实例"]);
@@ -591,7 +599,7 @@ it.each([
 it("switches to a server and back, showing its connection", async () => {
   serve({ machines: [tokyo] });
   const user = userEvent.setup();
-  render(<InstanceSwitch confirm={confirm} />);
+  render(<Sidebar />);
   await openMenu(user);
   await user.click(screen.getByRole("button", { name: "东京" }));
   expect(await screen.findByRole("status")).toHaveTextContent("已连接");
@@ -615,7 +623,7 @@ it("stays where it is when the drafts are kept", async () => {
   serve({ machines: [tokyo] });
   confirm.mockResolvedValueOnce(false);
   const user = userEvent.setup();
-  render(<InstanceSwitch confirm={confirm} />);
+  render(<Sidebar />);
   await openMenu(user);
   await user.click(screen.getByRole("button", { name: "东京" }));
   expect(confirm).toHaveBeenCalled();
@@ -623,43 +631,75 @@ it("stays where it is when the drafts are kept", async () => {
   expect(currentInstance()).toBe("local");
 });
 
-it("shows connecting while the server answers and the reason when it does not", async () => {
+it("names the server being reached while it answers, and the reason when it does not", async () => {
   serve({ machines: [tokyo] });
   let reject!: (error: unknown) => void;
   answer("select_instance", () => new Promise((_, no) => (reject = no)));
   const user = userEvent.setup();
-  render(<InstanceSwitch confirm={confirm} />);
+  render(<Sidebar />);
   await openMenu(user);
   await user.click(screen.getByRole("button", { name: "东京" }));
   expect(await screen.findByRole("status")).toHaveTextContent("连接中");
+  expect(screen.getByLabelText("当前实例：东京")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "本机" })).toBeDisabled();
   reject({ code: "SSH", message: "握手失败：服务器版本过旧" });
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "握手失败：服务器版本过旧",
   );
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("当前实例：本机")).toBeInTheDocument();
   expect(currentInstance()).toBe("local");
 });
 
-it("lets a failed switch go after eight seconds", async () => {
+it("keeps why a switch failed until it is closed or tried again", async () => {
   serve({ machines: [tokyo] });
   failure.select_instance = { code: "SSH", message: "无法连接 tokyo：超时" };
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    render(<InstanceSwitch confirm={confirm} />);
-    await openMenu(user);
-    await user.click(screen.getByRole("button", { name: "东京" }));
+    render(<Sidebar />);
+    const choose = async () => {
+      await openMenu(user);
+      await user.click(screen.getByRole("button", { name: "东京" }));
+    };
+    await choose();
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "无法连接 tokyo：超时",
     );
-    act(() => vi.advanceTimersByTime(7000));
+    act(() => vi.advanceTimersByTime(20_000));
     expect(screen.getByRole("alert")).toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(1000));
+    await user.click(screen.getByRole("button", { name: "关闭提示" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await choose();
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    failure = {};
+    await choose();
+    await waitFor(() => expect(currentInstance()).toBe("m1"));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("does not tell again of a retry that failed once why it is away changes", async () => {
+  serve({
+    active: "m1",
+    machines: [tokyo],
+    connection: connection("offline", "连接已断开"),
+  });
+  failure.select_instance = { code: "SSH", message: "连接已断开" };
+  const user = userEvent.setup();
+  render(<Sidebar />);
+  await user.click(screen.getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(calls("select_instance")).toHaveLength(1));
+  await act(async () => {});
+  act(() =>
+    setInstanceState({
+      ...server,
+      connection: connection("offline", "无法连接 tokyo：超时"),
+    }),
+  );
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("shows a server dialed again in the background as connecting, and offers the retry only once it is told offline", () => {
@@ -668,7 +708,7 @@ it("shows a server dialed again in the background as connecting, and offers the 
     machines: [tokyo],
     connection: connection("connected"),
   });
-  render(<InstanceSwitch confirm={confirm} />);
+  render(<Sidebar />);
   expect(screen.getByRole("status")).toHaveTextContent("已连接");
   // What was known of the server stays with it while it is away.
   const dialing = { ...connection("connecting"), version: "0.41.0" };
@@ -696,7 +736,7 @@ it("retries an offline server", async () => {
     connection: connection("offline", "连接已断开"),
   });
   const user = userEvent.setup();
-  render(<InstanceSwitch confirm={confirm} />);
+  render(<Sidebar />);
   expect(screen.getByRole("status")).toHaveTextContent("离线");
   failure.select_instance = { code: "SSH", message: "连接已断开" };
   await user.click(screen.getByRole("button", { name: "重试" }));
@@ -725,7 +765,7 @@ it("the instance menu closes on Escape, which it keeps to itself, and on a press
   const user = userEvent.setup();
   const escaped = vi.fn();
   document.addEventListener("keydown", escaped);
-  render(<InstanceSwitch confirm={confirm} />);
+  render(<Sidebar />);
   const menu = screen.getByLabelText(/^当前实例/).closest("details")!;
   await openMenu(user);
   await user.keyboard("{Escape}");
@@ -745,10 +785,7 @@ it("reports unsaved instance manager edits via onDirtyChange and clears on unmou
   const dirtyChanges: boolean[] = [];
   const user = userEvent.setup();
   const { unmount } = render(
-    <InstanceSwitch
-      confirm={async () => true}
-      onDirtyChange={(dirty) => dirtyChanges.push(dirty)}
-    />,
+    <Sidebar onDirtyChange={(dirty) => dirtyChanges.push(dirty)} />,
   );
   await openMenu(user);
   await user.click(screen.getByRole("button", { name: "管理实例" }));

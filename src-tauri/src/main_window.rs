@@ -1149,6 +1149,45 @@ pub(crate) fn ack_main_close(window: tauri::WebviewWindow, r: tauri::State<'_, A
 
 const MAIN_CLOSE_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Asks the pages of the window whether it may go: they take it from there. A
+/// crashed or hung page cannot answer; `unanswered` is then what happens.
+fn ask_to_leave(
+    app: &tauri::AppHandle,
+    r: &Arc<Runtime>,
+    question: serde_json::Value,
+    unanswered: impl FnOnce(&tauri::AppHandle) + Send + 'static,
+) {
+    let seq = r.shell.main_close_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let _ = app.emit("main-close-requested", question);
+    let app = app.clone();
+    let r = r.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(MAIN_CLOSE_ACK_TIMEOUT).await;
+        if r.shell.main_close_seq.load(Ordering::Relaxed) == seq
+            && r.shell.main_close_ack.load(Ordering::Relaxed) < seq
+        {
+            unanswered(&app);
+        }
+    });
+}
+
+/// Quits from the menu bar. The window may hold an edit, and requests may be
+/// under way: its pages ask, where they are there to be seen, and answer with
+/// `quit_app` or keep the app.
+pub(crate) fn ask_to_quit(app: &tauri::AppHandle) {
+    let quit = |app: &tauri::AppHandle| crate::quit(app, &app.state::<Arc<Runtime>>());
+    let Some(window) = main_visible_window(app) else {
+        return quit(app);
+    };
+    let _ = window.set_focus();
+    ask_to_leave(
+        app,
+        &app.state::<Arc<Runtime>>(),
+        serde_json::json!({ "quit": true }),
+        quit,
+    );
+}
+
 /// The window was asked to close: its pages answer, as they may hold an edit.
 pub(crate) fn close_requested(w: &tauri::Window, api: &tauri::CloseRequestApi, visible: bool) {
     let r = w.state::<Arc<Runtime>>();
@@ -1158,24 +1197,14 @@ pub(crate) fn close_requested(w: &tauri::Window, api: &tauri::CloseRequestApi, v
     api.prevent_close();
     let phase = r.shell.main_window.lock().phase;
     match phase {
-        MainWindowPhase::Ready => {
-            let seq = r.shell.main_close_seq.fetch_add(1, Ordering::Relaxed) + 1;
-            let _ = w.emit(
-                "main-close-requested",
-                serde_json::json!({ "hidden": !visible }),
-            );
-            // A crashed or hung page cannot answer; close anyway.
-            let app = w.app_handle().clone();
-            let r = r.inner().clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(MAIN_CLOSE_ACK_TIMEOUT).await;
-                if r.shell.main_close_seq.load(Ordering::Relaxed) == seq
-                    && r.shell.main_close_ack.load(Ordering::Relaxed) < seq
-                {
-                    let _ = destroy_main_window(&app);
-                }
-            });
-        }
+        MainWindowPhase::Ready => ask_to_leave(
+            w.app_handle(),
+            r.inner(),
+            serde_json::json!({ "hidden": !visible }),
+            |app| {
+                let _ = destroy_main_window(app);
+            },
+        ),
         MainWindowPhase::Creating => {
             let _ = destroy_main_window(w.app_handle());
         }

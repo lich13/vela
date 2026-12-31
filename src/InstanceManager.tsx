@@ -21,7 +21,6 @@ import { reloadInstances, type Select } from "./InstanceSwitch";
 import Modal from "./Modal";
 import NameInput, { renamedBy } from "./NameInput";
 import { errorOf } from "./types";
-import { useTransientError } from "./transient-error";
 import { useWindowDialog } from "./window-dialogs";
 
 type Draft = {
@@ -147,7 +146,8 @@ export default function InstanceManager({
   const [savedDraft, setSavedDraft] = useState("");
   /** What is in flight, as the status line shows it. */
   const [busy, setBusy] = useState("");
-  const [error, setError] = useTransientError();
+  // Stays until something else is done here.
+  const [error, setError] = useState("");
   const [tested, setTested] = useState("");
   /** The aliases of this machine's SSH configuration, as last read. */
   const [hosts, setHosts] = useState<string[]>([]);
@@ -359,6 +359,7 @@ export default function InstanceManager({
                   type="button"
                   className="icon-button"
                   aria-label={tr`编辑 ${machine.name}`}
+                  title={tr`编辑`}
                   disabled={!!busy}
                   onClick={() => void editMachine(machine)}
                 >
@@ -368,6 +369,7 @@ export default function InstanceManager({
                   type="button"
                   className="icon-button"
                   aria-label={tr`删除 ${machine.name}`}
+                  title={tr`删除`}
                   disabled={!!busy}
                   onClick={() => void remove(machine)}
                 >
@@ -410,6 +412,7 @@ export default function InstanceManager({
   const change = (patch: Partial<Draft>) => {
     setDraft({ ...draft, ...patch });
     setTested("");
+    setError("");
   };
   return (
     <Modal
@@ -424,12 +427,15 @@ export default function InstanceManager({
         onSubmit={(e) => {
           e.preventDefault();
           void run(tr`正在保存…`, async () => {
-            const name = draft.name.trim();
-            if (!name) throw new Error(tr`请填写名称`);
+            const at = target(draft);
             setInstanceState(
               await command("save_instance", {
                 expectedRevision: state.revision,
-                machine: { id: draft.id, name, ...target(draft) },
+                machine: {
+                  id: draft.id,
+                  name: draft.name.trim() || at.sshHost,
+                  ...at,
+                },
               }),
             );
             setDraft(null);
@@ -442,6 +448,7 @@ export default function InstanceManager({
           <input
             autoFocus
             value={draft.name}
+            placeholder={draft.sshHost.trim()}
             maxLength={64}
             disabled={!!busy}
             onChange={(e) => change({ name: e.target.value })}

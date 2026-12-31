@@ -313,6 +313,12 @@ impl runtime::Sink for Host {
     }
 }
 
+/// The items of the menu bar that this app answers itself. The tray's menu has
+/// a quit of its own, which asks nothing.
+#[cfg(feature = "desktop")]
+const MENU_SETTINGS: &str = "app-settings";
+#[cfg(feature = "desktop")]
+const MENU_QUIT: &str = "app-quit";
 /// The menu bar, in the language shown: what Tauri would put there by itself
 /// is in English.
 #[cfg(feature = "desktop")]
@@ -333,6 +339,15 @@ fn application_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 &[
                     &Item::about(app, Some(&tr!("关于 Vela")), None)?,
                     &line()?,
+                    // The page takes the shortcut first; see `useShortcuts`.
+                    &MenuItem::with_id(
+                        app,
+                        MENU_SETTINGS,
+                        tr!("设置…"),
+                        true,
+                        Some("CmdOrCtrl+,"),
+                    )?,
+                    &line()?,
                     &Item::services(app, Some(&tr!("服务")))?,
                     &line()?,
                     &Item::hide(app, Some(&tr!("隐藏 Vela")))?,
@@ -343,7 +358,7 @@ fn application_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                     // can finish (or report a conflict).
                     &MenuItem::with_id(
                         app,
-                        "app-quit",
+                        MENU_QUIT,
                         tr!("退出 Vela"),
                         true,
                         Some("CmdOrCtrl+Q"),
@@ -749,6 +764,14 @@ fn quit(app: &tauri::AppHandle, r: &Arc<Runtime>) {
         app.exit(0);
     });
 }
+/// The main window lets the app go, asked before a quit from the menu bar.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+fn quit_app(window: tauri::WebviewWindow, r: tauri::State<'_, Arc<Runtime>>) {
+    if window.label() == "main" {
+        quit(window.app_handle(), r.inner());
+    }
+}
 #[cfg(feature = "desktop")]
 #[tauri::command]
 fn reveal_provider_token(
@@ -1001,11 +1024,12 @@ pub fn run() {
             let _ = tray;
             Ok(())
         })
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == "app-quit" {
-                let r = app.state::<Arc<Runtime>>();
-                quit(app, &r);
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            MENU_SETTINGS => {
+                let _ = show(app, Some("settings"));
             }
+            MENU_QUIT => main_window::ask_to_quit(app),
+            _ => (),
         })
         .on_window_event(|w, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -1089,6 +1113,7 @@ pub fn run() {
             main_window::open_main,
             main_window::close_main,
             main_window::ack_main_close,
+            quit_app,
             main_window::set_window_theme,
             main_window::get_accent_color,
             tray_quota::get_official_quota,
