@@ -190,12 +190,14 @@ it("offers a key only the history names, and backs out of the client's own key",
     expect(filters("get_usage_dashboard").at(-1)!.entryKey).toBeUndefined(),
   );
 
-  await user.selectOptions(screen.getByLabelText("Key"), deleted);
   await user.click(screen.getByRole("button", { name: "Key" }));
+  await user.selectOptions(screen.getByLabelText("Key"), deleted);
   await waitFor(() =>
     expect(filters("get_usage_dashboard").at(-1)!.entryKey).toBe(deleted),
   );
   await settled();
+  // Of one key alone there is nothing to split that way.
+  expect(splits()).toEqual(["模型", "供应商", "平台"]);
   // Nothing in the period came in with it any more.
   counted = { [ownEntryKey]: 2 };
   await user.click(screen.getByRole("button", { name: "刷新用量" }));
@@ -359,6 +361,8 @@ it("opens the calculator on the client whose key the page is narrowed to", async
   expect(drawer.getByLabelText("平台")).toHaveValue("codex");
   await drawer.findByRole("option", { name: "Fixture CI" });
   expect(drawer.getByLabelText("Key")).toHaveValue(codexKey.id);
+  for (const price of drawer.getAllByRole("spinbutton"))
+    await user.type(price, "2");
   await user.click(drawer.getByRole("button", { name: "计算" }));
   await drawer.findByText("$0.000002", { selector: "output" });
   expect(filters("get_usage_calculator_totals")).toHaveLength(1);

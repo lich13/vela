@@ -18,6 +18,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import DetailsMenu, { MenuItem } from "./DetailsMenu";
+import LoadFailure from "./LoadFailure";
 import PageBar from "./PageBar";
 import Tabs from "./Tabs";
 import UsageBoard from "./UsageBoard";
@@ -55,6 +56,7 @@ import { syncReason, syncStatus } from "./usage-sync";
 import { outerSlot } from "./usage-trend";
 import { OpenPrices } from "./UsageUnpriced";
 import {
+  billed,
   clientName,
   deletedKeyName,
   numeric,
@@ -70,7 +72,9 @@ import {
 import {
   dayOf,
   initialView,
+  narrowed,
   splitsOf,
+  today,
   unfiltered,
   type UsageSpan,
   type UsageTab,
@@ -93,16 +97,19 @@ const noRows: UsageRecord[] = [];
 
 export default function Usage({
   go,
+  notify,
   onDirtyChange,
   focus,
   consumed,
 }: {
   /** Where a request sends the window: to its provider, to the log. */
   go?: Go;
+  notify?: (message: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   /**
    * Whose requests to list, where the page was asked for with a word on it:
-   * without a platform, what all of them came to today.
+   * without a platform, what all of them came to today, or the prices that are
+   * missing.
    */
   focus?: {
     clientId: ClientId | null;
@@ -110,6 +117,7 @@ export default function Usage({
     providerId: string | null;
     /** A time, in seconds, on the day to show. */
     at?: number;
+    unpriced?: boolean;
     sequence: number;
   } | null;
   consumed?: () => void;
@@ -120,7 +128,6 @@ export default function Usage({
   const [sheet, setSheet] = useState<"sources" | "bill" | "list" | null>(null);
   /** What the prices were asked for: those that are missing, or one of them. */
   const [wanted, setWanted] = useState<{ model?: string }>();
-  const [told, setTold] = useState("");
   const [view, setView] = useKept("usage", initialView);
   const change = useCallback(
     (next: Partial<UsageView>) => setView((now) => ({ ...now, ...next })),
@@ -135,11 +142,12 @@ export default function Usage({
   const [focused, setFocused] = useState(0);
   if (focus && focus.sequence !== focused) {
     setFocused(focus.sequence);
+    setWanted(focus.unpriced ? {} : undefined);
     narrow({
       ...unfiltered,
       slots: [],
       ...(focus.clientId === null
-        ? { tab: "overview", range: "today", live: true }
+        ? { ...today, tab: focus.unpriced ? "pricing" : "overview" }
         : {
             tab: "requests",
             client: usageClient(focus.clientId),
@@ -287,15 +295,18 @@ export default function Usage({
     entryKey: entryKey || undefined,
   });
   const query = () => filter(span());
-  const narrowed = [...time, client, provider, model, operation, entryKey];
+  const scope = [...time, client, provider, model, operation, entryKey];
+  const clear = narrowed(view, { entryKey, range: activeRange })
+    ? () => narrow({ ...unfiltered, ...today })
+    : undefined;
 
   // --- What is read for it.
 
   const onBoard = tab === "overview";
-  const { split, splits } = splitsOf(view, { charted, keyed });
+  const { split, splits } = splitsOf(view, { charted, keyed, entryKey });
   const trend = useReading({
     name: "trend",
-    scope: JSON.stringify([...narrowed, outer, split]),
+    scope: JSON.stringify([...scope, outer, split]),
     shown: visible && onBoard && charted,
     read: () =>
       command("get_usage_trend", {
@@ -305,7 +316,7 @@ export default function Usage({
   });
   const within = useReading({
     name: "within",
-    scope: JSON.stringify([...narrowed, hour, split]),
+    scope: JSON.stringify([...scope, hour, split]),
     shown: visible && onBoard && charted && hour !== null,
     read: () =>
       command("get_usage_trend", { filter: query(), split }).then((trend) => ({
@@ -315,7 +326,7 @@ export default function Usage({
   });
   const sums = useReading({
     name: "sums",
-    scope: JSON.stringify([...narrowed, picked]),
+    scope: JSON.stringify([...scope, picked]),
     shown: visible && (onBoard || tab === "requests"),
     read: () => command("get_usage_dashboard", { filter: query() }),
   });
@@ -335,7 +346,7 @@ export default function Usage({
         filter: { ...base(), client: client || undefined },
       }),
   });
-  const rowsScope = JSON.stringify([...narrowed, picked, status, page]);
+  const rowsScope = JSON.stringify([...scope, picked, status, page]);
   const rows = useReading({
     name: "rows",
     scope: rowsScope,
@@ -352,7 +363,7 @@ export default function Usage({
         },
       }),
   });
-  const own = { scope: JSON.stringify([...narrowed, picked]) };
+  const own = { scope: JSON.stringify([...scope, picked]) };
   // How a client's own history is made up is not known key by key.
   const mixed = onBoard && !entryKey;
   const claudeStats = useReading({
@@ -391,10 +402,11 @@ export default function Usage({
         : [];
   const load = (inTurn = false) => {
     for (const reading of readings) void reading.load(inTurn);
+    if (tab === "requests") void sums.load(inTurn);
   };
   const refresh = () => {
     load();
-    if (tab === "requests" || (onBoard && charted)) void sums.load();
+    if (onBoard && charted) void sums.load();
     // Only here is an account's service asked for its quota: one that is
     // shown, or that the range is a cycle of.
     if (client === "claude" && (onBoard || cycle))
@@ -461,6 +473,8 @@ export default function Usage({
 
   // --- What is done on it.
 
+  /** The page is of a platform that has no bill of its own. */
+  const unbilled = client !== "" && !billed.includes(client);
   const pricingDirty = useRef(false);
   const open = sheet === "bill";
   useEffect(() => {
@@ -607,9 +621,11 @@ export default function Usage({
   // With every client shown, the calculator opens on the one whose key the
   // page is narrowed to.
   const keyOwner = keys.find((key) => key.id === entryKey)?.client;
+  // Why the tab has nothing to show stands in the place of that.
   const problem =
     error ||
-    readings.find((reading) => reading.error)?.error ||
+    readings.find((reading, at) => reading.error && !(at === 0 && reading.lost))
+      ?.error ||
     state.error ||
     (state.value?.error && said(state.value.error));
   const body = useKeptScroll<HTMLDivElement>(
@@ -694,14 +710,15 @@ export default function Usage({
                   </MenuItem>
                   <MenuItem
                     icon={Download}
-                    disabled={state.value?.syncing || remote}
+                    disabled={state.value?.syncing || remote || unbilled}
                     title={
-                      remote ? tr`账单导出到本机文件，仅本机实例可用` : undefined
+                      remote
+                        ? tr`账单导出到本机文件，仅本机实例可用`
+                        : unbilled
+                          ? tr`此平台没有可导出的账单`
+                          : undefined
                     }
-                    onPick={() => {
-                      setTold("");
-                      setSheet("bill");
-                    }}
+                    onPick={() => setSheet("bill")}
                   >
                     {tr`导出账单…`}
                   </MenuItem>
@@ -726,6 +743,7 @@ export default function Usage({
           <UsageFilters
             view={view}
             narrow={narrow}
+            clear={clear}
             providers={providerOptions}
             providerName={name}
             models={modelOptions}
@@ -734,11 +752,6 @@ export default function Usage({
             keyOptions={keyOptions}
             keyLabel={keyLabel}
           />
-        )}
-        {told && (
-          <p role="status" className="usage-told">
-            {told}
-          </p>
         )}
         {problem && (
           <p role="alert" className="usage-told form-error">
@@ -758,7 +771,9 @@ export default function Usage({
           <Suspense fallback={null}>
             {onBoard && (
               <>
-                {!main.lost && (
+                {main.lost ? (
+                  <LoadFailure message={main.error} retry={() => load()} />
+                ) : (
                   <UsageBoard
                     view={view}
                     split={split}
@@ -811,15 +826,19 @@ export default function Usage({
                 )}
               </>
             )}
-            {tab === "requests" && (
+            {tab === "requests" && rows.lost && (
+              <LoadFailure message={rows.error} retry={() => load()} />
+            )}
+            {tab === "requests" && !rows.lost && (
               <UsageLogTable
-                rows={(!rows.lost && rows.value?.rows) || noRows}
-                unread={rows.lost || !rows.value}
+                rows={rows.value?.rows ?? noRows}
+                unread={!rows.value}
                 busy={rows.busy}
                 settings={settings}
                 name={name}
                 open={openRecord}
                 onMenu={recordMenu}
+                clear={clear}
               />
             )}
             {tab === "pricing" && (
@@ -831,37 +850,36 @@ export default function Usage({
                 onRequests={(model) =>
                   narrow({
                     ...unfiltered,
+                    ...today,
                     tab: "requests",
                     range: "all",
-                    live: true,
-                    slots: [],
                     model,
                   })
                 }
               />
             )}
-            {tab === "stability" && (
+            {tab === "stability" && curves.lost && (
+              <LoadFailure message={curves.error} retry={() => load()} />
+            )}
+            {tab === "stability" && !curves.lost && (
               <UsageCurvesPanel
-                curves={(!curves.lost && curves.value) || null}
-                stale={curves.stale && !curves.lost}
-                unread={curves.lost}
+                curves={curves.value ?? null}
+                stale={curves.stale}
                 unrecorded={settings?.recording === false}
                 selected={provider}
                 picked={view.curvePick}
                 split={settings?.curveSplit ?? unsplit}
                 name={(id) => name(id === "session" ? null : id)}
-                onSelect={(id, filter) =>
-                  narrow({ curvePick: id, provider: filter })
-                }
+                onSelect={(id) => change({ curvePick: id })}
                 onMenu={(e, id) => groupMenu(e, "provider", { id })}
-                onPart={(host, apart, id, filter) => {
+                onPart={(host, apart, id) => {
                   // The rows change once the instance has kept the choice, and
                   // the row to go to is among them only then.
                   void changeSettings(({ curveSplit = [] }) => {
                     const rest = curveSplit.filter((other) => other !== host);
                     return { curveSplit: apart ? [...rest, host].sort() : rest };
                   }).then((kept) => {
-                    if (kept) narrow({ curvePick: id, provider: filter });
+                    if (kept) change({ curvePick: id });
                   });
                 }}
               />
@@ -872,6 +890,10 @@ export default function Usage({
           <UsagePagination
             page={rows.value.page}
             total={rows.value.total}
+            sums={
+              // They know nothing of how a request was answered.
+              status || rows.stale || sums.stale ? undefined : sums.value?.totals
+            }
             onChange={(page) => change({ page })}
           />
         )}
@@ -901,7 +923,7 @@ export default function Usage({
               close={() => setSheet(null)}
               saved={(result) => {
                 setSheet(null);
-                setTold(
+                notify?.(
                   result.cleaned || result.retained || result.cleanupError
                     ? tr`已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试，清理 ${numeric(result.cleaned)} 条已导出记录与对应统计${result.retained ? tr`，保留 ${numeric(result.retained)} 条更新记录` : ""}。${result.cleanupError ? said(result.cleanupError) : ""}`
                     : tr`已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试。`,

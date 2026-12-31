@@ -90,6 +90,7 @@ export default function UsageBoard({
   split: TrendSplit;
   /** What is on the page is split by until what `split` asks for is read. */
   of: TrendSplit;
+  /** None where the page is narrowed to one of each. */
   splits: TrendSplit[];
   change: (next: Partial<UsageView>) => void;
   trend: UsageTrend | undefined;
@@ -191,12 +192,24 @@ export default function UsageBoard({
       page: 1,
     });
   };
-  const label = tr`各时段的${metrics.find(([id]) => id === metric)![1]}，按${kinds[made]}拆分`;
+  const counting = metrics.find(([id]) => id === metric)![1];
+  const label = splits.length
+    ? tr`各时段的${counting}，按${kinds[made]}拆分`
+    : tr`各时段的${counting}`;
+  const choice = splits.length > 1 && (
+    <Choice
+      label={tr`拆分方式`}
+      of={splits.map((id) => [id, kinds[id]])}
+      chosen={split}
+      onPick={(split) => change({ split })}
+    />
+  );
   const read = charted ? trend : sums;
   const figures = (
     <UsageFigures
       totals={totals}
       previous={shown?.previous}
+      previousSpan={shown?.previousSpan}
       span={{ start: span.start, end: span.end ?? Date.now() }}
       estimated={!charted}
     />
@@ -226,12 +239,7 @@ export default function UsageBoard({
                 chosen={metric}
                 onPick={(metric) => change({ metric, sort: null })}
               />
-              <Choice
-                label={tr`拆分方式`}
-                of={splits.map((id) => [id, kinds[id]])}
-                chosen={split}
-                onPick={(split) => change({ split })}
-              />
+              {choice}
               <button
                 type="button"
                 className="icon-button"
@@ -280,17 +288,10 @@ export default function UsageBoard({
       </div>
       {none ? (
         <p className="usage-empty">{tr`这段时间没有请求`}</p>
-      ) : (
+      ) : splits.length > 0 && (
         <section className="usage-of" aria-label={tr`明细`}>
-          {!charted && splits.length > 1 && (
-            <div className="group-heading">
-              <Choice
-                label={tr`拆分方式`}
-                of={splits.map((id) => [id, kinds[id]])}
-                chosen={split}
-                onPick={(split) => change({ split })}
-              />
-            </div>
+          {!charted && choice && (
+            <div className="group-heading">{choice}</div>
           )}
           <UsageBreakdown
             groups={groups}

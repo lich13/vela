@@ -14,21 +14,36 @@
   .overview-today {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    width: 100%;
+  }
+
+  .overview-today > button:first-child {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-area: 1 / 1 / 2 / -1;
     padding: 10px 0;
+    border-radius: inherit;
     text-align: left;
+  }
+
+  /* Over the first of the figures, beside its name. */
+  .overview-today > .text-button {
+    grid-area: 1 / 1;
+    align-self: start;
+    justify-self: end;
+    margin: 7px 8px 0 0;
+    line-height: 18px;
   }
 
   .overview-today:hover {
     border-color: var(--line-strong);
   }
 
-  .overview-today > span {
+  .overview-today button > span {
     min-width: 0;
     padding: 0 14px;
   }
 
-  .overview-today > span + span {
+  .overview-today button > span + span {
     border-left: 1px solid var(--line);
   }
 
@@ -389,7 +404,7 @@
       font-size: var(--text-lg);
     }
 
-    .overview-today > span {
+    .overview-today button > span {
       padding: 0 10px;
     }
 

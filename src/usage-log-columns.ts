@@ -3,6 +3,7 @@ import {
   tokenTotal,
   type Attempt,
   type Tokens,
+  type UsageRecord,
   type UsageSettings,
 } from "./usage-types";
 import {
@@ -69,6 +70,33 @@ export const interruptionLabel = (a: Attempt) =>
     : interruption(a) === "partial"
       ? tr`中断·用量不全`
       : "";
+/**
+ * Whether a request went wrong, by what the instance counts as an error
+ * (`verdict` in usage/model.rs): not one the client gave up, nor one whose end
+ * its source does not tell.
+ */
+export function failedRequest({ source, completed, attempts }: UsageRecord) {
+  const last = attempts.at(-1);
+  if (!last) return false;
+  const { outcome, status } = last;
+  switch (source) {
+    case "proxy":
+      if (["cancelled", "unknown"].includes(outcome)) return false;
+      if (["rejected", "model_unavailable", "failure"].includes(outcome))
+        return true;
+      return (
+        status != null &&
+        !(((status >= 200 && status < 300) || status === 101) && completed)
+      );
+    case "pi":
+      return outcome === "failed" || (outcome === "completed" && !completed);
+    case "antigravity":
+    case "claude":
+      return outcome === "failed" || (outcome === "success" && !completed);
+    default:
+      return false;
+  }
+}
 export function cacheHitRate(t: Tokens) {
   const full =
     t.inclusiveInput ??
@@ -188,6 +216,10 @@ export const unpriced = (a: Attempt) =>
   a.transport !== "session_prompt" &&
   (((tokenTotal(a.tokens) ?? 0) > 0 && Boolean(modelName(a))) ||
     (a.outcome === "success" && TOOL_OPERATIONS.has(a.operation ?? "model")));
+
+/** Something was used, or is charged for. */
+export const metered = (a: Attempt) =>
+  Boolean(a.price || unpriced(a) || tokenTotal(a.tokens));
 
 /** What an attempt is counted under: its model, or the tool that was run. */
 export const modelOf = (a: Attempt) =>

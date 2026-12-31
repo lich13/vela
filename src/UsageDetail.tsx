@@ -3,7 +3,7 @@ import "./styles/usage-forms.css";
 import { Drawer, Facts, type Fact, type Steps } from "./Drawer";
 import UsageAttempt from "./UsageAttempt";
 import { promptTokens } from "./usage-format";
-import { interruption, unpriced } from "./usage-log-columns";
+import { failedRequest, interruption, unpriced } from "./usage-log-columns";
 import {
   clientName,
   compact,
@@ -211,6 +211,8 @@ export default function Detail({
         a={a}
         name={name}
         source={r.source}
+        failed={failedRequest(r)}
+        after={turn ? undefined : r.attempts.at(-2)?.transfer?.endedAt}
         // Only a request that came in with a handed-out key says so.
         route={r.entryKey ? [[tr`访问 Key`, keyName(r.entryKey)]] : []}
         technical={technicalOf(r, a)}
@@ -244,7 +246,14 @@ export default function Detail({
                     .filter(Boolean)
                     .join(" · ")}
                 </summary>
-                <UsageAttempt a={attempt} name={name} source={r.source} />
+                <UsageAttempt
+                  a={attempt}
+                  name={name}
+                  source={r.source}
+                  // Another was asked after it.
+                  failed={!turn}
+                  after={others[i - 1]?.transfer?.endedAt}
+                />
               </details>
             ))}
           </>

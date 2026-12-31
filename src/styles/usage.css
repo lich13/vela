@@ -51,6 +51,16 @@
   color: var(--muted);
 }
 
+.usage-time-button.is-set {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.usage-time-button.is-set > svg {
+  color: inherit;
+}
+
 /* --- What the page is narrowed to: quiet until something is chosen. */
 .usage-filters {
   display: flex;
@@ -118,12 +128,6 @@
 .usage-told {
   flex: none;
   margin: 0 var(--page) 8px;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-.usage-told.form-error {
-  color: var(--error);
 }
 
 /* --- What scrolls. */

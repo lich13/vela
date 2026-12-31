@@ -7,6 +7,7 @@ import {
   logTiming,
   generationSpeed,
   estimatedFirstToken,
+  failedRequest,
 } from "./usage-log-columns";
 import { modelRelation } from "./usage-format";
 import {
@@ -595,6 +596,35 @@ it("matches output tokens over total request time without a TTFT dependency", ()
     logSpeed({ ...attempt, tokens: { ...tokens, imageOutput: 10 } }),
   ).toBeNull();
 });
+it("counts as failed what the instance does", () => {
+  const failed = (
+    source: string,
+    outcome: string,
+    status: number | null = null,
+    completed = false,
+  ) =>
+    failedRequest({
+      source,
+      completed,
+      attempts: [{ ...attempt, outcome, status }],
+    } as UsageRecord);
+  expect(failed("proxy", "success", 200, true)).toBe(false);
+  expect(failed("proxy", "success", 101, true)).toBe(false);
+  // Its answer was good and stopped short.
+  expect(failed("proxy", "success", 200)).toBe(true);
+  expect(failed("proxy", "limited", 503)).toBe(true);
+  for (const outcome of ["rejected", "model_unavailable", "failure"])
+    expect(failed("proxy", outcome)).toBe(true);
+  // Given up by the client, or of an end nothing was seen of.
+  for (const outcome of ["cancelled", "unknown"])
+    expect(failed("proxy", outcome, 500)).toBe(false);
+  expect(failed("proxy", "success")).toBe(false);
+  expect(failed("pi", "failed")).toBe(true);
+  expect(failed("pi", "retried")).toBe(false);
+  expect(failed("claude", "failed")).toBe(true);
+  expect(failed("claude", "success", null, true)).toBe(false);
+  expect(failed("codex", "failed")).toBe(false);
+});
 it("classifies mapped and mismatched models", () => {
   const relation = (
     requestedModel: string | null,
@@ -640,6 +670,7 @@ it("notes the mapped and returned models under the model name", () => {
           client: "claude",
           source: "proxy",
           startedAt: 1,
+          completed: true,
           attempts: [
             {
               ...attempt,

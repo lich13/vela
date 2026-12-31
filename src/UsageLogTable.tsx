@@ -26,6 +26,7 @@ import { durationSeverity, firstTokenSeverity } from "./latency-health";
 import {
   cacheHitRate,
   columnVisible,
+  failedRequest,
   interruptionLabel,
   logTiming,
   estimatedTimeNote,
@@ -253,6 +254,7 @@ const UsageLogRow = memo(function UsageLogRow({
           {relation?.mapped ? a.requestedModel : model}
         </strong>
         <small className="usage-log-notes">
+          {failedRequest(r) && <span className="error">{tr`失败`}</span>}
           {!native && a.status != null && a.status >= 400 && (
             <span className="error">HTTP {a.status}</span>
           )}
@@ -392,6 +394,7 @@ export default function UsageLogTable({
   name,
   open,
   onMenu,
+  clear,
 }: {
   rows: UsageRecord[];
   /** The rows are yet to be read: none is then no answer. */
@@ -401,6 +404,8 @@ export default function UsageLogTable({
   name: (id: string | null) => string;
   open: (r: UsageRecord) => void;
   onMenu?: (event: MouseEvent, r: UsageRecord) => void;
+  /** Lets go of what they are narrowed by, where they are. */
+  clear?: () => void;
 }) {
   const columns = useMemo(
     () =>
@@ -459,7 +464,14 @@ export default function UsageLogTable({
         </tbody>
       </table>
       {rows.length === 0 && !unread && (
-        <div className="usage-empty">{tr`暂无请求`}</div>
+        <div className="usage-empty">
+          {clear ? tr`没有符合筛选条件的请求` : tr`暂无请求`}
+          {clear && (
+            <button type="button" className="text-button" onClick={clear}>
+              {tr`清除筛选`}
+            </button>
+          )}
+        </div>
       )}
     </>
   );

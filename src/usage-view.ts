@@ -35,9 +35,8 @@ export type UsageView = {
   /** Without one, the breakdown is in the order of what the chart counts. */
   sort: BreakdownSort | null;
   /**
-   * The row chosen among the curves. The providers of a host together are no
-   * provider the page can be narrowed to, so it is kept beside the filter and
-   * let go wherever the filter is set from outside the curves.
+   * The row chosen among the curves, which narrows nothing else: it is kept
+   * beside the filter, and let go wherever that is set.
    */
   curvePick: string;
   /** The saved Claude account whose quota is asked for; none is the one signed in. */
@@ -68,15 +67,31 @@ export const unfiltered = {
   status: "",
   curvePick: "",
 };
+/** The time the page is of unless told otherwise. */
+export const today = {
+  range: "today",
+  live: true,
+  slots: [] as Slot[],
+};
+/** Whether there is anything of what the tab shown goes by to let go. */
+export const narrowed = (
+  { tab, client, provider, model, operation, status, slots }: UsageView,
+  /** The key in force, and the range. */
+  { entryKey, range }: { entryKey: string; range: string },
+) =>
+  Boolean(client || provider) ||
+  range !== today.range ||
+  (tab === "requests" && status !== "") ||
+  // The curves know nothing of a request but its client and provider.
+  (tab !== "stability" &&
+    (Boolean(model || operation || entryKey) || slots.length > 0));
 export const initialView = (): UsageView => ({
   ...unfiltered,
+  ...today,
   tab: "overview",
   page: 1,
-  range: "today",
   from: local(Date.now() - 86_400_000),
   to: local(Date.now()),
-  live: true,
-  slots: [],
   metric: "cost",
   split: "model",
   table: false,
@@ -84,21 +99,30 @@ export const initialView = (): UsageView => ({
   claudeAccount: "",
 });
 
-/** What the chart and the breakdown can be split by, and are. */
+/**
+ * What the chart and the breakdown can be split by, and are: nothing the page
+ * is narrowed to one of, which there is nothing to tell apart in.
+ */
 export function splitsOf(
   view: UsageView,
-  { charted, keyed }: { charted: boolean; keyed: boolean },
+  {
+    charted,
+    keyed,
+    entryKey,
+  }: { charted: boolean; keyed: boolean; entryKey: string },
 ): { splits: TrendSplit[]; split: TrendSplit } {
-  const splits: TrendSplit[] = [
-    "model",
-    "provider",
-    // Of one platform there is nothing to tell apart, and sums alone do not.
-    ...(charted && !view.client ? (["client"] as const) : []),
-    ...(keyed ? (["entryKey"] as const) : []),
-  ];
+  const splits = (
+    [
+      ["model", !view.model],
+      ["provider", !view.provider],
+      // Sums alone tell nothing of it.
+      ["client", charted && !view.client],
+      ["entryKey", keyed && !entryKey],
+    ] as const
+  ).flatMap(([split, apart]) => (apart ? [split] : []));
   return {
     splits,
-    split: splits.includes(view.split) ? view.split : "model",
+    split: splits.includes(view.split) ? view.split : (splits[0] ?? "model"),
   };
 }
 export type UsageSpan = Pick<UsageFilter, "start" | "end">;

@@ -69,13 +69,7 @@ export default function UsageCostCalculator({
   const [entryKey, setEntryKey] = useState(filter.entryKey ?? "");
   const [from, setFrom] = useState(() => localSecond(filter.start ?? today()));
   const [to, setTo] = useState(() => localSecond(filter.end ?? Date.now()));
-  const [unitPrices, setUnitPrices] = useState<FiveTuple>([
-    "2",
-    "2",
-    "2",
-    "2",
-    "2",
-  ]);
+  const [unitPrices, setUnitPrices] = useState<FiveTuple>(["", "", "", "", ""]);
   const [result, setResult] = useState<
     (CostCalculation & { tokens: FiveTuple }) | null
   >(null);
@@ -125,6 +119,10 @@ export default function UsageCostCalculator({
     }
     if (start > end) {
       setError(tr`开始时间不能晚于结束时间`);
+      return;
+    }
+    if (unitPrices.some((price) => price === "")) {
+      setError(tr`请填写全部单价`);
       return;
     }
     setBusy(true);
