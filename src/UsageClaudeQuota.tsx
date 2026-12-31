@@ -4,9 +4,11 @@ import { Cost } from "./UsageUnpriced";
 import { date } from "./usage-format";
 import QuotaWindow, {
   formatRemainingPercent,
+  isOver,
   quotaTone,
   WindowStats,
 } from "./UsageQuotaWindow";
+import { usePeriodEnds } from "./official-quota";
 import {
   compact,
   numeric,
@@ -113,15 +115,14 @@ export default function UsageClaudeQuota({
   // is what it saved while that one was.
   const foreign = shown != null && !shown.current;
   const saved = quota?.stale === true || foreign;
-  const now = Date.now();
-  // A period nothing was used in yet has nothing left to run low, and a
-  // saved one that has ended says nothing of the one after it.
+  usePeriodEnds(windows.map((window) => window.resetsAt));
+  // A period nothing was used in yet has nothing left to run low, and one
+  // that has ended says nothing of the one after it.
   const lowest = windows.reduce<{
     window: ClaudeQuotaWindow;
     remaining: number;
   } | null>((least, window) => {
-    if (saved && window.resetsAt != null && window.resetsAt <= now)
-      return least;
+    if (isOver(window.resetsAt)) return least;
     const remaining = clamp(100 - window.usedPercent);
     return least && least.remaining <= remaining
       ? least

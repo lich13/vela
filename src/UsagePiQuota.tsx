@@ -2,6 +2,7 @@ import { said, tr } from "./i18n";
 import { date } from "./usage-format";
 import UsageFold from "./UsageFold";
 import { Cost } from "./UsageUnpriced";
+import { standing, usePeriodEnds, type QuotaPeriod } from "./official-quota";
 import QuotaWindow, {
   formatRemainingPercent,
   quotaTone,
@@ -12,13 +13,6 @@ import {
   type PiUsageQuota,
   type SessionUsage,
 } from "./usage-types";
-
-type Period = PiQuotaAccount["tracks"][number]["periods"][number];
-
-function remainingOf({ remaining }: Period): number | null {
-  const told = remaining == null ? NaN : Number(remaining);
-  return Number.isFinite(told) ? Math.max(0, Math.min(100, told)) : null;
-}
 
 /** Requests, tokens and their cost, of pi's sessions on this machine. */
 function UsageStats({ usage, title }: { usage: SessionUsage; title: string }) {
@@ -66,15 +60,15 @@ function LocalUsage({
   );
 }
 
-function QuotaPeriod({
+function PiPeriod({
   period,
   usage,
 }: {
-  period: Period;
+  period: QuotaPeriod;
   /** What pi's sessions sent the provider directly within the period. */
   usage?: SessionUsage | null;
 }) {
-  const remaining = remainingOf(period);
+  const remaining = standing(period).left;
   const bounds = period.bounds;
   return (
     <QuotaWindow
@@ -101,9 +95,10 @@ export default function UsagePiQuota({
 }: {
   quota: (PiUsageQuota & { error?: string }) | null;
 }) {
+  const accounts = quota?.accounts ?? [];
   const groups: { provider: string; label: string; accounts: PiQuotaAccount[] }[] =
     [];
-  for (const account of quota?.accounts ?? []) {
+  for (const account of accounts) {
     const group = groups.find((g) => g.provider === account.provider);
     if (group) group.accounts.push(account);
     else
@@ -113,12 +108,19 @@ export default function UsagePiQuota({
         accounts: [account],
       });
   }
+  usePeriodEnds(
+    accounts.flatMap((account) =>
+      account.tracks.flatMap((track) =>
+        track.periods.map((period) => period.bounds?.end),
+      ),
+    ),
+  );
   // The period with the least left, of whichever login.
-  const [lowest] = (quota?.accounts ?? [])
+  const [lowest] = accounts
     .flatMap((account) =>
       account.tracks.flatMap((track) =>
         track.periods.flatMap((period) => {
-          const remaining = remainingOf(period);
+          const remaining = standing(period).left;
           return remaining == null
             ? []
             : [{ remaining, of: account.name ?? account.providerLabel, period }];
@@ -196,7 +198,7 @@ export default function UsagePiQuota({
                 {periods.length > 0 && (
                   <div className="usage-claude-windows">
                     {periods.map(({ key, period, usage }) => (
-                      <QuotaPeriod key={key} period={period} usage={usage} />
+                      <PiPeriod key={key} period={period} usage={usage} />
                     ))}
                   </div>
                 )}

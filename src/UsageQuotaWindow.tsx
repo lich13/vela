@@ -12,6 +12,11 @@ export function quotaTone(
   return "healthy";
 }
 
+/** Whether a period that ends at `end` is over: what was read of it says
+ * nothing of the one under way. */
+export const isOver = (end: number | null | undefined) =>
+  end != null && end <= Date.now();
+
 export function formatRemainingPercent(value: number): string {
   const clamped = Math.max(0, Math.min(100, value));
   return `${clamped.toFixed(1)}%`;
@@ -104,13 +109,15 @@ export default function QuotaWindow({
   cost?: ReactNode;
   children?: ReactNode;
 }) {
-  const tone = remaining == null ? "unknown" : quotaTone(remaining);
+  const over = isOver(ends);
+  const left = over ? null : remaining;
+  const tone = left == null ? "unknown" : quotaTone(left);
   return (
     <div className="usage-ag-window usage-claude-window" data-tone={tone}>
       <div className="usage-ag-window-head">
         <span>
           {label}
-          {restartedAt != null && (
+          {restartedAt != null && !over && (
             <small
               title={tr`本周期曾提前重置，用量自 ${date(starts ?? restartedAt)} 起计`}
             >
@@ -128,13 +135,18 @@ export default function QuotaWindow({
           data-tone={tone}
           title={remainingTitle}
         >
-          {tr`剩余 ${remaining == null ? "—" : formatRemainingPercent(remaining)}`}
+          {over
+            ? tr`已重置`
+            : tr`剩余 ${left == null ? "—" : formatRemainingPercent(left)}`}
         </span>
         {cost}
       </div>
-      <RemainingBar label={label} remaining={remaining} tone={tone} />
+      <RemainingBar label={label} remaining={left} tone={tone} />
       <div className="usage-claude-window-foot">
-        <span>{used == null ? tr`未返回用量` : tr`已用 ${used.toFixed(1)}%`}</span>
+        <span>
+          {!over &&
+            (used == null ? tr`未返回用量` : tr`已用 ${used.toFixed(1)}%`)}
+        </span>
         <span>
           {ends == null
             ? tr`未返回重置时间`

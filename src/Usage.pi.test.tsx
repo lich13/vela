@@ -21,6 +21,7 @@ vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
 import Usage from "./Usage";
+import UsagePiQuota from "./UsagePiQuota";
 
 const group = { reasoningTokens: 0, costUsd: "0.5", sharePercent: 50 };
 const stats: PiUsageStats = {
@@ -73,7 +74,8 @@ const stats: PiUsageStats = {
   ],
 };
 const hour = 3_600_000;
-const at = Date.UTC(2026, 9, 8, 2);
+// Periods under way end after now.
+const at = Math.floor(Date.now() / hour) * hour;
 const login = (
   provider: string,
   providerLabel: string,
@@ -251,6 +253,20 @@ it("shows each login's quota under its provider and reads it again when pi's quo
   await waitFor(() =>
     expect(calls("get_pi_usage_quota").at(-1)![1]).toEqual({ refresh: true }),
   );
+});
+
+it("says a login's period that has ended was reset, and leaves it out of the least left", () => {
+  const [claude] = structuredClone(quota.accounts);
+  claude.tracks[0].periods[0] = {
+    label: "5H",
+    remaining: "1",
+    bounds: { kind: "range", start: at - 6 * hour, end: at - hour },
+  };
+  claude.tracks[0].periods[1].restartedAt = undefined;
+  render(<UsagePiQuota quota={{ accounts: [claude] }} />);
+  expect(screen.getByText("最低剩余 95.0% · 7D")).toBeInTheDocument();
+  expect(screen.getByText("已重置")).toBeInTheDocument();
+  expect(screen.queryByText("已用 99.0%")).not.toBeInTheDocument();
 });
 
 it("rebuilds pi's usage from the data sources", async () => {

@@ -4,7 +4,7 @@ import type { OfficialQuota } from "./bridge-contracts";
 import { live } from "./live";
 import { shortTime } from "./short-time";
 import type { TrayQuotaAccount } from "./usage-types";
-import { quotaTone } from "./UsageQuotaWindow";
+import { isOver, quotaTone } from "./UsageQuotaWindow";
 
 /**
  * What the accounts' own services were last heard to say of their quota,
@@ -31,7 +31,7 @@ export type QuotaPeriod = TrayQuotaAccount["tracks"][number]["periods"][number];
  */
 export function standing({ remaining, bounds }: QuotaPeriod) {
   const end = bounds?.end ?? null;
-  const over = end !== null && end <= Date.now();
+  const over = isOver(end);
   const told = over || remaining === null ? NaN : Number(remaining);
   const left = Number.isFinite(told) ? Math.max(0, Math.min(100, told)) : null;
   const tone = left === null ? "unknown" : quotaTone(left);
@@ -48,12 +48,12 @@ export function standing({ remaining, bounds }: QuotaPeriod) {
   } as const;
 }
 
-/** Draws again once the next of `periods` is over. Nobody is asked for it. */
-export function usePeriodEnds(periods: QuotaPeriod[]) {
+/** Draws again once the next of `ends` has come. Nobody is asked for it. */
+export function usePeriodEnds(ends: (number | null | undefined)[]) {
   const [, redraw] = useState(0);
-  const now = Date.now();
-  const ends = periods.map((period) => period.bounds?.end ?? 0);
-  const next = Math.min(...ends.filter((end) => end > now));
+  const next = Math.min(
+    ...ends.map((end) => (end == null || isOver(end) ? Infinity : end)),
+  );
   useEffect(() => {
     if (!Number.isFinite(next)) return;
     let timer: number;

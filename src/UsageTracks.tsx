@@ -1,12 +1,14 @@
 import { tr } from "./i18n";
 import { useState } from "react";
 import Speedometer from "./Speedometer";
+import { usePeriodEnds } from "./official-quota";
 import { date } from "./usage-format";
 import { idleRate, speedColors, useUsageSpeed } from "./usage-speed";
 import UsageFold from "./UsageFold";
 import { Cost } from "./UsageUnpriced";
 import {
   formatRemainingPercent,
+  isOver,
   quotaTone,
   RemainingBar,
   WindowStats,
@@ -19,6 +21,7 @@ import {
 } from "./usage-types";
 
 function windowRemainingPercent(w: AntigravityTrackWindow): number | null {
+  if (isOver(w.period?.end)) return null;
   const value = w.remainingPercent ?? w.period?.remainingPercent ?? null;
   return value != null && Number.isFinite(value)
     ? Math.max(0, Math.min(100, value))
@@ -47,7 +50,7 @@ function TrackWindowBlock({
   title: string;
   window: AntigravityTrackWindow;
 }) {
-  if (!w.period)
+  if (!w.period || isOver(w.period.end))
     return (
       <div className="usage-ag-window">
         <div className="usage-ag-window-head">
@@ -137,6 +140,12 @@ export default function UsageTracks({
   const account =
     accounts.find((a) => a.id === wanted) ??
     accounts.find((a) => a.id === currentAccountId);
+  usePeriodEnds(
+    (account?.tracks ?? []).flatMap((track) => [
+      track.burst5h.period?.end,
+      track.weekly7d.period?.end,
+    ]),
+  );
   const least = account && leastOf(account.tracks);
   return (
     <UsageFold

@@ -62,7 +62,7 @@ function Account({
       label: [track.name, period.label].map(said).filter(Boolean).join(" "),
     })),
   );
-  usePeriodEnds(periods.map(({ period }) => period));
+  usePeriodEnds(periods.map(({ period }) => period.bounds?.end));
   const name = account.name ?? tr`账号`;
   const line = (
     <>

@@ -228,6 +228,18 @@ it("runs explicit app history repair through the existing synchronization comman
   expect(changed).toHaveBeenCalledWith(state);
 });
 
+// Local times, so what is written of them reads the same in any zone.
+const localTime = (
+  ...parts: [number, number, number, number?, number?, number?]
+) => new Date(...parts).getTime();
+const weekStart = localTime(2026, 11, 5, 13, 59, 59);
+const weekEnd = localTime(2026, 11, 12, 13, 59, 59);
+const periodEnd = localTime(2026, 11, 9, 15);
+
+// The periods below are under way at this time.
+beforeEach(() => void vi.setSystemTime(localTime(2026, 11, 9, 12)));
+afterEach(() => void vi.useRealTimers());
+
 function buildStats(
   overrides: Partial<AntigravityUsageStats> = {},
 ): AntigravityUsageStats {
@@ -259,8 +271,8 @@ function buildStats(
             label: "Gemini",
             burst5h: {
               period: {
-                start: 1_760_000_000_000 - 5 * 3_600_000,
-                end: 1_760_000_000_000,
+                start: periodEnd - 5 * 3_600_000,
+                end: periodEnd,
                 remainingPercent: 74.5,
               },
               remainingPercent: 74.5,
@@ -272,8 +284,8 @@ function buildStats(
             },
             weekly7d: {
               period: {
-                start: 1_760_000_000_000 - 168 * 3_600_000,
-                end: 1_760_000_000_000,
+                start: periodEnd - 168 * 3_600_000,
+                end: periodEnd,
                 remainingPercent: 86.0,
               },
               remainingPercent: 86.0,
@@ -289,8 +301,8 @@ function buildStats(
             label: "Claude / GPT",
             burst5h: {
               period: {
-                start: 1_760_000_000_000 - 5 * 3_600_000,
-                end: 1_760_000_000_000,
+                start: periodEnd - 5 * 3_600_000,
+                end: periodEnd,
                 remainingPercent: 42.0,
               },
               remainingPercent: 42.0,
@@ -302,8 +314,8 @@ function buildStats(
             },
             weekly7d: {
               period: {
-                start: 1_760_000_000_000 - 168 * 3_600_000,
-                end: 1_760_000_000_000,
+                start: periodEnd - 168 * 3_600_000,
+                end: periodEnd,
                 remainingPercent: 68.5,
               },
               remainingPercent: 68.5,
@@ -1133,6 +1145,25 @@ it("a quota reported without a period says why in place of the period", () => {
   expect(card.queryByText("未获取当前周期")).not.toBeInTheDocument();
 });
 
+it("tells no figure of a track's period that has ended, nor names it as the least left", () => {
+  const base = buildStats();
+  const [gemini] = base.accounts[0].tracks;
+  const ended = {
+    ...gemini.burst5h.period!,
+    start: periodEnd - 10 * 3_600_000,
+    end: periodEnd - 5 * 3_600_000,
+  };
+  const account = {
+    ...base.accounts[0],
+    tracks: [{ ...gemini, burst5h: { ...gemini.burst5h, period: ended } }],
+  };
+  render(tracksOf({ accounts: [account] }));
+  const card = within(screen.getByLabelText(account.name));
+  expect(card.getByText("未获取当前周期")).toBeInTheDocument();
+  expect(card.getByText("最低剩余 86.0%")).toBeInTheDocument();
+  expect(card.queryByText(/74\.5%/)).not.toBeInTheDocument();
+});
+
 it("shows why the signed-in account was not read only while that account is the one shown", async () => {
   const user = userEvent.setup();
   const base = buildStats();
@@ -1235,13 +1266,6 @@ it("says nothing of thinking or savings that were not told", () => {
   // Its models are what the page's own table is split by.
   expect(within(mix).queryByRole("table")).not.toBeInTheDocument();
 });
-
-// Local times, so what is written of them reads the same in any zone.
-const localTime = (
-  ...parts: [number, number, number, number?, number?, number?]
-) => new Date(...parts).getTime();
-const weekStart = localTime(2026, 11, 5, 13, 59, 59);
-const weekEnd = localTime(2026, 11, 12, 13, 59, 59);
 
 function claudeQuota(
   overrides: Partial<ClaudeUsageQuota> = {},
@@ -1364,7 +1388,7 @@ it("names the Claude period with the least left and passes over one nothing was 
   );
 });
 
-it("leaves a saved Claude period that has ended out of the least left, and says when the rest were saved", () => {
+it("leaves a Claude period that has ended out of the least left, and says when the rest were saved", () => {
   const now = Date.now();
   const windows = [
     {
@@ -1400,9 +1424,11 @@ it("leaves a saved Claude period that has ended out of the least left, and says 
   expect(screen.getByRole("alert")).toHaveTextContent("Claude 登录已失效");
   expect(screen.getByRole("meter", { name: "当前 5h" })).toBeInTheDocument();
 
-  // Read just now, the periods are as Claude gave them.
+  // Nor is one that ended after it was read: it says so, and no figure of it.
   rerender(<UsageClaudeQuota quota={claudeQuota({ windows, updatedAt })} />);
-  expect(screen.getByText("最低剩余 1.0% · 当前 5h")).toBeInTheDocument();
+  expect(screen.getByText("最低剩余 60.0% · 当前 7d")).toBeInTheDocument();
+  expect(screen.getByText("已重置")).toBeInTheDocument();
+  expect(screen.queryByText("已用 99.0%")).not.toBeInTheDocument();
   expect(screen.queryByText(/更新于/)).not.toBeInTheDocument();
 });
 

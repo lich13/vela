@@ -74,7 +74,7 @@ export default function AccountQuota({
         label: [name, period.label].map(said).filter(Boolean).join(" "),
       })),
     );
-  usePeriodEnds(tracks.flat().map(({ period }) => period));
+  usePeriodEnds(tracks.flat().map(({ period }) => period.bounds?.end));
   const tightest = (periods: (typeof tracks)[number]) =>
     periods.reduce((least, next) => {
       const [kept, other] = [standing(least.period), standing(next.period)];
