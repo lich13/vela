@@ -33,9 +33,13 @@ export type Field = {
     | "list"
     | "map";
   options?: [string, string][];
+  /** What a text can be picked from; anything else can still be typed. */
+  suggest?: string[];
   override?: string[];
   /** What the client uses while the key is absent; shown beside "默认". */
   initial?: boolean | number | string;
+  /** An empty text is a value of its own; elsewhere emptying takes the key away. */
+  empty?: true;
   /** What a switch writes when it turns an absent key on; `true` unless given. */
   on?: "1";
   /**
@@ -221,12 +225,14 @@ export const fields: Record<string, Field[]> = {
       label: tr`提交署名`,
       path: ["attribution", "commit"],
       kind: "text",
+      empty: true,
       hint: tr`Git 提交说明末尾附加的署名文本；设为空字符串 "" 可关闭署名`,
     },
     {
       label: tr`PR 署名`,
       path: ["attribution", "pr"],
       kind: "text",
+      empty: true,
       hint: tr`拉取请求描述末尾附加的署名文本；设为空字符串 "" 可关闭署名`,
     },
     ...(

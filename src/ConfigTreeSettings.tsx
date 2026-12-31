@@ -26,9 +26,11 @@ import ConfigForm, {
   type Group,
 } from "./ConfigForm";
 import { fieldEntries } from "./ConfigJson";
+import ConfigModels from "./ConfigModels";
 import { leaf, nodeAt, type ConfigTreeNode, type Leaf } from "./config-tree";
 import { useTreePatches } from "./config-tree-patches";
 import Skeleton from "./Skeleton";
+import type { ClientId } from "./types";
 
 /** The groups of a file that are none of its keys. */
 const everything = ":all";
@@ -638,6 +640,7 @@ export default function ConfigTreeSettings({
   fields = {},
   tables = [],
   describe,
+  models,
   ...draft
 }: Parameters<typeof useTreePatches>[0] & {
   /** Curated settings: group → fields. */
@@ -646,6 +649,8 @@ export default function ConfigTreeSettings({
   tables?: NamedTables[];
   /** Optional Chinese description resolver for tree nodes and extra table keys. */
   describe?: PathDescriber;
+  /** The client whose models the fields that take one suggest. */
+  models?: ClientId;
 }) {
   const { tree: live, editing, unreadable, error } = useTreePatches(draft);
   const curated: Group[] = [
@@ -725,11 +730,13 @@ export default function ConfigTreeSettings({
             {!live ? (
               !unreadable && <Skeleton rows={6} label={tr`正在读取配置结构…`} />
             ) : group !== undefined && fields[group] ? (
-              <Settings
-                fields={fields[group]}
-                editing={editing}
-                inTree
-              />
+              <>
+                <Settings fields={fields[group]} editing={editing} inTree />
+                {models &&
+                  fields[group].some(({ kind }) => kind === "model") && (
+                    <ConfigModels clientId={models} />
+                  )}
+              </>
             ) : spec ? (
               <Tables key={group} spec={spec} tree={live} tab={tab} {...rest} />
             ) : live.kind === "table" ? (

@@ -355,11 +355,7 @@ export function JsonSettings({
     others?: (value: Document) => Entry[];
     /** Top-level keys the tree leaves out. */
     hidden?: (key: string, value: Json) => boolean;
-    children: (shown: {
-      group: string;
-      editing: Editing;
-      setError: (message: string) => void;
-    }) => ReactNode;
+    children: (shown: { group: string; editing: Editing }) => ReactNode;
   }) {
   const [error, setError] = useTransientError();
   let value: Document;
@@ -398,7 +394,7 @@ export function JsonSettings({
               {error}
             </p>
           )}
-          {fields[group!] && children({ group: group!, editing, setError })}
+          {fields[group!] && children({ group: group!, editing })}
           {group === advanced && (
             <JsonRoot
               value={value}

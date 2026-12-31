@@ -1,7 +1,5 @@
 import { tr } from "./i18n";
 import { useState } from "react";
-import { RefreshCw } from "lucide-react";
-import { command } from "./bridge";
 import {
   fields,
   managed,
@@ -24,8 +22,8 @@ import {
 } from "./config-descriptions";
 import { setting } from "./ConfigForm";
 import { JsonSettings } from "./ConfigJson";
+import ConfigModels from "./ConfigModels";
 import Rules, { ruleEntries } from "./ConfigRules";
-import { errorOf } from "./types";
 
 const rules: Omit<Parameters<typeof Rules>[0], "editing" | "tools"> = {
   path: ["permissions"],
@@ -39,6 +37,8 @@ const rules: Omit<Parameters<typeof Rules>[0], "editing" | "tools"> = {
   ],
 };
 const environment = "environment";
+/** The names Claude Code itself has for models. */
+const aliases = ["opus", "sonnet", "haiku", "opusplan"];
 const forms: Record<string, Field[]> = { ...fields, [environment]: [] };
 function Environment({ editing }: { editing: Editing }) {
   const [name, setName] = useState("");
@@ -169,29 +169,6 @@ export default function ClaudeSettings({
   onChange: (text: string) => void;
   guarded: boolean;
 }) {
-  const [models, setModels] = useState<string[]>([]),
-    [loading, setLoading] = useState(false);
-  const loadModels = async (setError: (message: string) => void) => {
-    setLoading(true);
-    setError("");
-    try {
-      const gateway = await command("get_gateway", {
-        clientId: "claude",
-      });
-      const id = gateway.selected ?? gateway.providers[0]?.id;
-      if (!id) throw new Error(tr`请先添加 Claude 供应商`);
-      const list = await command("list_provider_models", {
-        clientId: "claude",
-        providerId: id,
-        force: true,
-      });
-      setModels(list.models);
-    } catch (e) {
-      setError(errorOf(e).message);
-    } finally {
-      setLoading(false);
-    }
-  };
   return (
     <JsonSettings
       label={tr`Claude 配置分组`}
@@ -213,27 +190,15 @@ export default function ClaudeSettings({
       describe={describeClaudePath}
       fieldFor={claudeTreeField}
     >
-      {({ group, editing, setError }) => (
+      {({ group, editing }) => (
         <>
-          <datalist id="claude-models">
-            {[
-              ...new Set(["opus", "sonnet", "haiku", "opusplan", ...models]),
-            ].map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
           <Settings fields={forms[group]} editing={editing} />
-          {group === "model" && (
-            <button
-              type="button"
-              className="text-button"
-              disabled={loading}
-              onClick={() => void loadModels(setError)}
-            >
-              <RefreshCw size={14} className={loading ? "spin" : ""} />
-              {tr`读取模型`}
-            </button>
-          )}
+          {/* The variables take models too, with nothing to read them by there. */}
+          <ConfigModels
+            clientId="claude"
+            aliases={aliases}
+            readable={group === "model"}
+          />
           {group === "permissions" && (
             <Rules
               editing={editing}

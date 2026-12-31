@@ -1220,3 +1220,25 @@ it("右键菜单只对表单能删的项给出删除，凭据和特殊值不给�
     expect(askMenu(row(name))).toEqual(["复制键名", "在原文中定位"]);
   shutMenu();
 });
+
+it("清空精选字段就去掉该键，字段留在原处可以接着填；结构树里的清空仍写空文本", async () => {
+  const without = (node: ConfigTreeNode) => edited(node, ["name"], null);
+  trees = { base, "base+": without(base) };
+  const user = userEvent.setup();
+  render(<Host />);
+  const input = await screen.findByLabelText("名称");
+  await user.clear(input);
+  await waitFor(() => expect(patches()).toEqual([[["name"], null]]));
+  // The tree without the key has come back by now.
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "名称恢复默认" })).toBeDisabled(),
+  );
+  expect(input).toHaveFocus();
+  await user.keyboard("next");
+  expect(input).toHaveValue("next");
+  await waitFor(() => expect(patches().at(-1)).toEqual([["name"], "next"]));
+
+  await user.click(screen.getByRole("button", { name: "全部设置" }));
+  fireEvent.change(screen.getByLabelText("name"), { target: { value: "" } });
+  await waitFor(() => expect(patches().at(-1)).toEqual([["name"], ""]));
+});

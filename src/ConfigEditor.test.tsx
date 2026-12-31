@@ -566,7 +566,10 @@ it("结构树在本机读取和修改，所选实例只读写文件", async () =
       expectedRevision: "r1",
     }),
   );
-  expect(new Set(names())).toEqual(new Set(["read_config", "save_config"]));
+  // The models the form suggests are the ones of the instance shown too.
+  expect(new Set(names())).toEqual(
+    new Set(["read_config", "get_gateway_models", "save_config"]),
+  );
   expect(new Set(mocks.local.mock.calls.map(([name]) => name))).toEqual(
     new Set(["read_config_tree", "patch_config_tree"]),
   );
@@ -1155,5 +1158,67 @@ it("opens the source on the setting it is asked for, and on nothing once it is o
   await user.click(screen.getByRole("button", { name: "JSON" }));
   expect(await screen.findByLabelText("JSON 编辑器")).not.toHaveAttribute(
     "data-at",
+  );
+});
+
+it("清空的字段不失焦直接保存，也已从文件里去掉", async () => {
+  const u = userEvent.setup();
+  mount();
+  const model = await screen.findByLabelText("默认模型");
+  await u.clear(model);
+  expect(model).toHaveFocus();
+  fireEvent.keyDown(model, { key: "s", ctrlKey: true });
+  await waitFor(() => expect(calls("save_config")).toHaveLength(1));
+  expect(JSON.parse(doc.text)).toEqual({
+    model: "old",
+    env: { ANTHROPIC_AUTH_TOKEN: "fixture-secret" },
+    future: 0,
+  });
+});
+
+it("Codex 的模型和推理强度带候选，仍可手填", async () => {
+  localStorage.setItem("vela.client", "codex");
+  mocks.command.mockImplementation(async (name, args) => {
+    if (name === "read_config")
+      return {
+        ...doc,
+        clientId: "codex",
+        path: "/fixture/config.toml",
+        text: "",
+      };
+    if (name === "get_gateway_models")
+      return { clientId: args.clientId, models: [{ id: "fixture-model" }] };
+  });
+  mocks.local.mockImplementation(async (name, args) =>
+    name === "read_config_tree"
+      ? { kind: "table", entries: [] }
+      : `${args.path[0]} = ${JSON.stringify(args.value)}\n`,
+  );
+  mount();
+  const options = (label: string) =>
+    [...(screen.getByLabelText(label) as HTMLInputElement).list!.options].map(
+      ({ value }) => value,
+    );
+  await screen.findByLabelText("模型");
+  await waitFor(() => expect(options("模型")).toEqual(["fixture-model"]));
+  expect(calls("get_gateway_models")).toEqual([
+    ["get_gateway_models", { clientId: "codex" }],
+  ]);
+  expect(options("审查模型")).toEqual(["fixture-model"]);
+  expect(options("推理强度")).toContain("xhigh");
+  expect(
+    screen.queryByRole("button", { name: "读取模型" }),
+  ).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("推理强度"), {
+    target: { value: "fixture-effort" },
+  });
+  await waitFor(() =>
+    expect(mocks.local).toHaveBeenCalledWith(
+      "patch_config_tree",
+      expect.objectContaining({
+        path: ["model_reasoning_effort"],
+        value: "fixture-effort",
+      }),
+    ),
   );
 });

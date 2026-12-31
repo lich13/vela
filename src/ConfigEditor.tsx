@@ -281,6 +281,7 @@ function Editor({
               describe={
                 clientId === "codex" ? describeCodexPath : describeGrokPath
               }
+              models={clientId === "codex" ? "codex" : undefined}
               guarded={doc?.guarded}
               controlRef={file.treeControl}
               onPendingChange={file.setTreePending}

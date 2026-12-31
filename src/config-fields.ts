@@ -1,6 +1,6 @@
 import { sense, tr } from "./i18n";
 import type { Field } from "./claude-settings";
-import type { ConfigClientId } from "./types";
+import { EFFORT_ORDER, type ConfigClientId } from "./types";
 
 // One switcher order for every config view, including the DSH editor.
 export const configClients: readonly ConfigClientId[] = [
@@ -113,19 +113,20 @@ export const codexFields: Record<string, Field[]> = {
     {
       label: tr`模型`,
       path: ["model"],
-      kind: "text",
+      kind: "model",
       hint: tr`默认对话与编码使用的模型 ID`,
     },
     {
       label: tr`审查模型`,
       path: ["review_model"],
-      kind: "text",
+      kind: "model",
       hint: tr`执行 /review 代码审查时单独使用的模型 ID`,
     },
     {
       label: tr`推理强度`,
       path: ["model_reasoning_effort"],
       kind: "text",
+      suggest: EFFORT_ORDER,
       hint: tr`控制模型思考深度，取模型支持的值，如 low、medium、high、xhigh`,
     },
     {
