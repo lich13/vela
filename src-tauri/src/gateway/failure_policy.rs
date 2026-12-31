@@ -1387,6 +1387,11 @@ fn quota_message(text: &str) -> bool {
     super::failure_rules::QUOTA_WORDS
         .iter()
         .any(|s| text.contains(s))
+        // New API names the window of a subscription: `(limit 5h reached)`.
+        || (text.contains("subscription quota insufficient")
+            && text
+                .split_once("(limit ")
+                .is_some_and(|(_, limit)| limit.contains(" reached)")))
 }
 fn rpm_message(text: &str) -> bool {
     let s = text.to_ascii_lowercase();

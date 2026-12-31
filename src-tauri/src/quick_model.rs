@@ -937,8 +937,7 @@ pub(crate) fn derive_quota_card(quota: Option<&QuotaView>, now_secs: u64) -> Quo
         sub_name.or_else(|| (subs.len() > 1).then(|| format!("{} 个套餐", subs.len())));
 
     let repeated_sub_summary = quota.is_some_and(|q| {
-        q.source.as_deref() == Some("sub2api")
-            && subs.len() == 1
+        subs.len() == 1
             && !subs[0].plans.is_empty()
             && q.plans
                 .first()

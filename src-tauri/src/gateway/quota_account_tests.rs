@@ -9,6 +9,9 @@ const STATUS: &str =
     r#"{"success":true,"data":{"quota_per_unit":500000,"quota_display_type":"USD"}}"#;
 const KEY: &str = r#"{"code":true,"data":{"object":"token_usage","unlimited_quota":true,"total_available":100000000,"total_used":100000}}"#;
 
+fn missing() -> Response<super::WireBody> {
+    Response::builder().status(404).body(full("{}")).unwrap()
+}
 fn save_account(g: &Gateway, t: &tempfile::TempDir, token: Option<&str>, base: Option<&str>) {
     let p = &g.view().providers[0];
     update(
@@ -67,6 +70,7 @@ async fn account_balance_uses_separate_credentials_and_keeps_key_quota_secondary
                     assert_eq!(auth, Some("Bearer upstream-fixture-token"));
                     serde_json::json!({"code":true,"data":{"object":"token_usage","unlimited_quota":unlimited,"total_available":100000,"total_used":50000,"total_granted":150000}}).to_string()
                 }
+                "/site/api/subscription/self" => return missing(),
                 _ => panic!("unexpected query endpoint"),
             };
             Response::new(full(body))
@@ -101,6 +105,7 @@ async fn account_balance_remains_successful_when_optional_key_query_fails() {
                 match req.uri().path() {
                     "/api/user/self" => Response::new(full(ACCOUNT)),
                     "/api/status" => Response::new(full(STATUS)),
+                    "/api/subscription/self" => missing(),
                     "/api/usage/token/" => Response::builder()
                         .status(status)
                         .header("retry-after", "60")
@@ -123,9 +128,113 @@ async fn account_balance_remains_successful_when_optional_key_query_fails() {
         if status == 429 {
             assert!(q.retry_at.is_some());
             g.query_quota(&id, true).await.unwrap();
-            assert_eq!(hits.load(Ordering::SeqCst), 3);
+            assert_eq!(hits.load(Ordering::SeqCst), 4);
         }
     }
+}
+
+#[tokio::test]
+async fn a_spent_window_rests_its_provider_until_it_starts_over_or_has_room_again() {
+    let used = Arc::new(AtomicUsize::new(24_700_000));
+    let began = quota::now() - 600;
+    let (spent, asked) = (used.clone(), Arc::new(AtomicUsize::new(0)));
+    let turned_away = asked.clone();
+    let first = server(move |req| {
+        let used = spent.load(Ordering::SeqCst);
+        let turned_away = turned_away.clone();
+        async move {
+            let auth = req.headers().get("authorization").and_then(|h| h.to_str().ok());
+            let body = match req.uri().path() {
+                "/api/user/self" => ACCOUNT.to_owned(),
+                "/api/status" => STATUS.to_owned(),
+                "/api/usage/token/" => KEY.to_owned(),
+                "/api/subscription/self" => {
+                    assert_eq!(auth, Some("Bearer fixture-account-access-token"));
+                    serde_json::json!({"success": true, "data": {
+                        "billing_preference": "subscription_first",
+                        "subscriptions": [{"subscription": {
+                            "plan_id": 2, "status": "active", "amount_total": 0,
+                            "quota_limit_usage": [{
+                                "key": "custom:18000", "used": used,
+                                "window_start": began, "window_end": began + 18_000,
+                            }],
+                        }}],
+                    }})
+                    .to_string()
+                }
+                "/api/subscription/plans" => serde_json::json!({"success": true, "data": [
+                    {"plan": {"id": 2, "title": "Fixture Pro", "quota_limits": [
+                        {"period": "custom", "custom_seconds": 18_000, "amount": 25_000_000},
+                    ]}},
+                ]})
+                .to_string(),
+                "/v1/responses" => {
+                    turned_away.fetch_add(1, Ordering::SeqCst);
+                    return Response::builder()
+                        .status(403)
+                        .header("content-type", "application/json")
+                        .body(full(r#"{"error":{"message":"Subscription quota is insufficient or no subscription is configured: subscription quota insufficient, need=648068 (limit 5h reached) (request id: fixture)","type":"new_api_error"}}"#))
+                        .unwrap();
+                }
+                _ => panic!("unexpected query endpoint"),
+            };
+            Response::new(full(body))
+        }
+    })
+    .await;
+    let second = server(|_| async { Response::new(full("backup-ok")) }).await;
+    let (t, g) = fixture(vec![
+        format!("http://127.0.0.1:{first}/v1"),
+        format!("http://127.0.0.1:{second}/v1"),
+    ])
+    .await;
+    save_account(&g, &t, Some(ACCOUNT_TOKEN), None);
+    update(
+        &g,
+        &t,
+        Edit::Mode {
+            mode: "auto".into(),
+        },
+    );
+    start(&g, &t).await;
+    let ask = || async {
+        let response = request(
+            &g,
+            "/v1/responses",
+            br#"{"model":"fixture-model","input":"hi"}"#.to_vec(),
+            vec![("content-type", "application/json")],
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+    };
+    ask().await;
+    let health = || g.view().providers[0].health.clone();
+    let ends = Duration::from_secs(5);
+    tokio::time::timeout(ends, async {
+        while health().retry_in <= 300 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the rest did not follow the window");
+    let left = began + 18_000 - quota::now();
+    assert!((left..=left + 6).contains(&health().retry_in));
+    let quota = g.view().providers[0].quota.clone().unwrap();
+    assert_eq!(quota.plans[0].name, "Fixture Pro");
+    assert_eq!(quota.plans[0].remaining, Some(0.6));
+    assert_eq!(quota.plans[1].name, "账户余额");
+    assert_eq!(quota.subscriptions[0].plans[0].unit, "USD");
+    ask().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+    // The user had the site start it over early.
+    used.store(0, Ordering::SeqCst);
+    let id = g.view().providers[0].id.clone();
+    g.query_quota(&id, true).await.unwrap();
+    assert!(health().available);
+    ask().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    g.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -147,6 +256,7 @@ async fn account_failures_preserve_old_balance_and_honor_backoff() {
                     "/api/user/self" => Response::new(full(ACCOUNT)),
                     "/api/status" => Response::new(full(STATUS)),
                     "/api/usage/token/" => Response::new(full(KEY)),
+                    "/api/subscription/self" => missing(),
                     _ => panic!("unexpected query endpoint"),
                 }
             }
@@ -184,6 +294,7 @@ async fn account_network_failure_keeps_the_last_balance() {
             "/api/user/self" => ACCOUNT,
             "/api/status" => STATUS,
             "/api/usage/token/" => KEY,
+            "/api/subscription/self" => return missing(),
             _ => panic!("unexpected query endpoint"),
         }))
     })
@@ -220,6 +331,7 @@ async fn replacing_account_credentials_rejects_an_old_inflight_balance() {
                 }
                 "/api/status" => STATUS,
                 "/api/usage/token/" => KEY,
+                "/api/subscription/self" => return missing(),
                 _ => panic!("unexpected query endpoint"),
             };
             Response::new(full(body))
@@ -250,6 +362,7 @@ async fn account_credentials_persist_clear_and_invalidate_cache_without_leaking_
             "/api/user/self" => ACCOUNT,
             "/api/status" => STATUS,
             "/api/usage/token/" => KEY,
+            "/api/subscription/self" => return missing(),
             _ => panic!("unexpected query endpoint"),
         }))
     })

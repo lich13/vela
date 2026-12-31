@@ -121,7 +121,16 @@ impl quota::QuotaView {
             return None;
         }
         let spent = matches!(self.key_status.as_deref(), Some("额度用尽" | "余额不足"));
-        let limited = || self.plans.iter().filter(|p| !p.unlimited);
+        // Requests charged to a subscription leave the balance as it is.
+        let subscribed = self
+            .plans
+            .iter()
+            .any(|p| p.kind == Some(quota::PlanKind::Subscription));
+        let limited = || {
+            self.plans.iter().filter(|p| {
+                !p.unlimited && !(subscribed && p.kind == Some(quota::PlanKind::Balance))
+            })
+        };
         let percent = limited()
             .filter_map(|p| Some((p.used?, p.total.filter(|total| *total > 0.)?)))
             .map(|(used, total)| ((total - used) / total * 100.).clamp(0., 100.))
