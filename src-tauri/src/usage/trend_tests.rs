@@ -270,6 +270,52 @@ fn the_time_before_is_as_long_and_known_only_after_the_first_record() {
 }
 
 #[test]
+fn a_day_at_most_is_told_beside_the_same_hours_of_the_day_before() {
+    let (_dir, mut db) = store();
+    let day = |back: i64, hour| local_boundary(AT, -back, hour);
+    let rows = [
+        one("long ago", day(9, 9)),
+        one("the morning before", day(1, 9)),
+        one("the evening before", day(1, 20)),
+        one("the morning", day(0, 9)),
+    ];
+    db.write_batch(&rows, None).unwrap();
+    let before = |start: i64, end: i64| {
+        let trend = db.trend(&between(start, end), Split::Model).unwrap();
+        (trend.previous.map(|t| t.requests), trend.previous_span)
+    };
+    // Today until noon: what the evening before came to is not in it.
+    assert_eq!(
+        before(day(0, 0), day(0, 12)),
+        (Some(1), Some((day(1, 0), day(1, 12))))
+    );
+    // A day long, whether its last moment is the first of the next or not.
+    for end in [day(0, 12), day(0, 12) - 1] {
+        assert_eq!(
+            before(day(1, 12), end),
+            (Some(1), Some((day(2, 12), day(1, 12) - 1)))
+        );
+    }
+    // Over midnight.
+    assert_eq!(
+        before(day(1, 22), day(0, 10)),
+        (Some(1), Some((day(2, 22), day(1, 10))))
+    );
+    assert_eq!(
+        before(day(0, 18), day(-1, 6)),
+        (Some(1), Some((day(1, 18), day(0, 6))))
+    );
+    // Longer than a day, it is as long a time right before.
+    assert_eq!(
+        before(day(1, 0), day(0, 12)),
+        (Some(0), Some((day(1, 0) - 36 * HOUR - 1, day(1, 0) - 1)))
+    );
+    // Nothing is known of the same hours, though something is of later ones.
+    assert_eq!(before(day(8, 0), day(8, 12)).0, Some(1));
+    assert_eq!(before(day(9, 10), day(9, 20)), (None, None));
+}
+
+#[test]
 fn a_list_may_go_by_any_attempt_of_a_request() {
     let (_dir, mut db) = store();
     let at = local_boundary(AT, 0, 9);
