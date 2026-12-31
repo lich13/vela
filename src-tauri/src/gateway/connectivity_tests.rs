@@ -2,7 +2,8 @@
 //! the network back.
 use super::*;
 use crate::events::{Change, Reason};
-use crate::gateway::test_support::{form, free_port, told};
+use crate::gateway::test_support::{form, free_port, told, until};
+use crate::notice::State;
 use std::sync::atomic::AtomicBool;
 
 const MESSAGE: &[u8] = br#"{"id":"msg_fixture","type":"message","model":"claude-fixture","stop_reason":"end_turn","content":[{"type":"text","text":"complete"}],"usage":{"input_tokens":5,"output_tokens":3}}"#;
@@ -392,13 +393,17 @@ async fn a_provider_waited_for_at_two_addresses_is_waited_for_until_neither_is()
         let links = &f.gateway.0.links;
         let down = |port| links.down(&format!("{id}\nhttp://127.0.0.1:{port}/v1"));
         assert!(down(before) && down(after));
-        let server = if back {
-            Some(upstream(before, Arc::default(), false).await)
+        // It has gone on for long enough to be told of.
+        let long = std::time::Instant::now() + Duration::from_secs(60);
+        let events = f.gateway.0.diagnostics.lock().clone().unwrap();
+        events.notices().settle_at(long, &[]);
+        let mut servers = Vec::new();
+        if back {
+            servers.push(upstream(before, Arc::default(), false).await);
         } else {
             // Sent again, it goes to the address there is now.
             assert!(f.gateway.cancel_wait(&view.pending_requests[0].request_id));
-            None
-        };
+        }
         tokio::time::timeout(LONG, async {
             while down(before) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -408,20 +413,19 @@ async fn a_provider_waited_for_at_two_addresses_is_waited_for_until_neither_is()
         .expect("the first address was still waited for");
         // Long enough for its end to have been told.
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(down(after) && stands(&f), "{back}");
-        f.stop().await;
-        first.await.unwrap();
-        second.await.unwrap();
+        assert!(down(after), "{back}");
+        events
+            .notices()
+            .settle_at(long + Duration::from_secs(60), &[]);
+        let hold = crate::notice::Reason::NetworkHold;
+        assert_eq!(told(&f.gateway), [(hold, State::Raised)], "{back}");
+        servers.push(upstream(after, Arc::default(), false).await);
+        assert!(first.await.unwrap().contains("complete"));
+        assert!(second.await.unwrap().contains("complete"));
         released(&f).await;
-        tokio::time::timeout(LONG, async {
-            while stands(&f) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the outage was still to be told of");
-        assert_eq!(told(&f.gateway), []);
-        if let Some(server) = server {
+        until(|| told(&f.gateway) == [(hold, State::Cleared)]).await;
+        f.stop().await;
+        for server in servers {
             server.abort();
         }
     }

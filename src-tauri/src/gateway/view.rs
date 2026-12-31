@@ -239,16 +239,14 @@ impl Gateway {
             .iter()
             .any(|request| request.received_bytes.is_some())
     }
-    /// What the client's requests are at, where it has any that are not
-    /// answered yet.
+    /// What the client's requests are at, where it has any whose response has
+    /// not ended yet. Those the user can still cancel are not all: one with
+    /// output on its way to the client is no longer among them.
     pub fn under_way(&self) -> Option<crate::notice::UnderWay> {
-        let pending = self.0.pending_requests.view();
-        (!pending.is_empty()).then(|| crate::notice::UnderWay {
-            client: self.0.client,
-            receiving: pending
-                .iter()
-                .any(|request| request.received_bytes.is_some()),
-        })
+        let client = self.0.client;
+        let receiving = self.receiving_response() || self.0.registry.freeze.answering(client);
+        let any = receiving || !self.0.pending_requests.view().is_empty();
+        any.then_some(crate::notice::UnderWay { client, receiving })
     }
     /// Whether a circuit counts down to when it may recover. One that only a
     /// reset opens has no end to count down to.

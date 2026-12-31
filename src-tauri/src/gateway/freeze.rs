@@ -232,6 +232,13 @@ impl Gate {
             .iter()
             .any(|v| v.frozen || v.resume_at.is_some())
     }
+    /// Whether a response goes to `client`, up to its end.
+    pub fn answering(&self, client: ClientId) -> bool {
+        let s = self.0.state.lock();
+        s.requests.values().any(|r| {
+            r.scope == index(client) && matches!(r.phase, Phase::Streaming | Phase::Finishing)
+        })
+    }
     pub fn subscribe(&self) -> watch::Receiver<()> {
         self.0.changes.subscribe()
     }

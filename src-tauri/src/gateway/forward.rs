@@ -2035,7 +2035,7 @@ impl Exchange<'_> {
                 };
                 protocol.finish(Some(101), ended);
                 if protocol.succeeded() {
-                    g.persist_success(&provider_for_tunnel).await;
+                    g.persist_success(&provider_for_tunnel, true).await;
                 }
                 permits.neutral(&cfg);
             }

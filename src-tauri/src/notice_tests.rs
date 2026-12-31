@@ -174,6 +174,26 @@ fn a_response_being_received_is_waited_for_but_not_forever() {
     );
 }
 
+/// Not even as it fails once more is it told of what was kept back so far.
+#[test]
+fn one_more_failure_does_not_go_ahead_of_a_response_being_received() {
+    let notices = named();
+    let mut heard = notices.subscribe();
+    notices.follow(&failure());
+    for standing in notices.0.kept.lock().standing.values_mut() {
+        standing.due = Some(Instant::now());
+    }
+    meanwhile(&notices, Duration::ZERO, true);
+    notices.follow(&failure());
+    meanwhile(&notices, Duration::ZERO, true);
+    assert_eq!(said(&mut heard), []);
+    meanwhile(&notices, Duration::ZERO, false);
+    assert_eq!(
+        said(&mut heard),
+        [(Reason::RequestFailed, State::Raised, 2)]
+    );
+}
+
 #[test]
 fn a_request_tried_again_and_again_is_told_of_after_five_minutes() {
     for action in [Action::RetryingSame, Action::Waiting, Action::Reconnecting] {
@@ -229,6 +249,17 @@ fn a_request_its_client_gave_up_on_is_not_told_of() {
     later(&notices, WINDOW * 2);
     assert_eq!(said(&mut heard), []);
     assert!(!notices.any());
+
+    // Nor where its client was given an error once before, long ago.
+    notices.follow(&failure());
+    later(&notices, LASTING);
+    assert_eq!(sent(&mut heard).len(), 1);
+    for standing in notices.0.kept.lock().standing.values_mut() {
+        standing.last = standing.last.checked_sub(WINDOW).unwrap();
+    }
+    notices.follow(&followed_by(Action::RetryingSame));
+    later(&notices, WINDOW);
+    assert_eq!(said(&mut heard), []);
 }
 
 #[test]
@@ -309,7 +340,7 @@ fn a_connection_that_failed_waits_to_be_held_and_the_wait_is_told_of_in_its_plac
     let notices = named();
     let mut heard = notices.subscribe();
     let down = || notices.follow(&record(Told::NetworkHold, Action::Waiting, None));
-    let restored = || notices.follow(&record(Told::NetworkRestored, Action::RetryingSame, None));
+    let restored = || notices.released(CLIENT, PROVIDER, true);
     notices.follow(&unconnected());
     down();
     // Back within a minute, it is no news: what waited was sent again.
@@ -325,6 +356,10 @@ fn a_connection_that_failed_waits_to_be_held_and_the_wait_is_told_of_in_its_plac
     notices.follow(&unconnected());
     later(&notices, LASTING);
     later(&notices, LASTING + AGAIN);
+    // What the provider answers at another address does not end it.
+    notices.succeeded(CLIENT, PROVIDER);
+    later(&notices, LASTING + WELL_FOR);
+    assert!(notices.any());
     restored();
     assert_eq!(
         said(&mut heard),
@@ -337,13 +372,13 @@ fn a_connection_that_failed_waits_to_be_held_and_the_wait_is_told_of_in_its_plac
     // With nobody left waiting for it there is nothing to tell. One told of
     // before stands until the network is back, or another answers.
     down();
-    notices.released(CLIENT, PROVIDER);
+    notices.released(CLIENT, PROVIDER, false);
     later(&notices, LASTING);
     assert_eq!(said(&mut heard), []);
     for back in [true, false] {
         down();
         later(&notices, LASTING);
-        notices.released(CLIENT, PROVIDER);
+        notices.released(CLIENT, PROVIDER, false);
         if back {
             restored();
         } else {
@@ -364,7 +399,7 @@ fn a_connection_that_failed_waits_to_be_held_and_the_wait_is_told_of_in_its_plac
     let failed = unconnected();
     notices.follow(&failed);
     notices.gave_up(&failed);
-    notices.released(CLIENT, PROVIDER);
+    notices.released(CLIENT, PROVIDER, false);
     assert_eq!(said(&mut heard), []);
     later(&notices, LASTING);
     let told = sent(&mut heard);
@@ -441,6 +476,41 @@ fn a_key_turned_down_is_told_of_at_once_and_again_when_no_other_provider_helped(
     notices.succeeded(CLIENT, PROVIDER);
     later(&notices, WELL_FOR);
     assert_eq!(said(&mut heard), [(Reason::KeyRejected, State::Cleared, 1)]);
+}
+
+/// Endless mode waits for the quota: that is told of like any request that is
+/// tried again and again.
+#[test]
+fn a_refusal_that_is_waited_out_is_told_of_once_that_takes_long() {
+    let refused = |action| record(Told::RateLimit, action, Some(ErrorBasis::QuotaExhausted));
+    let spent = Some((now_secs() + 3_600, Some(Window::FiveHours)));
+    let notices = named();
+    let mut heard = notices.subscribe();
+    notices.follow(&refused(Action::RetryingSame));
+    notices.quota_window(CLIENT, PROVIDER, spent);
+    meanwhile(&notices, WINDOW - SECOND, false);
+    assert_eq!(said(&mut heard), []);
+    notices.succeeded(CLIENT, PROVIDER);
+    assert!(!notices.any());
+
+    notices.follow(&refused(Action::RetryingSame));
+    meanwhile(&notices, WINDOW, false);
+    assert_eq!(
+        said(&mut heard),
+        [(Reason::QuotaExhausted, State::Raised, 1)]
+    );
+
+    // One that is given up is told of like any other.
+    let notices = named();
+    let mut heard = notices.subscribe();
+    let tried = refused(Action::RetryingSame);
+    notices.follow(&tried);
+    notices.gave_up(&tried);
+    later(&notices, ASKED);
+    assert_eq!(
+        said(&mut heard),
+        [(Reason::QuotaExhausted, State::Raised, 1)]
+    );
 }
 
 #[test]
@@ -598,6 +668,14 @@ fn a_provider_that_is_gone_takes_what_stood_against_it_along() {
         ]
     );
     assert_eq!(names(&over), ["Fixture", "Fixture"]);
+    // Whoever did not listen is told so however often they are edited since.
+    without();
+    assert_eq!(said(&mut heard), []);
+    let since = Since {
+        run: Some(notices.run().into()),
+        seq: 3,
+    };
+    assert_eq!(notices.missed(&since).notices.len(), 2);
     // Requests fail still, until another provider answers them.
     assert!(notices.any());
     notices.succeeded(CLIENT, BACKUP);

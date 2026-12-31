@@ -336,8 +336,8 @@ pub(super) async fn relay(relay: Relay) {
             )
             .await;
         }
-        if protocol.succeeded() && lasting {
-            g.persist_success(&route.provider).await;
+        if protocol.succeeded() {
+            g.persist_success(&route.provider, lasting).await;
         }
         return;
     }
@@ -575,8 +575,8 @@ pub(super) async fn relay(relay: Relay) {
             );
         }
     }
-    if protocol.succeeded() && lasting {
-        g.persist_success(&route.provider).await;
+    if protocol.succeeded() {
+        g.persist_success(&route.provider, lasting).await;
     }
 }
 /// The client-facing body: frames from the relay task, with delivery marked

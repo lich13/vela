@@ -132,9 +132,10 @@ impl Reason {
             Self::RequestFailed | Self::NoProvider | Self::NetworkHold
         )
     }
-    /// A request the provider answers well shows the condition is over.
-    fn ends_with_success(self) -> bool {
-        self.of_requests() || matches!(self, Self::KeyRejected | Self::QuotaExhausted)
+    /// The provider turns requests down, which one it answers well shows to be
+    /// over.
+    fn of_refusal(self) -> bool {
+        matches!(self, Self::KeyRejected | Self::QuotaExhausted)
     }
 }
 /// Why, in a word each.
@@ -382,10 +383,7 @@ impl Notices {
             .latest
             .iter()
             .filter(|(key, told)| {
-                let lasts = matches!(
-                    key.reason,
-                    Reason::KeyRejected | Reason::QuotaExhausted | Reason::QuotaReading
-                );
+                let lasts = key.reason.of_refusal() || key.reason == Reason::QuotaReading;
                 lasts && told.state == State::Raised && gone(key)
             })
             .map(|(_, told)| Notice {
@@ -394,8 +392,9 @@ impl Notices {
                 ..told.clone()
             })
             .collect();
+        // Whoever was not listening is still to be told that it is gone.
         kept.latest
-            .retain(|key, _| !gone(key) || key.reason.of_requests());
+            .retain(|key, told| told.gone || !gone(key) || key.reason.of_requests());
         for notice in over {
             self.send(&mut kept, notice);
         }
@@ -446,7 +445,7 @@ impl Notices {
         }
         // Requests are answered by now, be it by another provider or at a
         // second try: one more that is does not show otherwise.
-        if standing.well && notice.waiting {
+        if standing.well && notice.waiting && any_answer {
             return;
         }
         if !again {
@@ -455,16 +454,17 @@ impl Notices {
             }
             standing.met.push_back(at);
         }
+        // What was over, or was not met with for long, begins once more.
+        let anew = standing.well || now.saturating_duration_since(standing.last) >= WINDOW;
         let held = &standing.notice;
         // A client that was given a failure has one, whatever goes on.
-        notice.waiting &= held.waiting;
+        notice.waiting &= anew || held.waiting;
         if notice.retry_at.is_none() && notice.cause == held.cause {
             let ahead = held.retry_at.filter(|ends| *ends > at);
             (notice.retry_at, notice.window) = (ahead, held.window.filter(|_| ahead.is_some()));
         }
-        // What was over, or was not met with for long, begins once more.
-        let anew = standing.well || now.saturating_duration_since(standing.last) >= WINDOW;
-        let news = notice.waiting != held.waiting;
+        // It was given this one after all, which no other provider made good.
+        let news = (held.waiting && !notice.waiting) || (held.passed_on && !notice.passed_on);
         standing.notice = notice;
         standing.last = now;
         standing.well = false;
@@ -474,6 +474,7 @@ impl Notices {
             return;
         }
         let earliest = match standing.sent {
+            Some(_) if news => now,
             Some(sent) if !anew => sent + AGAIN,
             sent => {
                 let Some(wait) = wait else { return };
@@ -485,7 +486,8 @@ impl Notices {
         };
         let due = standing.due.map_or(earliest, |due| due.min(earliest));
         standing.due = Some(due);
-        if due <= now {
+        // Whether requests are answered `settle` alone can tell.
+        if due <= now && !key.reason.of_requests() {
             self.send_standing(&mut kept, &key, now);
         }
     }
@@ -547,13 +549,16 @@ impl Notices {
     fn stands(&self, key: &Key) -> bool {
         self.0.kept.lock().standing.contains_key(key)
     }
-    /// No request waits for the network to the provider `id` any more, which
-    /// is not back: that is no news where it has not been told of. Where it
-    /// has, it is over as another provider answers.
-    pub fn released(&self, client: ClientId, id: &str) {
+    /// No request waits for the network to the provider `id` any more. Where
+    /// that is not `back`, it is no news unless it has been told of, and then
+    /// it is over as another provider answers.
+    pub fn released(&self, client: ClientId, id: &str, back: bool) {
         let key = Notice::new(Reason::NetworkHold, Some(client))
             .of(Some(id))
             .key();
+        if back {
+            return self.clear(&key);
+        }
         self.unsaid(&key);
         if let Some(told) = self.0.kept.lock().standing.get_mut(&key) {
             told.any_answer = true;
@@ -584,47 +589,50 @@ impl Notices {
             ..Notice::new(reason, Some(client)).of(provider)
         };
         match record.reason {
-            // How the gateway spares a provider is its own affair.
-            Told::CircuitOpen => {}
+            // How the gateway spares a provider is its own affair, and whether
+            // requests wait at another of its addresses no record says.
+            Told::CircuitOpen | Told::NetworkRestored => {}
             Told::NetworkHold => {
                 // The request that could not connect waits rather than fails.
                 self.unsaid(&new(Reason::RequestFailed).key());
                 self.met(new(Reason::NetworkHold), None, Some(LASTING));
             }
-            Told::NetworkRestored => self.clear(&new(Reason::NetworkHold).key()),
             Told::Failover => self.raise(new(Reason::ProviderSwitched)),
             _ => {
-                let Some(refused) = refused(record) else {
-                    // With the network down one more that cannot connect
-                    // waits like the first, which alone is told of.
-                    let hold = new(Reason::NetworkHold).key();
-                    if !connection_failed(record) || !self.stands(&hold) {
-                        self.failed(client, record, record.action);
-                    }
-                    return;
-                };
-                let wait = if refused == Reason::QuotaExhausted {
-                    ASKED
-                } else {
-                    Duration::ZERO
-                };
-                let notice = Notice {
-                    passed_on: record.action == Action::TryingNext,
-                    ..new(refused)
-                };
-                self.met(notice, Some(record), Some(wait));
+                // With the network down one more that cannot connect waits
+                // like the first, which alone is told of.
+                let hold = new(Reason::NetworkHold).key();
+                if !connection_failed(record) || !self.stands(&hold) {
+                    self.failed(client, record);
+                }
             }
         }
     }
-    /// The failure `record` tells of was followed by `action`.
-    fn failed(&self, client: ClientId, record: &Record, action: Action) {
-        let (waiting, wait) = match action {
+    fn failed(&self, client: ClientId, record: &Record) {
+        let (waiting, wait) = match record.action {
             Action::Returned | Action::NotRetried => (false, Some(LASTING)),
             Action::RetryingSame | Action::Waiting | Action::Reconnecting => (true, Some(WINDOW)),
             // Told of only where the next failed as well.
             Action::TryingNext => (true, None),
             Action::Stopped | Action::Routed => return,
         };
+        let provider = record.provider_id.as_deref();
+        if let Some(refused) = refused(record) {
+            let passed_on = record.action == Action::TryingNext;
+            let waiting = waiting && !passed_on;
+            let wait = match refused {
+                _ if waiting => WINDOW,
+                Reason::QuotaExhausted => ASKED,
+                _ => Duration::ZERO,
+            };
+            let notice = Notice {
+                cause: cause(record),
+                waiting,
+                passed_on,
+                ..Notice::new(refused, Some(client)).of(provider)
+            };
+            return self.met(notice, Some(record), Some(wait));
+        }
         if own_fault(record) {
             return;
         }
@@ -639,7 +647,7 @@ impl Notices {
                 cause,
                 waiting,
                 retry_at: limit.map(|wait| now_secs().saturating_add(wait)),
-                ..Notice::new(Reason::RequestFailed, Some(client)).of(record.provider_id.as_deref())
+                ..Notice::new(Reason::RequestFailed, Some(client)).of(provider)
             }
         };
         self.met(notice, Some(record), wait);
@@ -651,28 +659,14 @@ impl Notices {
         let Some(client) = record.client_id.and_then(|c| c.active()) else {
             return;
         };
-        if let Some(refused) = refused(record) {
-            let key = Notice::new(refused, Some(client))
-                .of(record.provider_id.as_deref())
-                .key();
-            let mut kept = self.0.kept.lock();
-            let Some(standing) = kept.standing.get_mut(&key) else {
-                return;
-            };
-            // No other provider completed the request after all.
-            let news = std::mem::take(&mut standing.notice.passed_on);
-            if news && standing.sent.is_some() {
-                self.send_standing(&mut kept, &key, Instant::now());
-            }
-            return;
-        }
         let answered = matches!(record.action, Action::Returned | Action::NotRetried);
         if answered && !connection_failed(record) {
             return;
         }
         let mut ended = record.clone();
         ended.details.cause_id = Some(record.id.clone());
-        self.failed(client, &ended, Action::Returned);
+        ended.action = Action::Returned;
+        self.failed(client, &ended);
     }
     /// The provider `id` answered a request well.
     pub fn succeeded(&self, client: ClientId, id: &str) {
@@ -681,18 +675,14 @@ impl Notices {
         }
         let mut kept = self.0.kept.lock();
         kept.standing.retain(|key, standing| {
-            let own = key.provider.as_deref().is_none_or(|own| own == id);
-            if key.platform != Some(client)
-                || !(standing.any_answer || (key.reason.ends_with_success() && own))
-            {
+            let own = key.reason.of_refusal() && key.provider.as_deref() == Some(id);
+            if key.platform != Some(client) || !(standing.any_answer || own) {
                 return true;
             }
             standing.well = true;
-            if key.reason.of_requests() {
-                standing.due = None;
-            }
+            standing.due = None;
             // That one failed, with another answered since, is no news.
-            !standing.any_answer || standing.sent.is_some()
+            standing.sent.is_some()
         });
         self.0
             .any
@@ -706,7 +696,7 @@ impl Notices {
             self.settle_at(Instant::now(), under_way);
         }
     }
-    fn settle_at(&self, now: Instant, under_way: &[UnderWay]) {
+    pub(crate) fn settle_at(&self, now: Instant, under_way: &[UnderWay]) {
         let mut kept = self.0.kept.lock();
         let rested =
             |standing: &Standing, time| now.saturating_duration_since(standing.last) >= time;
@@ -838,12 +828,11 @@ impl Notices {
         }
         (notice.retry_at, notice.window) = (Some(at), window);
         let now = Instant::now();
-        match standing.sent {
-            None => self.send_standing(&mut kept, &key, now),
-            Some(sent) => {
-                let again = sent + AGAIN;
-                standing.due = Some(standing.due.map_or(again, |due| due.min(again)));
-            }
+        if let Some(sent) = standing.sent {
+            let again = sent + AGAIN;
+            standing.due = Some(standing.due.map_or(again, |due| due.min(again)));
+        } else if !standing.notice.waiting {
+            self.send_standing(&mut kept, &key, now);
         }
     }
     /// What came after `since`, oldest first. Of another run, or one that is

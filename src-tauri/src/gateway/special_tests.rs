@@ -660,6 +660,48 @@ async fn a_search_its_only_taker_does_not_serve_is_the_ordinary_queues() {
     }
 }
 
+/// What a provider that only takes requests over completes shows that its key
+/// is good again, though stopping does not go by it.
+#[tokio::test]
+async fn a_taker_that_answers_again_is_told_to_be_well() {
+    let good = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let now = good.clone();
+    let taker = move || match now.load(Ordering::SeqCst) {
+        true => found(),
+        false => text(401, r#"{"error":{"message":"invalid api key"}}"#),
+    };
+    let (dir, gateway, ids, _, taken) = two(found, taker).await;
+    let taking = |token: &str| json!({"takeWebSearch": true, "specialOnly": true, "token": token});
+    set(&gateway, &dir, &ids[1], taking(""));
+    let (_, events) = crate::gateway::test_support::downstream::attach_observers(&dir, &gateway);
+    start(&gateway, &dir).await;
+    let key = || {
+        let told = crate::gateway::test_support::told(&gateway).into_iter();
+        let rejected = |(reason, _): &_| *reason == crate::notice::Reason::KeyRejected;
+        told.filter(rejected).map(|(_, state)| state).next()
+    };
+    let settle = || {
+        let later = std::time::Instant::now() + Duration::from_secs(60);
+        events.notices().settle_at(later, &[]);
+    };
+    assert_eq!(post(&gateway, SEARCH, SEARCH_REQUEST).await.0, 200);
+    settle();
+    assert_eq!(key(), Some(crate::notice::State::Raised));
+
+    good.store(true, Ordering::SeqCst);
+    set(&gateway, &dir, &ids[1], taking("fixture-new-token"));
+    assert_eq!(post(&gateway, SEARCH, SEARCH_REQUEST).await.0, 200);
+    assert_eq!(taken.load(Ordering::SeqCst), 2);
+    crate::gateway::test_support::until(|| {
+        settle();
+        key() == Some(crate::notice::State::Cleared)
+    })
+    .await;
+    let last = gateway.0.inner.lock().last_successful.clone();
+    assert_eq!(last.as_ref(), Some(&ids[0]));
+    gateway.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn web_and_x_searches_are_told_apart() {
     let x_searched = || {

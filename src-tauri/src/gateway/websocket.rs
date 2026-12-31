@@ -3525,7 +3525,7 @@ impl<'a> Session<'a> {
             u.delivery().handed(frame_bytes, u.terminal_observed());
             u.output_handed(business);
             if u.delivered_success() && settled_turn.is_some() {
-                self.g.persist_success(&self.route.provider).await;
+                self.g.persist_success(&self.route.provider, true).await;
             }
         }
         if settled_turn.is_some() {

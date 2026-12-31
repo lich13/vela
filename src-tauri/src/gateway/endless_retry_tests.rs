@@ -3,7 +3,10 @@
 use super::*;
 use crate::events::ErrorBasis;
 use crate::gateway::test_support::form;
-use crate::gateway::{model::RetryClass, test_support::until};
+use crate::gateway::{
+    model::RetryClass,
+    test_support::{told, until},
+};
 
 /// An upstream that answers its `n`th request, from 0, with `answer(n)`.
 async fn answering(
@@ -294,14 +297,23 @@ async fn a_quota_window_is_waited_out_and_what_waiting_cannot_cure_is_answered()
             only(RetryClass::Limit),
         )
         .await;
+        let dir = tempfile::tempdir().unwrap();
+        let events = crate::events::Service::new(dir.path());
+        f.gateway.set_diagnostics(events.clone());
         let response = request(&f.gateway, "/v1/messages", STREAM_REQUEST).await;
         assert_eq!(
             waiting(&f, &hits, 1).await,
             Some(ErrorBasis::QuotaExhausted),
             "{status}"
         );
+        // It is no news as long as it may be waited out.
+        let soon = std::time::Instant::now() + Duration::from_secs(30);
+        let under_way = f.gateway.under_way().unwrap();
+        events.notices().settle_at(soon, &[under_way]);
         completes(response).await;
         assert_eq!(hits.load(Ordering::SeqCst), 2, "{status}");
+        until(|| !events.notices().any()).await;
+        assert_eq!(told(&f.gateway), [], "{status}");
         f.stop().await;
     }
     // A balance, a model the plan lacks and a request the plan cannot make

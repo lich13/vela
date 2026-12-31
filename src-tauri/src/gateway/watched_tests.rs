@@ -5,11 +5,14 @@ use crate::{
     events,
     gateway::test_support::{
         form,
-        loopback::{fixture, json_response, server, start, update},
-        notices, told,
+        loopback::{fixture, json_response, request, server, start, update},
+        notices, told, until,
     },
     notice::{State, Window},
 };
+use bytes::Bytes;
+use http_body_util::BodyExt;
+use hyper::body::Frame;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -58,6 +61,68 @@ async fn a_client_taken_elsewhere_is_told_of_on_the_second_look_and_its_file_is_
     gateway.watch_client(&mut before);
     gateway.watch_client(&mut before);
     assert_eq!(told(&gateway), [(Reason::ConfigTaken, State::Cleared)]);
+}
+
+/// One request fails, and the next is answered for longer than a failure is
+/// waited out. It is no longer among those the user can cancel by then.
+#[tokio::test]
+async fn a_response_on_its_way_to_the_client_is_under_way_until_it_ends() {
+    const HEAD: &str = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"fixture\"}\n\n";
+    const TAIL: &str = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\",\"model\":\"fixture-model\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"fixture\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n";
+    const REQUEST: &str = r#"{"model":"fixture-model","input":"fixture","stream":true}"#;
+    let asked = AtomicUsize::new(0);
+    let end = Arc::new(tokio::sync::Notify::new());
+    let ends = end.clone();
+    let upstream = server(move |_| {
+        let fails = asked.fetch_add(1, Ordering::SeqCst) == 0;
+        let ends = ends.clone();
+        async move {
+            if fails {
+                return json_response(hyper::StatusCode::BAD_GATEWAY, "{}", None);
+            }
+            let frames = async_stream::stream! {
+                yield Ok::<_, connector::BoxError>(Frame::data(Bytes::from(HEAD)));
+                ends.notified().await;
+                yield Ok(Frame::data(Bytes::from(TAIL)));
+            };
+            hyper::Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(http_body_util::StreamBody::new(frames).boxed_unsync())
+                .unwrap()
+        }
+    })
+    .await;
+    let (dir, gateway) = running(vec![format!("http://127.0.0.1:{}/v1", upstream.port)]).await;
+    let mut settings = gateway.view().settings;
+    settings.max_retries = 0;
+    update(&gateway, &dir, Edit::Settings { settings });
+    let events = gateway.0.diagnostics.lock().clone().unwrap();
+    let notices = events.notices();
+    let settle = || {
+        let under_way: Vec<_> = gateway.under_way().into_iter().collect();
+        notices.settle_at(
+            std::time::Instant::now() + Duration::from_secs(60),
+            &under_way,
+        );
+    };
+    let response = request(&gateway, "fixture", REQUEST).await;
+    assert!(response.status().is_server_error());
+    assert!(notices.any() && gateway.under_way().is_none());
+
+    let mut body = request(&gateway, "fixture", REQUEST).await.into_body();
+    body.frame().await.unwrap().unwrap();
+    until(|| gateway.view().pending_requests.is_empty()).await;
+    assert!(gateway.under_way().is_some_and(|at| at.receiving));
+    settle();
+    assert_eq!(told(&gateway), []);
+    end.notify_one();
+    body.collect().await.unwrap();
+    until(|| gateway.under_way().is_none()).await;
+    settle();
+    assert_eq!(told(&gateway), []);
+    assert!(!notices.any());
+    gateway.stop().await.unwrap();
+    upstream.stop().await;
 }
 
 #[tokio::test]

@@ -64,14 +64,14 @@ async fn a_checkpoint_that_cannot_be_written_is_not_tried_again_by_every_answer(
     let store = gateway.0.data.join("gateway.json");
     let saved = std::fs::read(&store).unwrap();
     std::fs::write(&store, [saved.as_slice(), b"\n"].concat()).unwrap();
-    gateway.persist_success(&answered()).await;
+    gateway.persist_success(&answered(), true).await;
     assert_eq!(
         gateway.0.inner.lock().error.take().as_deref(),
         Some("网关存储已被外部修改")
     );
 
     // The next answer of that provider finds nothing changed and tries nothing.
-    gateway.persist_success(&answered()).await;
+    gateway.persist_success(&answered(), true).await;
     {
         let state = gateway.0.inner.lock();
         assert_eq!(state.error, None);
@@ -91,7 +91,7 @@ async fn a_checkpoint_that_cannot_be_written_is_not_tried_again_by_every_answer(
             &home,
         )
         .unwrap();
-    gateway.persist_success(&answered()).await;
+    gateway.persist_success(&answered(), true).await;
     {
         let state = gateway.0.inner.lock();
         assert_eq!(state.error, None);
@@ -113,17 +113,17 @@ async fn a_checkpoint_refused_once_is_written_a_while_later_with_nothing_changed
     let store = gateway.0.data.join("gateway.json");
     let saved = std::fs::read(&store).unwrap();
     std::fs::write(&store, [saved.as_slice(), b"\n"].concat()).unwrap();
-    gateway.persist_success(&answered()).await;
+    gateway.persist_success(&answered(), true).await;
     assert!(gateway.0.inner.lock().error.take().is_some());
     std::fs::write(&store, &saved).unwrap();
 
     // The provider goes on answering and nothing is edited.
-    gateway.persist_success(&answered()).await;
+    gateway.persist_success(&answered(), true).await;
     assert_ne!(recorded().as_deref(), Some(second.as_str()));
     for again in gateway.0.inner.lock().failed_checkpoints.values_mut() {
         *again = Instant::now();
     }
-    gateway.persist_success(&answered()).await;
+    gateway.persist_success(&answered(), true).await;
     assert_eq!(gateway.0.inner.lock().error, None);
     assert_eq!(recorded().as_deref(), Some(second.as_str()));
 
@@ -139,7 +139,7 @@ async fn a_degraded_provider_taken_out_of_the_queue_is_not_handed_back_on_stoppi
     let dir = tempfile::tempdir().unwrap();
     let (gateway, home) = running(dir.path()).await;
     let first = gateway.route(&gateway.view().providers[0].id).unwrap();
-    gateway.persist_success(&first.provider).await;
+    gateway.persist_success(&first.provider, true).await;
     let recorded = || gateway.0.inner.lock().last_successful.clone();
     assert_eq!(recorded().as_deref(), Some(first.provider.id.as_str()));
 

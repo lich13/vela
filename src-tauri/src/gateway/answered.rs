@@ -27,9 +27,14 @@ impl Gateway {
             && provider.stored()
             && matches!(self.0.client, ClientId::Codex | ClientId::Claude)
     }
-    pub(super) async fn persist_success(&self, provider: &Provider) {
+    /// `provider` answered a request well. It is what stopping goes by where
+    /// that is `lasting`: one that only took the request over is not.
+    pub(super) async fn persist_success(&self, provider: &Provider, lasting: bool) {
         if let Some(events) = self.0.diagnostics.lock().as_ref() {
             events.notices().succeeded(self.0.client, &provider.id);
+        }
+        if !lasting {
+            return;
         }
         {
             let mut s = self.request_state();
