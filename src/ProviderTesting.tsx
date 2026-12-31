@@ -83,10 +83,6 @@ const statuses: Record<string, string> = {
   modelsUnavailable: tr`等待模型目录`,
 };
 type Tab = (typeof tabs)[number][0];
-/** No fingerprint bank holds one of Gemini's models: only the connection is tested. */
-const connectionOnly = tabs.filter(
-  ([id]) => id === "connection" || id === "history",
-);
 /** The choice of a model that is no list's, typed instead. */
 const TYPED = "\0typed";
 const active = (job: ProviderTestJob) =>
@@ -130,11 +126,22 @@ export default function ProviderTesting({
   const tabsId = useId();
   const scope = { clientId: gateway.clientId, providerId: provider.id };
   const [state, setState] = useState<ProviderTestingState | null>(null);
-  const shownTabs =
+  // No fingerprint bank holds one of Gemini's models: only the connection is
+  // tested. What a provider of another protocol until now was left with is
+  // turned off and cleared where it was set.
+  const gemini =
     gateway.clientId === "agy" ||
-    (gateway.clientId === "pi" && provider.protocol === "gemini_native")
-      ? connectionOnly
-      : tabs;
+    (gateway.clientId === "pi" && provider.protocol === "gemini_native");
+  const detected =
+    !!state && (state.detection.enabled || !!state.degraded[provider.id]);
+  const shownTabs = gemini
+    ? tabs.filter(
+        ([id]) =>
+          id === "connection" ||
+          id === "history" ||
+          (id === "detection" && detected),
+      )
+    : tabs;
   const [picked, setTab] = useState<Tab>("connection");
   const tab = shownTabs.some(([id]) => id === picked) ? picked : "connection";
   const [endpoint, setEndpoint] = useState(provider.baseUrl);
@@ -357,13 +364,15 @@ export default function ProviderTesting({
     },
     [gateway.clientId, provider.id, catalogEndpoint],
   );
+  // What is asked for by default goes by the provider's whitelist as well,
+  // which may change meanwhile.
   useEffect(() => {
     if (!visible) return;
     void loadCatalog(false);
     return () => {
       ++catalogRequest.current;
     };
-  }, [loadCatalog, visible]);
+  }, [loadCatalog, visible, gateway.revision]);
   // A fingerprint is taken of a model of the list alone: one never read is
   // read as its tab is shown, once, whatever becomes of it.
   const listAsked = useRef(new Set<string>());
@@ -423,9 +432,8 @@ export default function ProviderTesting({
     (kind !== "connection" || !!prompt?.trim()) &&
     (typed
       ? !!model.trim()
-      : kind === "connection" && !model
-        ? !nameless
-        : modelAvailable && !catalogLoading);
+      : !catalogLoading &&
+        (kind === "connection" && !model ? !nameless : modelAvailable));
   const start = () =>
     perform(async () => {
       if (!(await promptState.flush())) return;
@@ -1393,13 +1401,15 @@ function ConnectionReply({
   const output = detail?.output;
   const text = output?.text ?? "";
   const shown = `${job?.id}\n${text}`;
+  const became = job && outcome(job, output?.error);
+  const error = said(job?.error);
   return (
     <section className="provider-test-reply" aria-label={tr`模型回复`}>
       <div className="provider-test-reply-heading">
         <h3>{tr`模型回复`}</h3>
         {job && (
           <span className="provider-test-status-pill" data-status={job.status}>
-            {outcome(job, output?.error)}
+            {became}
           </span>
         )}
         <button
@@ -1433,11 +1443,10 @@ function ConnectionReply({
       {output?.error ? (
         <ErrorDetail detail={output.error} />
       ) : (
-        // Why it failed is said above.
-        job?.error &&
-        job.status !== "failed" && (
+        error &&
+        !became?.includes(error) && (
           <p className="provider-test-error" role="alert">
-            {said(job.error)}
+            {error}
           </p>
         )
       )}

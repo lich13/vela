@@ -1374,4 +1374,61 @@ it("says at the top of a result whether the provider can be used, and why not", 
   expect(await heading({ status: "failed", error: "连接失败" })).toBe(
     "不可用 · 连接失败",
   );
+  // What no status says is told beside it.
+  states[provider.id].jobs = [
+    { ...base, status: "failed", httpStatus: 403, error: "上游限制客户端身份" },
+  ];
+  open();
+  await screen.findByText("不可用 · HTTP 403");
+  expect(screen.getByText("上游限制客户端身份")).toBeInTheDocument();
+});
+
+it("asks for the default by what it is by then, and not while that is being read", async () => {
+  const user = userEvent.setup();
+  let connectionModel = "fixture-before";
+  let read: Promise<unknown> | undefined;
+  answer("provider_test_models", async () => {
+    await read;
+    return { ...emptyCatalog(), connectionModel };
+  });
+  const props = { provider: gateway.providers[0], close: vi.fn() };
+  const { rerender } = render(<ProviderTesting {...props} gateway={gateway} />);
+  const start = () => screen.getByRole("button", { name: "开始测试" });
+  await screen.findByRole("option", { name: "默认模型（fixture-before）" });
+  await waitFor(() => expect(start()).toBeEnabled());
+  // The whitelist changes, as another window may have it.
+  connectionModel = "fixture-after";
+  const next = deferred<void>();
+  read = next.promise;
+  rerender(
+    <ProviderTesting {...props} gateway={{ ...gateway, revision: "fixture-next" }} />,
+  );
+  await waitFor(() => expect(start()).toBeDisabled());
+  next.resolve();
+  await screen.findByRole("option", { name: "默认模型（fixture-after）" });
+  await waitFor(() => expect(start()).toBeEnabled());
+  await user.click(start());
+  await screen.findByRole("button", { name: "停止测试" });
+});
+
+it("turns off and clears what a provider now on Gemini's protocol was left with", async () => {
+  const user = userEvent.setup();
+  gateway.clientId = "pi";
+  const provider = gateway.providers[0];
+  provider.protocol = "gemini_native";
+  const tabs = () => screen.getAllByRole("tab").map((tab) => tab.textContent);
+  const { unmount } = open();
+  await screen.findByDisplayValue("Reply with a short greeting.");
+  expect(tabs()).toEqual(["连接测试", "测试结果"]);
+  unmount();
+  states[provider.id].detection.enabled = true;
+  open();
+  await user.click(await screen.findByRole("tab", { name: "定时检测" }));
+  await user.click(
+    await screen.findByRole("checkbox", { name: "启用定时检测" }),
+  );
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await screen.findByText("检测设置已保存");
+  expect(states[provider.id].detection.enabled).toBe(false);
+  expect(tabs()).toEqual(["连接测试", "测试结果"]);
 });

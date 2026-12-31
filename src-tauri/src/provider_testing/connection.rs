@@ -61,10 +61,6 @@ pub fn default_model(client: ClientId) -> &'static str {
         ClientId::Pi => "",
     }
 }
-/// Whether an endpoint is Vertex AI's, for either publisher's models.
-fn on_vertex(endpoint: &str) -> bool {
-    crate::gateway::gemini::vertex(endpoint) || crate::gateway::vertex::anthropic(endpoint)
-}
 impl Service {
     pub(super) fn models_key(client: ClientId, provider: &str, endpoint: &str) -> String {
         format!(
@@ -123,10 +119,10 @@ impl Service {
         if let Some(model) = listed {
             return Ok(model);
         }
-        let allowed = self.gateway(client)?.test_whitelist(provider)?;
+        let (allowed, vertex) = self.gateway(client)?.test_defaults(provider, endpoint)?;
         Ok(match allowed.into_iter().find(|model| text_model(model)) {
             Some(model) => model,
-            None if on_vertex(endpoint) => String::new(),
+            None if vertex => String::new(),
             None => default_model(client).into(),
         })
     }
@@ -141,9 +137,11 @@ impl Service {
         let models = self
             .read_models(client_id, provider, expected, endpoint, force_refresh)
             .await?;
-        let endpoint = self.gateway(client_id)?.test_endpoint(provider, endpoint)?;
+        let gateway = self.gateway(client_id)?;
+        let endpoint = gateway.test_endpoint(provider, endpoint)?;
+        let default = self.default_connection_model(client_id, provider, &endpoint)?;
         Ok(Models {
-            connection_model: Some(self.default_connection_model(client_id, provider, &endpoint)?),
+            connection_model: Some(gateway.test_model(provider, &default)),
             ..models
         })
     }
@@ -176,7 +174,9 @@ impl Service {
             let client = client()?;
             // Gemini lists models under their own name, a page at a time.
             let gemini = target.gemini();
-            if on_vertex(&target.base_url) {
+            if (gemini && crate::gateway::gemini::vertex(&target.base_url))
+                || target.vertex().is_some()
+            {
                 return Err(failure("Vertex AI 没有模型目录接口，请在白名单填写模型 ID"));
             }
             let mut url = url::Url::parse(&target.url(if gemini {
