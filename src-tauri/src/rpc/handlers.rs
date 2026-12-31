@@ -98,7 +98,7 @@ pub(super) async fn use_official_account_by(
     if r.gateway.try_view()?.recovery_pending && !r.gateway.try_view()?.running {
         return Err(AppError::new(
             code::RECOVERY,
-            "请先处理 Codex 网关的恢复事务",
+            "请先在网关页点“恢复配置”，再改用官方账号",
         ));
     }
     let home = r.home(ClientId::Codex)?;
@@ -343,32 +343,32 @@ pub(crate) async fn set_preferences(
     {
         return Err(AppError::new(
             code::GATEWAY_ACTIVE,
-            "更换 Codex 目录前请先停用网关并恢复配置",
+            "请先停用 Codex 网关（或点“恢复配置”），再更换目录",
         ));
     }
     if r.claude.guarded_home() && r.core.lock().preferences().claude_home != preferences.claude_home
     {
         return Err(AppError::new(
             code::GATEWAY,
-            "请先停止 Claude Code 网关并处理恢复事务",
+            "请先停用 Claude Code 网关（或点“恢复配置”），再更换目录",
         ));
     }
     if r.dsh.guarded_home() && r.core.lock().preferences().dsh_home != preferences.dsh_home {
         return Err(AppError::new(
             code::GATEWAY,
-            "请先停止 DSH 网关并处理恢复事务",
+            "请先停用 DSH 网关（或点“恢复配置”），再更换目录",
         ));
     }
     if r.grok.guarded_home() && r.core.lock().preferences().grok_home != preferences.grok_home {
         return Err(AppError::new(
             code::GATEWAY,
-            "请先停止 Grok Build 网关并处理恢复事务",
+            "请先停用 Grok Build 网关（或点“恢复配置”），再更换目录",
         ));
     }
     if r.pi.guarded_home() && r.core.lock().preferences().pi_home != preferences.pi_home {
         return Err(AppError::new(
             code::GATEWAY,
-            "请先停止 pi 网关并处理恢复事务",
+            "请先停用 pi 网关（或点“恢复配置”），再更换目录",
         ));
     }
     let s = {
