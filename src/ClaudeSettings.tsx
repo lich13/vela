@@ -53,7 +53,11 @@ function Environment({ editing }: { editing: Editing }) {
         const field =
           Object.values(fields)
             .flat()
-            .find((f) => f.path[0] === "env" && f.path[1] === key) ??
+            .find((f) =>
+              [f.path, f.override].some(
+                (at) => at?.[0] === "env" && at[1] === key,
+              ),
+            ) ??
           claudePresenceFields.get(key);
         const desc = describeClaudeEnv(key);
         return (
@@ -158,7 +162,9 @@ const claudePresenceFields = new Map<string, Field>([
 const claudeTreeField = (path: Path): Field | undefined =>
   path.length === 2 && path[0] === "env" && typeof path[1] === "string"
     ? claudePresenceFields.get(path[1])
-    : undefined;
+    : Object.values(fields)
+        .flat()
+        .find((f) => f.empty && f.path.join() === path.join());
 
 export default function ClaudeSettings({
   text,

@@ -142,7 +142,6 @@ export function Scalar({
   editing,
   label,
   field,
-  clears,
 }: {
   id?: string;
   value: Json | undefined;
@@ -151,11 +150,6 @@ export function Scalar({
   label: string;
   /** The curated field behind the row; without one the control follows the value. */
   field?: Field;
-  /**
-   * Emptying a text takes its key away, for the client's own default. Only
-   * for a row that stays without it: others would go while they are typed into.
-   */
-  clears?: boolean;
 }) {
   const kind = field?.kind;
   const locked = editing.guarded && managed(path);
@@ -195,6 +189,10 @@ export function Scalar({
       (turned ??
         (draft === null && typeof last === "string" && !countable(last))));
   const numeric = kind === "number" || typeof value === "number";
+  // A text left empty takes its key away, for the client's own default. Not
+  // while it is typed into: the row would go, and with it what stands beside
+  // the value in the file. An item of a list has no key to go.
+  const clears = !numeric && !field?.empty && typeof last === "string";
   const Input = secret ? SecretInput : "input";
   const control =
     state && asSwitch ? (
@@ -240,8 +238,12 @@ export function Scalar({
               ? `${id}-suggestions`
               : undefined
         }
-        onBlur={() => {
-          setDraft(null);
+        onBlur={(e) => {
+          // Where the window was left, it is still the one typed into.
+          if (document.activeElement !== e.target) {
+            if (clears && draft === "") editing.change(path, undefined);
+            setDraft(null);
+          }
           editing.flush?.();
         }}
         onChange={(e) => {
@@ -254,8 +256,7 @@ export function Scalar({
             return;
           // Only a focused field keeps its own text; anything else shows the file.
           setDraft(document.activeElement === e.target ? v : null);
-          if (!numeric)
-            return editing.change(path, clears && !v ? undefined : v, true);
+          if (!numeric) return editing.change(path, v, true);
           // An empty or half-typed number is not written.
           const n = Number(v);
           if (
@@ -328,14 +329,10 @@ export function Setting({
   /** A value the form cannot hold is edited in the tree, not in the source. */
   inTree?: boolean;
 }) {
-  // A field writes the key it was entered on until it is left: emptied, that
-  // key is gone, and the row would go over to the other one while it is typed in.
-  const [entered, setEntered] = useState<Path | null>(null);
   const path =
-    entered ??
-    (field.override && editing.get(field.override) !== undefined
+    field.override && editing.get(field.override) !== undefined
       ? field.override
-      : field.path);
+      : field.path;
   const name = field.section ? `${field.section} ${field.label}` : field.label;
   if (field.kind === "list")
     return (
@@ -372,11 +369,7 @@ export function Setting({
       <label htmlFor={path.join(".")} title={field.hint}>
         {field.label}
       </label>
-      <div
-        className="setting-value"
-        onFocus={(e) => e.target.matches("input") && setEntered(path)}
-        onBlur={() => setEntered(null)}
-      >
+      <div className="setting-value">
         {fixed ? (
           inTree ? (
             <TreeOnly path={path} />
@@ -413,7 +406,6 @@ export function Setting({
             editing={editing}
             label={name}
             field={field}
-            clears={!field.empty}
           />
         )}
         {field.suggest && (

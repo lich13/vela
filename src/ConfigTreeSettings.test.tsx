@@ -1221,24 +1221,28 @@ it("右键菜单只对表单能删的项给出删除，凭据和特殊值不给�
   shutMenu();
 });
 
-it("清空精选字段就去掉该键，字段留在原处可以接着填；结构树里的清空仍写空文本", async () => {
-  const without = (node: ConfigTreeNode) => edited(node, ["name"], null);
-  trees = { base, "base+": without(base) };
+it("清空的字段停多久都不删那一行，离开时仍为空才删", async () => {
   const user = userEvent.setup();
   render(<Host />);
   const input = await screen.findByLabelText("名称");
   await user.clear(input);
-  await waitFor(() => expect(patches()).toEqual([[["name"], null]]));
-  // The tree without the key has come back by now.
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "名称恢复默认" })).toBeDisabled(),
-  );
-  expect(input).toHaveFocus();
+  // Its line, with the comment after the value, is still there to be filled in.
+  await waitFor(() => expect(patches()).toEqual([[["name"], ""]]));
   await user.keyboard("next");
-  expect(input).toHaveValue("next");
   await waitFor(() => expect(patches().at(-1)).toEqual([["name"], "next"]));
+  expect(input).toHaveFocus();
+  await user.clear(input);
+  await user.tab();
+  await waitFor(() => expect(patches().at(-1)).toEqual([["name"], null]));
+});
 
-  await user.click(screen.getByRole("button", { name: "全部设置" }));
-  fireEvent.change(screen.getByLabelText("name"), { target: { value: "" } });
-  await waitFor(() => expect(patches().at(-1)).toEqual([["name"], ""]));
+it("结构树里清空后离开的键也去掉，列表里的一项仍写空文本", async () => {
+  const user = await everything();
+  await user.clear(screen.getByLabelText("name"));
+  await user.tab();
+  await waitFor(() => expect(patches().at(-1)).toEqual([["name"], null]));
+  await user.click(screen.getByRole("button", { name: "hosts" }));
+  await user.clear(screen.getByLabelText("hosts.0"));
+  await user.tab();
+  await waitFor(() => expect(patches().at(-1)).toEqual([["hosts", 0], ""]));
 });

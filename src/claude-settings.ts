@@ -38,7 +38,7 @@ export type Field = {
   override?: string[];
   /** What the client uses while the key is absent; shown beside "默认". */
   initial?: boolean | number | string;
-  /** An empty text is a value of its own; elsewhere emptying takes the key away. */
+  /** An empty text is a value of its own; any other left empty takes its key away. */
   empty?: true;
   /** What a switch writes when it turns an absent key on; `true` unless given. */
   on?: "1";

@@ -1176,7 +1176,7 @@ it("清空的字段不失焦直接保存，也已从文件里去掉", async () =
   });
 });
 
-it("Codex 的模型和推理强度带候选，仍可手填", async () => {
+it("Codex 的模型和推理强度带候选，配置档里也有，仍可手填；清空后不失焦也能保存", async () => {
   localStorage.setItem("vela.client", "codex");
   mocks.command.mockImplementation(async (name, args) => {
     if (name === "read_config")
@@ -1186,14 +1186,35 @@ it("Codex 的模型和推理强度带候选，仍可手填", async () => {
         path: "/fixture/config.toml",
         text: "",
       };
+    if (name === "save_config") return { ...doc, text: args.text };
     if (name === "get_gateway_models")
       return { clientId: args.clientId, models: [{ id: "fixture-model" }] };
   });
   mocks.local.mockImplementation(async (name, args) =>
     name === "read_config_tree"
-      ? { kind: "table", entries: [] }
+      ? {
+          kind: "table",
+          entries: [
+            ...(args.text
+              ? [
+                  [
+                    "model_reasoning_effort",
+                    { kind: "string", value: "fixture-effort" },
+                  ],
+                ]
+              : []),
+            [
+              "profiles",
+              {
+                kind: "table",
+                entries: [["fast", { kind: "table", entries: [] }]],
+              },
+            ],
+          ],
+        }
       : `${args.path[0]} = ${JSON.stringify(args.value)}\n`,
   );
+  const u = userEvent.setup();
   mount();
   const options = (label: string) =>
     [...(screen.getByLabelText(label) as HTMLInputElement).list!.options].map(
@@ -1206,9 +1227,6 @@ it("Codex 的模型和推理强度带候选，仍可手填", async () => {
   ]);
   expect(options("审查模型")).toEqual(["fixture-model"]);
   expect(options("推理强度")).toContain("xhigh");
-  expect(
-    screen.queryByRole("button", { name: "读取模型" }),
-  ).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("推理强度"), {
     target: { value: "fixture-effort" },
   });
@@ -1221,4 +1239,22 @@ it("Codex 的模型和推理强度带候选，仍可手填", async () => {
       }),
     ),
   );
+  // A field left empty with the save is saved so, and is still the one in use.
+  const effort = screen.getByLabelText("推理强度");
+  await u.clear(effort);
+  fireEvent.keyDown(effort, { key: "s", ctrlKey: true });
+  await waitFor(() =>
+    expect(calls("save_config")).toEqual([
+      [
+        "save_config",
+        expect.objectContaining({ text: "model_reasoning_effort = null\n" }),
+      ],
+    ]),
+  );
+  await waitFor(() => expect(effort).toHaveFocus());
+
+  await u.click(screen.getByRole("button", { name: "配置档" }));
+  expect(options("fast 模型")).toEqual(["fixture-model"]);
+  expect(options("新配置档模型")).toEqual(["fixture-model"]);
+  expect(options("fast 规划模式推理强度")).toContain("xhigh");
 });

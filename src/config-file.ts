@@ -255,7 +255,13 @@ export function useConfigFile<D extends FileView>(options: {
       // the revision this one is about to replace.
       saving.current = true;
       heard.current = null;
-      focused.current = document.activeElement;
+      const field = document.activeElement;
+      // What leaving a field does to the draft is saved with it.
+      if (!instead && field instanceof HTMLInputElement) {
+        field.blur();
+        field.focus();
+      }
+      focused.current = field;
       setBusy(true);
       try {
         if (instead) treeControl.current?.discard();
@@ -328,7 +334,8 @@ export function useConfigFile<D extends FileView>(options: {
 
   const update = useCallback(
     (value: string) => {
-      setText(withLineEnds(docRef.current?.text, value));
+      textRef.current = withLineEnds(docRef.current?.text, value);
+      setText(textRef.current);
       clearErrors();
     },
     [clearErrors],

@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { said, tr } from "./i18n";
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { command } from "./bridge";
@@ -20,8 +20,8 @@ const listed = live<ClientId, string[]>({
 
 /**
  * What the fields of a configuration that take a model suggest: `aliases` and
- * the models the client's gateway lists. Only where it lists none are they
- * read from the provider, when asked to.
+ * the models the client's gateway lists. Those of the provider chosen, which
+ * need not be among them, are read when asked for.
  */
 export default function ConfigModels({
   clientId,
@@ -35,7 +35,7 @@ export default function ConfigModels({
 }) {
   const command = useCommand();
   // Suggestions only: a model stays typeable where they cannot be read.
-  const { value: models, error: unread, set } = listed.use(clientId);
+  const { value: models = [], set } = listed.use(clientId);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useTransientError();
   const read = async () => {
@@ -51,7 +51,9 @@ export default function ConfigModels({
         providerId,
         force: true,
       });
-      set(list.models);
+      if (list.error) setError(said(list.error));
+      // One that is stale was read over another connection than it has now.
+      if (!list.stale) set([...new Set([...models, ...list.models])]);
     } catch (e) {
       setError(errorOf(e).message);
     } finally {
@@ -61,7 +63,7 @@ export default function ConfigModels({
   return (
     <>
       <datalist id={modelList}>
-        {[...new Set([...aliases, ...(models ?? [])])].map((model) => (
+        {[...new Set([...aliases, ...models])].map((model) => (
           <option key={model} value={model} />
         ))}
       </datalist>
@@ -70,7 +72,7 @@ export default function ConfigModels({
           {error}
         </p>
       )}
-      {readable && (models ? !models.length : unread) && (
+      {readable && (
         <button
           type="button"
           className="text-button"

@@ -400,7 +400,7 @@ export const codexTables: NamedTables[] = [
       {
         label: tr`模型`,
         path: ["model"],
-        kind: "text",
+        kind: "model",
         hint: tr`该配置档覆盖使用的默认模型 ID`,
       },
       {
@@ -413,12 +413,14 @@ export const codexTables: NamedTables[] = [
         label: tr`推理强度`,
         path: ["model_reasoning_effort"],
         kind: "text",
+        suggest: EFFORT_ORDER,
         hint: tr`该配置档下模型思考深度覆盖值`,
       },
       {
         label: tr`规划模式推理强度`,
         path: ["plan_mode_reasoning_effort"],
         kind: "text",
+        suggest: EFFORT_ORDER,
         hint: tr`在 Plan 规划模式下单独使用的推理强度`,
       },
       {

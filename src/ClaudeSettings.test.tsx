@@ -657,7 +657,7 @@ it("“在原文中编辑”带到该字段", async () => {
   expect(locate).toHaveBeenLastCalledWith(["env", "FIXTURE"]);
 });
 
-it("清空文字字段就去掉该键，署名除外；没有动过的空值不变", async () => {
+it("清空后离开的文字字段去掉该键，环境变量和结构树一样；署名和没有动过的空值不变", async () => {
   const user = await open(
     {
       language: "中文",
@@ -667,31 +667,41 @@ it("清空文字字段就去掉该键，署名除外；没有动过的空值不�
         CLAUDE_CODE_MAX_OUTPUT_TOKENS: "4096",
         FIXTURE: "text",
       },
-      attribution: { commit: "Signed", pr: "" },
+      attribution: { commit: "Signed", pr: "Signed" },
+      nested: { key: "text", list: ["text"] },
     },
     "模型",
   );
   const opus = screen.getByLabelText("Opus 映射");
   await user.clear(opus);
-  // Gone at once, with the field still typed into.
-  expect(opus).toHaveFocus();
-  expect(env()).not.toHaveProperty("ANTHROPIC_DEFAULT_OPUS_MODEL");
   await user.keyboard("next");
-  expect(opus).toHaveValue("next");
+  // Filled in again, it is where it was.
+  expect(Object.keys(env())[0]).toBe("ANTHROPIC_DEFAULT_OPUS_MODEL");
   expect(env().ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("next");
   await user.clear(opus);
   await user.clear(screen.getByLabelText("最大输出 Token"));
+  await user.click(screen.getByLabelText("Sonnet 映射"));
   await user.click(screen.getByRole("button", { name: "偏好" }));
   await user.clear(screen.getByLabelText("回复语言"));
   await user.clear(screen.getByLabelText("提交署名"));
-  expect(JSON.parse(draft)).toEqual({
-    env: { ANTHROPIC_DEFAULT_SONNET_MODEL: "", FIXTURE: "text" },
-    attribution: { commit: "", pr: "" },
-  });
-  // A variable of its own would go from the list while it is typed into.
   await user.click(screen.getByRole("button", { name: "环境变量" }));
-  await user.clear(screen.getByLabelText("FIXTURE"));
-  expect(env().FIXTURE).toBe("");
+  const variable = screen.getByLabelText("FIXTURE");
+  await user.clear(variable);
+  // The row stays for as long as it is typed into, the window left or not.
+  fireEvent.blur(variable);
+  expect(variable).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "高级" }));
+  await user.click(screen.getByRole("button", { name: "attribution" }));
+  await user.clear(screen.getByLabelText("attribution.pr"));
+  await user.click(screen.getByRole("button", { name: "nested" }));
+  await user.clear(screen.getByLabelText("nested.key"));
+  await user.clear(screen.getByLabelText("nested.list.0"));
+  await user.tab();
+  expect(JSON.parse(draft)).toEqual({
+    env: { ANTHROPIC_DEFAULT_SONNET_MODEL: "" },
+    attribution: { commit: "", pr: "" },
+    nested: { list: [""] },
+  });
 });
 
 it("默认模型清空环境变量覆盖后，离开字段才换成顶层的模型", async () => {
@@ -701,7 +711,6 @@ it("默认模型清空环境变量覆盖后，离开字段才换成顶层的模�
   );
   const model = screen.getByLabelText("默认模型");
   await user.clear(model);
-  expect(JSON.parse(draft)).toEqual({ model: "opus", env: {} });
   expect(model).toHaveValue("");
   await user.keyboard("other");
   expect(JSON.parse(draft)).toEqual({
@@ -710,9 +719,8 @@ it("默认模型清空环境变量覆盖后，离开字段才换成顶层的模�
   });
   await user.clear(model);
   await user.tab();
+  expect(JSON.parse(draft)).toEqual({ model: "opus", env: {} });
   expect(model).toHaveValue("opus");
-  await user.type(model, "plan");
-  expect(JSON.parse(draft)).toEqual({ model: "opusplan", env: {} });
 });
 
 /** What is suggested for a field, by its label. */
@@ -722,51 +730,67 @@ const suggested = (label: string) =>
   );
 const aliases = ["opus", "sonnet", "haiku", "opusplan"];
 
-it("模型字段自动带上网关列出的模型，有候选时不再给“读取模型”", async () => {
+it("模型字段自动带上网关列出的模型，环境变量里的同一项也有", async () => {
   mock.command.mockImplementation(async (name: string) =>
     name === "get_gateway_models"
       ? { models: [{ id: "fixture-model" }, { id: "opus" }] }
       : undefined,
   );
-  const user = await open({ env: { ANTHROPIC_DEFAULT_OPUS_MODEL: "x" } }, "模型");
+  const user = await open(
+    { env: { ANTHROPIC_DEFAULT_OPUS_MODEL: "x", ANTHROPIC_MODEL: "x" } },
+    "模型",
+  );
   await waitFor(() =>
     expect(suggested("默认模型")).toEqual([...aliases, "fixture-model"]),
   );
   expect(suggested("Opus 映射")).toEqual([...aliases, "fixture-model"]);
-  expect(
-    screen.queryByRole("button", { name: "读取模型" }),
-  ).not.toBeInTheDocument();
-  // The same variable is suggested for in the list, without asking again.
+  // The same variables are suggested for in the list, without asking again.
   await user.click(screen.getByRole("button", { name: "环境变量" }));
-  expect(suggested("ANTHROPIC_DEFAULT_OPUS_MODEL")).toContain("fixture-model");
+  for (const name of ["ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_MODEL"])
+    expect(suggested(name)).toContain("fixture-model");
   expect(calls("get_gateway_models")).toHaveLength(1);
 });
 
-it("网关没有列出模型时，“读取模型”从供应商读取，读到后收起", async () => {
-  let providers: { id: string }[] = [];
+it("“读取模型”加上当前供应商的模型；读不到时说明原因，过期的列表不用", async () => {
+  let answer: object = {
+    models: ["old-model"],
+    stale: true,
+    error: "模型列表查询超时",
+  };
   mock.command.mockImplementation(async (name: string) => {
-    if (name === "get_gateway_models") return { models: [] };
-    if (name === "get_gateway") return { providers };
-    if (name === "list_provider_models") return { models: ["read-model"] };
+    if (name === "get_gateway_models")
+      return { models: [{ id: "queued-model" }] };
+    if (name === "get_gateway") return { selected: "chosen", providers: [] };
+    if (name === "list_provider_models") return answer;
   });
   const user = await open({}, "模型");
-  const read = await screen.findByRole("button", { name: "读取模型" });
-  expect(suggested("默认模型")).toEqual(aliases);
+  const listed = [...aliases, "queued-model"];
+  await waitFor(() => expect(suggested("默认模型")).toEqual(listed));
+  const read = screen.getByRole("button", { name: "读取模型" });
   await user.click(read);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "模型列表查询超时",
+  );
+  expect(suggested("默认模型")).toEqual(listed);
+  answer = { models: ["read-model"], stale: false, error: null };
+  await user.click(read);
+  await waitFor(() =>
+    expect(suggested("默认模型")).toEqual([...listed, "read-model"]),
+  );
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(calls("list_provider_models")[0]).toEqual([
+    "list_provider_models",
+    { clientId: "claude", providerId: "chosen", force: true },
+  ]);
+});
+
+it("没有供应商时，“读取模型”说明要先添加", async () => {
+  mock.command.mockImplementation(async (name: string) =>
+    name === "get_gateway" ? { providers: [] } : { models: [] },
+  );
+  const user = await open({}, "模型");
+  await user.click(screen.getByRole("button", { name: "读取模型" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "请先添加 Claude Code 供应商",
   );
-  providers = [{ id: "one" }];
-  await user.click(read);
-  await waitFor(() =>
-    expect(suggested("默认模型")).toEqual([...aliases, "read-model"]),
-  );
-  expect(calls("list_provider_models")).toEqual([
-    [
-      "list_provider_models",
-      { clientId: "claude", providerId: "one", force: true },
-    ],
-  ]);
-  expect(read).not.toBeInTheDocument();
-  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });

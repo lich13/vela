@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Plus } from "lucide-react";
 import type { Field, Path } from "./claude-settings";
 import {
+  modelList,
   Remove,
   Scalar,
   Setting,
@@ -356,8 +357,9 @@ function AddTable({
   const [name, setName] = useState(""),
     [key, setKey] = useState(spec.first[0]),
     [draft, setDraft] = useState("");
-  const label = (k: string) =>
-    spec.fields.find((f) => f.path.length === 1 && f.path[0] === k)?.label ?? k;
+  const field = (k: string) =>
+    spec.fields.find((f) => f.path.length === 1 && f.path[0] === k);
+  const label = (k: string) => field(k)?.label ?? k;
   const valid =
     name.trim() !== "" &&
     draft.trim() !== "" &&
@@ -399,6 +401,7 @@ function AddTable({
       <input
         aria-label={tr`新${spec.label}${label(key)}`}
         placeholder={label(key)}
+        list={field(key)?.kind === "model" ? modelList : undefined}
         autoComplete="off"
         spellCheck={false}
         value={draft}
@@ -730,13 +733,7 @@ export default function ConfigTreeSettings({
             {!live ? (
               !unreadable && <Skeleton rows={6} label={tr`正在读取配置结构…`} />
             ) : group !== undefined && fields[group] ? (
-              <>
-                <Settings fields={fields[group]} editing={editing} inTree />
-                {models &&
-                  fields[group].some(({ kind }) => kind === "model") && (
-                    <ConfigModels clientId={models} />
-                  )}
-              </>
+              <Settings fields={fields[group]} editing={editing} inTree />
             ) : spec ? (
               <Tables key={group} spec={spec} tree={live} tab={tab} {...rest} />
             ) : live.kind === "table" ? (
@@ -764,6 +761,11 @@ export default function ConfigTreeSettings({
                 </div>
               </div>
             )}
+            {models &&
+              live &&
+              (spec?.fields ?? fields[group!])?.some(
+                ({ kind }) => kind === "model",
+              ) && <ConfigModels clientId={models} />}
           </>
         );
       }}
