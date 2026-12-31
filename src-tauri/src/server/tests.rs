@@ -691,7 +691,7 @@ async fn a_connection_for_notices_is_told_nothing_else_and_is_nobody_watching() 
     }
     let sent = Sent {
         run: first.run.clone(),
-        notice: Notice::new(Reason::StartFailed, Some(ClientId::Codex)),
+        notice: Notice::new(Reason::ResumeFailed, Some(ClientId::Codex)),
     };
     fixture.server.hub.emit(Event::Notify(&sent));
     let Some(Reply::Event { event, payload }) = quiet.next().await else {

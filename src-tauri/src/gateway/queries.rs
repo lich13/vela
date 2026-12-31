@@ -36,6 +36,7 @@ impl Gateway {
     /// Has the provider `id` rest as long as the windows of its quota say,
     /// where it was turned away for want of it.
     fn follow_windows(&self, id: &str, quota: &QuotaView) {
+        use quota::Windows;
         let Some(windows) = quota.windows() else {
             return;
         };
@@ -52,6 +53,14 @@ impl Gateway {
         if followed > 0 {
             self.0.admission.signal();
             self.changed();
+        }
+        // Its rest may be over by now, where what it was told of is not.
+        if let Some(events) = self.0.diagnostics.lock().as_ref() {
+            let spent = match windows {
+                Windows::Open => None,
+                Windows::SpentUntil { at, window } => Some((at, window)),
+            };
+            events.notices().quota_window(self.0.client, id, spent);
         }
     }
     /// The provider `id` turned a request away for want of quota. An account

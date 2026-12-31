@@ -245,6 +245,7 @@ impl runtime::Sink for Host {
                 quick_macos::gateway_changed(app, view);
             }
             Event::Freeze(view) => {
+                notifications::freeze_changed(app, view);
                 for window in visible_windows(app) {
                     let _ = window.emit(name, view);
                 }

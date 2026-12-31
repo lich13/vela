@@ -16,8 +16,7 @@ impl Gateway {
             .as_ref()
             .map(|s| s.begin_operation(self.0.client.usage_name(), model, operation, entry_key))
     }
-    /// Tells of the circuits that opened since, and of those told of that
-    /// closed. Called round after round.
+    /// Tells the journal of the circuits that opened since.
     pub fn report_diagnostics(&self) {
         let circuits: Vec<_> = {
             let state = self.request_state();
@@ -36,30 +35,12 @@ impl Gateway {
         let Some(events) = self.0.diagnostics.lock().clone() else {
             return;
         };
-        let mut open = self.0.open.lock();
-        for circuit in &circuits {
-            let Some(event) = circuit.take_open_event() else {
-                continue;
-            };
-            let (provider, scope) = (event.provider_id.clone(), event.details.health_scope);
-            let key = crate::notice::Key {
-                reason: crate::notice::Reason::CircuitOpen,
-                platform: Some(self.0.client),
-                provider,
-                model: (event.model.clone())
-                    .filter(|_| scope != Some(crate::events::HealthScope::Provider)),
-            };
+        for event in circuits
+            .iter()
+            .filter_map(circuit::Circuit::take_open_event)
+        {
             events.emit(event);
-            open.insert(key, circuit.clone());
         }
-        open.retain(|key, circuit| {
-            // One of a provider that changed or went is asked no more.
-            let stands = circuits.iter().any(|held| held.is(circuit)) && !circuit.closed();
-            if !stands {
-                events.notices().clear(key);
-            }
-            stands
-        });
     }
     pub fn set_diagnostics(&self, events: crate::events::Service) {
         self.0.endpoints.diagnostics(self.0.client, events.clone());

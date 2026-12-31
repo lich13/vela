@@ -8,7 +8,7 @@ use crate::{
         loopback::{fixture, json_response, server, start, update},
         notices, told,
     },
-    notice::State,
+    notice::{State, Window},
 };
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -182,4 +182,41 @@ fn a_reading_compares_a_share_of_one_period_and_dollars_alone() {
         };
         assert_eq!(view.reading(), None);
     }
+}
+
+#[test]
+fn a_reading_names_the_period_with_the_least_left_and_when_it_starts_over() {
+    let ends = quota::now() + 3_600;
+    let of = |name: &str, used, ends: u64| quota::Plan {
+        name: name.into(),
+        reset_at: chrono::DateTime::from_timestamp(ends as i64, 0).map(|at| at.to_rfc3339()),
+        ..plan(Some(used), Some(100.), Some(100. - used), "USD")
+    };
+    let named = |reading: Option<Reading>| {
+        let reading = reading.unwrap();
+        (reading.percent, reading.window, reading.resets)
+    };
+    let periods = || vec![of("每周", 20., ends + 1), of("5 小时", 90., ends)];
+    let least = (Some(10.), Some(Window::FiveHours), Some(ends));
+    assert_eq!(named(read(periods())), least);
+    // A subscription goes by a name of its own, and has its periods beside it.
+    let subscribed = QuotaView {
+        state: "ok".into(),
+        plans: vec![quota::Plan {
+            kind: Some(quota::PlanKind::Subscription),
+            ..of("Fixture Pro", 90., ends)
+        }],
+        subscriptions: vec![quota::Subscription {
+            name: None,
+            status: None,
+            expires_at: None,
+            active: Some(true),
+            plans: periods(),
+        }],
+        ..QuotaView::empty("fixture", "fixture")
+    };
+    assert_eq!(named(subscribed.reading()), least);
+    // Neither a name nor a time is made up.
+    let other = of("fixture", 90., quota::now() - 1);
+    assert_eq!(named(read(vec![other])), (Some(10.), None, None));
 }

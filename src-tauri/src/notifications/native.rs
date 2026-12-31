@@ -167,6 +167,9 @@ mod mac {
             std::mem::forget(delegate);
         });
     }
+    pub fn clear() {
+        let _: () = unsafe { msg_send![&*center(), removeAllDeliveredNotifications] };
+    }
     pub fn standing(id: &str) -> bool {
         let id = id.to_owned();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -254,8 +257,19 @@ pub(super) fn initialize(on_click: impl Fn(&str) + Send + Sync + 'static) {
     #[cfg(target_os = "macos")]
     mac::initialize();
 }
+/// Takes away every notification of Vela's that is still there.
+#[cfg(target_os = "macos")]
+pub(super) fn clear(_app: &str) {
+    mac::clear();
+}
+#[cfg(windows)]
+pub(super) fn clear(app: &str) {
+    use windows::{core::HSTRING, UI::Notifications::ToastNotificationManager};
+    let _ = ToastNotificationManager::History()
+        .and_then(|history| history.ClearWithId(&HSTRING::from(app)));
+}
 /// Whether the notification `id` is still among those the user has not
-/// cleared away: one that is gone is not brought back to count on.
+/// cleared away: one that is gone is not brought back to be changed.
 #[cfg(target_os = "macos")]
 pub(super) fn standing(_app: &str, id: &str) -> bool {
     mac::standing(id)
@@ -353,7 +367,7 @@ mod tests {
     #[test]
     fn a_toast_says_where_it_goes_and_whether_it_is_heard() {
         let words = Words {
-            title: "Codex · <Fixture>：已熔断".into(),
+            title: "Codex 用不了：<Fixture> 服务出错".into(),
             machine: None,
             body: "a & b".into(),
         };
@@ -366,7 +380,7 @@ mod tests {
         let heard = toast(&shown(Loudness::Sound));
         assert_eq!(
             heard,
-            "<toast launch=\"{&quot;page&quot;:&quot;logs&quot;}\"><visual><binding template=\"ToastGeneric\"><text>Codex · &lt;Fixture&gt;：已熔断</text><text>a &amp; b</text></binding></visual></toast>"
+            "<toast launch=\"{&quot;page&quot;:&quot;logs&quot;}\"><visual><binding template=\"ToastGeneric\"><text>Codex 用不了：&lt;Fixture&gt; 服务出错</text><text>a &amp; b</text></binding></visual></toast>"
         );
         for quiet in [Loudness::Banner, Loudness::Quiet] {
             assert!(toast(&shown(quiet)).contains("<audio silent=\"true\"/></toast>"));

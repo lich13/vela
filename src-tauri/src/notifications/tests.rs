@@ -1,8 +1,7 @@
 use super::*;
-use crate::{gateway::ClientId, notice::Category};
 
-/// A desk that heard of a fault and of the quotas of four providers, and the
-/// one notification that makes.
+/// A desk that heard of a fault and that four providers have no quota left,
+/// and the one notification that makes.
 fn desk() -> (Desk, Post) {
     let desk = Desk::default();
     *desk.rules.lock() = Some(NoticePreferences::default());
@@ -36,7 +35,7 @@ async fn a_notification_is_tried_again_without_what_was_turned_off_meanwhile() {
     let (desk, post) = desk();
     let tried = Mutex::new(Vec::new());
     let last = deliver(&desk, post, |post| {
-        let quotas = |told: &&book::Told| told.notice.category == Category::Quota;
+        let quotas = |told: &&book::Told| told.key.matter == book::Matter::Quota;
         let quotas = post.told.iter().filter(quotas).count();
         tried.lock().push((post.told.len(), quotas));
         // The faults are turned off after the first try, all after the next.
@@ -98,4 +97,59 @@ async fn what_the_system_did_not_take_is_told_again_when_next_met_with() {
     assert!(taken.await.unwrap().1.is_ok());
     assert_eq!(tried.get(), 1);
     assert!(found().is_none());
+}
+
+/// Whichever way a freeze came to be told of, its end takes back what the
+/// system has not taken by then.
+#[tokio::test(start_paused = true)]
+async fn a_thaw_takes_back_what_was_not_shown_of_the_freeze() {
+    let desk = Desk::default();
+    *desk.rules.lock() = Some(NoticePreferences::default());
+    let gate = freeze::Gate::default();
+    let told = |reason, platform| desk.of_freeze(reason, platform, notice::State::Raised);
+    let codex = Some(ClientId::Codex);
+    let both = || {
+        gate.set(true).unwrap();
+        told(Reason::FreezeDone, None);
+        told(Reason::StillFrozen, codex);
+        desk.freeze_changed(&gate.view());
+    };
+    let due = || {
+        let rules = NoticePreferences::default();
+        desk.book.lock().take(&rules, Instant::now())
+    };
+    both();
+    assert_eq!(due().len(), 2);
+    both();
+    gate.set(false).unwrap();
+    desk.freeze_changed(&gate.view());
+    assert!(due().is_empty());
+
+    // One platform goes on, and the others are frozen still: that the
+    // machine may sleep is over, what waits for the others is not.
+    both();
+    told(Reason::StillFrozen, Some(ClientId::Grok));
+    gate.set_selected(codex, false).unwrap();
+    desk.freeze_changed(&gate.view());
+    let left = due();
+    assert_eq!(left.len(), 1);
+    assert_eq!(
+        left[0].told[0].parts[0].notice.platform,
+        Some(ClientId::Grok)
+    );
+
+    // It is thawed while the system is to be asked again.
+    both();
+    let tried = std::cell::Cell::new(0);
+    for post in due() {
+        let last = deliver(&desk, post, |_| {
+            tried.set(tried.get() + 1);
+            gate.set(false).unwrap();
+            desk.freeze_changed(&gate.view());
+            std::future::ready(refused(code::NOTIFICATION))
+        });
+        last.await;
+    }
+    assert_eq!(tried.get(), 1);
+    assert!(due().is_empty());
 }

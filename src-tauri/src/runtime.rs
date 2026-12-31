@@ -619,10 +619,9 @@ impl Runtime {
                 // And what is over by now of what the user was notified of.
                 let notices = runtime.diagnostics.notices();
                 if notices.any() {
-                    for gateway in runtime.gateways() {
-                        gateway.report_diagnostics();
-                    }
-                    notices.settle();
+                    let gateways = runtime.gateways();
+                    let under_way: Vec<_> = gateways.iter().filter_map(|g| g.under_way()).collect();
+                    notices.settle(&under_way);
                 }
                 runtime.sink.tick();
             }
@@ -765,7 +764,7 @@ impl Runtime {
             };
             if let Err(e) = outcome {
                 let e = AppError::new(&e.code, &format!("{}：{}", client.name(), e.message));
-                self.not_started(client, &e, true);
+                self.not_started(client, &e);
                 if let Some(record) = events::Record::configuration_failure(client, &e, true) {
                     self.diagnostics.emit(record);
                 }
@@ -777,12 +776,11 @@ impl Runtime {
         }
     }
 
-    /// Notifies of `client`'s gateway not starting, or not coming back with
-    /// Vela where `resuming`.
-    pub(crate) fn not_started(&self, client: gateway::ClientId, error: &AppError, resuming: bool) {
+    /// Notifies of `client`'s gateway not coming back with Vela.
+    fn not_started(&self, client: gateway::ClientId, error: &AppError) {
         let port = self.gateway.listener_view().port;
         let notices = self.diagnostics.notices();
-        notices.not_started(client, error, port, resuming);
+        notices.not_started(client, error, port);
     }
 
     /// Passes on what the journal, the provider tests and the usage store
@@ -1764,7 +1762,7 @@ mod poll_tests {
             std::mem::take(&mut *told.0.lock())
         };
         let failed = AppError::new(code::PORT, "fixture");
-        runtime.not_started(gateway::ClientId::Claude, &failed, true);
+        runtime.not_started(gateway::ClientId::Claude, &failed);
         let sent = settled().await;
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].run, runtime.diagnostics.notices().run());

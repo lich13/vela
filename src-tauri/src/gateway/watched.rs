@@ -131,10 +131,24 @@ impl quota::QuotaView {
                 !p.unlimited && !(subscribed && p.kind == Some(quota::PlanKind::Balance))
             })
         };
-        let percent = limited()
-            .filter_map(|p| Some((p.used?, p.total.filter(|total| *total > 0.)?)))
-            .map(|(used, total)| ((total - used) / total * 100.).clamp(0., 100.))
-            .reduce(f64::min);
+        let least = limited()
+            .filter_map(|p| {
+                let (used, total) = (p.used?, p.total.filter(|total| *total > 0.)?);
+                Some((((total - used) / total * 100.).clamp(0., 100.), p))
+            })
+            .min_by(|(a, _), (b, _)| a.total_cmp(b));
+        let percent = least.map(|(left, _)| left);
+        // A subscription is told of by the period with the least left, under
+        // a name of its own.
+        let window = least.and_then(|(_, least)| {
+            let periods = self.subscriptions.iter().flat_map(|sub| &sub.plans);
+            let same = |p: &&quota::Plan| {
+                (p.used, p.total, &p.reset_at) == (least.used, least.total, &least.reset_at)
+            };
+            std::iter::once(least)
+                .chain(self.plans.iter().chain(periods).filter(same))
+                .find_map(quota::Plan::window)
+        });
         let mut balances = limited()
             .filter(|p| p.total.is_none())
             .filter_map(|p| Some((p.unit.as_str(), p.remaining?)))
@@ -153,6 +167,10 @@ impl quota::QuotaView {
             percent,
             usd,
             exhausted: spent || percent == Some(0.) || usd.is_some_and(|left| left <= 0.),
+            window,
+            resets: least
+                .and_then(|(_, least)| least.resets())
+                .filter(|at| *at > quota::now()),
         };
         (reading != Reading::default()).then_some(reading)
     }

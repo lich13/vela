@@ -91,7 +91,10 @@ fn an_account_is_spent_until_the_window_that_turns_requests_away_starts_over() {
     let ends = (start + FIVE_HOURS) as u64 + BEHIND;
     assert_eq!(
         read(24_700_000, start).windows(),
-        Some(Windows::SpentUntil(ends))
+        Some(Windows::SpentUntil {
+            at: ends,
+            window: Some(Window::FiveHours)
+        })
     );
     // A tenth of it takes most requests yet.
     assert_eq!(read(22_500_000, start).windows(), Some(Windows::Open));
@@ -110,7 +113,10 @@ fn an_account_is_spent_until_the_window_that_turns_requests_away_starts_over() {
     for start in [start, start - FIVE_HOURS] {
         assert_eq!(
             read(160_000_000, start).windows(),
-            Some(Windows::SpentUntil((start + WEEK) as u64 + BEHIND))
+            Some(Windows::SpentUntil {
+                at: (start + WEEK) as u64 + BEHIND,
+                window: Some(Window::Week)
+            })
         );
     }
     // What was read before says nothing of now.

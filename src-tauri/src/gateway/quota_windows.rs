@@ -2,6 +2,7 @@
 //! has, what is left of them and when each starts over. A provider turned
 //! away for want of one rests until it does.
 use super::{n, now, plan, string, Plan, PlanKind, QuotaView, Subscription, Value};
+use crate::notice::Window;
 use std::collections::HashMap;
 
 /// A window counts as spent with this share of it left: a request is turned
@@ -15,8 +16,30 @@ const BEHIND: u64 = 5;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::gateway) enum Windows {
     Open,
-    /// None does before this moment, in Unix seconds.
-    SpentUntil(u64),
+    /// None does before this moment, in Unix seconds, as that period of the
+    /// one that does first starts over.
+    SpentUntil {
+        at: u64,
+        window: Option<Window>,
+    },
+}
+
+impl Plan {
+    /// The period it is the quota of, by the name it is read with.
+    pub(in crate::gateway) fn window(&self) -> Option<Window> {
+        Some(match self.name.as_str() {
+            "5 小时" => Window::FiveHours,
+            "1 天" | "每日" => Window::Day,
+            "7 天" | "每周" => Window::Week,
+            "每月" => Window::Month,
+            _ => return None,
+        })
+    }
+    /// When it starts over, in Unix seconds.
+    pub(in crate::gateway) fn resets(&self) -> Option<u64> {
+        let at = chrono::DateTime::parse_from_rfc3339(self.reset_at.as_deref()?).ok()?;
+        u64::try_from(at.timestamp()).ok()
+    }
 }
 
 /// The active subscriptions in `account`, the answer to
@@ -155,10 +178,7 @@ impl QuotaView {
             return None;
         }
         // When a window starts over, where it does and has not since.
-        let resets = |plan: &Plan| {
-            let at = chrono::DateTime::parse_from_rfc3339(plan.reset_at.as_deref()?).ok()?;
-            Some(u64::try_from(at.timestamp()).ok()?.saturating_add(BEHIND))
-        };
+        let resets = |plan: &Plan| Some(plan.resets()?.saturating_add(BEHIND));
         let mut until = None;
         for subscription in self.subscriptions.iter().filter(|s| s.active == Some(true)) {
             let running = || {
@@ -177,12 +197,17 @@ impl QuotaView {
             }
             // Of several that are spent alike the last one lets a request by.
             let spent = running().filter(|plan| plan.remaining <= least.remaining);
-            let last = spent.map(resets).max_by_key(|at| at.unwrap_or(u64::MAX));
+            let last = spent.max_by_key(|plan| resets(plan).unwrap_or(u64::MAX));
             // What never starts over takes no request again.
-            let Some(at) = last.flatten() else { continue };
-            until = Some(until.map_or(at, |until: u64| until.min(at)));
+            let Some((at, window)) = last.and_then(|plan| Some((resets(plan)?, plan.window())))
+            else {
+                continue;
+            };
+            if until.is_none_or(|(first, _)| at < first) {
+                until = Some((at, window));
+            }
         }
-        until.map(Windows::SpentUntil)
+        until.map(|(at, window)| Windows::SpentUntil { at, window })
     }
 }
 

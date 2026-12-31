@@ -4,10 +4,10 @@
 use crate::{
     core::{NoticePreferences, Preferences},
     errors::code,
-    gateway::ClientId,
+    gateway::{freeze, ClientId},
     instances::{self, LOCAL},
     main_window,
-    notice::{Notice, Reason, Sent, Since},
+    notice::{self, Notice, Reason, Sent, Since},
     notice_links::{Asked, Host, Links},
     storage::{AppError, Result},
     Runtime,
@@ -64,6 +64,15 @@ pub(crate) struct Target {
     pub page: Page,
     pub client_id: Option<ClientId>,
     pub provider_id: Option<String>,
+    /// What is to be done there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Action>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Action {
+    /// The provider is opened to be edited.
+    Edit,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +81,9 @@ pub(crate) enum Page {
     Gateway,
     Logs,
     Accounts,
+    /// The list of the machines, which lies over the page shown: whichever
+    /// instance that is of stays.
+    Instances,
 }
 fn state(app: &tauri::AppHandle, request: bool) -> State {
     match permission(request, &app.config().identifier) {
@@ -211,6 +223,24 @@ impl Desk {
             self.wake.notify_one();
         }
     }
+    /// Something of the freeze of this machine's own requests begins or ends.
+    fn of_freeze(&self, reason: Reason, platform: Option<ClientId>, state: notice::State) {
+        let notice = Notice {
+            state,
+            ..Notice::new(reason, platform)
+        };
+        let run = String::new();
+        self.hear(LOCAL, Sent { run, notice });
+    }
+    fn freeze_changed(&self, view: &freeze::View) {
+        let ended = notice::State::Cleared;
+        for client in view.clients.iter().filter(|client| !client.status.frozen) {
+            self.of_freeze(Reason::StillFrozen, Some(client.client_id), ended);
+        }
+        if !view.frozen {
+            self.of_freeze(Reason::FreezeDone, None, ended);
+        }
+    }
 }
 /// `sent` is of `instance`'s Vela, which may be this one.
 pub(crate) fn hear(app: &tauri::AppHandle, instance: &str, sent: Sent) {
@@ -236,9 +266,15 @@ pub(crate) fn update_available(app: &tauri::AppHandle, version: &str) {
 }
 /// Something of the freeze of this machine's own requests.
 pub(crate) fn of_freeze(app: &tauri::AppHandle, reason: Reason, platform: Option<ClientId>) {
-    let notice = Notice::new(reason, platform);
-    let run = String::new();
-    hear(app, LOCAL, Sent { run, notice });
+    if let Some(desk) = app.try_state::<Arc<Desk>>() {
+        desk.of_freeze(reason, platform, notice::State::Raised);
+    }
+}
+/// What was to be said of a freeze is taken back once that is over.
+pub(crate) fn freeze_changed(app: &tauri::AppHandle, view: &freeze::View) {
+    if let Some(desk) = app.try_state::<Arc<Desk>>() {
+        desk.freeze_changed(view);
+    }
 }
 /// Goes by what the user wants to be told of from here on.
 pub(crate) fn preferences_changed(app: &tauri::AppHandle, preferences: &Preferences) {
@@ -292,6 +328,9 @@ impl Host for App {
 /// Takes in what there is to notify of from here on. Comes before the
 /// instances and this machine's own Vela start, whose first word it hears.
 pub(crate) fn connect(app: &tauri::AppHandle, preferences: &Preferences) {
+    // What an earlier start of Vela left there is brought up to date by
+    // nobody any more.
+    native::clear(&app.config().identifier);
     let desk = Arc::new(Desk::default());
     app.manage(desk.clone());
     let host = Arc::new(App(app.clone()));
@@ -343,10 +382,9 @@ async fn show(app: &tauri::AppHandle, desk: &Desk, post: Post) {
         return;
     }
     if result.is_ok() {
-        let mut versions = post
-            .listed()
-            .iter()
-            .filter_map(|t| t.notice.version.as_ref());
+        let mut versions = (post.listed().iter())
+            .flat_map(|told| &told.parts)
+            .filter_map(|part| part.notice.version.as_ref());
         if let Some(version) = versions.next() {
             app.state::<crate::quick::Panel>().remember_version(version);
         }
@@ -354,7 +392,7 @@ async fn show(app: &tauri::AppHandle, desk: &Desk, post: Post) {
     delivered(app, &result);
 }
 /// Hands `post` over until the system takes it, each time without what the
-/// user has turned off by then. What was handed over last and how that went,
+/// user has turned off by then, or thawed. What was handed over last and how that went,
 /// or `None` where nothing of it was left to be.
 async fn deliver<F: Future<Output = Result<()>>>(
     desk: &Desk,
@@ -366,7 +404,7 @@ async fn deliver<F: Future<Output = Result<()>>>(
     for wait in &TRIES[..if quiet { 1 } else { TRIES.len() }] {
         tokio::time::sleep(Duration::from_secs(*wait)).await;
         let rules = desk.rules.lock().clone();
-        let Some(left) = rules.and_then(|rules| post.still(&rules)) else {
+        let Some(left) = rules.and_then(|rules| desk.book.lock().still(&post, &rules)) else {
             break;
         };
         let result = hand_over(&left).await;

@@ -862,7 +862,6 @@ pub(crate) async fn start_gateway_for(
         .gateway(client_id)
         .start_checked(expected_revision, &home, expected_config_revision)
         .await
-        .inspect_err(|e| r.not_started(client_id, e, false))
         .map_err(|e| r.config_failure(client_id, e))?;
     r.poll_wake.notify_one();
     let _ = r.refresh();

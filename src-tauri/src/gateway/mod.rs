@@ -210,8 +210,6 @@ struct Shared {
     pi_import: pi::import::Service,
     client: ClientId,
     diagnostics: Mutex<Option<crate::events::Service>>,
-    /// The circuits notice was given of as open.
-    open: Mutex<HashMap<crate::notice::Key, circuit::Circuit>>,
     usage: Mutex<Option<crate::usage::Service>>,
     registry: Arc<registry::Registry>,
     inner: Mutex<Inner>,
@@ -343,7 +341,6 @@ impl Gateway {
             pi_import: pi::import::Service::default(),
             client,
             diagnostics: Mutex::new(None),
-            open: Mutex::default(),
             usage: Mutex::new(None),
             registry: registry.clone(),
             inner: Mutex::new(Inner::new(store, revision, recovery_error, error)),

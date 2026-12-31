@@ -1,8 +1,9 @@
-//! What this desktop was told of, by instance and condition, and what of it
-//! is still to be shown. Each condition has one notification, which is put in
-//! place of the last one: it makes itself heard when the condition begins or
-//! gets worse, counts on in silence while it lasts, and says so when it ends,
-//! where the user was told of it at all.
+//! What this desktop was told of, by instance and what is the matter there,
+//! and what of it is still to be shown. A matter has one notification however
+//! many platforms and providers have a part in it, and each word of it is put
+//! in place of the last one. It makes itself heard when requests stop getting
+//! through, is changed in silence while that lasts, and says so when it ends,
+//! where the user heard of it at all.
 use crate::{
     core::NoticePreferences,
     gateway::ClientId,
@@ -15,10 +16,12 @@ use std::{
 
 /// More than these at once are shown as one.
 const ALONE: usize = 3;
-/// The lines of one that sums others up.
-const LINES: usize = 4;
+/// How many of those the one tells: the first in its title, each other in a
+/// line of its own.
+const TOLD: usize = 4;
 /// A failure met with again after a rest, with nothing answered well since,
-/// is news once more when the user was last told this long ago.
+/// is news once more when the user was last told this long ago. An answer that
+/// comes this long after the last failure is none.
 const AFRESH: Duration = Duration::from_secs(30 * 60);
 /// How far above the limit a quota must be to be well again, so that one
 /// that moves about the limit is told of once.
@@ -51,29 +54,73 @@ enum Shown {
     Own,
 }
 
+/// What one notification is about, the gravest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum Matter {
+    /// Requests are not answered, for want of a connection or of a provider
+    /// or whatever else.
+    Requests,
+    /// Gateways that did not come back.
+    Gateway,
+    Key,
+    Quota,
+    /// Clients that go around their gateway.
+    Config,
+    Login,
+    /// The connection to the instance itself.
+    Machine,
+    Freeze,
+    Routing,
+    Update,
+}
+impl Matter {
+    fn of(reason: Reason) -> Option<Self> {
+        Some(match reason {
+            Reason::RequestFailed | Reason::NoProvider | Reason::NetworkHold => Self::Requests,
+            Reason::ResumeFailed | Reason::PortInUse => Self::Gateway,
+            Reason::KeyRejected => Self::Key,
+            Reason::QuotaReading | Reason::QuotaExhausted => Self::Quota,
+            Reason::ConfigTaken => Self::Config,
+            Reason::LoginExpired => Self::Login,
+            Reason::InstanceUnreachable | Reason::InstanceRefused => Self::Machine,
+            Reason::FreezeDone | Reason::StillFrozen => Self::Freeze,
+            Reason::ThreadHandedOver | Reason::ProviderSwitched => Self::Routing,
+            Reason::UpdateAvailable => Self::Update,
+            Reason::Unknown => return None,
+        })
+    }
+    /// It has the last notice of it alone to tell, whatever came before.
+    fn latest_alone(self) -> bool {
+        matches!(
+            self,
+            Self::Machine | Self::Freeze | Self::Routing | Self::Update
+        )
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Key {
-    instance: String,
-    about: Reason,
+    pub instance: String,
+    pub matter: Matter,
+    /// Which one of the matter it is, where there may be several at once.
+    reason: Option<Reason>,
     platform: Option<ClientId>,
+    /// By its name, which it has on every platform it is used on.
     provider: Option<String>,
-    model: Option<String>,
 }
 impl Key {
-    fn of(instance: &str, notice: &Notice) -> Self {
-        Self {
+    fn of(instance: &str, notice: &Notice) -> Option<Self> {
+        let matter = Matter::of(notice.reason)?;
+        let each = matches!(matter, Matter::Freeze | Matter::Routing);
+        Some(Self {
             instance: instance.into(),
-            // A quota read and one refused for are the same quota, and a
-            // machine that refuses is as little connected as one out of reach.
-            about: match notice.reason {
-                Reason::QuotaExhausted => Reason::QuotaReading,
-                Reason::InstanceRefused => Reason::InstanceUnreachable,
-                reason => reason,
-            },
-            platform: notice.platform,
-            provider: notice.provider.as_ref().map(|p| p.id.clone()),
-            model: notice.model.clone(),
-        }
+            matter,
+            reason: each.then_some(notice.reason),
+            platform: (notice.platform).filter(|_| each || matter == Matter::Login),
+            provider: matches!(matter, Matter::Key | Matter::Quota)
+                .then(|| notice.provider.as_ref())
+                .flatten()
+                .map(|p| if p.name.is_empty() { &p.id } else { &p.name }.clone()),
+        })
     }
     /// The notification's own name, short enough for Windows.
     fn id(&self) -> String {
@@ -83,87 +130,185 @@ impl Key {
     }
 }
 
-/// A condition as a notification tells of it.
+/// What one platform or provider has to do with a matter.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Told {
-    pub instance: String,
+pub(super) struct Part {
     pub notice: Notice,
-    pub stands: bool,
+    /// Of a quota.
     pub left: Left,
 }
+/// A matter as a notification tells of it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Told {
+    pub key: Key,
+    pub stands: bool,
+    /// Those that have a part in it now or, once it is over, that had one.
+    pub parts: Vec<Part>,
+    /// When it was last heard of, and when it began.
+    pub at: u64,
+    pub since: u64,
+}
 impl Told {
-    fn key(&self) -> Key {
-        Key::of(&self.instance, &self.notice)
-    }
-    /// Whether `other` says the same, whenever each was sent.
+    /// Whether `other` says the same, whenever each was sent and however
+    /// often it was met with by then.
     fn says(&self, other: &Self) -> bool {
-        let (seq, at) = (self.notice.seq, self.notice.at);
-        let mut other = other.clone();
-        (other.notice.seq, other.notice.at) = (seq, at);
-        *self == other
+        let words = |told: &Self| -> Vec<_> {
+            let parts = told.parts.iter().cloned();
+            parts
+                .map(|mut part| {
+                    (part.notice.seq, part.notice.at, part.notice.count) = (0, 0, 0);
+                    part
+                })
+                .collect()
+        };
+        self.stands == other.stands && words(self) == words(other)
     }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Post {
     pub id: String,
     pub loudness: Loudness,
-    /// What it tells of: one condition, or several.
+    /// What it tells of: one matter, or several.
     pub told: Vec<Told>,
 }
 impl Post {
-    /// Those of several that have a line each; of the rest it says how many.
+    /// Those of several that it has words for; of the rest it says how many.
     pub fn listed(&self) -> &[Told] {
-        &self.told[..self.told.len().min(LINES)]
-    }
-    /// What of it the user wants to be told of by now, if anything.
-    pub fn still(&self, rules: &NoticePreferences) -> Option<Self> {
-        let mut post = self.clone();
-        post.told.retain(|told| {
-            wanted(&told.notice, rules) && (told.stands || may_end(&told.notice, rules))
-        });
-        (!post.told.is_empty()).then_some(post)
+        &self.told[..self.told.len().min(TOLD)]
     }
 }
 
-struct Entry {
+/// A part as it is kept.
+struct Held {
     run: String,
     seq: u64,
-    told: Told,
-    /// Of a quota, what was last read of it, and whether requests are refused
-    /// for want of it, whatever is read.
+    part: Part,
+    stands: bool,
+    /// It has stood at some time since the matter began.
+    stood: bool,
+    /// Of a quota, what was last read of it, and that requests are refused for
+    /// want of it, whatever is read.
     read: Option<Notice>,
-    refused: bool,
+    refused: Option<Notice>,
+}
+impl Held {
+    /// Whether `notice` is of the same. A quota read and one refused for are
+    /// one quota.
+    fn is(&self, notice: &Notice) -> bool {
+        let (own, other) = (self.part.notice.key(), notice.key());
+        let quota = |reason| Matter::of(reason) == Some(Matter::Quota);
+        own == other
+            || (quota(own.reason) && quota(other.reason))
+                && (own.platform, own.provider) == (other.platform, other.provider)
+    }
+    fn take_in(&mut self, notice: Notice, rules: &NoticePreferences) {
+        match notice.reason {
+            Reason::QuotaReading => self.read = Some(notice),
+            Reason::QuotaExhausted if notice.state == State::Raised => self.refused = Some(notice),
+            Reason::QuotaExhausted => {
+                self.refused = None;
+                self.part.notice = notice;
+                // Requests are answered again: what was read as spent was
+                // read before that.
+                self.read.take_if(|read| read.exhausted);
+            }
+            _ => {
+                self.stands = notice.state == State::Raised;
+                self.part.notice = notice;
+                return;
+            }
+        }
+        // While requests are refused it is spent, whatever is read. What was
+        // read last may know when it starts over.
+        self.part.left = if let Some(refused) = &self.refused {
+            let mut notice = refused.clone();
+            if let Some(read) = self.read.as_ref().filter(|read| read.exhausted) {
+                if notice.retry_at.is_none() {
+                    (notice.retry_at, notice.window) = (read.retry_at, read.window);
+                }
+                (notice.percent, notice.usd) = (read.percent, read.usd);
+            }
+            self.part.notice = notice;
+            Left::Nothing
+        } else if let Some(read) = &self.read {
+            self.part.notice = read.clone();
+            left(read, self.part.left, rules)
+        } else {
+            Left::Enough
+        };
+        self.stands = self.part.left != Left::Enough;
+    }
+    /// No request gets through for it.
+    fn blocks(&self) -> bool {
+        match Matter::of(self.part.notice.reason) {
+            Some(Matter::Requests | Matter::Gateway) => true,
+            Some(Matter::Key) => !self.part.notice.passed_on,
+            Some(Matter::Quota) => self.refused.as_ref().is_some_and(|r| !r.passed_on),
+            _ => false,
+        }
+    }
+}
+/// What is kept of a matter.
+#[derive(Default)]
+struct Entry {
+    held: Vec<Held>,
+    at: u64,
+    since: u64,
+    /// When a request was last known to fail.
+    failed: u64,
     shown: Shown,
-    /// When it last made itself heard.
+    /// Of what stands since `since`: that the user heard it, and the
+    /// platforms they know it is of.
+    sounded: bool,
+    platforms: Vec<ClientId>,
+    /// When it last made itself heard or seen.
     heard: Option<Instant>,
     due: Option<Loudness>,
     /// Its place among those that wait to be shown.
     order: u64,
 }
-
 impl Entry {
-    /// Takes in a quota read or refused for. While requests are refused it is
-    /// spent, whatever is read. Once they are answered again, something is
-    /// left of what was read as spent before.
-    fn quota(&mut self, notice: Notice, rules: &NoticePreferences) {
-        if notice.reason == Reason::QuotaReading {
-            self.read = Some(notice);
-        } else {
-            self.refused = notice.state == State::Raised;
-            self.told.notice = notice;
-            if let Some(read) = &mut self.read {
-                read.exhausted = false;
-            }
+    fn stands(&self) -> bool {
+        self.held.iter().any(|held| held.stands)
+    }
+    fn blocks(&self) -> bool {
+        self.held.iter().any(|held| held.stands && held.blocks())
+    }
+    fn left(&self) -> Left {
+        let left = self.held.iter().map(|held| held.part.left);
+        left.max().unwrap_or_default()
+    }
+    fn told(&self, key: &Key) -> Told {
+        let stands = self.stands();
+        let parts = self.held.iter();
+        Told {
+            key: key.clone(),
+            stands,
+            parts: parts
+                .filter(|held| if stands { held.stands } else { held.stood })
+                .map(|held| held.part.clone())
+                .collect(),
+            at: self.at,
+            since: self.since,
         }
-        self.told.left = if self.refused {
-            Left::Nothing
-        } else if let Some(read) = &self.read {
-            self.told.notice = read.clone();
-            left(read, self.told.left, rules)
-        } else {
-            Left::Enough
+    }
+    /// What stands from here on has nothing to do with what did before.
+    fn begin(&mut self, at: u64) {
+        (self.since, self.shown, self.sounded) = (at, Shown::No, false);
+        self.platforms.clear();
+        for held in &mut self.held {
+            held.stood = held.stands;
+        }
+    }
+    /// The end of requests that failed is no news once nobody can be waiting
+    /// for it. Those that waited went on by themselves just now.
+    fn over_long_ago(&self) -> bool {
+        let failed = |held: &Held| {
+            let notice = &held.part.notice;
+            !notice.waiting && matches!(notice.reason, Reason::RequestFailed | Reason::NoProvider)
         };
-        self.told.stands = self.told.left != Left::Enough;
+        self.held.iter().filter(|held| held.stood).all(failed)
+            && self.at.saturating_sub(self.failed) > AFRESH.as_secs()
     }
 }
 
@@ -184,81 +329,144 @@ impl Book {
         now: Instant,
     ) -> bool {
         let Sent { run, notice } = sent;
-        let key = Key::of(instance, &notice);
-        if !wanted(&notice, rules) {
-            self.entries.remove(&key);
+        self.drop_unwanted(rules);
+        let Some(key) = Key::of(instance, &notice).filter(|_| wanted(&notice, rules)) else {
             return false;
-        }
+        };
         // That Vela started over and tells of nothing that was before, nor
         // of the end of a refusal. What was read of a quota is the
         // provider's all the same.
         if notice.seq > 0 && self.runs.get(instance) != Some(&run) {
             self.entries.retain(|key, entry| {
-                if key.instance != instance || entry.seq == 0 {
-                    return true;
+                if key.instance == instance {
+                    entry.held.retain_mut(|held| {
+                        held.refused = held.refused.take().filter(|_| held.seq == 0);
+                        held.seq == 0 || held.read.is_some()
+                    });
                 }
-                entry.refused = false;
-                entry.read.is_some()
+                !entry.held.is_empty()
             });
             self.runs.insert(instance.into(), run.clone());
         }
-        let entry = self.entries.entry(key).or_insert_with(|| Entry {
-            run: String::new(),
-            seq: 0,
-            told: Told {
-                instance: instance.into(),
-                notice: notice.clone(),
-                stands: false,
-                left: Left::Enough,
-            },
-            read: None,
-            refused: false,
-            shown: Shown::No,
-            heard: None,
-            due: None,
-            order: 0,
+        // The provider may go by another name since.
+        let known = self.entries.iter().find(|(held, entry)| {
+            held.instance == key.instance
+                && held.matter == key.matter
+                && entry.held.iter().any(|held| held.is(&notice))
         });
+        let key = known.map_or(key, |(known, _)| known.clone());
+        let entry = self.entries.entry(key.clone()).or_default();
+        let at = entry
+            .held
+            .iter()
+            .position(|held| key.matter.latest_alone() || held.is(&notice));
         // One that came both ways, as it happened and among those missed.
-        if notice.seq > 0 && entry.run == run && notice.seq <= entry.seq {
+        if at.is_some_and(|at| {
+            let held = &entry.held[at];
+            notice.seq > 0 && held.run == run && notice.seq <= held.seq
+        }) {
             return false;
         }
-        (entry.run, entry.seq) = (run, notice.seq);
-        let (loudness, reason) = (loudness(&notice), notice.reason);
-        let may_end = may_end(&notice, rules);
-        let before = entry.told.clone();
-        let worse = if matches!(reason, Reason::QuotaReading | Reason::QuotaExhausted) {
-            entry.quota(notice, rules);
-            entry.told.left > before.left
+        let before = entry.told(&key);
+        let left = entry.left();
+        let raised = notice.state == State::Raised;
+        // Each is news of its own, and so is each version. A machine out of
+        // reach that then refuses is dialed no more.
+        let afresh = raised
+            && match notice.reason {
+                Reason::ThreadHandedOver
+                | Reason::ProviderSwitched
+                | Reason::FreezeDone
+                | Reason::StillFrozen => true,
+                Reason::InstanceUnreachable | Reason::InstanceRefused | Reason::UpdateAvailable => {
+                    at.is_some_and(|at| {
+                        let held = &entry.held[at].part.notice;
+                        (held.reason, &held.version) != (notice.reason, &notice.version)
+                    })
+                }
+                Reason::RequestFailed | Reason::NoProvider => {
+                    notice.count == 1
+                        && entry
+                            .heard
+                            .is_some_and(|heard| now.saturating_duration_since(heard) >= AFRESH)
+                }
+                _ => false,
+            };
+        // That a quota is low for one more platform, or that the port is in
+        // use for it as well, is the same news.
+        let spreads = !matches!(notice.reason, Reason::QuotaReading | Reason::PortInUse);
+        let platform = notice.platform;
+        entry.at = notice.at;
+        if raised {
+            entry.failed = notice.at;
+        }
+        if notice.gone {
+            let Some(at) = at else { return false };
+            entry.held.remove(at);
         } else {
-            entry.told.stands = notice.state == State::Raised;
-            let rested = notice.count == 1
-                && match reason {
-                    // Each is news of its own, and so is each version.
-                    Reason::ThreadHandedOver
-                    | Reason::ProviderSwitched
-                    | Reason::FreezeDone
-                    | Reason::StillFrozen => true,
-                    Reason::UpdateAvailable => entry.told.notice.version != notice.version,
-                    Reason::RequestFailed | Reason::NoProvider => entry
-                        .heard
-                        .is_none_or(|heard| now.saturating_duration_since(heard) >= AFRESH),
-                    _ => false,
-                };
-            entry.told.notice = notice;
-            // A machine out of reach that then refuses is dialed no more.
-            !before.stands || rested || before.notice.reason != reason
-        };
-        let due = if entry.told.stands {
-            let louder = if worse || entry.shown == Shown::No {
-                Some(loudness)
+            let mut held = at.map_or_else(
+                || Held {
+                    run: String::new(),
+                    seq: 0,
+                    part: Part {
+                        notice: notice.clone(),
+                        left: Left::Enough,
+                    },
+                    stands: false,
+                    stood: false,
+                    read: None,
+                    refused: None,
+                },
+                |at| entry.held.remove(at),
+            );
+            let stood = held.stands;
+            (held.run, held.seq) = (run, notice.seq);
+            held.take_in(notice, rules);
+            held.stood |= held.stands;
+            // They are told in the order they joined.
+            let at = at.filter(|_| stood || !held.stands);
+            entry.held.insert(at.unwrap_or(entry.held.len()), held);
+        }
+        let stands = entry.stands();
+        // One whose end was not shown yet has not ended for the user.
+        if stands && !before.stands && entry.due.is_none() {
+            entry.begin(entry.at);
+        }
+        let joins = platform.filter(|own| {
+            let of = |held: &Held| held.stands && held.part.notice.platform == Some(*own);
+            entry.held.iter().any(of) && !entry.platforms.contains(own)
+        });
+        entry.platforms.extend(joins);
+        let due = if stands {
+            let blocks = entry.blocks();
+            let worse = entry.left() > left && !entry.sounded;
+            let louder = if entry.shown == Shown::No || afresh || worse {
+                Some(if blocks || key.matter == Matter::Freeze {
+                    Loudness::Sound
+                } else {
+                    Loudness::Banner
+                })
+            } else if blocks && !entry.sounded {
+                Some(Loudness::Sound)
+            } else if joins.is_some() && spreads {
+                Some(Loudness::Banner)
             } else {
-                // One summed up with others has no count to go on with.
-                let news = entry.shown == Shown::Own && !entry.told.says(&before);
+                // One summed up with others has nothing to be changed in.
+                let news = entry.shown == Shown::Own && !entry.told(&key).says(&before);
                 news.then_some(Loudness::Quiet)
             };
             louder.max(entry.due)
         } else if before.stands {
-            (may_end && entry.shown != Shown::No).then_some(Loudness::Banner)
+            // The user ended the freeze and knows. A part that is gone has not
+            // ended.
+            let ended = key.matter != Matter::Freeze && !entry.told(&key).parts.is_empty();
+            if entry.shown == Shown::No || !ended {
+                None
+            } else if entry.sounded && rules.recovery && !entry.over_long_ago() {
+                Some(Loudness::Banner)
+            } else {
+                (entry.shown == Shown::Own).then_some(Loudness::Quiet)
+            }
         } else {
             entry.due
         };
@@ -272,14 +480,16 @@ impl Book {
 
     /// What is to be shown now, of what the user still wants to be told.
     pub fn take(&mut self, rules: &NoticePreferences, now: Instant) -> Vec<Post> {
-        self.entries
-            .retain(|_, entry| wanted(&entry.told.notice, rules));
+        self.drop_unwanted(rules);
         let mut due: Vec<_> = self
             .entries
             .iter_mut()
             .filter_map(|(key, entry)| Some((entry.due.take()?, key, entry)))
+            .filter(|(_, key, entry)| !entry.told(key).parts.is_empty())
             .collect();
-        due.sort_by_key(|(loudness, _, entry)| (std::cmp::Reverse(*loudness), entry.order));
+        due.sort_by_key(|(loudness, key, entry)| {
+            (std::cmp::Reverse(*loudness), key.matter, entry.order)
+        });
         let aloud = due
             .iter()
             .filter(|(loudness, ..)| *loudness > Loudness::Quiet)
@@ -291,12 +501,13 @@ impl Book {
             if loudness > Loudness::Quiet {
                 entry.heard = Some(now);
             }
+            entry.sounded |= loudness == Loudness::Sound;
             if at >= summed {
                 entry.shown = Shown::Own;
                 posts.push(Post {
                     id: key.id(),
                     loudness,
-                    told: vec![entry.told.clone()],
+                    told: vec![entry.told(key)],
                 });
                 continue;
             }
@@ -306,10 +517,24 @@ impl Book {
                 loudness,
                 told: Vec::new(),
             });
-            summary.told.push(entry.told.clone());
+            summary.told.push(entry.told(key));
         }
         posts.splice(0..0, summary);
         posts
+    }
+
+    /// What of `post` the user is to be told by now, if anything. A freeze is
+    /// not told of once it is over.
+    pub fn still(&self, post: &Post, rules: &NoticePreferences) -> Option<Post> {
+        let mut post = post.clone();
+        let ends = rules.recovery || post.loudness == Loudness::Quiet;
+        post.told.retain_mut(|told| {
+            let thawed = told.key.matter == Matter::Freeze
+                && !self.entries.get(&told.key).is_some_and(Entry::stands);
+            told.parts.retain(|part| wanted(&part.notice, rules));
+            !thawed && !told.parts.is_empty() && (told.stands || ends)
+        });
+        (!post.told.is_empty()).then_some(post)
     }
 
     /// The user never saw `post`: what it told of is told again when it is
@@ -317,9 +542,9 @@ impl Book {
     /// as loud as that would have been, and what ended by now not at all.
     pub fn unseen(&mut self, post: &Post) {
         for told in &post.told {
-            if let Some(entry) = self.entries.get_mut(&told.key()) {
-                entry.shown = Shown::No;
-                let due = entry.due.filter(|_| entry.told.stands);
+            if let Some(entry) = self.entries.get_mut(&told.key) {
+                (entry.shown, entry.sounded) = (Shown::No, false);
+                let due = entry.due.filter(|_| entry.stands());
                 entry.due = due.map(|due| due.max(post.loudness));
             }
         }
@@ -330,10 +555,23 @@ impl Book {
         self.entries.retain(|key, _| key.instance != instance);
         self.runs.remove(instance);
     }
+
+    /// Forgets what the user no longer wants to be told of.
+    fn drop_unwanted(&mut self, rules: &NoticePreferences) {
+        self.entries.retain(|_, entry| {
+            entry.held.retain_mut(|held| {
+                held.read = held.read.take().filter(|_| rules.quota);
+                wanted(&held.part.notice, rules)
+            });
+            !entry.held.is_empty()
+        });
+    }
 }
 
 fn wanted(notice: &Notice, rules: &NoticePreferences) -> bool {
-    let kind = match notice.category {
+    match notice.category {
+        // Requests fail for it as well.
+        Category::Quota if notice.reason == Reason::QuotaExhausted => rules.quota || rules.faults,
         Category::Fault => rules.faults,
         Category::Quota => rules.quota,
         Category::Routing => rules.routing,
@@ -341,17 +579,6 @@ fn wanted(notice: &Notice, rules: &NoticePreferences) -> bool {
         Category::Updates => rules.updates,
         Category::Freeze => true,
         Category::Unknown => false,
-    };
-    kind && notice.reason != Reason::Unknown
-}
-/// Whether the user is told that it is over.
-fn may_end(notice: &Notice, rules: &NoticePreferences) -> bool {
-    rules.recovery || notice.category != Category::Fault
-}
-fn loudness(notice: &Notice) -> Loudness {
-    match notice.category {
-        Category::Routing | Category::Updates => Loudness::Banner,
-        _ => Loudness::Sound,
     }
 }
 fn left(read: &Notice, had: Left, rules: &NoticePreferences) -> Left {

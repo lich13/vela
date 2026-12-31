@@ -239,6 +239,17 @@ impl Gateway {
             .iter()
             .any(|request| request.received_bytes.is_some())
     }
+    /// What the client's requests are at, where it has any that are not
+    /// answered yet.
+    pub fn under_way(&self) -> Option<crate::notice::UnderWay> {
+        let pending = self.0.pending_requests.view();
+        (!pending.is_empty()).then(|| crate::notice::UnderWay {
+            client: self.0.client,
+            receiving: pending
+                .iter()
+                .any(|request| request.received_bytes.is_some()),
+        })
+    }
     /// Whether a circuit counts down to when it may recover. One that only a
     /// reset opens has no end to count down to.
     pub fn has_health_wait(&self) -> bool {

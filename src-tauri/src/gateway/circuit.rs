@@ -253,12 +253,6 @@ impl Circuit {
     pub fn take_open_event(&self) -> Option<crate::events::Record> {
         self.0.lock().open_event.take()
     }
-    pub(super) fn is(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-    pub(super) fn closed(&self) -> bool {
-        self.0.lock().phase == CircuitState::Closed
-    }
     pub fn health(&self) -> Health {
         let mut s = self.0.lock();
         let now = Instant::now();
@@ -365,7 +359,7 @@ impl Circuit {
         }
         let until = match windows {
             // It may be told of after a short rest is over already.
-            Windows::SpentUntil(at) => {
+            Windows::SpentUntil { at, .. } => {
                 let wait = Duration::from_secs(at.saturating_sub(super::quota::now()));
                 let Some(until) = now.checked_add(wait) else {
                     return false;
@@ -386,7 +380,7 @@ impl Circuit {
             Windows::Open if !s.window || s.retry_until.is_none_or(|at| at <= now) => return false,
             Windows::Open => now,
         };
-        s.window = matches!(windows, Windows::SpentUntil(_));
+        s.window = matches!(windows, Windows::SpentUntil { .. });
         s.retry_until = Some(until);
         s.revision += 1;
         true
@@ -813,7 +807,10 @@ mod cooldown_tests {
         permit.finish(Outcome::HardRejected(None), &Settings::default());
         c.0.lock().retry_until = Some(Instant::now());
         assert!(!c.follow_window(Windows::Open));
-        let spent = Windows::SpentUntil(now() + 3_600);
+        let spent = Windows::SpentUntil {
+            at: now() + 3_600,
+            window: None,
+        };
         assert!(c.follow_window(spent));
         assert!(c.health().retry_in >= 3_598);
         assert!(!c.follow_window(spent));

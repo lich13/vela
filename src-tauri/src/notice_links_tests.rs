@@ -239,7 +239,7 @@ async fn only_the_machines_not_shown_have_a_connection_of_their_own_and_only_whi
     links.wanted(true);
     assert_eq!(fleet.listening().await, [TOKYO]);
     assert!(fleet.heard().await.is_empty());
-    fleet.tell(TOKYO, Reason::StartFailed);
+    fleet.tell(TOKYO, Reason::ResumeFailed);
     assert_eq!(fleet.heard().await, [(TOKYO.to_string(), 2)]);
 }
 
@@ -267,8 +267,8 @@ async fn switching_loses_no_notice_and_none_is_shown_twice() {
     // One is told of as the windows' own connection takes over, before that
     // is asked for what it missed.
     links.state(&selected(TOKYO, Status::Connected, &ids));
-    fleet.tell(TOKYO, Reason::StartFailed);
-    event(2, Reason::StartFailed);
+    fleet.tell(TOKYO, Reason::LoginExpired);
+    event(2, Reason::LoginExpired);
     settle().await;
     fleet.tell(TOKYO, Reason::PortInUse);
     event(3, Reason::PortInUse);
@@ -334,7 +334,7 @@ async fn a_machine_that_does_not_answer_is_dialed_ever_less_often() {
     fleet.tell(TOKYO, Reason::ConfigTaken);
     fleet.heard().await;
     fleet.cut(TOKYO);
-    fleet.tell(TOKYO, Reason::StartFailed);
+    fleet.tell(TOKYO, Reason::ResumeFailed);
     fleet.dialed.lock().clear();
     after(Duration::from_secs(1)).await;
     assert_eq!(fleet.dialed.lock().len(), 1);
