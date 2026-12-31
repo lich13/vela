@@ -12,6 +12,8 @@ export type Named = Page | "settings";
  */
 export type Destination =
   | { page: Named }
+  /** The list of the instances, over the page shown. */
+  | { page: "instances" }
   | {
       page: "gateway";
       clientId: ClientId;
@@ -64,14 +66,16 @@ export function noticeDestination({
   page,
   clientId,
   providerId,
+  action,
 }: NoticeTarget): Destination {
   if (page === "logs")
     return { page, event: { id: null, clientId, providerId } };
+  if (page === "instances") return { page };
   if (!clientId || page === "overview") return { page };
   if (page === "accounts") return { page, clientId };
   return {
     page,
     clientId,
-    provider: providerId === null ? undefined : { id: providerId },
+    provider: providerId === null ? undefined : { id: providerId, action },
   };
 }

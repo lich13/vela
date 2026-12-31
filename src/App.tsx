@@ -192,6 +192,10 @@ function Shell({
   pageRef.current = page;
   const settingsOpen = useRef(settings);
   settingsOpen.current = settings;
+  // Whether the list of the instances lies over the page.
+  const [managing, setManaging] = useState(false);
+  const managingNow = useRef(managing);
+  managingNow.current = managing;
 
   // The ones that hold an unsaved edit now, each told by what holds it.
   const drafts = useRef(new Set<Draft>());
@@ -358,10 +362,17 @@ function Shell({
     clearErrors();
     setSettings(true);
   }, [leave, clearErrors]);
+  /** Opens the list of the instances the same way. */
+  const manageInstances = useCallback(async () => {
+    if (managingNow.current) return;
+    if (await leave(tr`打开“管理实例”会丢弃未保存的草稿。`, true))
+      setManaging(true);
+  }, [leave]);
   /** Sends the window where something shown in it points. */
   const go = useCallback(
     async (to: Destination) => {
       if (to.page === "settings") return openSettings();
+      if (to.page === "instances") return manageInstances();
       if ("clientId" in to) {
         if (!(await leave(tr`离开当前页面会丢弃未保存的表单。`))) return;
         if (to.page === "accounts") {
@@ -386,7 +397,7 @@ function Shell({
         setFocusEvent({ ...to.event, sequence: Date.now() });
       } else await navigate(to.page);
     },
-    [leave, navigate, openSettings, show],
+    [leave, navigate, openSettings, manageInstances, show],
   );
   const switchInstance = useRef(instances.select);
   switchInstance.current = instances.select;
@@ -395,7 +406,9 @@ function Shell({
     async (target: NoticeTarget) => {
       const { instance } = target;
       const to = noticeDestination(target);
-      if (instance === currentInstance()) return go(to);
+      // The list of them is the same whichever is shown.
+      if (instance === currentInstance() || to.page === "instances")
+        return go(to);
       ahead.current = to;
       await switchInstance.current(instance);
       // The user stayed, or the server does not answer.
@@ -705,6 +718,8 @@ function Shell({
         </div>
         <InstanceSwitch
           instances={instances}
+          managing={managing}
+          onManaging={setManaging}
           onDirtyChange={draftChanged.instance}
         />
         <nav aria-label={tr`主导航`}>

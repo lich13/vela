@@ -1686,9 +1686,11 @@ type SharedEvents = {
 /** What a clicked notice is of. */
 export type NoticeTarget = {
   instance: string;
-  page: "overview" | "gateway" | "logs" | "accounts";
+  page: "overview" | "gateway" | "logs" | "accounts" | "instances";
   clientId: ClientId | null;
   providerId: string | null;
+  /** What is to be done there. */
+  action?: "edit";
 };
 /** Events of the desktop app itself. */
 type DesktopEvents = {

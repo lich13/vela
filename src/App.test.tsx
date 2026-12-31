@@ -1576,6 +1576,55 @@ describe("user workflows", () => {
         }
       });
 
+      it("opens a provider to have its key replaced", async () => {
+        renderAccounts();
+        await heading("账号");
+        const providerId = toProvider.id;
+        await send("notice-target", { ...notice, providerId });
+        expect(await heading("网关")).toBeInTheDocument();
+        expect(screen.queryByLabelText("地址")).not.toBeInTheDocument();
+        await send("notice-target", { ...notice, providerId, action: "edit" });
+        expect(await screen.findByLabelText("地址")).toBeInTheDocument();
+      });
+
+      it("opens the list of the instances over the page and the instance shown", async () => {
+        const local = { ...instanceState(), revision: "r1", machines: [tokyo] };
+        answer("list_ssh_hosts", () => []);
+        setInstanceState(local);
+        const view = renderAccounts();
+        try {
+          await heading("账号");
+          const user = userEvent.setup();
+          await user.click(screen.getByRole("button", { name: "配置" }));
+          fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
+            target: { value: 'model="draft"' },
+          });
+          const machines = {
+            ...notice,
+            instance: tokyo.id,
+            page: "instances",
+            clientId: null,
+          };
+          await send("notice-target", machines);
+          const list = await screen.findByRole("dialog", { name: "管理实例" });
+          expect(within(list).getByText(tokyo.name)).toBeInTheDocument();
+          expect(screen.getByLabelText("TOML 编辑器")).toHaveValue(
+            'model="draft"',
+          );
+          expect(calls("select_instance")).toHaveLength(0);
+          // What is being added there stays as it is.
+          await user.click(
+            within(list).getByRole("button", { name: "添加服务器" }),
+          );
+          await user.type(screen.getByLabelText("名称"), "草稿");
+          await send("notice-target", machines);
+          expect(screen.getByLabelText("名称")).toHaveValue("草稿");
+        } finally {
+          view.unmount();
+          setInstanceState({ ...local, revision: "", machines: [] });
+        }
+      });
+
       it("stays where it is when the server does not answer", async () => {
         const local = { ...instanceState(), revision: "r1", machines: [tokyo] };
         answer("select_instance", () => {

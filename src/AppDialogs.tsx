@@ -315,14 +315,14 @@ function SwitchRow({
 const NOTICES: readonly [
   key: Exclude<keyof NoticePreferences, "quotaPercent" | "balanceUsd">,
   name: string,
-  title?: string,
+  title: string,
 ][] = [
-  ["faults", tr`故障`],
-  ["quota", tr`额度与登录`],
-  ["recovery", tr`恢复${sense}`],
-  ["instances", tr`实例连接`],
-  ["updates", tr`版本更新`],
-  ["routing", tr`调度动态`, tr`线程或请求改由其他供应商处理时`],
+  ["faults", tr`故障`, tr`请求发不出去、网关没有启动或配置被改走时`],
+  ["quota", tr`额度与登录`, tr`额度或余额不多、用完，或登录过期时`],
+  ["recovery", tr`恢复${sense}`, tr`出过声的问题恢复时`],
+  ["instances", tr`实例连接`, tr`服务器断开超过 5 分钟或拒绝连接时`],
+  ["updates", tr`版本更新`, tr`自动检查到 Vela 新版本时`],
+  ["routing", tr`供应商切换`, tr`线程或请求改由其他供应商处理时`],
 ];
 /** What is little of a quota and of a balance, and between which numbers. */
 const LIMITS = [

@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
@@ -53,7 +54,15 @@ const commit = (patch: Partial<InstanceState>) =>
 const confirm = vi.fn(async () => true);
 /** The sidebar's, as the window has it. */
 function Sidebar(props: { onDirtyChange?: (dirty: boolean) => void }) {
-  return <InstanceSwitch instances={useInstanceSelect(confirm)} {...props} />;
+  const [managing, setManaging] = useState(false);
+  return (
+    <InstanceSwitch
+      instances={useInstanceSelect(confirm)}
+      managing={managing}
+      onManaging={setManaging}
+      {...props}
+    />
+  );
 }
 const openMenu = (user: ReturnType<typeof userEvent.setup>) =>
   user.click(screen.getByLabelText(/^当前实例/));

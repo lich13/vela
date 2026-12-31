@@ -22,7 +22,7 @@ const NAMES = [
   "恢复",
   "实例连接",
   "版本更新",
-  "调度动态",
+  "供应商切换",
 ];
 const { preferences } = viewState();
 /** What this machine holds. */
@@ -76,7 +76,7 @@ describe("what there is to be told of", () => {
     expect(
       NAMES.map((name) => (box(name) as HTMLInputElement).checked),
     ).toEqual([true, true, true, true, true, false]);
-    await user.click(box("调度动态"));
+    await user.click(box("供应商切换"));
     await user.click(box("恢复"));
     await waitFor(() => expect(calls("set_preferences")).toHaveLength(2));
     expect(held).toEqual({

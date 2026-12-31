@@ -150,16 +150,20 @@ export function InstanceMenu({
  */
 export default function InstanceSwitch({
   instances,
+  managing,
+  onManaging,
   onDirtyChange,
 }: {
   instances: Select;
+  /** Whether the machine list is open. */
+  managing: boolean;
+  onManaging: (open: boolean) => void;
   /** Reports whether the server management form holds unsaved edits. */
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { state, pending, select, status, failure, dismiss } = instances;
-  const [managing, setManaging] = useState(false);
   const manage = (
-    <MenuItem icon={Settings2} onPick={() => setManaging(true)}>
+    <MenuItem icon={Settings2} onPick={() => onManaging(true)}>
       {tr`管理实例`}
     </MenuItem>
   );
@@ -237,7 +241,7 @@ export default function InstanceSwitch({
         <Suspense fallback={null}>
           <InstanceManager
             select={select}
-            close={() => setManaging(false)}
+            close={() => onManaging(false)}
             onDirtyChange={onDirtyChange}
           />
         </Suspense>
