@@ -1,5 +1,6 @@
 import { tr } from "./i18n";
 import type { GatewayEdit } from "./bridge-contracts";
+import { clientProtocols } from "./client-protocols";
 import { isDeepSeekOfficial } from "./deepseek-host";
 import { receivingOf, type Receiving } from "./gateway-routing";
 import {
@@ -164,6 +165,50 @@ export function providerValues(
     retryIntensity: String(item?.retryIntensity ?? DEFAULT_RETRY_INTENSITY),
     riskCodes: (item?.riskCodes ?? DEFAULT_RISK_CODES[clientId]).join(", "),
     checkedCodes: null,
+  };
+}
+
+/** The protocol a provider is spoken to in, where its form names none too. */
+const protocolOf = (clientId: ClientId, { protocol }: ProviderValues) =>
+  offered(clientId, protocol).protocol
+    ? protocol
+    : clientProtocols[clientId][0];
+
+/**
+ * The other platforms a new provider can be added to as well: those that speak
+ * the same protocol to the same address. Gemini's is spoken by Antigravity and
+ * pi, each at addresses of its own, and Vertex AI's address names whose models
+ * it serves.
+ */
+export function alsoOn(
+  clientId: ClientId,
+  values: ProviderValues,
+  platforms: readonly ClientId[],
+): ClientId[] {
+  const protocol = protocolOf(clientId, values);
+  if (values.vertex || protocol === "gemini_native") return [];
+  return platforms.filter(
+    (id) => id !== clientId && clientProtocols[id].includes(protocol),
+  );
+}
+
+/** A new provider's form on another platform: reached the same way, and used as that platform's are to begin with. */
+export function valuesOn(
+  other: ClientId,
+  clientId: ClientId,
+  values: ProviderValues,
+): ProviderValues {
+  const { name, baseUrl, token, quotaAccessToken, quotaAsked } = values;
+  return {
+    ...providerValues(other),
+    name,
+    baseUrl,
+    token,
+    quotaAccessToken,
+    quotaAsked,
+    protocol: protocolOf(clientId, values),
+    // Claude Code's key goes as a bearer token, and goes on so elsewhere.
+    messagesAuth: clientId === "claude" ? "bearer" : values.messagesAuth,
   };
 }
 

@@ -1,10 +1,11 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasDrafts } from "./drafts";
 import type { ProviderTab } from "./GatewayProviderPane";
 import { command } from "./bridge";
 import type { GatewayEdit } from "./bridge-contracts";
+import { answer, calls, mock } from "./test-bridge";
 import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
 import { openProvider, touch } from "./test-provider";
 import type {
@@ -1754,5 +1755,177 @@ describe("a provider that follows DSH's key", () => {
     const status = screen.getByRole("status");
     expect(status).toHaveTextContent("跟随 DSH · DSH 尚未设置 Key");
     expect(status).toHaveClass("inline-error");
+  });
+});
+
+describe("adding to other platforms at once", () => {
+  const every: ClientId[] = ["codex", "claude", "agy", "grok", "dsh", "pi"];
+  const row = () => screen.queryByRole("group", { name: "添加到的平台" });
+  /** Each platform of the row, with whether it is ticked. */
+  const offered = () =>
+    row() &&
+    within(row()!)
+      .getAllByRole("checkbox")
+      .map((box) => [
+        box.closest("label")!.textContent,
+        (box as HTMLInputElement).checked,
+      ]);
+  const tick = (user: ReturnType<typeof userEvent.setup>, name: string) =>
+    user.click(within(row()!).getByRole("checkbox", { name }));
+  const fill = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.type(
+      screen.getByLabelText("地址"),
+      "https://relay.example.invalid",
+    );
+    await user.type(screen.getByLabelText("API Key"), "fixture-token");
+  };
+  /** The other platforms' gateways, which fail to save where told to. */
+  const elsewhere = (failing: () => ClientId[] = () => []) => {
+    answer("get_gateway", ({ clientId }: { clientId: ClientId }) => ({
+      ...gatewayDemo,
+      clientId,
+      revision: `${clientId}-revision`,
+    }));
+    answer("update_gateway", ({ clientId }: { clientId: ClientId }) => {
+      if (failing().includes(clientId))
+        throw { code: "WRITE", message: `${clientId} 写入失败` };
+      return { ...gatewayDemo, clientId, revision: `${clientId}-next` };
+    });
+  };
+  const written = () =>
+    calls("update_gateway").map(([, { clientId, edit, expectedRevision }]) => ({
+      clientId,
+      edit,
+      expectedRevision,
+    }));
+  beforeEach(() => mock.command.mockReset());
+
+  it("offers those that speak the same protocol to the same address, and ticks none", async () => {
+    const user = userEvent.setup();
+    const { unmount } = openProvider({ clientId: "pi", platforms: every });
+    expect(offered()).toEqual([
+      ["Codex", false],
+      ["Grok Build", false],
+      ["pi", true],
+    ]);
+    expect(within(row()!).getByRole("checkbox", { name: "pi" })).toBeDisabled();
+    const protocol = screen.getByLabelText("API 协议");
+    await user.selectOptions(protocol, "chat_completions");
+    expect(offered()).toEqual([
+      ["Grok Build", false],
+      ["DSH", false],
+      ["pi", true],
+    ]);
+    // Antigravity's addresses are its own.
+    await user.selectOptions(protocol, "gemini_native");
+    expect(offered()).toBeNull();
+    unmount();
+
+    // One the instance has off is not offered.
+    openProvider({ clientId: "claude", platforms: ["codex", "claude", "pi"] });
+    expect(offered()).toEqual([
+      ["Claude Code", true],
+      ["pi", false],
+    ]);
+    // Vertex AI's address is for Claude's models alone.
+    await user.click(screen.getByRole("button", { name: "Vertex AI" }));
+    expect(offered()).toBeNull();
+  });
+
+  it("adds it to each platform ticked, for the uses new there to begin with and against its own revision", async () => {
+    const user = userEvent.setup();
+    elsewhere();
+    const save = vi.fn().mockResolvedValue({
+      ...gatewayDemo,
+      providers: [{ ...gatewayDemo.providers[0], id: "added" }],
+    });
+    const added = vi.fn(),
+      notify = vi.fn();
+    openProvider({ clientId: "claude", platforms: every, save, added, notify });
+    await fill(user);
+    await tick(user, "Grok Build");
+    await tick(user, "pi");
+    // What is set of its uses here is Claude Code's alone.
+    await go(user, "用途");
+    await user.click(screen.getByRole("checkbox", { name: "网络搜索" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(added).toHaveBeenCalledExactlyOnceWith("added"));
+    const connection = {
+      id: null,
+      baseUrl: "https://relay.example.invalid",
+      token: "fixture-token",
+      protocol: "messages",
+    };
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ op: "saveProvider", takeWebSearch: false }),
+      "fixture-revision",
+    );
+    expect(written()).toEqual([
+      {
+        clientId: "grok",
+        edit: expect.objectContaining({ op: "saveGrokProvider", ...connection }),
+        expectedRevision: "grok-revision",
+      },
+      {
+        clientId: "pi",
+        // Claude Code's key goes as a bearer token.
+        edit: expect.objectContaining({
+          op: "savePiProvider",
+          ...connection,
+          messagesAuth: "bearer",
+          takeNewThreads: false,
+        }),
+        expectedRevision: "pi-revision",
+      },
+    ]);
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      "已添加到 Claude Code、Grok Build、pi",
+    );
+  });
+
+  it("says where it could not be added, and tries those alone again with the key that was typed", async () => {
+    const user = userEvent.setup();
+    let failing: ClientId[] = ["grok"];
+    elsewhere(() => failing);
+    const save = vi.fn().mockResolvedValue({
+      ...gatewayDemo,
+      revision: "saved",
+      providers: [{ ...gatewayDemo.providers[0], id: "added", name: "relay" }],
+    });
+    const added = vi.fn();
+    openProvider({ clientId: "codex", platforms: every, save, added });
+    await fill(user);
+    await tick(user, "Grok Build");
+    await tick(user, "pi");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Grok Build：grok 写入失败",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "已添加到 Codex、pi",
+    );
+    expect(added).not.toHaveBeenCalled();
+    expect(within(row()!).getByRole("checkbox", { name: "pi" })).toBeDisabled();
+    // The failed one alone is still to be decided on.
+    expect(
+      within(row()!).getByRole("checkbox", { name: "Grok Build" }),
+    ).toBeEnabled();
+
+    failing = [];
+    mock.command.mockClear();
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(added).toHaveBeenCalledExactlyOnceWith("added"));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(written()).toEqual([
+      {
+        clientId: "grok",
+        edit: expect.objectContaining({
+          op: "saveGrokProvider",
+          token: "fixture-token",
+          protocol: "responses",
+        }),
+        expectedRevision: "grok-revision",
+      },
+    ]);
   });
 });

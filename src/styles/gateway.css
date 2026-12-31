@@ -833,6 +833,17 @@
   gap: 4px;
 }
 
+.provider-platforms > span {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.provider-platforms > .provider-switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 18px;
+}
+
 /* The form's tabs: one of its sections stands at a time. */
 .provider-section {
   display: grid;

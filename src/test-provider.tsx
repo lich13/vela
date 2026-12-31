@@ -22,6 +22,8 @@ type Shown = {
   notify?: (text: string) => void;
   update?: (state: GatewayState) => void;
   added?: (id: string | undefined) => void;
+  /** The platforms the instance shows, where one is added; its own alone otherwise. */
+  platforms?: readonly ClientId[];
 };
 
 /** As the page saves: what is told once it is done is left to `notify`. */
@@ -81,9 +83,11 @@ const shown = ({ item, ...props }: Shown) =>
       clientId={props.clientId}
       connectionMode={props.connectionMode ?? "bearer"}
       revision={props.revision ?? "fixture-revision"}
+      platforms={props.platforms ?? [props.clientId]}
       close={() => {}}
       added={props.added ?? (() => {})}
       save={saving(props)}
+      notify={props.notify ?? (() => {})}
     />
   );
 

@@ -56,9 +56,11 @@ export default function GatewayDialogs({
             clientId={clientId}
             connectionMode={state.connectionMode}
             revision={state.revision}
+            platforms={visibleClients}
             close={close}
             added={added}
             save={save}
+            notify={notify}
             onDirtyChange={onDirtyChange}
           />
         );
