@@ -1,4 +1,5 @@
 import { listOf, said, sense, tr } from "./i18n";
+import { limitLabel } from "./limit-labels";
 import { dateTime } from "./short-time";
 import { flushTestPrompt, useTestPrompt } from "./provider-test-prompt";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -82,6 +83,12 @@ const statuses: Record<string, string> = {
   modelsUnavailable: tr`等待模型目录`,
 };
 type Tab = (typeof tabs)[number][0];
+/** No fingerprint bank holds one of Gemini's models: only the connection is tested. */
+const connectionOnly = tabs.filter(
+  ([id]) => id === "connection" || id === "history",
+);
+/** The choice of a model that is no list's, typed instead. */
+const TYPED = "\0typed";
 const active = (job: ProviderTestJob) =>
   ["queued", "running"].includes(job.status);
 const date = (at: number | null | undefined) =>
@@ -123,9 +130,16 @@ export default function ProviderTesting({
   const tabsId = useId();
   const scope = { clientId: gateway.clientId, providerId: provider.id };
   const [state, setState] = useState<ProviderTestingState | null>(null);
-  const [tab, setTab] = useState<Tab>("connection");
+  const shownTabs =
+    gateway.clientId === "agy" ||
+    (gateway.clientId === "pi" && provider.protocol === "gemini_native")
+      ? connectionOnly
+      : tabs;
+  const [picked, setTab] = useState<Tab>("connection");
+  const tab = shownTabs.some(([id]) => id === picked) ? picked : "connection";
   const [endpoint, setEndpoint] = useState(provider.baseUrl);
   const [chosen, setChosen] = useState({ connection: "", fingerprint: "" });
+  const [typing, setTyping] = useState(false);
   const remembered = useRef(false);
   const [concurrency, setConcurrency] = useState(1);
   const promptState = useTestPrompt(state?.connectionPrompt);
@@ -141,7 +155,8 @@ export default function ProviderTesting({
   const catalogRequest = useRef(0);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const [error, setError] = useTransientError();
+  // Why something could not be done stays until something else is.
+  const [error, setError] = useState("");
   // Until the first state arrives the dialog has nothing to test with, so a
   // failed read stays until one succeeds.
   const [readError, setReadError] = useState("");
@@ -188,6 +203,9 @@ export default function ProviderTesting({
   const endpoints = [...new Set([provider.baseUrl, ...provider.extraBaseUrls])];
   const endpointAvailable = endpoints.includes(endpoint);
   const modelAvailable = !!models?.models.some((m) => m.id === model);
+  // Where nothing names a model to ask for, one has to be picked or typed.
+  const nameless = kind === "connection" && models?.connectionModel === "";
+  const typed = nameless && (typing || (!!model && !modelAvailable));
   const detectionModelAvailable = !!models?.models.some(
     (m) => m.id === detection?.model,
   );
@@ -346,6 +364,21 @@ export default function ProviderTesting({
       ++catalogRequest.current;
     };
   }, [loadCatalog, visible]);
+  // A fingerprint is taken of a model of the list alone: one never read is
+  // read as its tab is shown, once, whatever becomes of it.
+  const listAsked = useRef(new Set<string>());
+  useEffect(() => {
+    if (
+      !visible ||
+      (tab !== "fingerprint" && tab !== "detection") ||
+      !models ||
+      models.fetchedAt ||
+      listAsked.current.has(catalogEndpoint)
+    )
+      return;
+    listAsked.current.add(catalogEndpoint);
+    void loadCatalog(true);
+  }, [visible, tab, models, catalogEndpoint, loadCatalog]);
   const perform = async (
     work: () => Promise<void>,
     syncCleanRevision = false,
@@ -388,7 +421,11 @@ export default function ProviderTesting({
     !!state &&
     endpointAvailable &&
     (kind !== "connection" || !!prompt?.trim()) &&
-    ((kind === "connection" && !model) || (modelAvailable && !catalogLoading));
+    (typed
+      ? !!model.trim()
+      : kind === "connection" && !model
+        ? !nameless
+        : modelAvailable && !catalogLoading);
   const start = () =>
     perform(async () => {
       if (!(await promptState.flush())) return;
@@ -402,7 +439,7 @@ export default function ProviderTesting({
           ...scope,
           expectedRevision: current.revision,
           endpoint,
-          model,
+          model: model.trim(),
           kind,
           concurrency:
             kind === "fingerprint" ? Math.min(concurrency, sampleCount) : 1,
@@ -503,16 +540,27 @@ export default function ProviderTesting({
       <div className="provider-test-model-control">
         <select
           aria-label={label}
-          value={value}
+          value={allowDefault && typed ? TYPED : value}
           disabled={busy || catalogLoading || (testing && !!running.length)}
-          onChange={(e) => change(e.target.value)}
+          onChange={(e) => {
+            const typing = e.target.value === TYPED;
+            if (allowDefault) setTyping(typing);
+            change(typing ? "" : e.target.value);
+          }}
         >
-          {allowDefault ? (
-            <option value="">{tr`默认模型`}</option>
+          {allowDefault && !nameless ? (
+            <option value="">
+              {models?.connectionModel
+                ? tr`默认模型（${models.connectionModel}）`
+                : tr`默认模型`}
+            </option>
           ) : (
-            !value && <option value="">{tr`选择模型`}</option>
+            (!value || nameless) && <option value="">{tr`选择模型`}</option>
           )}
-          {value && !models?.models.some((m) => m.id === value) && (
+          {allowDefault && nameless && (
+            <option value={TYPED}>{tr`手动填写…`}</option>
+          )}
+          {value && !(allowDefault && typed) && !models?.models.some((m) => m.id === value) && (
             <option value={value} disabled>
               {value}
               {models?.fetchedAt ? tr`（当前不可用）` : tr`（尚未拉取）`}
@@ -538,6 +586,18 @@ export default function ProviderTesting({
         >
           <RefreshCw size={16} className={catalogLoading ? "spin" : ""} />
         </button>
+        {allowDefault && typed && (
+          <input
+            type="text"
+            aria-label={tr`模型 ID`}
+            placeholder={tr`模型 ID`}
+            spellCheck={false}
+            maxLength={256}
+            value={value}
+            disabled={busy || !!running.length}
+            onChange={(e) => change(e.target.value)}
+          />
+        )}
       </div>
     </label>
   );
@@ -709,9 +769,12 @@ export default function ProviderTesting({
       <Tabs
         label={tr`测试管理`}
         className="provider-test-tabs"
-        tabs={tabs}
+        tabs={shownTabs}
         shown={tab}
-        onPick={setTab}
+        onPick={(next) => {
+          setError("");
+          setTab(next);
+        }}
         ids={tabsId}
       />
       <div
@@ -719,6 +782,7 @@ export default function ProviderTesting({
         id={`${tabsId}-panel`}
         role="tabpanel"
         aria-labelledby={`${tabsId}-${tab}`}
+        onChange={() => setError("")}
       >
         {testing && (
           <>
@@ -726,6 +790,7 @@ export default function ProviderTesting({
               {endpointSelect(endpoint, (value) => {
                 setEndpoint(value);
                 setChosen({ connection: "", fingerprint: "" });
+                setTyping(false);
               })}
               {modelSelect(
                 model,
@@ -748,7 +813,7 @@ export default function ProviderTesting({
               )}
             </div>
             {catalogStatus}
-            {model && models?.fetchedAt && !modelAvailable && (
+            {model && !typed && models?.fetchedAt && !modelAvailable && (
               <p className="provider-test-error" role="alert">
                 {tr`所选模型不在该端点缓存目录中，请重新选择。`}
               </p>
@@ -1270,7 +1335,14 @@ function ErrorDetail({ detail }: { detail: ProviderTestError }) {
     >
       <div>
         <strong>
-          {detail.httpStatus != null ? `HTTP ${detail.httpStatus}` : tr`连接错误`}
+          {[
+            detail.httpStatus != null
+              ? `HTTP ${detail.httpStatus}`
+              : tr`连接错误`,
+            limitLabel(detail),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </strong>
         <button
           type="button"
@@ -1294,6 +1366,19 @@ function ErrorDetail({ detail }: { detail: ProviderTestError }) {
   );
 }
 
+/** What became of a connection test, at a glance: whether the provider can be used, and why not. */
+function outcome(job: ProviderTestJob, error?: ProviderTestError | null) {
+  if (job.status === "completed")
+    return tr`可用 · ${(job.elapsedMs / 1000).toFixed(1)} 秒`;
+  if (job.status !== "failed") return statuses[job.status] ?? job.status;
+  const evidence = error ?? job;
+  const status = evidence.httpStatus ?? 0;
+  const why =
+    limitLabel(evidence) ||
+    (status >= 400 ? `HTTP ${status}` : said(job.error));
+  return why ? tr`不可用 · ${why}` : tr`不可用`;
+}
+
 function ConnectionReply({
   detail,
   loading = false,
@@ -1314,7 +1399,7 @@ function ConnectionReply({
         <h3>{tr`模型回复`}</h3>
         {job && (
           <span className="provider-test-status-pill" data-status={job.status}>
-            {statuses[job.status] ?? job.status}
+            {outcome(job, output?.error)}
           </span>
         )}
         <button
@@ -1348,7 +1433,9 @@ function ConnectionReply({
       {output?.error ? (
         <ErrorDetail detail={output.error} />
       ) : (
-        job?.error && (
+        // Why it failed is said above.
+        job?.error &&
+        job.status !== "failed" && (
           <p className="provider-test-error" role="alert">
             {said(job.error)}
           </p>

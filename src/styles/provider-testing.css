@@ -109,6 +109,15 @@
   color: var(--muted);
   font-size: var(--text-sm);
 }
+/* Why it failed may take more than a line. */
+.provider-test-reply-heading > .provider-test-status-pill {
+  height: auto;
+  min-height: 20px;
+  padding: 2px 8px;
+  line-height: 16px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .provider-test-reply-heading button {
   margin-left: auto;
   white-space: nowrap;
@@ -126,6 +135,9 @@
   grid-template-columns: minmax(0, 1fr) var(--control);
   align-items: center;
   gap: 8px;
+}
+.provider-test-model-control > input {
+  grid-column: 1 / -1;
 }
 .provider-test-results {
   --test-columns: minmax(0, 1fr) 92px 84px 80px;
