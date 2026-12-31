@@ -35,6 +35,9 @@ const WELL_FOR: Duration = Duration::from_secs(60);
 /// A connection that failed may have its request held until the network is
 /// back, which is told of in its place. It is waited for this long.
 const MAY_BE_HELD: Duration = Duration::from_secs(30);
+/// How long a network is down before that is told of. Back by then, it sends
+/// what waited for it, and there is nothing to know.
+const OUTAGE: Duration = Duration::from_secs(60);
 /// The conditions kept. The one told of longest ago makes room.
 const KEPT: usize = 256;
 /// Failures counted of one condition; more only say there are many.
@@ -438,6 +441,26 @@ impl Notices {
             self.end(&mut self.0.kept.lock(), key);
         }
     }
+    /// Drops the condition where nobody was told of it yet. One that was told
+    /// of stands until it is over.
+    fn unsaid(&self, key: &Key) {
+        let mut kept = self.0.kept.lock();
+        if kept.standing.get(key).is_some_and(|s| s.sent.is_none()) {
+            kept.standing.remove(key);
+        }
+        self.0
+            .any
+            .store(!kept.standing.is_empty(), Ordering::Relaxed);
+    }
+    /// No request waits for the network to the provider `id` any more, which
+    /// is not back: that is no news where it has not been told of.
+    pub fn released(&self, client: ClientId, id: &str) {
+        self.unsaid(
+            &Notice::new(Reason::NetworkHold, Some(client))
+                .of(Some(id))
+                .key(),
+        );
+    }
     fn end(&self, kept: &mut Kept, key: &Key) {
         let Some(standing) = kept.standing.remove(key) else {
             return;
@@ -480,13 +503,8 @@ impl Notices {
             }
             Told::NetworkHold => {
                 // The request that could not connect waits rather than fails.
-                let key = new(Reason::RequestFailed).key();
-                let mut kept = self.0.kept.lock();
-                if kept.standing.get(&key).is_some_and(|s| s.sent.is_none()) {
-                    kept.standing.remove(&key);
-                }
-                drop(kept);
-                self.raise(new(Reason::NetworkHold));
+                self.unsaid(&new(Reason::RequestFailed).key());
+                self.met(new(Reason::NetworkHold), None, OUTAGE);
             }
             Told::NetworkRestored => self.clear(&new(Reason::NetworkHold).key()),
             Told::Failover => self.raise(new(Reason::ProviderSwitched)),

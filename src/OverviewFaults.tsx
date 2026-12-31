@@ -3,8 +3,8 @@ import { useState } from "react";
 import { CircleCheck } from "lucide-react";
 import { command } from "./bridge";
 import { openMenu } from "./context-menu";
-import type { Go } from "./destination";
-import { platform } from "./event-labels";
+import { wholeLog, type Go } from "./destination";
+import { external, platform } from "./event-labels";
 import { eventItems } from "./event-menu";
 import type { EventRecord } from "./EventLog";
 import { primaryCode, ruleOf, summaryMessage } from "./event-text";
@@ -17,27 +17,64 @@ import { errorOf } from "./types";
 import { clientName } from "./usage-types";
 
 const LISTED = 5;
+/** How many pages of the log are gone through for them. */
+const PAGES = 20;
 let due: ReturnType<typeof setTimeout> | undefined;
 
-/** The last failures of the providers, the newest first. */
+/** Whether a client felt it, or will until something is done about it. */
+const felt = (r: EventRecord) =>
+  r.level !== "info" &&
+  !external(r.origin) &&
+  (r.action === "returned" ||
+    r.action === "not_retried" ||
+    r.reason === "circuit_open" ||
+    r.reason === "authentication");
+/**
+ * Whether it was the network that was down, and the request waited for it: the
+ * provider was not reached, and the log tells of the wait right after.
+ */
+const held = (r: EventRecord, all: readonly EventRecord[]) =>
+  ["connect", "ws_handshake"].includes(r.details?.phase ?? "") &&
+  all.some(
+    (hold) =>
+      hold.reason === "network_hold" &&
+      hold.clientId === r.clientId &&
+      hold.providerId === r.providerId &&
+      hold.lastAt >= r.lastAt &&
+      hold.firstAt <= r.lastAt + 30,
+  );
+
+/** What last went wrong for the clients within a day, the newest first. */
 export const faults = live<void, EventRecord[]>({
   read: async () => {
-    const page = await command("get_app_events", {
-      filter: { origin: "upstream", page: 1 },
-    });
-    if (page.error) throw { message: page.error };
-    return page.items.filter((r) => r.level !== "info").slice(0, LISTED);
+    const from = Math.floor(Date.now() / 1000) - 86_400;
+    const all: EventRecord[] = [];
+    for (let page = 1; ; page++) {
+      const { items, total, error } = await command("get_app_events", {
+        filter: { page, from },
+      });
+      if (error) throw { message: error };
+      all.push(...items);
+      const found = all.filter((r) => felt(r) && !held(r, all));
+      if (
+        found.length >= LISTED ||
+        all.length >= total ||
+        !items.length ||
+        page === PAGES
+      )
+        return found.slice(0, LISTED);
+    }
   },
-  watch: (held) => ({
+  watch: (entry) => ({
     // They come in bursts, one for every request that failed.
     "app-event": () => {
       due ??= setTimeout(() => {
         due = undefined;
-        void held.refresh();
+        void entry.refresh();
       }, 250);
     },
     "app-visibility": (visible) => {
-      if (visible) void held.refresh();
+      if (visible) void entry.refresh();
     },
   }),
 });
@@ -69,17 +106,16 @@ export default function OverviewFaults({
   const log = (
     r: EventRecord,
     of: { id?: string; providerId?: string | null; reason?: string },
-  ) => {
-    const clientId = platform(r.clientId);
-    go(
-      clientId
-        ? {
-            page: "logs",
-            event: { id: null, providerId: null, ...of, clientId },
-          }
-        : { page: "logs" },
-    );
-  };
+  ) =>
+    go({
+      page: "logs",
+      event: {
+        id: null,
+        providerId: null,
+        ...of,
+        clientId: platform(r.clientId),
+      },
+    });
   return (
     <section className="overview-faults" aria-label={tr`最近异常`}>
       <div className="group-heading">
@@ -87,7 +123,7 @@ export default function OverviewFaults({
         <button
           type="button"
           className="text-button"
-          onClick={() => go({ page: "logs" })}
+          onClick={() => go(wholeLog)}
         >
           {tr`查看全部`}
         </button>
@@ -118,7 +154,7 @@ export default function OverviewFaults({
         {value?.length === 0 && (
           <div className="empty">
             <CircleCheck size={20} />
-            <p>{tr`没有上游异常`}</p>
+            <p>{tr`24 小时内没有异常`}</p>
           </div>
         )}
         {value?.map((r) => {

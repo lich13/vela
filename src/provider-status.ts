@@ -102,23 +102,24 @@ export function providerHandoffStatus(
       }[waiting.state]
     : "";
 }
+/** What the gateway's own failures are called, by their codes. */
+export const failureCodes: Record<string, string> = {
+  FIRST_BYTE_TIMEOUT: tr`首字超时`,
+  CONNECT_TIMEOUT: tr`连接超时`,
+  WS_HANDSHAKE_TIMEOUT: tr`WS 握手超时`,
+  TLS_HANDSHAKE_FAILED: tr`TLS 失败`,
+  TLS: tr`TLS 失败`,
+  STREAM_TIMEOUT: tr`流超时`,
+  STREAM_INTERRUPTED: tr`连接中断`,
+  CONNECTION_FAILED: tr`连接失败`,
+  NETWORK: tr`连接失败`,
+};
 function causeText(p: Provider): string {
   const c = p.health.cause;
   if (!c) return "";
   const limit = limitLabel(c);
   if (limit) return limit;
-  const codes: Record<string, string> = {
-    FIRST_BYTE_TIMEOUT: tr`首字超时`,
-    CONNECT_TIMEOUT: tr`连接超时`,
-    WS_HANDSHAKE_TIMEOUT: tr`WS 握手超时`,
-    TLS_HANDSHAKE_FAILED: tr`TLS 失败`,
-    TLS: tr`TLS 失败`,
-    STREAM_TIMEOUT: tr`流超时`,
-    STREAM_INTERRUPTED: tr`连接中断`,
-    CONNECTION_FAILED: tr`连接失败`,
-    NETWORK: tr`连接失败`,
-  };
-  if (codes[c.code]) return codes[c.code];
+  if (failureCodes[c.code]) return failureCodes[c.code];
   if (c.reason === "authentication") return tr`认证失败`;
   if (c.status != null && c.status >= 400) return tr`上游 ${c.status}`;
   if (c.wsCloseCode != null) return `WS ${c.wsCloseCode}`;

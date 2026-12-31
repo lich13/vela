@@ -3,7 +3,6 @@
 use super::*;
 use crate::events::{Change, Reason};
 use crate::gateway::test_support::{form, free_port, told};
-use crate::notice;
 use std::sync::atomic::AtomicBool;
 
 const MESSAGE: &[u8] = br#"{"id":"msg_fixture","type":"message","model":"claude-fixture","stop_reason":"end_turn","content":[{"type":"text","text":"complete"}],"usage":{"input_tokens":5,"output_tokens":3}}"#;
@@ -138,6 +137,12 @@ async fn reports(
     seen
 }
 
+/// Whether anything is told of, or will be once it has gone on for a while.
+fn stands(f: &Fixture) -> bool {
+    let events = f.gateway.0.diagnostics.lock().clone().unwrap();
+    events.notices().any()
+}
+
 async fn released(f: &Fixture) {
     tokio::time::timeout(LONG, async {
         while !f.gateway.0.links.is_empty() {
@@ -165,11 +170,9 @@ async fn a_dead_network_holds_the_request_and_its_return_sends_it_again() {
             [Reason::NetworkHold, Reason::NetworkRestored]
         );
         assert_eq!(listings.load(Ordering::SeqCst), 1);
-        // Notice was given of the wait and its end, not of a failed request.
-        assert_eq!(
-            told(&f.gateway),
-            [(notice::Reason::NetworkHold, notice::State::Cleared)]
-        );
+        // So short a wait is no news, and nothing failed.
+        assert_eq!(told(&f.gateway), []);
+        assert!(!stands(&f));
         released(&f).await;
         server.abort();
         f.stop().await;
@@ -341,11 +344,21 @@ async fn held_requests_share_one_probe_and_a_resend_is_held_again() {
     .await
     .expect("the interrupted requests were not held again");
     assert!(!first.is_finished() && !second.is_finished());
-    // Once nobody waits for the endpoint, its probe ends.
+    assert!(stands(&f));
+    // Once nobody waits for the endpoint, its probe ends, and the outage is
+    // not told of after that.
     f.stop().await;
     first.await.unwrap();
     second.await.unwrap();
     released(&f).await;
+    tokio::time::timeout(LONG, async {
+        while stands(&f) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the outage was still to be told of");
+    assert_eq!(told(&f.gateway), []);
     while let Ok(change) = changes.try_recv() {
         assert!(change
             .record

@@ -51,9 +51,12 @@ pub struct Trend {
     pub totals: Totals,
     /// The costliest first.
     pub series: Vec<Series>,
-    /// The same filter over as long a time right before. None where the
+    /// The same filter over the time before (`earlier`). None where the
     /// filter has no beginning, or nothing is known of then.
     pub previous: Option<Totals>,
+    /// From when to when `previous` is of. An older Vela tells nothing of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_span: Option<(i64, i64)>,
     pub detail_since: i64,
     /// Requests that are counted but no longer kept one by one: no hour has
     /// them.
@@ -99,6 +102,20 @@ fn slots(start: i64, end: i64) -> (Unit, Vec<i64>) {
     (unit, starts)
 }
 
+/// The time what was used from `start` to `end` is told beside: the same hours
+/// of the day before where that is a day at most, as a day still under way is
+/// not to be told beside the night before it; and else as long a time right
+/// before.
+fn earlier(start: i64, end: i64) -> (i64, i64) {
+    let long = end - start;
+    let before = if long <= DAY {
+        // A whole day and the one before share no moment.
+        (start - DAY, (end - DAY).min(start - 1))
+    } else {
+        (start - long - 1, start - 1)
+    };
+    (before.0.max(0), before.1)
+}
 fn known_before(c: &Connection, start: i64) -> Result<bool> {
     db(c.query_row(
         "SELECT EXISTS(SELECT 1 FROM v12_rows WHERE time<?1) OR EXISTS(SELECT 1 FROM daily WHERE day<?1)",
@@ -180,16 +197,23 @@ pub fn trend(
             _ => found.entry(id).or_default().1.add(slot, &sum),
         }
     }
-    let previous = match f.start.filter(|start| *start > 0) {
-        Some(start) if known_before(c, start)? => Some(totals(
+    let previous_span = match f.start.filter(|start| *start > 0) {
+        Some(start) => {
+            let span = earlier(start.min(end), end);
+            known_before(c, span.1 + 1)?.then_some(span)
+        }
+        None => None,
+    };
+    let previous = match previous_span {
+        Some((start, end)) => Some(totals(
             c,
             &Filter {
-                start: Some(start.saturating_sub(end - start + 1).max(0)),
-                end: Some(start - 1),
+                start: Some(start),
+                end: Some(end),
                 ..f.clone()
             },
         )?),
-        _ => None,
+        None => None,
     };
     Ok(Trend {
         unit,
@@ -198,6 +222,7 @@ pub fn trend(
         totals: whole,
         series: ranked(found),
         previous,
+        previous_span,
         detail_since,
         archived,
     })

@@ -224,6 +224,7 @@ async fn probe(
                 links.remove(&key);
                 drop(links);
                 gateway.0.links.0.changes.send_replace(());
+                released(&gateway, &route);
                 return;
             }
         }
@@ -273,6 +274,7 @@ async fn probe(
             links.remove(&key);
             drop(links);
             gateway.0.links.0.changes.send_replace(());
+            released(&gateway, &route);
             return;
         }
     }
@@ -315,6 +317,15 @@ async fn reachable(route: &Route) -> bool {
         tokio::time::timeout(PROBE_TIMEOUT, route.client.request(request)).await,
         Ok(Ok(_))
     )
+}
+
+/// The last request held here went without its network coming back.
+fn released(gateway: &Gateway, route: &Route) {
+    if let Some(events) = gateway.0.diagnostics.lock().as_ref() {
+        events
+            .notices()
+            .released(route.client_id, &route.provider.id);
+    }
 }
 
 fn report(gateway: &Gateway, route: &Route, reason: Reason, action: Action) {

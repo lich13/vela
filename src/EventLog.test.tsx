@@ -100,7 +100,7 @@ it("starts a fresh visible request and ignores an older hidden-window response",
 });
 
 describe("event log", () => {
-  it("filters by client, provider, level, reason and time range", async () => {
+  it("filters by client, provider, reason, status, time range and errors alone", async () => {
     const user = userEvent.setup();
     render(<EventLog />);
     expect(
@@ -125,10 +125,7 @@ describe("event log", () => {
       screen.getByRole("combobox", { name: "供应商" }),
       "provider-1",
     );
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "级别" }),
-      "warning",
-    );
+    await user.click(screen.getByRole("switch", { name: "只看错误" }));
     await user.selectOptions(
       screen.getByRole("combobox", { name: "原因" }),
       "model_unavailable",
@@ -151,7 +148,7 @@ describe("event log", () => {
         filter: expect.objectContaining({
           clientId: "codex",
           providerId: "provider-1",
-          level: "warning",
+          level: "error",
           reason: "model_unavailable",
           statusGroup: "client_error",
           page: 1,
@@ -160,28 +157,6 @@ describe("event log", () => {
         }),
       });
     });
-  });
-
-  it("sends each selected category to the event query", async () => {
-    const user = userEvent.setup();
-    render(<EventLog />);
-    await screen.findByRole("button", { name: /模型不支持/ });
-
-    const filter = screen.getByRole("combobox", { name: "类别" });
-    for (const category of ["ordinary_error", "circuit_error", "status"]) {
-      await user.selectOptions(filter, category);
-      await waitFor(() => {
-        const [, args] = eventCalls().at(-1)!;
-        expect(args).toEqual({
-          filter: expect.objectContaining({
-            category,
-            page: 1,
-            from: null,
-            to: null,
-          }),
-        });
-      });
-    }
   });
 
   it("renders category labels and keeps five columns", async () => {
@@ -287,7 +262,7 @@ describe("event log", () => {
     await waitFor(() => {
       const [, args] = eventCalls().at(-1)!;
       expect(args).toEqual({
-        filter: { origin: "upstream", page: 2, from: null, to: null },
+        filter: { page: 2, from: null, to: null },
       });
     });
 
@@ -414,7 +389,7 @@ it("queries providers only on mount and keeps event names through filtering and 
   expect(eventCalls()).toHaveLength(initial + 2);
 });
 
-it("separates origins, resets pagination, and hides policy actions for internal causes", async () => {
+it("lists every source or one application's, resets pagination, and hides policy actions for internal causes", async () => {
   const user = userEvent.setup();
   const internal: EventRecord = {
     ...record,
@@ -452,13 +427,11 @@ it("separates origins, resets pagination, and hides policy actions for internal 
   };
   answer("get_app_events", (args) => ({
     items:
-      args.filter.origin === "gateway"
-        ? [internal]
-        : args.filter.origin === "antigravity"
-          ? [agyError]
-          : args.filter.origin === "claude_code"
-            ? [claudeError]
-            : [record],
+      args.filter.origin === "antigravity"
+        ? [agyError]
+        : args.filter.origin === "claude_code"
+          ? [claudeError]
+          : [record, internal, agyError, claudeError],
     total: 51,
     page: args.filter.page,
     error: null,
@@ -474,11 +447,15 @@ it("separates origins, resets pagination, and hides policy actions for internal 
   );
   render(<EventLog />);
   await screen.findByRole("button", { name: "下一页" });
+  expect(screen.getByRole("tab", { name: "全部" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(screen.getByRole("button", { name: "上游限流" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "下一页" }));
-  await user.click(screen.getByRole("tab", { name: "网关内部" }));
   await waitFor(() =>
     expect(eventCalls().at(-1)?.[1]).toEqual({
-      filter: { origin: "gateway", page: 1, from: null, to: null },
+      filter: { page: 2, from: null, to: null },
     }),
   );
   const detail = await screen.findByRole("button", {
@@ -493,7 +470,7 @@ it("separates origins, resets pagination, and hides policy actions for internal 
     within(screen.getByRole("tablist", { name: "日志来源" }))
       .getAllByRole("tab")
       .map((t) => t.textContent),
-  ).toEqual(["上游报错", "网关内部", "Claude Code", "Antigravity", "pi"]);
+  ).toEqual(["全部", "Claude Code", "Antigravity", "pi"]);
   await user.click(screen.getByRole("tab", { name: "Antigravity" }));
   await waitFor(() =>
     expect(eventCalls().at(-1)?.[1]).toEqual({
@@ -587,11 +564,19 @@ it("lists pi's session errors with the route pi took and whether it tried again"
   expect(within(own).getByText("直连")).toBeInTheDocument();
 });
 
-it("opens the internal tab and clears incompatible filters when a gateway event is focused", async () => {
+it("shows an event it is sent to among all of them, with nothing left of the filters", async () => {
   const user = userEvent.setup();
   const { rerender } = render(<EventLog />);
   await screen.findByRole("button", { name: /模型不支持/ });
-  await user.selectOptions(screen.getByLabelText("类别"), "ordinary_error");
+  await user.click(screen.getByRole("switch", { name: "只看错误" }));
+  await user.click(screen.getByRole("tab", { name: "Antigravity" }));
+  // Going from one source to another keeps them.
+  await waitFor(() =>
+    expect(eventCalls().at(-1)?.[1].filter).toMatchObject({
+      origin: "antigravity",
+      level: "error",
+    }),
+  );
   eventRecords = [{ ...record, reason: "network", origin: "gateway" }];
   rerender(
     <EventLog
@@ -604,17 +589,32 @@ it("opens the internal tab and clears incompatible filters when a gateway event 
     />,
   );
   await screen.findByRole("dialog", { name: "连接失败" });
-  expect(screen.getByRole("tab", { name: "网关内部" })).toHaveAttribute(
+  expect(screen.getByRole("tab", { name: "全部" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
-  await waitFor(() => {
-    const args = eventCalls().at(-1)?.[1];
-    expect(args).toEqual({
-      filter: expect.objectContaining({ origin: "gateway" }),
-    });
-    expect(args.filter.category).toBeUndefined();
-  });
+  await waitFor(() =>
+    expect(eventCalls().at(-1)?.[1].filter).toEqual({
+      page: 1,
+      clientId: "codex",
+      from: null,
+      to: null,
+    }),
+  );
+  // Of no platform, what is asked for is all there is.
+  rerender(
+    <EventLog
+      focus={{ id: null, clientId: null, providerId: null, sequence: 2 }}
+    />,
+  );
+  await waitFor(() =>
+    expect(eventCalls().at(-1)?.[1].filter).toEqual({
+      page: 1,
+      from: null,
+      to: null,
+    }),
+  );
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
 it("refreshes within 250ms even while events keep arriving", async () => {
@@ -670,7 +670,7 @@ it("keeps each client's latest gateway event when the names first read arrive la
   expect(screen.queryByText("Old Provider")).not.toBeInTheDocument();
 });
 
-it("polls only the visible Antigravity tab and preserves the page and open detail", async () => {
+it("polls the visible Antigravity tab, seldom the rest, and preserves the page and open detail", async () => {
   vi.useFakeTimers();
   try {
     const view = render(<EventLog />);
@@ -714,19 +714,23 @@ it("polls only the visible Antigravity tab and preserves the page and open detai
       await Promise.resolve();
     });
     expect(eventCalls()).toHaveLength(before + 2);
-    fireEvent.click(screen.getByRole("tab", { name: "网关内部" }));
+    fireEvent.click(screen.getByRole("tab", { name: "全部" }));
     await act(async () => {
       await Promise.resolve();
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(29_000);
     });
     expect(eventCalls()).toHaveLength(before + 3);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(eventCalls()).toHaveLength(before + 4);
     view.unmount();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(30_000);
     });
-    expect(eventCalls()).toHaveLength(before + 3);
+    expect(eventCalls()).toHaveLength(before + 4);
   } finally {
     vi.useRealTimers();
   }
@@ -751,7 +755,7 @@ it("coalesces slow log refreshes and ignores a response from the previous tab", 
       await vi.advanceTimersByTimeAsync(15_000);
     });
     expect(eventCalls()).toHaveLength(2);
-    fireEvent.click(screen.getByRole("tab", { name: "网关内部" }));
+    fireEvent.click(screen.getByRole("tab", { name: "全部" }));
     await act(async () => {
       await Promise.resolve();
     });
@@ -789,7 +793,7 @@ it("clearing logs starts a fresh query even when the previous query is still pen
   ).not.toBeInTheDocument();
 });
 
-it.each(["上游报错", "网关内部"])(
+it.each(["全部", "Antigravity"])(
   "reads %s events received during a slow query once that has answered, however many come",
   async (tab) => {
     vi.useFakeTimers();
@@ -803,8 +807,7 @@ it.each(["上游报错", "网关内部"])(
       await act(async () => {
         await Promise.resolve();
       });
-      if (tab === "网关内部")
-        fireEvent.click(screen.getByRole("tab", { name: tab }));
+      fireEvent.click(screen.getByRole("tab", { name: tab }));
       await act(async () => {
         await Promise.resolve();
       });
@@ -937,11 +940,11 @@ it("is found as it was left, and its filters are cleared at once", async () => {
   const first = render(<EventLog />);
   await screen.findByRole("button", { name: /模型不支持/ });
   await user.selectOptions(screen.getByLabelText("客户端"), "codex");
-  await user.selectOptions(screen.getByLabelText("级别"), "warning");
+  await user.click(screen.getByRole("switch", { name: "只看错误" }));
   await waitFor(() =>
     expect(eventCalls().at(-1)?.[1].filter).toMatchObject({
       clientId: "codex",
-      level: "warning",
+      level: "error",
     }),
   );
   await act(async () => {});
@@ -957,7 +960,6 @@ it("is found as it was left, and its filters are cleared at once", async () => {
   await user.click(screen.getByRole("button", { name: "清除筛选" }));
   await waitFor(() =>
     expect(eventCalls().at(-1)?.[1].filter).toEqual({
-      origin: "upstream",
       page: 1,
       from: null,
       to: null,
@@ -985,6 +987,110 @@ it("sends the window to an event's provider and to its usage", async () => {
     page: "usage",
     of: { clientId: "codex", providerId: "provider-1", at: record.lastAt },
   });
+});
+
+it("leads with what there is to do about it", async () => {
+  const user = userEvent.setup();
+  const go = vi.fn();
+  const of = (id: string, overrides: Partial<EventRecord>) =>
+    eventRecord({ id, origin: "gateway", ...overrides });
+  eventRecords = [
+    of("open", {
+      reason: "circuit_open",
+      details: {
+        healthScope: "provider",
+        localCode: "CONNECT_TIMEOUT",
+        message: "连接上游超时",
+        circuit: {
+          failures: 3,
+          failureThreshold: 3,
+          failedRequests: 3,
+          requests: 3,
+          trigger: "consecutive_failures",
+        },
+      },
+    }),
+    of("key", { origin: "upstream", reason: "authentication", status: 401 }),
+    of("none", {
+      providerId: null,
+      reason: "failover_exhausted",
+      errorCode: "FAILOVER_EXHAUSTED",
+      details: { localCode: "NO_ELIGIBLE_PROVIDER" },
+    }),
+    of("plain", { origin: "upstream" }),
+    of("gone", {
+      origin: "upstream",
+      reason: "authentication",
+      providerId: "provider-gone",
+    }),
+  ];
+  render(<EventLog go={go} />);
+  await screen.findByRole("option", { name: "Fixture Provider" });
+  await user.click(await screen.findByRole("button", { name: "供应商熔断" }));
+  const dialog = await screen.findByRole("dialog");
+  const first = () =>
+    within(dialog)
+      .getAllByRole("button")
+      .filter((b) => b.classList.contains("primary"));
+  const said = (label: string) =>
+    within(dialog).getByText(label).nextElementSibling;
+  expect(first().map((b) => b.textContent)).toEqual(["打开供应商"]);
+  expect(said("错误摘要")).toHaveTextContent(
+    "供应商熔断 · 连接超时 · 连续失败 3/3",
+  );
+  // What takes more knowing is folded away.
+  for (const label of ["时间", "供应商", "模型", "处理结果", "错误摘要"])
+    expect(said(label)!.closest("details")).toBeNull();
+  const fold = within(dialog).getByText("技术细节").closest("details")!;
+  expect(fold.open).toBe(false);
+  expect(fold).toContainElement(within(dialog).getByText("HTTP 状态"));
+  await user.click(first()[0]);
+  expect(go).toHaveBeenLastCalledWith({
+    page: "gateway",
+    clientId: "codex",
+    provider: { id: "provider-1" },
+  });
+  const down = within(dialog).getByRole("button", { name: "下一条" });
+  await user.click(down);
+  await waitFor(() =>
+    expect(first().map((b) => b.textContent)).toEqual(["更换 Key"]),
+  );
+  await user.click(first()[0]);
+  expect(go).toHaveBeenLastCalledWith({
+    page: "gateway",
+    clientId: "codex",
+    provider: { id: "provider-1", action: "edit" },
+  });
+  await user.click(down);
+  await waitFor(() =>
+    expect(first().map((b) => b.textContent)).toEqual(["打开网关"]),
+  );
+  expect(said("错误摘要")).toHaveTextContent("没有可用的供应商");
+  await user.click(first()[0]);
+  expect(go).toHaveBeenLastCalledWith({ page: "gateway", clientId: "codex" });
+  await user.click(down);
+  await waitFor(() => expect(first()).toEqual([]));
+  await user.click(down);
+  await waitFor(() =>
+    expect(said("供应商")).toHaveTextContent("供应商 provider"),
+  );
+  expect(first()).toEqual([]);
+});
+
+it("names what the gateway found before the code of it", async () => {
+  eventRecords = [
+    eventRecord({
+      id: "exhausted",
+      origin: "gateway",
+      providerId: null,
+      reason: "failover_exhausted",
+      errorCode: "FAILOVER_EXHAUSTED",
+      details: { localCode: "NO_ELIGIBLE_PROVIDER" },
+    }),
+  ];
+  render(<EventLog />);
+  const line = await screen.findByRole("button", { name: "没有可用的供应商" });
+  expect(line).toHaveTextContent("没有可用的供应商NO_ELIGIBLE_PROVIDER");
 });
 
 it("has nowhere to show a provider deleted since", async () => {
@@ -1074,7 +1180,6 @@ it("lists the minutes around a time it is sent to, for the reason given", async 
     new Date(2026, 4, 6, 7, minute).getTime() / 1000;
   await waitFor(() =>
     expect(eventCalls().at(-1)?.[1].filter).toEqual({
-      origin: "upstream",
       page: 1,
       clientId: "codex",
       providerId: "provider-1",
@@ -1095,7 +1200,6 @@ it("lists the minutes around a time it is sent to, for the reason given", async 
   );
   await waitFor(() =>
     expect(eventCalls().at(-1)?.[1].filter).toEqual({
-      origin: "upstream",
       page: 1,
       clientId: "codex",
       reason: "network",

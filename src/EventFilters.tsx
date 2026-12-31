@@ -1,9 +1,9 @@
-import { listOf, tr } from "./i18n";
+import { tr } from "./i18n";
 import { ChevronDown } from "lucide-react";
-import { useSyncExternalStore } from "react";
 import { useDetailsMenu } from "./DetailsMenu";
-import { categories, levels, statusGroups } from "./event-labels";
+import { statusGroups } from "./event-labels";
 import { reasons } from "./event-text";
+import Switch from "./Switch";
 import { GATEWAY_CLIENTS } from "./types";
 import { localSecond } from "./usage-format";
 import { clientName } from "./usage-types";
@@ -12,8 +12,8 @@ import { clientName } from "./usage-types";
 export type Filters = {
   clientId: string;
   providerId: string;
+  /** `error`, for nothing but what went wrong. */
   level: string;
-  category: string;
   reason: string;
   statusGroup: string;
   /** As the fields write it: minutes of the time here. */
@@ -24,18 +24,10 @@ export const noFilters: Filters = {
   clientId: "",
   providerId: "",
   level: "",
-  category: "",
   reason: "",
   statusGroup: "",
   from: "",
   to: "",
-};
-
-// The window beside its sidebar has room for all of them in one row.
-const roomy = window.matchMedia("(min-width: 1060px)");
-const watchRoom = (fn: () => void) => {
-  roomy.addEventListener("change", fn);
-  return () => roomy.removeEventListener("change", fn);
 };
 
 /** The spans that are asked for time and again: each goes on until now. */
@@ -63,9 +55,7 @@ export default function EventFilters({
   ofGateways: boolean;
   providers: { id: string; name: string }[];
 }) {
-  const all = useSyncExternalStore(watchRoom, () => roomy.matches);
   const time = useDetailsMenu();
-  const more = useDetailsMenu();
   const select = (
     key: keyof Filters,
     label: string,
@@ -74,7 +64,6 @@ export default function EventFilters({
     disabled = false,
   ) => (
     <select
-      key={key}
       aria-label={label}
       className={filters[key] ? "is-narrowed" : undefined}
       value={filters[key]}
@@ -95,17 +84,6 @@ export default function EventFilters({
       ))}
     </select>
   );
-  const rare = [
-    select("category", tr`类别`, tr`全部类别`, Object.entries(categories)),
-    select("level", tr`级别`, tr`全部级别`, Object.entries(levels)),
-    select("reason", tr`原因`, tr`全部原因`, Object.entries(reasons)),
-  ];
-  // Those put away are still seen to leave something out.
-  const away = listOf([
-    categories[filters.category as keyof typeof categories],
-    levels[filters.level as keyof typeof levels],
-    reasons[filters.reason as keyof typeof reasons],
-  ]);
   const { from, to } = filters;
   const span =
     from && to
@@ -179,17 +157,13 @@ export default function EventFilters({
         !ofGateways,
       )}
       {select("statusGroup", tr`状态码`, tr`全部状态`, Object.entries(statusGroups))}
-      {all ? (
-        rare
-      ) : (
-        <details className="event-menu" {...more.props}>
-          <summary className={away ? "is-narrowed" : undefined} title={away}>
-            <span>{away || tr`更多筛选`}</span>
-            <ChevronDown size={13} aria-hidden="true" />
-          </summary>
-          <div className={`menu-popover${more.up ? " up" : ""}`}>{rare}</div>
-        </details>
-      )}
+      {select("reason", tr`原因`, tr`全部原因`, Object.entries(reasons))}
+      <Switch
+        checked={filters.level === "error"}
+        onChange={(only) => change({ level: only ? "error" : "" })}
+      >
+        {tr`只看错误`}
+      </Switch>
       {Object.values(filters).some(Boolean) && (
         <button type="button" className="text-button" onClick={clear}>
           {tr`清除筛选`}

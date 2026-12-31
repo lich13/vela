@@ -123,8 +123,15 @@ beforeEach(() => {
           };
         case "get_official_quota":
           return quota();
-        case "get_app_events":
-          return { items: events, total: events.length, page: 1, error: null };
+        case "get_app_events": {
+          const { page = 1 } = args.filter as { page?: number };
+          return {
+            items: events.slice((page - 1) * 50, page * 50),
+            total: events.length,
+            page,
+            error: null,
+          };
+        }
       }
     },
   );
@@ -692,7 +699,7 @@ describe("the official quota", () => {
 });
 
 describe("what last went wrong", () => {
-  it("lists five failures by their provider and opens the one pressed", async () => {
+  it("lists five failures the clients felt within a day and opens the one pressed", async () => {
     events = Array.from({ length: 8 }, (_, i) =>
       eventRecord({
         id: `event-${i}`,
@@ -707,9 +714,9 @@ describe("what last went wrong", () => {
     await row("Codex");
     const faults = await region("最近异常");
     expect(await faults.findByText("上游报错 0")).toBeInTheDocument();
-    expect(calls("get_app_events")[0][1]).toEqual({
-      filter: { origin: "upstream", page: 1 },
-    });
+    const { filter } = calls("get_app_events")[0][1];
+    expect(filter).toEqual({ page: 1, from: expect.any(Number) });
+    expect(Math.abs(Date.now() / 1000 - 86_400 - filter.from)).toBeLessThan(60);
     // Five of them, none only told of.
     expect(
       faults.getAllByText(/^上游报错/).map((text) => text.textContent),
@@ -723,7 +730,66 @@ describe("what last went wrong", () => {
       event: { id: "event-0", clientId: "codex", providerId: "primary" },
     });
     await user.click(faults.getByRole("button", { name: "查看全部" }));
-    expect(go).toHaveBeenLastCalledWith({ page: "logs" });
+    expect(go).toHaveBeenLastCalledWith({
+      page: "logs",
+      event: { id: null, clientId: null, providerId: null },
+    });
+  });
+
+  it("goes through the log past what no client felt", async () => {
+    const at = 1_760_000_000;
+    events = [
+      // Tried again elsewhere, cancelled, or none of the gateways'.
+      ...Array.from({ length: 47 }, (_, i) =>
+        eventRecord({ id: `next-${i}`, action: "trying_next" }),
+      ),
+      eventRecord({ id: "info", level: "info" }),
+      eventRecord({ id: "own", origin: "claude_code", clientId: "claude_code" }),
+      // The network was down: the request was held, and went out after all.
+      eventRecord({
+        id: "hold",
+        origin: "gateway",
+        reason: "network_hold",
+        action: "waiting",
+        level: "warning",
+        firstAt: at + 2,
+        lastAt: at + 40,
+      }),
+      eventRecord({
+        id: "held",
+        reason: "network",
+        lastAt: at,
+        details: { phase: "connect", message: "断网时的失败" },
+      }),
+      eventRecord({
+        id: "before",
+        reason: "network",
+        lastAt: at - 60,
+        details: { phase: "connect", message: "之前的失败" },
+      }),
+      eventRecord({
+        id: "key",
+        reason: "authentication",
+        action: "trying_next",
+        details: { message: "Key 失效" },
+      }),
+      eventRecord({
+        id: "unserved",
+        origin: "gateway",
+        providerId: null,
+        reason: "failover_exhausted",
+        details: { localCode: "NO_ELIGIBLE_PROVIDER" },
+      }),
+    ];
+    show();
+    const faults = await region("最近异常");
+    expect(await faults.findByText("之前的失败")).toBeInTheDocument();
+    expect(
+      [...document.querySelectorAll(".fault-text")].map((e) => e.textContent),
+    ).toEqual(["之前的失败", "Key 失效", "没有可用的供应商"]);
+    expect(calls("get_app_events").map(([, a]) => a.filter.page)).toEqual([
+      1, 2,
+    ]);
   });
 
   it("offers of a failure what the log does", async () => {
@@ -785,7 +851,7 @@ describe("what last went wrong", () => {
   it("reads once for a burst of failures", async () => {
     show();
     const faults = await region("最近异常");
-    expect(await faults.findByText("没有上游异常")).toBeInTheDocument();
+    expect(await faults.findByText("24 小时内没有异常")).toBeInTheDocument();
     events = [eventRecord({ details: { message: "刚刚失败" } })];
     act(() => {
       for (let i = 0; i < 4; i++) mock.listeners.get("app-event")?.({});
