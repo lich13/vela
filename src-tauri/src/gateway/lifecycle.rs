@@ -157,7 +157,7 @@ impl Gateway {
         });
         let before = self.stored_text(&s)?;
         let after = serde_json::to_string_pretty(&next)
-            .map_err(|_| AppError::new(code::STORE, "无法生成网关启动事务"))?;
+            .map_err(|_| AppError::new(code::STORE, "无法生成网关启动记录"))?;
         self.0.registry.listener.activate_with(
             self.0.client,
             listener.socket,
@@ -417,7 +417,7 @@ impl Gateway {
         wish.pair_hash = target.fingerprint();
         let before = self.stored_text(s)?;
         let after = serde_json::to_string_pretty(&next)
-            .map_err(|_| AppError::new(code::STORE, "无法生成停止事务"))?;
+            .map_err(|_| AppError::new(code::STORE, "无法生成网关停止记录"))?;
         if exit.is_some() {
             takeover::commit_store_for(
                 self.0.client,

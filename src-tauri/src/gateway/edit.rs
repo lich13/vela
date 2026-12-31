@@ -377,7 +377,7 @@ impl Gateway {
             return self.try_view();
         }
         if !s.running && self.0.data.join("gateway-recovery.json").exists() {
-            return Err(AppError::new(code::RECOVERY, "请先处理未完成的配置事务"));
+            return Err(AppError::new(code::RECOVERY, takeover::UNRESTORED));
         }
         if let Some(error) = &s.recovery_error {
             return Err(error.clone());

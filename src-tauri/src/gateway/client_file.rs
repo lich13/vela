@@ -101,7 +101,7 @@ impl Gateway {
             if !unchanged {
                 return Err(AppError::new(
                     code::GATEWAY_ACTIVE,
-                    "请先停用网关并处理恢复事务，再修改连接地址或 Token",
+                    "请先停用网关或点“恢复配置”，再修改连接地址或 Token",
                 ));
             }
         }

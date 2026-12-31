@@ -15,6 +15,9 @@ use std::{
 };
 use toml_edit::{Document, Item};
 const FILE: &str = "gateway-recovery.json";
+/// Why nothing else is done of a gateway that is off while its client's file
+/// is still to be put back.
+pub(super) const UNRESTORED: &str = "客户端配置尚未恢复，请先点“恢复配置”";
 const KEYS: [&str; 2] = ["base_url", "experimental_bearer_token"];
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Pair {
@@ -439,7 +442,7 @@ fn write_pair(
     if allowed.is_some_and(|pairs| !pairs.contains(&&current)) {
         return Err(AppError::new(
             code::CONFLICT,
-            "受管地址或 Token 已被外部修改，已保留现场与事务记录",
+            "受管地址或 Token 已被外部修改，没有覆盖；请在配置文件里改回后点“恢复配置”",
         ));
     }
     let output = match client {
@@ -447,7 +450,7 @@ fn write_pair(
         ClientId::Agy => return Err(unmanaged()),
         ClientId::Pi => return Err(pi_node()),
         // Every Grok record carries its snapshot, which writes the file.
-        ClientId::Grok => return Err(AppError::new(code::RECOVERY, "缺少 Grok 配置事务")),
+        ClientId::Grok => return Err(AppError::new(code::RECOVERY, "找不到 Grok 配置的恢复记录")),
         ClientId::Codex => {
             let completed = complete(text, &parse(text)?)?;
             patch(completed.as_deref().unwrap_or(text), target)?
@@ -478,7 +481,7 @@ fn save(data: &Path, record: &Journal) -> Result<()> {
     storage::atomic_write(
         &path,
         &serde_json::to_vec(record)
-            .map_err(|_| AppError::new(code::RECOVERY, "无法生成事务记录"))?,
+            .map_err(|_| AppError::new(code::RECOVERY, "无法生成恢复记录"))?,
         None,
     )?;
     invalidate_journal_cache(data);
@@ -565,7 +568,7 @@ pub fn attach_store_for(
     store: Option<(Option<String>, String)>,
 ) -> Result<()> {
     if data.join(FILE).exists() {
-        return Err(AppError::new(code::RECOVERY, "请先处理现有配置事务"));
+        return Err(AppError::new(code::RECOVERY, UNRESTORED));
     }
     let connection = stored_connection(store.as_ref().map(|(_, after)| after.as_str()))?;
     let (revision, before) = read_connection(client, home, &connection)?;
@@ -675,7 +678,7 @@ fn grok_record_unchanged(record: &Journal, text: &str) -> Result<bool> {
     let snapshot = record
         .grok
         .as_ref()
-        .ok_or_else(|| AppError::new(code::RECOVERY, "缺少 Grok 配置事务"))?;
+        .ok_or_else(|| AppError::new(code::RECOVERY, "找不到 Grok 配置的恢复记录"))?;
     if record.live {
         snapshot.gateway_unchanged(text)
     } else {
@@ -683,7 +686,8 @@ fn grok_record_unchanged(record: &Journal, text: &str) -> Result<bool> {
     }
 }
 pub fn grok_unchanged(data: &Path, text: &str) -> Result<bool> {
-    let record = load(data)?.ok_or_else(|| AppError::new(code::RECOVERY, "缺少 Grok 配置事务"))?;
+    let record =
+        load(data)?.ok_or_else(|| AppError::new(code::RECOVERY, "找不到 Grok 配置的恢复记录"))?;
     grok_record_unchanged(&record, text)
 }
 pub fn exit_pair(data: &Path) -> Result<Option<Pair>> {
@@ -695,7 +699,7 @@ pub fn check_pending_store(data: &Path) -> Result<()> {
     if load(data)?.is_some_and(|record| record.store_after.is_some()) {
         return Err(AppError::new(
             code::RECOVERY,
-            "请先停止网关并完成待处理事务",
+            "上次写入客户端配置时中断，请停用网关后重试",
         ));
     }
     Ok(())
@@ -725,7 +729,8 @@ pub fn unprovided(
 }
 /// The same for the takeover in progress.
 pub fn unprovided_exit(data: &Path) -> Result<Pair> {
-    let record = load(data)?.ok_or_else(|| AppError::new(code::RECOVERY, "缺少网关事务记录"))?;
+    let record =
+        load(data)?.ok_or_else(|| AppError::new(code::RECOVERY, "找不到网关的恢复记录"))?;
     Ok(unprovided(
         record.client,
         &record.connection,
@@ -748,7 +753,8 @@ pub fn official(before: &Pair) -> Pair {
 }
 /// The same for the takeover in progress.
 pub fn official_exit(data: &Path) -> Result<Pair> {
-    let record = load(data)?.ok_or_else(|| AppError::new(code::RECOVERY, "缺少网关事务记录"))?;
+    let record =
+        load(data)?.ok_or_else(|| AppError::new(code::RECOVERY, "找不到网关的恢复记录"))?;
     Ok(official(&record.before))
 }
 #[allow(clippy::too_many_arguments)]
@@ -764,11 +770,11 @@ pub fn commit_store_for(
 ) -> Result<()> {
     let mut record = if running {
         let record =
-            load(data)?.ok_or_else(|| AppError::new(code::RECOVERY, "缺少网关事务记录"))?;
+            load(data)?.ok_or_else(|| AppError::new(code::RECOVERY, "找不到网关的恢复记录"))?;
         if record.store_after.is_some() {
             return Err(AppError::new(
                 code::RECOVERY,
-                "请先停止网关并完成待处理事务",
+                "上次写入客户端配置时中断，请停用网关后重试",
             ));
         }
         let (_, current) = read_connection(client, home, &record.connection)?;
@@ -784,7 +790,7 @@ pub fn commit_store_for(
         record
     } else {
         if data.join(FILE).exists() {
-            return Err(AppError::new(code::RECOVERY, "请先处理待恢复的配置事务"));
+            return Err(AppError::new(code::RECOVERY, UNRESTORED));
         }
         let connection = stored_connection(Some(&after_store))?;
         let (revision, before) = read_connection(client, home, &connection)?;
@@ -922,9 +928,9 @@ pub(super) mod tests {
     }
     fn update_exit(data: &Path, target: Pair) -> Result<()> {
         let mut record =
-            load(data)?.ok_or_else(|| AppError::new(code::RECOVERY, "缺少网关事务记录"))?;
+            load(data)?.ok_or_else(|| AppError::new(code::RECOVERY, "找不到网关的恢复记录"))?;
         if record.store_after.is_some() {
-            return Err(AppError::new(code::RECOVERY, "供应商事务尚未完成"));
+            return Err(AppError::new(code::RECOVERY, "上次写入尚未完成"));
         }
         if record.exit != target {
             record.exit = target;

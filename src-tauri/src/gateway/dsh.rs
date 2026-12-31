@@ -1891,7 +1891,7 @@ fn transact(
     if storage::revision(before.as_deref().map(str::as_bytes)) != expected {
         return Err(conflict());
     }
-    let after = serde_json::to_string_pretty(store).map_err(|_| error("无法生成 DSH 接入事务"))?;
+    let after = serde_json::to_string_pretty(store).map_err(|_| error("无法生成 DSH 接入记录"))?;
     let tx = Transaction {
         home: home.to_owned(),
         patches,

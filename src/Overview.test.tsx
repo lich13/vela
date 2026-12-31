@@ -268,7 +268,7 @@ describe("platforms", () => {
     const user = userEvent.setup();
     show();
     const codex = await row("Codex");
-    await user.click(codex.getByRole("button", { name: "处理事务" }));
+    await user.click(codex.getByRole("button", { name: "恢复配置" }));
     expect(await codex.findByRole("alert")).toHaveTextContent("配置已被修改");
   });
 
@@ -349,7 +349,7 @@ describe("the menu of a platform", () => {
       "今日用量",
       "日志",
       "账号",
-      "启用",
+      "启用网关",
       "改为手动",
       "冻结",
     ]);
@@ -373,9 +373,9 @@ describe("the menu of a platform", () => {
       expect(within(codex).getByRole("button", { name: "启用" })).toBeEnabled(),
     );
     askMenu(codex);
-    pickItem("启用");
+    pickItem("启用网关");
     expect(await within(codex).findByText("运行中")).toBeInTheDocument();
-    expect(askMenu(codex)).toContain("停用");
+    expect(askMenu(codex)).toContain("停用网关");
     // Grok's login is the CLI's own.
     const grok = (await row("Grok Build")).getByRole("group", {
       name: "Grok Build 路由模式",

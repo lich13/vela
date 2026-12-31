@@ -469,7 +469,7 @@ async fn deepseek_s_key_is_added_to_each_client_once_whatever_becomes_of_the_oth
         answer,
         json!([
             {"clientId": "codex", "status": "added"},
-            {"clientId": "claude", "status": "failed", "message": "请先处理未完成的配置事务"},
+            {"clientId": "claude", "status": "failed", "message": "客户端配置尚未恢复，请先点“恢复配置”"},
             {"clientId": "grok", "status": "added"},
             {"clientId": "dsh", "status": "added"},
             {"clientId": "pi", "status": "failed", "message": "该客户端不支持添加 DeepSeek 官方 Key"},

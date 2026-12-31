@@ -70,7 +70,7 @@ impl Gateway {
                 return Err(error.clone());
             }
             if self.0.data.join("gateway-recovery.json").exists() {
-                return Err(AppError::new(code::RECOVERY, "请先处理未完成的配置事务"));
+                return Err(AppError::new(code::RECOVERY, takeover::UNRESTORED));
             }
             s.store.local_token.clone()
         };

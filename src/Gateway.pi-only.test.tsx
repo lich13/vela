@@ -138,7 +138,7 @@ it("offers the settling of a change left half done in place of the three, and on
   codex = { ...codex, recoveryPending: true };
   const user = userEvent.setup();
   render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
-  const settle = await screen.findByRole("button", { name: "处理事务" });
+  const settle = await screen.findByRole("button", { name: "恢复配置" });
   expect(screen.queryByRole("group", { name: "运行状态" })).toBeNull();
   await user.click(settle);
   expect(calls("stop_gateway")).toEqual([
@@ -152,7 +152,7 @@ it("offers the settling of a change left half done in place of the three, and on
     mock.listeners.get("gateway-state")!({ ...codex, running: true }),
   );
   expect(current(await runs())).toEqual(["启用"]);
-  expect(screen.queryByRole("button", { name: "处理事务" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "恢复配置" })).toBeNull();
 });
 
 it("offers no such run on pi's own page, with pi off, or on a server for Antigravity", async () => {
