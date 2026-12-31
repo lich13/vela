@@ -29,6 +29,7 @@ import {
 } from "./event-text";
 import FailureRuleDialog from "./FailureRuleDialog";
 import type { ErrorResponse } from "./failure-policy-types";
+import { gateways } from "./gateway-actions";
 import {
   limitLabel,
   quotaBasisLabel,
@@ -51,6 +52,8 @@ import { errorOf } from "./types";
 function remedy(
   r: EventRecord,
   gone: boolean,
+  /** The provider's key is not of its own, to be replaced there. */
+  followed: boolean,
 ): [text: string, to: Destination] | null {
   const clientId = platform(r.clientId);
   if (!clientId) return null;
@@ -58,12 +61,12 @@ function remedy(
     return [tr`打开网关`, { page: "gateway", clientId }];
   if (!r.providerId || gone) return null;
   const id = r.providerId;
-  if (r.reason === "authentication")
+  if (r.reason === "authentication" && !followed)
     return [
       tr`更换 Key`,
       { page: "gateway", clientId, provider: { id, action: "edit" } },
     ];
-  return r.reason === "circuit_open"
+  return r.reason === "circuit_open" || r.reason === "authentication"
     ? [tr`打开供应商`, { page: "gateway", clientId, provider: { id } }]
     : null;
 }
@@ -116,7 +119,13 @@ export default function EventDetail({
   const told = r.details ?? {};
   const { quotaCheck, circuit, routing, delivery } = told;
   const opened = r.reason === "circuit_open";
-  const first = go && remedy(r, gone);
+  const refused = r.reason === "authentication";
+  const followed = Boolean(
+    gateways
+      .use(clientId ?? "codex", clientId !== null && refused)
+      .value?.providers.find((p) => p.id === r.providerId)?.keyFrom,
+  );
+  const first = go && remedy(r, gone, followed);
   return (
     <>
       <Drawer title={reasonText(r)} steps={steps} onClose={onClose}>
@@ -127,7 +136,7 @@ export default function EventDetail({
                 {first[0]}
               </button>
             )}
-            {go && r.providerId && !gone && !opened && (
+            {go && r.providerId && !gone && !opened && !(refused && followed) && (
               <button
                 className="secondary compact"
                 onClick={() =>

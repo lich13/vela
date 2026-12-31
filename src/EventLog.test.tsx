@@ -1077,6 +1077,29 @@ it("leads with what there is to do about it", async () => {
   expect(first()).toEqual([]);
 });
 
+it("goes to the provider where its key is not one to replace there", async () => {
+  const user = userEvent.setup();
+  const go = vi.fn();
+  answer("get_gateway", ({ clientId }) => ({
+    clientId,
+    providers: [{ id: "provider-1", name: "Fixture Provider", keyFrom: "dsh" }],
+  }));
+  eventRecords = [{ ...record, reason: "authentication", status: 401 }];
+  render(<EventLog go={go} />);
+  await screen.findByRole("option", { name: "Fixture Provider" });
+  await user.click(await screen.findByRole("button", { name: /认证失败/ }));
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() =>
+    expect(within(dialog).queryByRole("button", { name: "更换 Key" })).toBeNull(),
+  );
+  await user.click(within(dialog).getByRole("button", { name: "打开供应商" }));
+  expect(go).toHaveBeenLastCalledWith({
+    page: "gateway",
+    clientId: "codex",
+    provider: { id: "provider-1" },
+  });
+});
+
 it("names what the gateway found before the code of it", async () => {
   eventRecords = [
     eventRecord({
