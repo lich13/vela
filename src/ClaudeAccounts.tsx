@@ -1,12 +1,13 @@
 import { clauses, tr } from "./i18n";
 import { useState } from "react";
-import { AlertTriangle, Info } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import {
   AccountList,
   AccountRow,
   AccountsEmpty,
   AccountsView,
   importNotice,
+  NotInUse,
   useAccountActions,
   useAccountLibrary,
   type AccountPageProps,
@@ -14,9 +15,11 @@ import {
 import { useAccountQuota } from "./AccountQuota";
 import { command } from "./bridge";
 import type { ClaudeAuthState } from "./bridge-contracts";
-import { gateways } from "./gateway-actions";
+import { useGateway } from "./gateway-actions";
 import { currentInstance } from "./instance";
 import { live } from "./live";
+import { useCommand } from "./pinned";
+import { errorOf } from "./types";
 
 const logins = live<void, ClaudeAuthState>({
   read: () => command("get_claude_auth_state"),
@@ -24,24 +27,47 @@ const logins = live<void, ClaudeAuthState>({
 });
 
 /**
- * While the Claude gateway runs, requests go to its provider, not to the
- * account chosen here. Where stopping leaves Claude Code goes by the gateway's
- * "官方登录": its own login, or the provider written back. The gateway page
- * tells what fails there: unread, the note stays away.
+ * Says so while Claude Code's requests go to a provider: through the gateway,
+ * or straight to the address in its settings. The gateway page tells what
+ * fails there: unread, the note stays away.
  */
-function GatewayNote() {
-  const { value: gateway } = gateways.use("claude");
-  if (!gateway?.running) return null;
-  return (
-    <div className="banner" role="note">
-      <Info size={14} />
-      <span>
-        {gateway.officialLogin === false
-          ? tr`Claude 网关接管中：Claude Code 的请求走网关供应商；停用网关后直连所选供应商，在网关页打开“官方登录”后才使用官方账号。`
-          : tr`Claude 网关接管中：Claude Code 的请求走网关供应商，官方账号在停用网关后才用于请求。`}
-      </span>
-    </div>
-  );
+function GatewayNote({
+  notify,
+  setError,
+}: Pick<AccountPageProps, "notify" | "setError">) {
+  const { state, busy, action, edit, update, refresh } = useGateway("claude");
+  const command = useCommand();
+  if (
+    !state?.running &&
+    !["provider", "unmatched", "gateway"].includes(state?.current?.kind ?? "")
+  )
+    return null;
+  const useOfficial = async () => {
+    setError("");
+    try {
+      await action(async () => {
+        // Held, the settings follow only once the gateway stops. Where an
+        // earlier try got no further than that, stopping is all that is left.
+        const next =
+          state!.running && state!.officialLogin
+            ? state
+            : await edit({ op: "officialLogin", enabled: true });
+        // One that runs for pi alone does not hold them, and runs on.
+        if (next?.running)
+          update(
+            await command("stop_gateway", {
+              clientId: "claude",
+              expectedConfigRevision: next.configRevision,
+            }),
+          );
+      }, false);
+      notify(tr`已改用官方登录，请重新打开 ${"Claude Code"}`);
+    } catch (e) {
+      setError(errorOf(e).message);
+      void refresh();
+    }
+  };
+  return <NotInUse busy={busy} use={() => void useOfficial()} />;
 }
 
 export default function ClaudeAccounts({
@@ -97,7 +123,7 @@ export default function ClaudeAccounts({
       }
       onExport={exportAccounts}
     >
-      <GatewayNote />
+      <GatewayNote notify={notify} setError={setError} />
       {state?.loginUnidentified && (
         <div className="banner warning" role="note">
           <AlertTriangle size={14} />

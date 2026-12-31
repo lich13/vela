@@ -8,6 +8,7 @@ import {
   FileInput,
   FileOutput,
   Gauge,
+  Info,
   Pencil,
   RefreshCw,
   Search,
@@ -285,6 +286,29 @@ export function AccountsView({
         {children}
       </div>
     </section>
+  );
+}
+
+/**
+ * Says that the client's requests are not sent as the account it is signed in
+ * to, whichever is chosen here; `use` has them sent so.
+ */
+export function NotInUse({ busy, use }: { busy: boolean; use?: () => void }) {
+  return (
+    <div className="banner" role="note">
+      <Info size={14} />
+      <span>{tr`请求未使用官方账号`}</span>
+      {use && (
+        <button
+          type="button"
+          className="text-button"
+          disabled={busy}
+          onClick={use}
+        >
+          {tr`改用官方账号`}
+        </button>
+      )}
+    </div>
   );
 }
 

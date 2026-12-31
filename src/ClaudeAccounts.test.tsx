@@ -24,8 +24,8 @@ vi.mock(
 
 const baseInstance = instanceState();
 
-const gatewayNote =
-  "Claude 网关接管中：Claude Code 的请求走网关供应商，官方账号在停用网关后才用于请求。";
+// With the button in it.
+const gatewayNote = "请求未使用官方账号改用官方账号";
 const unidentifiedNote =
   "Claude Code 当前的登录无法识别账号，未加入列表。运行一次 claude 后点“刷新”；识别之前不能切换，以免丢失这份登录。";
 const exportNote =
@@ -442,31 +442,163 @@ describe("ClaudeAccounts", () => {
     expect(notes()).toEqual([gatewayNote]);
   });
 
-  it("says where stopping the gateway leaves Claude Code, by the gateway's official login", async () => {
-    const directNote =
-      "Claude 网关接管中：Claude Code 的请求走网关供应商；停用网关后直连所选供应商，在网关页打开“官方登录”后才使用官方账号。";
-    const gateway = (running: boolean, officialLogin?: boolean) => ({
+  it("says the account is not in use where Claude Code asks a provider without the gateway too", async () => {
+    const gateway = (fields: object) => ({
       clientId: "claude",
-      running,
-      ...(officialLogin === undefined ? {} : { officialLogin }),
+      running: false,
+      ...fields,
     });
-    // With the login off, stopping writes the provider back: the account
-    // chosen here is still not the one requests go to.
-    answer({ get_gateway: () => gateway(true, false) });
+    answer({ get_gateway: () => gateway({ current: { kind: "official" } }) });
     render(<ClaudeAccounts notify={vi.fn()} setError={vi.fn()} />);
     await screen.findByText("工作账号");
-    await waitFor(() => expect(notes()).toEqual([directNote]));
-    expect(screen.getByRole("note")).not.toHaveClass("warning");
-    act(() => mock.listeners.get("gateway-state")?.(gateway(true, true)));
-    expect(notes()).toEqual([gatewayNote]);
-    // Not taken over, the page says nothing either way.
-    act(() => mock.listeners.get("gateway-state")?.(gateway(false, true)));
+    const tell = (fields: object) =>
+      act(() => mock.listeners.get("gateway-state")?.(gateway(fields)));
     expect(notes()).toEqual([]);
-    act(() => mock.listeners.get("gateway-state")?.(gateway(false, false)));
+    for (const kind of ["provider", "unmatched", "gateway"]) {
+      tell({ current: { kind } });
+      expect(notes(), kind).toEqual([gatewayNote]);
+    }
+    for (const kind of ["official", "unset", "unknown"]) {
+      tell({ current: { kind } });
+      expect(notes(), kind).toEqual([]);
+    }
+    // One that runs for pi alone takes none of Claude Code's requests.
+    tell({ piOnly: true, current: { kind: "official" } });
     expect(notes()).toEqual([]);
-    // An instance with no such switch is told as before.
-    act(() => mock.listeners.get("gateway-state")?.(gateway(true)));
-    expect(notes()).toEqual([gatewayNote]);
+  });
+
+  describe("goes over to the official login from the note", () => {
+    const gateway = (fields: object = {}) => ({
+      clientId: "claude",
+      running: true,
+      officialLogin: false,
+      revision: "gate-1",
+      configRevision: "cfg-1",
+      ...fields,
+    });
+    const press = async () => {
+      const button = await screen.findByRole("button", {
+        name: "改用官方账号",
+      });
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+    };
+    const edited = {
+      clientId: "claude",
+      edit: { op: "officialLogin", enabled: true },
+      expectedRevision: "gate-1",
+    };
+
+    it("turns the login on, then stops the gateway that holds the settings", async () => {
+      const notify = vi.fn();
+      answer({
+        get_gateway: () => gateway(),
+        update_gateway: () =>
+          gateway({ officialLogin: true, configRevision: "cfg-2" }),
+        stop_gateway: () =>
+          gateway({
+            running: false,
+            officialLogin: true,
+            current: { kind: "official" },
+          }),
+      });
+      render(<ClaudeAccounts notify={notify} setError={vi.fn()} />);
+      await press();
+      await waitFor(() =>
+        expect(notify).toHaveBeenCalledWith(
+          "已改用官方登录，请重新打开 Claude Code",
+        ),
+      );
+      expect(
+        mock.command.mock.calls.filter(([name]) =>
+          ["update_gateway", "stop_gateway"].includes(name),
+        ),
+      ).toEqual([
+        ["update_gateway", edited],
+        [
+          "stop_gateway",
+          { clientId: "claude", expectedConfigRevision: "cfg-2" },
+        ],
+      ]);
+      expect(notes()).toEqual([]);
+    });
+
+    it("only stops it when asked again after the stop failed", async () => {
+      const notify = vi.fn();
+      const setError = vi.fn();
+      let on = false;
+      let refused = true;
+      answer({
+        get_gateway: () => gateway({ officialLogin: on }),
+        update_gateway: () => {
+          on = true;
+          return gateway({ officialLogin: true });
+        },
+        stop_gateway: () => {
+          if (refused) throw { code: "IO", message: "无法写入 settings.json" };
+          return gateway({ running: false, officialLogin: true });
+        },
+      });
+      render(<ClaudeAccounts notify={notify} setError={setError} />);
+      await press();
+      await waitFor(() =>
+        expect(setError).toHaveBeenCalledWith("无法写入 settings.json"),
+      );
+      expect(notify).not.toHaveBeenCalled();
+      expect(notes()).toEqual([gatewayNote]);
+      refused = false;
+      await press();
+      await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+      expect(calls("update_gateway")).toHaveLength(1);
+      expect(calls("stop_gateway")).toHaveLength(2);
+    });
+
+    it("leaves a gateway that runs for pi alone running", async () => {
+      const notify = vi.fn();
+      answer({
+        get_gateway: () =>
+          gateway({
+            running: false,
+            piOnly: true,
+            current: { kind: "provider" },
+          }),
+        update_gateway: () =>
+          gateway({
+            running: false,
+            piOnly: true,
+            officialLogin: true,
+            current: { kind: "official" },
+          }),
+      });
+      render(<ClaudeAccounts notify={notify} setError={vi.fn()} />);
+      await press();
+      await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+      expect(calls("update_gateway")).toEqual([
+        ["update_gateway", { ...edited, expectedConfigRevision: "cfg-1" }],
+      ]);
+      expect(calls("stop_gateway")).toEqual([]);
+      expect(notes()).toEqual([]);
+    });
+
+    it("tells why an address that is not Vela's stays", async () => {
+      const notify = vi.fn();
+      const setError = vi.fn();
+      const refusal =
+        "settings.json 里的连接地址不属于 Vela 的供应商，已保留；请先移除后再开启官方登录";
+      answer({
+        get_gateway: () =>
+          gateway({ running: false, current: { kind: "unmatched" } }),
+        update_gateway: () => {
+          throw { code: "CONFLICT", message: refusal };
+        },
+      });
+      render(<ClaudeAccounts notify={notify} setError={setError} />);
+      await press();
+      await waitFor(() => expect(setError).toHaveBeenCalledWith(refusal));
+      expect(notify).not.toHaveBeenCalled();
+      expect(calls("stop_gateway")).toEqual([]);
+      expect(notes()).toEqual([gatewayNote]);
+    });
   });
 
   it("keeps a newer gateway event when the first gateway read finishes late, and stays quiet when it fails", async () => {

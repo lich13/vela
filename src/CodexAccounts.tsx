@@ -8,6 +8,7 @@ import {
   AccountRow,
   AccountsEmpty,
   AccountsView,
+  NotInUse,
   renamedWith,
   type AccountPageProps,
 } from "./AccountLibrary";
@@ -15,6 +16,7 @@ import { useAccountQuota } from "./AccountQuota";
 import AuthSyncNotice from "./AuthSyncNotice";
 import { command } from "./bridge";
 import { MenuItem } from "./DetailsMenu";
+import { gateways } from "./gateway-actions";
 import { useInstance } from "./instance";
 import { AppModal } from "./Modal";
 import { usePageRefresh } from "./page-refresh";
@@ -76,11 +78,25 @@ export default function CodexAccounts({
     const events = subscriptions((e) => setError(errorOf(e).message));
     events.watch("login-state", (next) => {
       received = true;
-      setLogin(next);
+      if (next.phase !== "success") return setLogin(next);
+      // It is done: its dialog goes, and the next one opened starts anew.
+      setLogin(emptyLogin);
+      setDialog((open) => {
+        const target =
+          open === "add"
+            ? null
+            : open?.action === "refresh"
+              ? open.account.id
+              : undefined;
+        return target === (next.targetAccountId ?? null) ? null : open;
+      });
+      notify(said(next.message));
     });
     void command("get_login")
       .then((next) => {
-        if (!disposed && !received && next) setLogin(next);
+        // One that went through was told of when it did.
+        if (!disposed && !received && next && next.phase !== "success")
+          setLogin(next);
       })
       .catch((e) => {
         if (!disposed) setError(errorOf(e).message);
@@ -155,6 +171,11 @@ export default function CodexAccounts({
         .includes(search.toLowerCase()),
     ) ?? [];
   const official = state?.officialMode;
+  const { value: gateway } = gateways.use("codex");
+  // Taken over with a key in auth.json, nobody is known to be signed in.
+  const signedIn = state?.accounts.find(
+    (a) => a.current && a.kind === "chatgpt",
+  );
   const signingIn = ["starting", "waiting", "cancelling"].includes(login.phase);
   const add = (style: "primary" | "secondary") =>
     !remote && (
@@ -243,6 +264,12 @@ export default function CodexAccounts({
           </button>
         </div>
       ) : null}
+      {gateway?.running && (
+        <NotInUse
+          busy={busy || !state}
+          use={signedIn && (() => useOfficial(signedIn))}
+        />
+      )}
       <AccountList
         label={tr`Codex 账号列表`}
         count={state && state.accounts.length}
@@ -275,7 +302,7 @@ export default function CodexAccounts({
               name={a.name}
               email={a.email}
               current={a.current}
-              currentLabel={tr`当前文件`}
+              currentLabel={tr`当前登录`}
               tags={
                 <>
                   {chatgpt && (
@@ -295,7 +322,9 @@ export default function CodexAccounts({
               }
               details={[chatgpt ? "ChatGPT" : "API Key", a.email]}
               quota={quota.find((q) => q.id === a.id)}
-              switchDisabled={busy}
+              // The official connection goes with the switch, which only a
+              // ChatGPT account can take over.
+              switchDisabled={busy || (!chatgpt && !!official?.enabled)}
               onSwitch={() => switchAccount(a)}
               onRename={renamedWith(run, (name) =>
                 command("rename_account", { id: a.id, name }),

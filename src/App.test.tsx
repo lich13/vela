@@ -879,7 +879,7 @@ describe("user workflows", () => {
       if (!row) return;
       expect(within(row).getByText("Plus")).toBeInTheDocument();
       expect(within(row).queryByText("Pro")).not.toBeInTheDocument();
-      expect(within(row).getByText("当前文件")).toBeInTheDocument();
+      expect(within(row).getByText("当前登录")).toBeInTheDocument();
       expect(document.querySelectorAll(".account-row")).toHaveLength(1);
     };
     expectCurrentPlus();

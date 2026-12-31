@@ -394,4 +394,56 @@ describe("targeted account credential refresh", () => {
     ).toBeEnabled();
     expect(loginCalls()).toHaveLength(1);
   });
+
+  it("closes with the login that went through, and tells of it", async () => {
+    const user = userEvent.setup();
+    await mount();
+    await openRefresh(user, state.accounts[1]);
+
+    // Another account's says nothing of the one the dialog is for.
+    emitLogin({ phase: "success", targetAccountId: "fixture-current" });
+    expect(
+      screen.getByRole("dialog", { name: "刷新账号凭据" }),
+    ).toBeInTheDocument();
+    emitLogin({
+      phase: "success",
+      message: "指定账号凭据已更新",
+      targetAccountId: "fixture-target",
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "刷新账号凭据" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("指定账号凭据已更新")).toBeInTheDocument();
+    expect(
+      accountRow("备用 ChatGPT").getByRole("button", { name: "设备码刷新" }),
+    ).toBeEnabled();
+  });
+
+  it("opens the add dialog anew after a login went through, on the page and when it is come back to", async () => {
+    const user = userEvent.setup();
+    // What the last login came to is still what `get_login` answers.
+    login = { ...login, phase: "success", message: "账号已添加，选择后即可切换" };
+    await mount();
+    const open = async () => {
+      await user.click(screen.getByRole("button", { name: "添加账号" }));
+      return within(await screen.findByRole("dialog", { name: "添加账号" }));
+    };
+    let dialog = await open();
+    expect(
+      dialog.queryByText("账号已添加，选择后即可切换"),
+    ).not.toBeInTheDocument();
+
+    emitLogin({ phase: "waiting", message: "等待授权" });
+    expect(dialog.getByText("等待授权")).toBeInTheDocument();
+    emitLogin({ phase: "success", message: "账号已添加，选择后即可切换" });
+    expect(
+      screen.queryByRole("dialog", { name: "添加账号" }),
+    ).not.toBeInTheDocument();
+
+    dialog = await open();
+    expect(dialog.getByRole("button", { name: "使用设备码" })).toBeEnabled();
+    expect(
+      dialog.queryByText("账号已添加，选择后即可切换"),
+    ).not.toBeInTheDocument();
+  });
 });
