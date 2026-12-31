@@ -626,7 +626,9 @@ impl Connected {
         let Some(record) = raw.as_deref().map(parse_record).transpose()? else {
             return Ok(None);
         };
-        Ok(view(data, home).enabled.then(|| Self {
+        // `enabled` alone also holds for one whose lines were changed.
+        let whole = view(data, home).state == "enabled";
+        Ok(whole.then(|| Self {
             record,
             revision: storage::revision(raw.as_deref()),
         }))
