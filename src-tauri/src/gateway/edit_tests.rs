@@ -293,6 +293,21 @@ fn a_file_that_names_the_provider_chosen_by_hand_follows_what_is_saved_of_it() {
 }
 
 #[test]
+fn an_address_kept_with_a_version_the_file_leaves_out_is_the_file_s_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let relay = "https://old.example.invalid/relay";
+    leave(ClientId::Codex, &home, relay, "old-key");
+    let gateway = Gateway::new(dir.path().join("data")).unwrap();
+    gateway.import_initial(&home).unwrap();
+    let kept = gateway.view().providers[0].base_url.clone();
+    assert_eq!(kept, format!("{relay}/v1"));
+    save_chosen(&gateway, &home, serde_json::json!({"baseUrl": kept})).unwrap();
+    assert!(named(&gateway, &home) == takeover::Pair::new(&kept, "new-key"));
+}
+
+#[test]
 fn the_files_of_a_codex_signed_in_with_a_key_follow_as_well() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
@@ -341,6 +356,11 @@ async fn a_file_that_is_not_the_chosen_provider_s_to_follow_is_left_alone() {
         // The key there is another's: the address alone says nothing.
         let other_key = |_: &Gateway, home: &Path| leave(client, home, OLD, "other-key");
         kept(client, &other_key, all.clone());
+        // An address with a query is one Vela never wrote.
+        let query = |_: &Gateway, home: &Path| {
+            leave(client, home, &format!("{OLD}?tenant=fixture"), "old-key")
+        };
+        kept(client, &query, all.clone());
         kept(client, &make(auto), all.clone());
         // Kept from now on for what it takes over, it is chosen no more.
         let special = serde_json::json!({"specialOnly": true, "takeCompaction": true});
@@ -368,5 +388,11 @@ async fn a_file_that_is_not_the_chosen_provider_s_to_follow_is_left_alone() {
     let before = std::fs::read(home.join("config.toml")).unwrap();
     save_chosen(&gateway, &home, serde_json::json!({})).unwrap();
     assert_eq!(std::fs::read(home.join("config.toml")).unwrap(), before);
-    gateway.stop().await.unwrap();
+    // Nor where it is still to come back so.
+    gateway.stop_for_exit().await.unwrap();
+    assert!(gateway.wants_pi_only());
+    leave(ClientId::Codex, &home, NEW, "new-key");
+    let before = std::fs::read(home.join("config.toml")).unwrap();
+    save_chosen(&gateway, &home, serde_json::json!({"token": "newer-key"})).unwrap();
+    assert_eq!(std::fs::read(home.join("config.toml")).unwrap(), before);
 }

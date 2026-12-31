@@ -13,8 +13,9 @@ struct Reach {
     /// settings follow at once wherever the gateway does not hold them, run
     /// for pi alone or not at all.
     official: bool,
-    /// The form of the provider chosen by hand, saved with the gateway off:
-    /// the client's own file may name what it was reached by until now.
+    /// The form of the provider chosen by hand, saved with the gateway off
+    /// and not to come back for pi alone: the client's own file may name what
+    /// it was reached by until now.
     connection: bool,
     /// What DeepSeek Harness's profiles list as models.
     dsh_models: bool,
@@ -35,6 +36,7 @@ impl Reach {
             select: !s.running && matches!(edit, Edit::Select { .. }),
             official: !s.taken_over() && matches!(edit, Edit::OfficialLogin { .. }),
             connection: !s.running
+                && !s.store.pi_only
                 && matches!(client, ClientId::Codex | ClientId::Claude)
                 && s.store.mode == "manual"
                 && s.store.selected.is_some()
@@ -724,16 +726,17 @@ impl Gateway {
             takeover::read_connection(self.0.client, home, &next.connection).ok()?;
         let owner = Store {
             providers: vec![before],
+            settings: s.store.settings.clone(),
             ..Default::default()
         };
-        let own = matches!(
-            current::pair(self.0.client, &named, &owner, &[]).state,
-            current::Kind::Provider {
-                by: current::Match::UrlToken,
-                ..
-            }
-        );
-        own.then_some((target, revision))
+        owner
+            .holds(
+                &named.base_url?,
+                &named.token?,
+                self.0.client.default_protocol(),
+                None,
+            )
+            .then_some((target, revision))
     }
     /// What throwing the switch that leaves Claude Code signed in to
     /// Anthropic leaves in its settings while the gateway does not hold them,
