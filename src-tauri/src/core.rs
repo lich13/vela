@@ -945,7 +945,7 @@ impl Core {
                 {
                     return Err(AppError::new(
                         code::CONFLICT,
-                        "账号库保存失败，当前凭据已变化，未覆盖现场",
+                        "账号库保存失败；登录文件随后又被其他程序修改，未还原为登录前的内容",
                     ));
                 }
             }
@@ -994,7 +994,7 @@ impl Core {
         if crate::gateway::manages_auth(&self.data_dir, &home) {
             return Err(AppError::new(
                 code::GATEWAY_ACTIVE,
-                "请先关闭普通 API 网关并处理恢复事务，再删除账号",
+                "请先在网关页停用网关（或点“恢复配置”），再删除账号",
             ));
         }
         let auth_path = home.join("auth.json");
@@ -1360,10 +1360,16 @@ impl Core {
         self.login_to_switch(id, expected).map(|_| ())
     }
     pub fn switch_account(&mut self, id: &str, expected: &str) -> Result<ViewState> {
+        self.write_login(id, expected)?;
+        self.state()
+    }
+    /// Writes the login of the saved account `id` over the auth.json at the
+    /// revision `expected`; what it wrote, and what was there before.
+    fn write_login(&mut self, id: &str, expected: &str) -> Result<(String, Option<Vec<u8>>)> {
         if crate::gateway::manages_auth(&self.data_dir, &self.home()) {
             return Err(AppError::new(
                 code::GATEWAY_ACTIVE,
-                "请先关闭普通 API 网关并处理恢复事务，再切换账号",
+                "请先在网关页停用网关（或点“恢复配置”），再切换账号",
             ));
         }
         let raw = self.login_to_switch(id, expected)?;
@@ -1373,6 +1379,39 @@ impl Core {
             return Err(AppError::new(code::CONFLICT, "账号文件已变化，请重新选择"));
         }
         storage::atomic_write_user(&path, raw.as_bytes(), Some(expected))?;
+        Ok((raw, previous))
+    }
+    /// Switches to the saved ChatGPT account `id` while the official
+    /// connection is on, which is that account's from then on.
+    pub fn switch_official(&mut self, id: &str, expected: &str) -> Result<ViewState> {
+        let data = self.data_dir.clone();
+        self.switch_official_by(id, expected, |connected| connected.hand_over(&data, id))
+    }
+    /// `hand_over` records whose the connection is. Where it cannot, the
+    /// login that was there before is put back.
+    fn switch_official_by(
+        &mut self,
+        id: &str,
+        expected: &str,
+        hand_over: impl FnOnce(crate::official::Connected) -> Result<()>,
+    ) -> Result<ViewState> {
+        let home = self.home();
+        let connected =
+            crate::official::Connected::read(&self.data_dir, &home)?.ok_or_else(|| {
+                AppError::new(code::OFFICIAL_MODE, "请先关闭官方账号连接，再切换其他账号")
+            })?;
+        let account = self.state()?.accounts.into_iter().find(|a| a.id == id);
+        if account.is_some_and(|account| account.kind != "chatgpt") {
+            return Err(AppError::new(
+                code::OFFICIAL_MODE,
+                "API Key 账号不能用于官方连接，请先关闭官方连接再切换",
+            ));
+        }
+        let (raw, previous) = self.write_login(id, expected)?;
+        if let Err(error) = hand_over(connected) {
+            put_back(&home.join("auth.json"), &raw, previous.as_deref())?;
+            return Err(error);
+        }
         self.state()
     }
     pub fn set_quota_refresh(&mut self, seconds: u64, expected: u64) -> Result<ViewState> {
@@ -1458,6 +1497,26 @@ impl Core {
         }
         self.state()
     }
+}
+/// Puts `previous` back at `path`, or nothing where there was nothing, as long
+/// as the file still is what was `written` there: a login somebody else has
+/// put in place since is not written over.
+fn put_back(path: &Path, written: &str, previous: Option<&[u8]>) -> Result<()> {
+    let ours = storage::revision(Some(written.as_bytes()));
+    let conflict = || {
+        AppError::new(
+            code::CONFLICT,
+            "官方连接未能改为新账号，登录文件随后又被其他程序修改，未还原；请核对 Codex 当前的登录",
+        )
+    };
+    match previous {
+        Some(bytes) => storage::atomic_write_user(path, bytes, Some(&ours)),
+        None if storage::revision(storage::read_user_optional(path)?.as_deref()) == ours => {
+            storage::remove_user_file(path)
+        }
+        None => Err(conflict()),
+    }
+    .map_err(|_| conflict())
 }
 fn clean_name(name: &str) -> Result<String> {
     let name = name.trim();
@@ -1638,6 +1697,67 @@ mod tests {
         let v: Value =
             serde_json::from_slice(&std::fs::read(c.home().join("auth.json")).unwrap()).unwrap();
         assert_eq!(v["future"]["keep"], true);
+    }
+    #[test]
+    fn a_connection_that_is_not_handed_over_leaves_the_login_it_was_for() {
+        let (t, mut c) = setup();
+        let data = t.path().join("app");
+        let config = c.home().join("config.toml");
+        let auth = c.home().join("auth.json");
+        std::fs::write(
+            &config,
+            "model_provider='custom'\n[model_providers.custom]\nbase_url='https://api.example.invalid/v1'\n",
+        )
+        .unwrap();
+        let a = c.import_raw(&oauth("a", "one"), None).unwrap();
+        let b = c.import_raw(&oauth("b", "another"), None).unwrap();
+        let revision = storage::revision(Some(&std::fs::read(&config).unwrap()));
+        crate::official::enable_with_switch(&data, &c.home(), &a, &revision, || {
+            c.switch_account(&a, "missing").map(|_| ())
+        })
+        .unwrap();
+        let record = std::fs::read(data.join("official-mode.json")).unwrap();
+        let refuse = || Err(AppError::new(code::IO, "写入失败"));
+        let current = std::fs::read(&auth).unwrap();
+        let revision = storage::revision(Some(&current));
+        let error = c
+            .switch_official_by(&b, &revision, |_| refuse())
+            .unwrap_err();
+        assert_eq!(error.message, "写入失败");
+        assert_eq!(std::fs::read(&auth).unwrap(), current);
+
+        // Codex wrote its file meanwhile: that is not written over.
+        let error = c
+            .switch_official_by(&b, &revision, |_| {
+                std::fs::write(&auth, oauth("b", "renewed meanwhile")).unwrap();
+                refuse()
+            })
+            .unwrap_err();
+        assert_eq!(error.code, code::CONFLICT);
+        assert_eq!(
+            std::fs::read_to_string(&auth).unwrap(),
+            oauth("b", "renewed meanwhile")
+        );
+
+        // There was no login before, and there is none again.
+        std::fs::remove_file(&auth).unwrap();
+        c.switch_official_by(&b, "missing", |_| refuse())
+            .unwrap_err();
+        assert!(!auth.exists());
+        assert_eq!(
+            std::fs::read(data.join("official-mode.json")).unwrap(),
+            record
+        );
+
+        // A record somebody else wrote since it was looked at stays as it is.
+        let error = c
+            .switch_official_by(&b, "missing", |connected| {
+                std::fs::write(data.join("official-mode.json"), b"{}").unwrap();
+                connected.hand_over(&data, &b)
+            })
+            .unwrap_err();
+        assert_eq!(error.code, code::CONFLICT);
+        assert!(!auth.exists());
     }
     #[test]
     fn refreshed_tokens_survive_roundtrip_and_different_identity_is_not_overwritten() {

@@ -302,14 +302,13 @@ fn load(data: &Path) -> Result<Option<Record>> {
 }
 
 fn save(data: &Path, record: &Record) -> Result<()> {
+    let prior = storage::read_optional(&record_path(data))?;
+    write_record(data, record, &storage::revision(prior.as_deref()))
+}
+fn write_record(data: &Path, record: &Record, expected: &str) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(record)
         .map_err(|_| AppError::new(code::OFFICIAL_MODE, "无法保存官方账号事务记录"))?;
-    let prior = storage::read_optional(&record_path(data))?;
-    storage::atomic_write(
-        &record_path(data),
-        &bytes,
-        Some(&storage::revision(prior.as_deref())),
-    )
+    storage::atomic_write(&record_path(data), &bytes, Some(expected))
 }
 
 fn verify_scan(scan: &Scan, record: &Record) -> Result<()> {
@@ -613,6 +612,35 @@ pub fn enable_with_switch<F: FnOnce() -> Result<()>>(
         account_id: Some(record.account_id),
         error: None,
     })
+}
+
+/// The connection that is on, as its record stood when it was looked at.
+pub struct Connected {
+    record: Record,
+    revision: String,
+}
+impl Connected {
+    /// None where it is off, or where what it wrote is not as it left it.
+    pub fn read(data: &Path, home: &Path) -> Result<Option<Self>> {
+        let raw = storage::read_optional(&record_path(data))?;
+        let Some(record) = raw.as_deref().map(parse_record).transpose()? else {
+            return Ok(None);
+        };
+        Ok(view(data, home).enabled.then(|| Self {
+            record,
+            revision: storage::revision(raw.as_deref()),
+        }))
+    }
+    /// Has it be the connection of `account_id`, whose login is in auth.json
+    /// by now. What it changed in Codex's configuration is the same for every
+    /// account.
+    pub fn hand_over(self, data: &Path, account_id: &str) -> Result<()> {
+        let record = Record {
+            account_id: account_id.into(),
+            ..self.record
+        };
+        write_record(data, &record, &self.revision)
+    }
 }
 
 fn restore_record(home: &Path, record: &Record) -> Result<()> {

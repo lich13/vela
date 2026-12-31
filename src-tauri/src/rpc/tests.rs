@@ -715,6 +715,88 @@ async fn a_failed_switch_to_the_official_account_is_followed_by_the_gateway_wher
     assert_eq!(files()[1], login);
 }
 
+#[tokio::test]
+async fn the_official_connection_goes_with_a_switch_to_another_chatgpt_account_alone() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, account, _) = codex_run_by_key(dir.path(), "").await;
+    let home = dir.path().join(".codex");
+    let other = json!({"sub": "other", "email": "b@example.invalid"}).to_string();
+    let token = format!("e30.{}.fixture", URL_SAFE_NO_PAD.encode(other));
+    let login = json!({
+        "auth_mode": "chatgpt",
+        "tokens": {
+            "account_id": "other-workspace",
+            "access_token": token,
+            "id_token": token,
+            "refresh_token": "other-refresh",
+        },
+    })
+    .to_string();
+    let other = rt.core.lock().import_raw(&login, None).unwrap();
+    let key = json!({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-other"}).to_string();
+    let key = rt.core.lock().import_raw(&key, None).unwrap();
+    call(&rt, "use_official_account", official_request(&rt, &account))
+        .await
+        .unwrap();
+    let files = || {
+        ["config.toml", "auth.json"].map(|name| std::fs::read_to_string(home.join(name)).unwrap())
+    };
+    let before = files();
+    let switch = |id: &str| {
+        let revision = rt.state().unwrap().auth_revision;
+        call(
+            &rt,
+            "switch_account",
+            json!({"id": id, "expectedRevision": revision}),
+        )
+    };
+    let refused = switch(&key).await.unwrap_err();
+    assert_eq!(refused.code, code::OFFICIAL_MODE);
+    assert_eq!(files(), before);
+
+    let answer = switch(&other).await.unwrap();
+    assert_eq!(answer["officialMode"]["state"], "enabled");
+    assert_eq!(answer["officialMode"]["accountId"], other.as_str());
+    assert_eq!(files(), [before[0].clone(), login]);
+    // It is closed as it would have been for the account it was opened for.
+    let answer = call(&rt, "disable_official_account", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(answer["officialMode"]["state"], "disabled");
+    assert!(!files()[0].contains("vela:official"));
+}
+
+#[tokio::test]
+async fn a_connection_whose_lines_were_changed_is_not_handed_over() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, account, _) = codex_run_by_key(dir.path(), "").await;
+    let home = dir.path().join(".codex");
+    call(&rt, "use_official_account", official_request(&rt, &account))
+        .await
+        .unwrap();
+    let config = std::fs::read_to_string(home.join("config.toml")).unwrap();
+    let changed = config.replace("api.example.invalid", "other.example.invalid");
+    assert_ne!(config, changed);
+    std::fs::write(home.join("config.toml"), changed).unwrap();
+    let auth = std::fs::read_to_string(home.join("auth.json")).unwrap();
+    let revision = rt.state().unwrap().auth_revision;
+    let error = call(
+        &rt,
+        "switch_account",
+        json!({"id": "another", "expectedRevision": revision}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, code::OFFICIAL_MODE);
+    assert_eq!(
+        std::fs::read_to_string(home.join("auth.json")).unwrap(),
+        auth
+    );
+}
+
 /// The files under `root` that have any of `keys`, by their path from there.
 fn files_with(root: &std::path::Path, keys: &[&str]) -> Vec<String> {
     let mut left = vec![root.to_owned()];

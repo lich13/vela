@@ -23,15 +23,13 @@ pub(crate) async fn switch_account(
 ) -> Result<ViewState> {
     let _connection_guard = r.official_tx.lock().await;
     let mut core = r.core.lock();
-    let official_view = core.official_view();
-    if official::blocks_gateway(&r.data) && official_view.account_id.as_deref() != Some(id.as_str())
-    {
-        return Err(AppError::new(
-            code::OFFICIAL_MODE,
-            "请先关闭官方账号连接，再切换其他账号",
-        ));
-    }
-    let result = core.switch_account(&id, &expected_revision);
+    let connected = official::blocks_gateway(&r.data)
+        && core.official_view().account_id.as_deref() != Some(id.as_str());
+    let result = if connected {
+        core.switch_official(&id, &expected_revision)
+    } else {
+        core.switch_account(&id, &expected_revision)
+    };
     drop(core);
     match result {
         Ok(s) => {
