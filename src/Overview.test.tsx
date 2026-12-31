@@ -124,10 +124,14 @@ beforeEach(() => {
         case "get_official_quota":
           return quota();
         case "get_app_events": {
-          const { page = 1 } = args.filter as { page?: number };
+          const { page = 1, origin } = args.filter as {
+            page?: number;
+            origin?: string;
+          };
+          const of = events.filter((r) => !origin || r.origin === origin);
           return {
-            items: events.slice((page - 1) * 50, page * 50),
-            total: events.length,
+            items: of.slice((page - 1) * 50, page * 50),
+            total: of.length,
             page,
             error: null,
           };
@@ -720,9 +724,14 @@ describe("what last went wrong", () => {
     await row("Codex");
     const faults = await region("最近异常");
     expect(await faults.findByText("上游报错 0")).toBeInTheDocument();
-    const { filter } = calls("get_app_events")[0][1];
-    expect(filter).toEqual({ page: 1, from: expect.any(Number) });
-    expect(Math.abs(Date.now() / 1000 - 86_400 - filter.from)).toBeLessThan(60);
+    // Asked of what the gateways tell alone, no other program's log is read.
+    const asked = calls("get_app_events").map(([, { filter }]) => filter);
+    const { from } = asked[0];
+    expect(asked).toEqual([
+      { origin: "upstream", page: 1, from },
+      { origin: "gateway", page: 1, from },
+    ]);
+    expect(Math.abs(Date.now() / 1000 - 86_400 - from)).toBeLessThan(60);
     // Five of them, none only told of.
     expect(
       faults.getAllByText(/^上游报错/).map((text) => text.textContent),
@@ -767,6 +776,13 @@ describe("what last went wrong", () => {
         lastAt: at,
         details: { phase: "connect", message: "断网时的失败" },
       }),
+      // Turned down as another request was held: it was reached.
+      eventRecord({
+        id: "refused",
+        reason: "authentication",
+        lastAt: at,
+        details: { phase: "ws_handshake", message: "握手被拒" },
+      }),
       eventRecord({
         id: "before",
         reason: "network",
@@ -777,6 +793,7 @@ describe("what last went wrong", () => {
         id: "key",
         reason: "authentication",
         action: "trying_next",
+        lastAt: at - 70,
         details: { message: "Key 失效" },
       }),
       eventRecord({
@@ -784,6 +801,7 @@ describe("what last went wrong", () => {
         origin: "gateway",
         providerId: null,
         reason: "failover_exhausted",
+        lastAt: at - 80,
         details: { localCode: "NO_ELIGIBLE_PROVIDER" },
       }),
     ];
@@ -792,10 +810,99 @@ describe("what last went wrong", () => {
     expect(await faults.findByText("之前的失败")).toBeInTheDocument();
     expect(
       [...document.querySelectorAll(".fault-text")].map((e) => e.textContent),
-    ).toEqual(["之前的失败", "Key 失效", "没有可用的供应商"]);
-    expect(calls("get_app_events").map(([, a]) => a.filter.page)).toEqual([
-      1, 2,
+    ).toEqual(["握手被拒", "之前的失败", "Key 失效", "没有可用的供应商"]);
+    expect(
+      calls("get_app_events").map(([, { filter }]) => [
+        filter.origin,
+        filter.page,
+      ]),
+    ).toEqual([
+      ["upstream", 1],
+      ["gateway", 1],
+      ["upstream", 2],
     ]);
+  });
+
+  it("lists one once that the log moved on by between two pages of it", async () => {
+    events = Array.from({ length: 54 }, (_, i) =>
+      eventRecord({
+        id: `event-${i}`,
+        lastAt: 1_760_000_000 - i,
+        action: i < 46 ? "trying_next" : "returned",
+        details: { message: `失败 ${i}` },
+      }),
+    );
+    const usual = mock.command.getMockImplementation()!;
+    answer("get_app_events", (args) => {
+      const answered = usual("get_app_events", args);
+      const { origin, page } = args.filter as { origin: string; page: number };
+      if (origin === "upstream" && page === 1)
+        events = [eventRecord({ id: "new", level: "info" }), ...events];
+      return answered;
+    });
+    show();
+    const faults = await region("最近异常");
+    await faults.findByText("失败 46");
+    expect(
+      faults.getAllByText(/^失败/).map((text) => text.textContent),
+    ).toEqual([46, 47, 48, 49, 50].map((i) => `失败 ${i}`));
+  });
+
+  it("reads the log one round at a time, and goes no further for another instance", async () => {
+    events = Array.from({ length: 120 }, (_, i) =>
+      eventRecord({ id: `event-${i}`, action: "trying_next" }),
+    );
+    const usual = mock.command.getMockImplementation()!;
+    let held = deferred();
+    answer("get_app_events", async (args) => {
+      await held.promise;
+      return usual("get_app_events", args);
+    });
+    show();
+    await waitFor(() => expect(calls("get_app_events")).toHaveLength(2));
+    const told = async () => {
+      act(() => mock.listeners.get("app-event")?.({}));
+      await act(() => new Promise((done) => setTimeout(done, 300)));
+    };
+    await told();
+    await told();
+    expect(calls("get_app_events")).toHaveLength(2);
+    // Two more pages of the first round, and then the next one, once.
+    held.resolve();
+    await waitFor(() => expect(calls("get_app_events")).toHaveLength(8));
+    await act(async () => {});
+    expect(calls("get_app_events")).toHaveLength(8);
+
+    held = deferred();
+    await told();
+    expect(calls("get_app_events")).toHaveLength(10);
+    act(() => setInstanceState({ ...instanceState("m1"), machines: [tokyo] }));
+    await waitFor(() => expect(calls("get_app_events")).toHaveLength(12));
+    held.resolve();
+    // The three pages of the other instance's, and no second of the one before.
+    await waitFor(() => expect(calls("get_app_events")).toHaveLength(14));
+    await act(() => new Promise((done) => setTimeout(done, 300)));
+    expect(calls("get_app_events")).toHaveLength(14);
+  });
+
+  it("lets go of one that is a day old", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      events = [
+        eventRecord({ lastAt: now - 86_390, details: { message: "昨天的失败" } }),
+      ];
+      show();
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(screen.getByText("昨天的失败")).toBeInTheDocument();
+      events = [];
+      await act(() => vi.advanceTimersByTimeAsync(9_000));
+      expect(screen.getByText("昨天的失败")).toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(screen.getByText("24 小时内没有异常")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("offers of a failure what the log does", async () => {
@@ -863,7 +970,8 @@ describe("what last went wrong", () => {
       for (let i = 0; i < 4; i++) mock.listeners.get("app-event")?.({});
     });
     expect(await faults.findByText("刚刚失败")).toBeInTheDocument();
-    expect(calls("get_app_events")).toHaveLength(2);
+    // Each of the two logs, before and after.
+    expect(calls("get_app_events")).toHaveLength(4);
   });
 });
 

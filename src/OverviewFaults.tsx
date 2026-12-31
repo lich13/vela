@@ -1,30 +1,32 @@
 import { tr } from "./i18n";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CircleCheck } from "lucide-react";
-import { command } from "./bridge";
 import { openMenu } from "./context-menu";
 import { wholeLog, type Go } from "./destination";
-import { external, platform } from "./event-labels";
+import { platform } from "./event-labels";
 import { eventItems } from "./event-menu";
 import type { EventRecord } from "./EventLog";
 import { primaryCode, ruleOf, summaryMessage } from "./event-text";
 import FailureRuleDialog from "./FailureRuleDialog";
 import { gateways } from "./gateway-actions";
+import { currentShowing } from "./instance";
 import { live } from "./live";
+import { pinned } from "./pinned";
 import { shortTime } from "./short-time";
 import { useTransientError } from "./transient-error";
 import { errorOf } from "./types";
 import { clientName } from "./usage-types";
 
 const LISTED = 5;
-/** How many pages of the log are gone through for them. */
+const DAY = 86_400;
+/** How many pages of either log are gone through for them. */
 const PAGES = 20;
-let due: ReturnType<typeof setTimeout> | undefined;
+/** What the gateways tell of: other programs' logs are not read for it. */
+const ORIGINS = ["upstream", "gateway"] as const;
 
 /** Whether a client felt it, or will until something is done about it. */
 const felt = (r: EventRecord) =>
   r.level !== "info" &&
-  !external(r.origin) &&
   (r.action === "returned" ||
     r.action === "not_retried" ||
     r.reason === "circuit_open" ||
@@ -34,6 +36,7 @@ const felt = (r: EventRecord) =>
  * provider was not reached, and the log tells of the wait right after.
  */
 const held = (r: EventRecord, all: readonly EventRecord[]) =>
+  r.reason === "network" &&
   ["connect", "ws_handshake"].includes(r.details?.phase ?? "") &&
   all.some(
     (hold) =>
@@ -44,39 +47,70 @@ const held = (r: EventRecord, all: readonly EventRecord[]) =>
       hold.firstAt <= r.lastAt + 30,
   );
 
+async function read(): Promise<EventRecord[]> {
+  const ask = pinned();
+  const from = Math.floor(Date.now() / 1000) - DAY;
+  // One is told of again where the log grew between two pages of it.
+  const found = new Map<string, EventRecord>();
+  /** The logs not read to their end, and how far back each is. */
+  let logs = ORIGINS.map((origin) => ({ origin, back: Infinity }));
+  for (let page = 1; ; page++) {
+    const read = await Promise.all(
+      logs.map(async ({ origin }) => {
+        const { items, total, error } = await ask("get_app_events", {
+          filter: { origin, page, from },
+        });
+        if (error) throw { message: error };
+        for (const r of items) found.set(r.id, r);
+        const ended = page * 50 >= total || !items.length;
+        return ended ? [] : [{ origin, back: items.at(-1)!.lastAt }];
+      }),
+    );
+    logs = read.flat();
+    const all = [...found.values()].sort((a, b) => b.lastAt - a.lastAt);
+    const listed = all
+      .filter((r) => felt(r) && !held(r, all))
+      .slice(0, LISTED);
+    // What is not read yet may be newer than the last of them, or tell that
+    // it was held.
+    const back = Math.max(0, ...logs.map((log) => log.back));
+    if (
+      !logs.length ||
+      page === PAGES ||
+      (listed.length === LISTED && listed[LISTED - 1].lastAt > back)
+    )
+      return listed;
+  }
+}
+/** The last read, which the next waits for. */
+let last: Promise<unknown> = Promise.resolve();
+
 /** What last went wrong for the clients within a day, the newest first. */
 export const faults = live<void, EventRecord[]>({
-  read: async () => {
-    const from = Math.floor(Date.now() / 1000) - 86_400;
-    const all: EventRecord[] = [];
-    for (let page = 1; ; page++) {
-      const { items, total, error } = await command("get_app_events", {
-        filter: { page, from },
-      });
-      if (error) throw { message: error };
-      all.push(...items);
-      const found = all.filter((r) => felt(r) && !held(r, all));
-      if (
-        found.length >= LISTED ||
-        all.length >= total ||
-        !items.length ||
-        page === PAGES
-      )
-        return found.slice(0, LISTED);
-    }
+  read: () => {
+    const now = read();
+    last = now.catch(() => {});
+    return now;
   },
-  watch: (entry) => ({
+  watch: (entry) => {
+    const of = currentShowing();
+    let due = false;
     // They come in bursts, one for every request that failed.
-    "app-event": () => {
-      due ??= setTimeout(() => {
-        due = undefined;
-        void entry.refresh();
-      }, 250);
-    },
-    "app-visibility": (visible) => {
-      if (visible) void entry.refresh();
-    },
-  }),
+    const again = async () => {
+      if (due) return;
+      due = true;
+      await new Promise((done) => setTimeout(done, 250));
+      await last;
+      due = false;
+      if (of === currentShowing()) void entry.refresh();
+    };
+    return {
+      "app-event": () => void again(),
+      "app-visibility": (visible) => {
+        if (visible) void again();
+      },
+    };
+  },
 });
 
 export default function OverviewFaults({
@@ -87,6 +121,16 @@ export default function OverviewFaults({
   go: Go;
 }) {
   const { value, error, refresh } = faults.use();
+  // The oldest is let go of once it is a day old, whether or not another comes.
+  const oldest = value?.at(-1)?.lastAt;
+  useEffect(() => {
+    if (oldest === undefined) return;
+    const left = (oldest + DAY + 1) * 1000 - Date.now();
+    // Kept from before, it is being read again as it is.
+    if (left <= 0) return;
+    const timer = setTimeout(() => void refresh(), left);
+    return () => clearTimeout(timer);
+  }, [oldest, refresh]);
   const [failure, setFailure] = useTransientError();
   /** The failure a rule is being written for. */
   const [ruled, setRuled] = useState<EventRecord | null>(null);
