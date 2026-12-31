@@ -2017,4 +2017,79 @@ describe("window lifecycle and close draft guard", () => {
       expect(mocks.command).toHaveBeenCalledWith("close_main"),
     );
   });
+
+  describe("asked to quit from the menu bar", () => {
+    const quit = () =>
+      act(async () => {
+        void mocks.listeners.get("main-close-requested")?.({ quit: true });
+      });
+    const ask = () => screen.findByRole("dialog", { name: "确认操作" });
+    const opened = async () => {
+      renderAccounts();
+      await screen.findByRole("heading", { name: "账号", level: 1 });
+    };
+    const busy = (over: object) => {
+      const usual = mocks.command.getMockImplementation()!;
+      answer("get_gateway_freeze", async () => ({
+        ...(await usual("get_gateway_freeze")),
+        ...over,
+      }));
+    };
+
+    it("lets the app go at once where nothing would be lost", async () => {
+      await opened();
+      await quit();
+      await waitFor(() => expect(calls("quit_app")).toHaveLength(1));
+      expect(calls("ack_main_close")).toHaveLength(1);
+      expect(calls("close_main")).toHaveLength(0);
+    });
+
+    it("goes on where the requests cannot be told", async () => {
+      answer("get_gateway_freeze", () => {
+        throw { code: "IO", message: "" };
+      });
+      await opened();
+      await quit();
+      await waitFor(() => expect(calls("quit_app")).toHaveLength(1));
+    });
+
+    it("asks about an edit and then about the requests, and can be asked again after a no", async () => {
+      busy({ waiting: 1 });
+      const user = userEvent.setup();
+      await opened();
+      await user.click(screen.getByRole("button", { name: "配置" }));
+      fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
+        target: { value: 'model="draft"' },
+      });
+      await quit();
+      const edit = await ask();
+      expect(edit).toHaveTextContent("退出会丢弃未保存的修改。");
+      // Asked for once more meanwhile, which is told to be heard and no more.
+      await quit();
+      expect(calls("ack_main_close")).toHaveLength(2);
+      await user.click(within(edit).getByRole("button", { name: "取消" }));
+      expect(calls("quit_app")).toHaveLength(0);
+      expect(screen.getByLabelText("TOML 编辑器")).toHaveValue('model="draft"');
+
+      await quit();
+      await user.click(
+        within(await ask()).getByRole("button", { name: "放弃修改" }),
+      );
+      const running = await screen.findByText(
+        "有请求正在进行，退出会中断它们。",
+      );
+      await user.click(
+        within(running.closest("dialog")!).getByRole("button", {
+          name: "取消",
+        }),
+      );
+      expect(calls("quit_app")).toHaveLength(0);
+
+      await quit();
+      await user.click(
+        within(await ask()).getByRole("button", { name: "退出" }),
+      );
+      await waitFor(() => expect(calls("quit_app")).toHaveLength(1));
+    });
+  });
 });

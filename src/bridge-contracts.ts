@@ -826,6 +826,8 @@ type DesktopCommands = {
     void
   >;
   close_main: Call<None, void>;
+  /** The window lets the app go, asked by `main-close-requested` for a quit. */
+  quit_app: Call<None, void>;
   /** What the system draws of the window follows the theme its pages wear. */
   set_window_theme: Call<{ theme: Preferences["theme"] }, void>;
   /** The system's accent as `#rrggbb`; null where it has none for apps. */
@@ -1408,6 +1410,7 @@ export type SharedCommands = {
 export const desktopCommands = names<DesktopCommands>()([
   "open_main",
   "close_main",
+  "quit_app",
   "set_window_theme",
   "get_accent_color",
   "ack_main_close",
@@ -1701,7 +1704,8 @@ type DesktopEvents = {
   "official-quota": OfficialQuota;
   /** The system's accent changed. */
   "accent-color": string | null;
-  "main-close-requested": { hidden?: boolean } | null;
+  /** With `quit`, the whole app is to go, not only the window. */
+  "main-close-requested": { hidden?: boolean; quit?: boolean } | null;
   navigate: string;
   /** A check of Vela's own releases answered. */
   "app-update": UpdateInfo;

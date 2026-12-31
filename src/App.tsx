@@ -48,6 +48,7 @@ import {
   usePreferenceChanges,
   type PreferenceChange,
 } from "./own-preferences";
+import { ownRequests } from "./own-requests";
 import { refreshPage } from "./page-refresh";
 import { preferClient } from "./preferred-client";
 import { flushTestPrompt } from "./provider-test-prompt";
@@ -480,6 +481,7 @@ function Shell({
         if (closingMain.current) return;
         closingMain.current = true;
         try {
+          const quitting = !!payload?.quit;
           let wasHidden = Boolean(payload?.hidden) || document.hidden;
           const restoreIfHidden = async () => {
             if (wasHidden) {
@@ -490,13 +492,26 @@ function Shell({
           if (!(await flushTestPrompt(restoreIfHidden))) return;
           if (anyUnsaved()) {
             await restoreIfHidden();
-            const question = tr`关闭窗口会丢弃未保存的修改。`;
+            const question = quitting
+              ? tr`退出会丢弃未保存的修改。`
+              : tr`关闭窗口会丢弃未保存的修改。`;
             if (unsaved(true) && !(await confirmAction(question))) return;
             if (!(await settleDrafts(question))) return;
           }
           // Those not sent yet would go with the window.
           await preferencesSettled();
-          if (!disposed) await command("close_main");
+          if (quitting) {
+            const { running, held } = await ownRequests();
+            if (
+              running + held > 0 &&
+              !(await confirmAction(
+                tr`有请求正在进行，退出会中断它们。`,
+                tr`退出`,
+              ))
+            )
+              return;
+          }
+          if (!disposed) await command(quitting ? "quit_app" : "close_main");
         } catch (e) {
           if (!disposed) failed(e);
         } finally {
