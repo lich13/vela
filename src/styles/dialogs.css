@@ -218,6 +218,8 @@
   grid-template-columns: minmax(96px, auto) 1fr auto minmax(0, auto);
   align-items: center;
   gap: 4px 10px;
+  /* As with the button to update, which comes once that is known. */
+  min-height: 41px;
   padding: 6px 0;
   border-top: 1px solid var(--line);
   font-size: var(--text-md);
