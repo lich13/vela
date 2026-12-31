@@ -1,6 +1,7 @@
 import { cjk, localeTag, said, slot, tr, woven } from "./i18n";
 import { dateTime } from "./short-time";
 import { subscriptions } from "./subscriptions";
+import { useInstance } from "./instance";
 import { useVisible } from "./visibility";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
@@ -25,6 +26,7 @@ export function useProviderQuota(
   refreshSeconds: number,
   onError?: (message: string) => void,
 ) {
+  const { returns } = useInstance();
   const failure = useRef(onError);
   failure.current = onError;
   const latest = useRef(providers);
@@ -37,6 +39,7 @@ export function useProviderQuota(
     clientId: ClientId;
     frozen: boolean;
   } | null>(null);
+  // Read again once its server is back, as nothing is told of while it is away.
   useEffect(() => {
     setFreeze(null);
     if (!visible) return;
@@ -70,7 +73,7 @@ export function useProviderQuota(
       disposed = true;
       events.dispose();
     };
-  }, [clientId, visible]);
+  }, [clientId, visible, returns]);
   const frozen = freeze?.clientId === clientId ? freeze.frozen : true;
   const flights = useRef(new Map<string, Promise<void>>());
   const snapshots = useRef<Record<string, ProviderQuota>>({});
@@ -156,7 +159,10 @@ export function useProviderQuota(
     .join("|");
   const quotaFor = (p: Provider) => {
     const q = values[p.id];
-    return q?.version === p.quotaVersion ? q : (p.quota ?? undefined);
+    const known = p.quota ?? undefined;
+    if (q?.version !== p.quotaVersion) return known;
+    // The gateway was read again since, as after its server was away.
+    return (known?.checkedAt ?? 0) > (q.checkedAt ?? 0) ? known : q;
   };
   const delayFor = (q: ProviderQuota | null | undefined) =>
     q?.state === "unsupported"

@@ -471,6 +471,15 @@ it("leaves the versions of a server that does not answer be, and checks them onc
   act(() => setInstanceState(instances("m1")));
   await waitFor(() => expect(calls("check_agent_versions")).toHaveLength(1));
   expect(await screen.findByText("v0.175.0 → v0.177.4")).toBeInTheDocument();
+  // Lost and back before it was told of as offline.
+  act(() =>
+    setInstanceState({
+      ...away,
+      connection: { ...away.connection, status: "connecting", error: null },
+    }),
+  );
+  act(() => setInstanceState(instances("m1")));
+  await waitFor(() => expect(calls("check_agent_versions")).toHaveLength(2));
 });
 
 it("checks nothing by itself where that is not automatic", async () => {

@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientId, Provider, ProviderQuota } from "./types";
 import { deferred } from "./test-bridge";
+import type { InstanceState } from "./bridge-contracts";
+import { setInstanceState } from "./instance";
 const mock = vi.hoisted(() => ({
   command: vi.fn(),
   freeze: vi.fn(),
@@ -17,6 +19,7 @@ vi.mock("./bridge", () => ({
 import { QuotaInfo, useProviderQuota } from "./Quota";
 import {
   gatewayDemo,
+  instanceState,
   quotaFixture,
   quotaPlan,
   showDocument,
@@ -974,6 +977,51 @@ it.each(["app-visibility", "panel-visibility"] as const)("pauses automatic quota
   await act(async () => mock.listeners.get(visibilityEvent)!(true));
   await flush();
   expect(mock.command).toHaveBeenCalledTimes(3);
+});
+
+it("catches up with what a server did while it was away", async () => {
+  const on = (status: "connected" | "connecting"): InstanceState => ({
+    ...instanceState(),
+    active: "m1",
+    connection: {
+      status,
+      version: "0.70.0",
+      error: null,
+      unsupported: [],
+    },
+  });
+  setInstanceState(on("connected"));
+  const frozen = (value: boolean) => ({
+    clients: [{ clientId: "codex", frozen: value }],
+  });
+  mock.freeze.mockResolvedValue(frozen(false));
+  mock.command.mockImplementation(async () => result());
+  const view = render(<Harness />);
+  await flush();
+  expect(await screen.findByText("剩余 8.5 USD")).toBeInTheDocument();
+  await act(async () => mock.listeners.get("gateway-freeze")!(frozen(true)));
+  const asked = mock.freeze.mock.calls.length;
+  // Back again, its gateway tells of a quota read since.
+  act(() => setInstanceState(on("connecting")));
+  act(() => setInstanceState(on("connected")));
+  await flush();
+  expect(mock.freeze).toHaveBeenCalledTimes(asked + 1);
+  const since = Date.now() / 1000 + 5;
+  view.rerender(
+    <Harness
+      p={{
+        ...provider,
+        quota: {
+          ...result(),
+          checkedAt: since,
+          successAt: since,
+          plans: [quotaPlan({ remaining: 3, used: 7, total: 10 })],
+        },
+      }}
+    />,
+  );
+  expect(screen.getByText("剩余 3 USD")).toBeInTheDocument();
+  setInstanceState(instanceState());
 });
 
 it("ignores a stale initial freeze read after a newer event", async () => {

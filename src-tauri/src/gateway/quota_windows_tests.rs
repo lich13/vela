@@ -88,12 +88,13 @@ fn an_active_subscription_has_its_name_its_windows_and_when_each_starts_over() {
 fn an_account_is_spent_until_the_window_that_turns_requests_away_starts_over() {
     let start = now() as i64 - 600;
     let read = |used, start| view(subscriptions(&account(used, start), Some(&plans())));
-    let ends = (start + FIVE_HOURS) as u64;
+    let ends = (start + FIVE_HOURS) as u64 + BEHIND;
     assert_eq!(
         read(24_700_000, start).windows(),
         Some(Windows::SpentUntil(ends))
     );
-    assert_eq!(read(1_000_000, start).windows(), Some(Windows::Open));
+    // A tenth of it takes most requests yet.
+    assert_eq!(read(22_500_000, start).windows(), Some(Windows::Open));
     // That one has started over since.
     assert_eq!(
         read(24_700_000, start - FIVE_HOURS).windows(),
@@ -104,10 +105,27 @@ fn an_account_is_spent_until_the_window_that_turns_requests_away_starts_over() {
     two.subscriptions
         .extend(read(1_000_000, start).subscriptions);
     assert_eq!(two.windows(), Some(Windows::Open));
+    // With both of its windows spent the longer one is waited for, whether or
+    // not the short one is told of as it was before it started over.
+    for start in [start, start - FIVE_HOURS] {
+        assert_eq!(
+            read(160_000_000, start).windows(),
+            Some(Windows::SpentUntil((start + WEEK) as u64 + BEHIND))
+        );
+    }
     // What was read before says nothing of now.
     let mut old = read(24_700_000, start);
     old.state = "error".into();
     assert_eq!(old.windows(), None);
+}
+
+#[test]
+fn several_subscriptions_are_told_of_by_the_one_with_the_most_left() {
+    let of = |used| subscriptions(&account(used, now() as i64 - 600), Some(&plans()));
+    let mut both = of(24_700_000);
+    both.extend(of(5_000_000));
+    assert_eq!(headline(&both).unwrap().remaining, Some(20_000_000.));
+    assert!(headline(&[]).is_none());
 }
 
 #[test]

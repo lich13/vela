@@ -350,20 +350,18 @@ impl Circuit {
     /// that changed anything.
     pub(super) fn follow_window(&self, windows: super::quota::Windows) -> bool {
         use super::quota::Windows;
-        /// The site's clock may be a little behind.
-        const BEHIND: Duration = Duration::from_secs(5);
         let mut s = self.0.lock();
         let basis = s.cause.as_ref().and_then(|cause| cause.error_basis);
         let now = Instant::now();
         if s.retry_reason != Some("hard_rejection")
             || basis != Some(crate::events::ErrorBasis::QuotaExhausted)
-            || s.retry_until.is_none_or(|until| until <= now)
         {
             return false;
         }
         let until = match windows {
+            // It may be told of after a short rest is over already.
             Windows::SpentUntil(at) => {
-                let wait = Duration::from_secs(at.saturating_sub(super::quota::now())) + BEHIND;
+                let wait = Duration::from_secs(at.saturating_sub(super::quota::now()));
                 let Some(until) = now.checked_add(wait) else {
                     return false;
                 };
@@ -371,13 +369,16 @@ impl Circuit {
                 let near = |old: Instant| {
                     old.saturating_duration_since(until) + until.saturating_duration_since(old)
                 };
-                if s.window && s.retry_until.is_some_and(|old| near(old) < BEHIND) {
+                if s.window
+                    && s.retry_until
+                        .is_some_and(|old| near(old) < Duration::from_secs(5))
+                {
                     return false;
                 }
                 until
             }
             // A rest that no window was found for goes on as it is.
-            Windows::Open if !s.window => return false,
+            Windows::Open if !s.window || s.retry_until.is_none_or(|at| at <= now) => return false,
             Windows::Open => now,
         };
         s.window = matches!(windows, Windows::SpentUntil(_));
@@ -787,6 +788,33 @@ mod cooldown_tests {
         c.acquire().unwrap().finish(Outcome::Success, &cfg);
         assert!(c.health().available);
         assert!(c.health().cooldown_reason.is_none());
+    }
+    #[test]
+    fn a_window_told_of_after_a_short_rest_is_followed_until_the_user_resets_it() {
+        use super::super::quota::{now, Windows};
+        let c = Circuit::default();
+        let mut permit = c.acquire().unwrap();
+        let mut event = crate::events::Record::new(
+            None,
+            None,
+            None,
+            crate::events::Reason::RateLimit,
+            crate::events::Action::TryingNext,
+            Some(403),
+            None,
+        );
+        event.details.error_basis = Some(crate::events::ErrorBasis::QuotaExhausted);
+        permit.set_failure_event(event);
+        permit.finish(Outcome::HardRejected(None), &Settings::default());
+        c.0.lock().retry_until = Some(Instant::now());
+        assert!(!c.follow_window(Windows::Open));
+        let spent = Windows::SpentUntil(now() + 3_600);
+        assert!(c.follow_window(spent));
+        assert!(c.health().retry_in >= 3_598);
+        assert!(!c.follow_window(spent));
+        c.reset();
+        assert!(!c.follow_window(spent));
+        assert!(c.health().available);
     }
     #[test]
     fn rate_limit_respects_local_floor_and_does_not_poison_fault_statistics() {

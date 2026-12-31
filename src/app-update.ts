@@ -56,20 +56,20 @@ async function requestsOver(): Promise<boolean> {
   const read = async () => {
     if (!(await ownRequests()).running) end(false);
   };
-  const watches = await Promise.all([
-    local.subscribe("gateway-freeze", (now) => {
-      if (!requestsOf(now).running) end(false);
-    }),
-    subscribe("app-visibility", (seen) => {
-      if (seen) void read();
-    }),
-  ]).catch(() => {
-    end(false);
-    return [];
-  });
-  // Those that were over before they were listened for.
-  void read();
+  const watches: (() => void)[] = [];
   try {
+    watches.push(
+      await local.subscribe("gateway-freeze", (now) => {
+        if (!requestsOf(now).running) end(false);
+      }),
+    );
+    watches.push(
+      await subscribe("app-visibility", (seen) => {
+        if (seen) void read();
+      }),
+    );
+    // Those that were over before they were listened for.
+    void read();
     return await over;
   } finally {
     hurry = null;
@@ -86,36 +86,35 @@ async function requestsOver(): Promise<boolean> {
  */
 async function restart(version: string) {
   let now = false;
-  // What is asked may take a while to answer: the requests are looked at once
-  // more after it.
-  let asked = false;
+  // What is asked may take a while to answer: everything is looked at once
+  // more after it, and what was agreed to is not asked again.
+  let agreed = { held: false, unsaved: false };
   for (;;) {
     const { running, held } = now
       ? { running: 0, held: 0 }
       : await ownRequests();
     if (running) {
       now = await requestsOver();
-      asked = false;
-      continue;
-    }
-    if (asked) break;
-    if (
-      held &&
-      !(await confirmAction(
-        tr`有请求因冻结暂存，重新启动会中断它们。`,
-        tr`重新启动`,
-      ))
-    )
-      return;
-    if (
-      unsaved() &&
-      !(await confirmAction(
-        tr`更新已下载，重新启动会丢弃未保存的修改。`,
-        tr`重新启动`,
-      ))
-    )
-      return;
-    asked = true;
+      agreed = { held: false, unsaved: false };
+    } else if (held && !agreed.held) {
+      if (
+        !(await confirmAction(
+          tr`有请求因冻结暂存，重新启动会中断它们。`,
+          tr`重新启动`,
+        ))
+      )
+        return;
+      agreed.held = true;
+    } else if (unsaved() && !agreed.unsaved) {
+      if (
+        !(await confirmAction(
+          tr`更新已下载，重新启动会丢弃未保存的修改。`,
+          tr`重新启动`,
+        ))
+      )
+        return;
+      agreed.unsaved = true;
+    } else break;
   }
   await command("install_update", { version });
 }

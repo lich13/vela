@@ -6,7 +6,10 @@ use std::collections::HashMap;
 
 /// A window counts as spent with this share of it left: a request is turned
 /// away for more than is left, which a long one may well ask for.
-const NEARLY_SPENT: f64 = 0.2;
+const NEARLY_SPENT: f64 = 0.05;
+/// How far behind the site's clock may be when a window starts over, in
+/// seconds.
+const BEHIND: u64 = 5;
 
 /// Whether the subscriptions of an account take requests again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,12 +71,18 @@ pub(super) fn charged_first(account: &Value) -> bool {
         .as_str()
         .is_some_and(|preference| preference.starts_with("wallet"))
 }
-/// The amount to tell of a subscription by: its window with the least left.
+/// The amount to tell of the subscriptions by: the window with the least left
+/// of the one with the most, as that takes a request the others do not.
 pub(super) fn headline(subscriptions: &[Subscription]) -> Option<Plan> {
-    let [only] = subscriptions else { return None };
-    let tightest = tightest(only)?;
+    let (_, name, tightest) = subscriptions
+        .iter()
+        .filter_map(|subscription| {
+            let plan = tightest(&subscription.plans)?;
+            Some((plan.remaining?, &subscription.name, plan))
+        })
+        .max_by(|(a, ..), (b, ..)| a.total_cmp(b))?;
     Some(Plan {
-        name: only.name.clone().unwrap_or_else(|| "订阅".into()),
+        name: name.clone().unwrap_or_else(|| "订阅".into()),
         kind: Some(PlanKind::Subscription),
         ..tightest.clone()
     })
@@ -131,10 +140,9 @@ fn moment(value: &Value, key: &str) -> Option<String> {
 }
 /// The window a request is turned away by first: every one is charged the
 /// same amount.
-fn tightest(subscription: &Subscription) -> Option<&Plan> {
-    subscription
-        .plans
-        .iter()
+fn tightest<'a>(plans: impl IntoIterator<Item = &'a Plan>) -> Option<&'a Plan> {
+    plans
+        .into_iter()
         .filter_map(|plan| Some((plan.remaining?, plan)))
         .min_by(|(a, _), (b, _)| a.total_cmp(b))
         .map(|(_, plan)| plan)
@@ -146,22 +154,33 @@ impl QuotaView {
         if self.state != "ok" {
             return None;
         }
+        // When a window starts over, where it does and has not since.
+        let resets = |plan: &Plan| {
+            let at = chrono::DateTime::parse_from_rfc3339(plan.reset_at.as_deref()?).ok()?;
+            Some(u64::try_from(at.timestamp()).ok()?.saturating_add(BEHIND))
+        };
         let mut until = None;
         for subscription in self.subscriptions.iter().filter(|s| s.active == Some(true)) {
-            let Some(plan) = tightest(subscription) else {
+            let running = || {
+                let plans = subscription.plans.iter();
+                plans.filter(|plan| resets(plan).is_none_or(|at| at > now()))
+            };
+            let Some(least) = tightest(running()) else {
+                // All of them have started over, unless none was told of.
+                if tightest(&subscription.plans).is_some() {
+                    return Some(Windows::Open);
+                }
                 continue;
             };
-            let Some(resets) = plan.reset_at.as_deref().and_then(|at| {
-                let at = chrono::DateTime::parse_from_rfc3339(at).ok()?;
-                u64::try_from(at.timestamp()).ok()
-            }) else {
-                continue;
-            };
-            let spent = plan.remaining? <= plan.total? * NEARLY_SPENT;
-            if !spent || resets <= now() {
+            if least.remaining? > least.total? * NEARLY_SPENT {
                 return Some(Windows::Open);
             }
-            until = Some(until.map_or(resets, |until: u64| until.min(resets)));
+            // Of several that are spent alike the last one lets a request by.
+            let spent = running().filter(|plan| plan.remaining <= least.remaining);
+            let last = spent.map(resets).max_by_key(|at| at.unwrap_or(u64::MAX));
+            // What never starts over takes no request again.
+            let Some(at) = last.flatten() else { continue };
+            until = Some(until.map_or(at, |until: u64| until.min(at)));
         }
         until.map(Windows::SpentUntil)
     }

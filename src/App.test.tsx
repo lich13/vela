@@ -524,6 +524,32 @@ describe("settings presentation", () => {
       expect(asked()).toBeNull();
     });
 
+    it("asks about what a freeze came to hold back while an edit was asked about", async () => {
+      const user = userEvent.setup();
+      updates();
+      const now = requests({});
+      renderAccounts();
+      await user.click(screen.getByRole("button", { name: "配置" }));
+      fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
+        target: { value: 'model="draft"' },
+      });
+      await user.click(await button("更新到 v9.9.0"));
+      const agree = async (question: string) => {
+        const text = await screen.findByText(question);
+        await user.click(
+          within(text.closest("dialog")!).getByRole("button", {
+            name: "重新启动",
+          }),
+        );
+      };
+      await screen.findByText("更新已下载，重新启动会丢弃未保存的修改。");
+      await now({ frozen: true, queued: 1 });
+      await agree("更新已下载，重新启动会丢弃未保存的修改。");
+      await agree("有请求因冻结暂存，重新启动会中断它们。");
+      await waitFor(() => expect(calls("install_update")).toHaveLength(1));
+      expect(asked()).toBeNull();
+    });
+
     it("goes on where the requests cannot be told", async () => {
       const user = userEvent.setup();
       updates();

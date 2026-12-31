@@ -281,7 +281,7 @@ impl Service {
                             retry_at: Some(at),
                         })
                     } else {
-                        fetch(&input, previous.source.as_deref()).await
+                        fetch(&input, &previous).await
                     };
                     let mut view = previous;
                     view.checked_at = Some(now());
@@ -907,10 +907,10 @@ async fn account_subscriptions(
     let subscriptions = windows::subscriptions(&account, plans.as_ref());
     Ok(Some((subscriptions, windows::charged_first(&account))))
 }
-/// The quota of a provider. `last` is the interface it was read from before,
-/// where it was read at all. A key of DeepSeek's own API is asked its
+/// The quota of a provider. `last` is what was read before: the interface
+/// that answered is asked first. A key of DeepSeek's own API is asked its
 /// balance there, and nothing a relay would be.
-async fn fetch(input: &Query, last: Option<&str>) -> std::result::Result<Option<Data>, Failure> {
+async fn fetch(input: &Query, last: &QuotaView) -> std::result::Result<Option<Data>, Failure> {
     if let Some(url) = super::deepseek::beside_protocols(&input.base, BALANCE) {
         return deepseek_balance(input, url.into()).await.map(Some);
     }
@@ -949,6 +949,8 @@ async fn fetch(input: &Query, last: Option<&str>) -> std::result::Result<Option<
                 data.subscriptions = subscriptions;
             }
             Ok(None) => {}
+            // The balance alone would be told as all there is to spend.
+            Err(failure) if !last.subscriptions.is_empty() => return Err(failure),
             Err(failure) => {
                 data.warning = Some(format!("账户余额已更新，订阅查询失败：{}", failure.message));
                 data.retry_at = failure.retry_at;
@@ -997,7 +999,7 @@ async fn fetch(input: &Query, last: Option<&str>) -> std::result::Result<Option<
     // A site read as New API last time is asked that interface first, and
     // the Sub2API one only when it no longer answers as New API.
     let mut second = None;
-    if last == Some("newapi") {
+    if last.source.as_deref() == Some("newapi") {
         let reply = get(input, new.clone(), true).await?;
         if let Some(data) = key_quota(input, &reply, &status).await {
             return Ok(Some(data));

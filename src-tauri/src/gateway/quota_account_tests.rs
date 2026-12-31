@@ -139,7 +139,10 @@ async fn a_spent_window_rests_its_provider_until_it_starts_over_or_has_room_agai
     let began = quota::now() - 600;
     let (spent, asked) = (used.clone(), Arc::new(AtomicUsize::new(0)));
     let turned_away = asked.clone();
+    let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let down = broken.clone();
     let first = server(move |req| {
+        let down = down.load(Ordering::SeqCst);
         let used = spent.load(Ordering::SeqCst);
         let turned_away = turned_away.clone();
         async move {
@@ -148,6 +151,9 @@ async fn a_spent_window_rests_its_provider_until_it_starts_over_or_has_room_agai
                 "/api/user/self" => ACCOUNT.to_owned(),
                 "/api/status" => STATUS.to_owned(),
                 "/api/usage/token/" => KEY.to_owned(),
+                "/api/subscription/self" if down => {
+                    return Response::builder().status(503).body(full("{}")).unwrap()
+                }
                 "/api/subscription/self" => {
                     assert_eq!(auth, Some("Bearer fixture-account-access-token"));
                     serde_json::json!({"success": true, "data": {
@@ -232,6 +238,14 @@ async fn a_spent_window_rests_its_provider_until_it_starts_over_or_has_room_agai
     let id = g.view().providers[0].id.clone();
     g.query_quota(&id, true).await.unwrap();
     assert!(health().available);
+    // The subscription that cannot be read stays as it was: the balance is
+    // not what the requests are charged to.
+    let before = g.view().providers[0].quota.clone().unwrap();
+    broken.store(true, Ordering::SeqCst);
+    g.query_quota(&id, true).await.unwrap();
+    let after = g.view().providers[0].quota.clone().unwrap();
+    assert_eq!((after.state.as_str(), after.stale), ("error", true));
+    assert!(after.plans == before.plans && after.subscriptions == before.subscriptions);
     ask().await;
     assert_eq!(asked.load(Ordering::SeqCst), 2);
     g.stop().await.unwrap();

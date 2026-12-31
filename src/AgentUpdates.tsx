@@ -97,7 +97,7 @@ const ready = (row: AgentVersion) =>
  * has its row from the start, so that what a check finds moves nothing.
  */
 export default function AgentUpdates({ auto }: { auto: boolean }) {
-  const { state, remote } = useInstance();
+  const { state, remote, returns } = useInstance();
   const place = placeOf(state);
   const { rows, checking, updating, results, failures, error } =
     useAgentUpdates(place);
@@ -112,9 +112,8 @@ export default function AgentUpdates({ auto }: { auto: boolean }) {
   // What was last checked by itself. Those turned on while something is under
   // way are checked after it, and all of them once a lost server is back.
   const checked = useRef("");
-  const wanted = auto && enabled ? `${place} ${enabled}` : "";
+  const wanted = auto && enabled ? `${place} ${returns} ${enabled}` : "";
   useEffect(() => {
-    if (offline) checked.current = "";
     if (busy || checked.current === wanted) return;
     checked.current = wanted;
     if (wanted) void checkAgents(place, enabled!);

@@ -720,7 +720,10 @@ function Shell({
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <SidebarFreeze />
+          {/* It would hold the instance still shown, not the one named. */}
+          <div inert={switching}>
+            <SidebarFreeze />
+          </div>
           {release && (
             <>
               <UpdateError {...release} />
