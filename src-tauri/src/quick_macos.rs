@@ -12,6 +12,7 @@ use crate::{
     usage::speed::{Rate, Speed},
     Runtime,
 };
+use chrono::{Local, TimeZone};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -140,6 +141,8 @@ pub struct SpeedCardModel {
     pub clients: Vec<SpeedDialModel>,
     /// Nothing is being spent.
     pub idle: bool,
+    /// It was read since the panel is up, and the dials do not merely rest.
+    pub read: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -406,6 +409,7 @@ fn speed_dial(id: &str, label: &str, rate: &Rate) -> SpeedDialModel {
 /// one for each of `visible`, in their order.
 pub fn derive_speed_card(speed: &Speed, visible: &[ClientId]) -> SpeedCardModel {
     SpeedCardModel {
+        read: true,
         idle: speed.total.level <= 0.0 && !speed.total.unpriced,
         total: speed_dial("", &tr!("总速率"), &speed.total),
         marks: speed
@@ -431,6 +435,72 @@ pub fn derive_speed_card(speed: &Speed, visible: &[ClientId]) -> SpeedCardModel 
                 ))
             })
             .collect(),
+    }
+}
+
+/// The freeze of a server, whose switch has its name on it: it is not this
+/// machine that is frozen, nor this one that may sleep by then.
+pub fn server_freeze(told: Option<&FreezeCardModel>, name: &str) -> FreezeCardModel {
+    let mut card = told.cloned().unwrap_or_else(|| derive_freeze_card(None));
+    if card.tone == "ice" {
+        card.label = "已冻结".into();
+    }
+    card.button_label = if card.frozen {
+        tr!("解冻 {}", name)
+    } else {
+        tr!("冻结 {}", name)
+    };
+    // An earlier version tells of it as not to be thawed until what is under
+    // way has ended, and says so itself when it is asked to.
+    card.disabled = told.is_none();
+    card
+}
+
+/// How many seconds of waiting are told as such. A longer wait is told by the
+/// time it ends at.
+const TOLD_IN_SECONDS: i64 = 120;
+/// Tells the long waits of a provider's line by the time they end at, in
+/// Unix seconds and this machine's time zone. A wait counts in whole seconds
+/// and is told of a moment late: an end close to the `last` one is that one,
+/// or it would be a minute apart from one reading to the next.
+fn by_the_clock(line: &str, now: i64, last: &mut Option<i64>) -> String {
+    let mut told = |clause: &str| {
+        // words: off
+        let wait = clause.strip_suffix("秒")?;
+        let waits = ["原供应商等待", "等待", "冷却"];
+        // words: on
+        let (kind, seconds) = waits
+            .iter()
+            .enumerate()
+            .find_map(|(kind, wait_for)| Some((kind, wait.strip_prefix(wait_for)?)))?;
+        let seconds = seconds.parse().ok().filter(|s| *s > TOLD_IN_SECONDS)?;
+        let end = now.saturating_add(seconds);
+        let end = *last.insert(last.filter(|last| last.abs_diff(end) < 5).unwrap_or(end));
+        let local = |at| Local.timestamp_opt(at, 0).single();
+        let (now, end) = (local(now)?, local(end)?);
+        let today = now.date_naive() == end.date_naive();
+        let at = end.format(if today { "%H:%M" } else { "%m/%d %H:%M" });
+        Some(match kind {
+            0 => format!("原供应商等待至 {at}"),
+            1 => format!("等待至 {at}"),
+            _ => format!("冷却至 {at}"),
+        })
+    };
+    let clauses: Vec<_> = line
+        .split(CLAUSES)
+        .map(|clause| told(clause).unwrap_or_else(|| clause.to_owned()))
+        .collect();
+    clauses.join(CLAUSES)
+}
+/// The same for every provider of a card, each with the last end told of it.
+fn tell_ends(gateway: Option<&mut GatewayCardModel>, ends: &mut HashMap<String, i64>) {
+    let now = Local::now().timestamp();
+    for provider in gateway.into_iter().flat_map(|g| &mut g.providers) {
+        if let Some(alert) = &mut provider.runtime_alert {
+            let mut last = ends.get(&provider.id).copied();
+            *alert = by_the_clock(alert, now, &mut last);
+            ends.extend(last.map(|last| (provider.id.clone(), last)));
+        }
     }
 }
 
@@ -554,12 +624,15 @@ struct EphemeralState {
     /// How this machine's gateways stand, by client.
     platforms: HashMap<ClientId, &'static str>,
     speed: Option<SpeedRead>,
+    /// When the long wait of a provider was last said to end.
+    wait_ends: HashMap<String, i64>,
 }
 
 impl EphemeralState {
     /// Keeps what a server answered, unless its connection was lost since.
-    fn keep_answer(&mut self, answer: Answer) {
+    fn keep_answer(&mut self, mut answer: Answer) {
         if reached(self.instances.as_ref()) {
+            tell_ends(answer.snapshot.gateway.as_mut(), &mut self.wait_ends);
             self.server_error = None;
             self.server = Some(answer);
         }
@@ -865,10 +938,17 @@ impl Host {
             .server
             .as_ref()
             .filter(|answer| Some(&answer.place) == place.as_ref());
-        let mut freeze = match (&server, answer) {
-            (None, _) => derive_freeze_card(Some(&r.gateway.freeze_gate().view())),
-            (_, Some(answer)) => answer.snapshot.freeze.clone(),
-            (_, None) => derive_freeze_card(None),
+        let gate = r.gateway.freeze_gate();
+        let instances = instance_tabs(st.instances.as_ref());
+        let mut freeze = match &server {
+            None => derive_freeze_card(Some(&gate.view())),
+            Some(id) => {
+                let named = instances.iter().find(|tab| tab.id == *id);
+                server_freeze(
+                    answer.map(|answer| &answer.snapshot.freeze),
+                    named.map_or("", |tab| &tab.label),
+                )
+            }
         };
         freeze.disabled |= st.freeze_busy || st.instance_busy;
         let there = reached(st.instances.as_ref());
@@ -882,14 +962,21 @@ impl Host {
                 label: quick_client_label(id).into(),
                 selected: Some(id) == selected_client,
                 state: match (&server, answer) {
-                    (None, _) => st.platforms.get(&id).map(|state| (*state).into()),
+                    (None, _) => st
+                        .platforms
+                        .get(&id)
+                        .map(|state| held_state(state, gate.is_frozen(id)).into()),
                     (_, Some(answer)) => answer.snapshot.platform(id),
                     (_, None) => None,
                 },
             })
             .collect();
-        let cards = match own {
-            Some(view) => Some(self.own_cards(&r, view, &st)),
+        let own_cards = own.map(|view| self.own_cards(&r, view, &st));
+        let cards = match own_cards {
+            Some(mut cards) => {
+                tell_ends(cards.gateway.as_mut(), &mut st.wait_ends);
+                Some(cards)
+            }
             None => answer
                 .filter(|answer| Some(answer.client) == selected_client)
                 .map(|answer| {
@@ -926,7 +1013,10 @@ impl Host {
             });
             match read {
                 Some(read) => derive_speed_card(&read.speed, &visible_clients),
-                None => derive_speed_card(&Speed::idle(0), &visible_clients),
+                None => SpeedCardModel {
+                    read: false,
+                    ..derive_speed_card(&Speed::idle(0), &visible_clients)
+                },
             }
         });
         let controls = ControlsCardModel {
@@ -958,7 +1048,7 @@ impl Host {
             limit_error: st.messages.said(&Speaker::Limit, now_inst),
             limit_close_seq: st.limit_close_seq,
             order_back_seq: st.order_back_seq,
-            instances: instance_tabs(st.instances.as_ref()),
+            instances,
             remote: server.is_some(),
             speed,
         };

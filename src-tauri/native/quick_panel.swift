@@ -113,6 +113,7 @@ struct ProviderCardModel: Codable, Equatable, Identifiable {
     let id: String
     let name: String
     let priority: String?
+    let lastSuccessful: Bool
     let specialOnly: Bool
     let selected: Bool
     let selectLabel: String
@@ -180,6 +181,7 @@ struct SpeedCardModel: Codable, Equatable {
     let marks: [SpeedMarkModel]
     let clients: [SpeedDialModel]
     let idle: Bool
+    let read: Bool
 }
 
 struct QuickPanelViewModel: Codable, Equatable {
@@ -611,10 +613,13 @@ final class QuickPanelStore: ObservableObject {
     @Published var usageOpen = false
     @Published var waitsOpen = false
     @Published var drag: DragSession?
-    /// The rows the user opened or closed, against what they are by default.
-    @Published private var rows: [String: Bool] = [:]
-    /// The dials stay once something was spent while the panel is up.
+    /// The rows the user opened.
+    @Published private var rows: Set<String> = []
+    /// The dials stay once something was spent, until the panel is up again
+    /// and nothing is.
     @Published private(set) var dialsShown = false
+    /// Nothing was read since the panel is up.
+    private var opened = true
     /// Escape was pressed, and the button is still down.
     private var dragCancelled = false
     /// The order just dropped, until the gateway tells its own.
@@ -657,7 +662,15 @@ final class QuickPanelStore: ObservableObject {
             refit = true
         }
         if shownBefore != instanceId { dialsShown = false }
-        if next.speed?.idle == false { dialsShown = true }
+        if let speed = next.speed, speed.read {
+            if !speed.idle {
+                dialsShown = true
+            } else if opened && dialsShown {
+                dialsShown = false
+                refit = true
+            }
+            opened = false
+        }
         if next.limitCloseSeq != before.limitCloseSeq {
             limit = nil
         } else if limit != nil, let error = next.limitError, error != before.limitError {
@@ -702,11 +715,9 @@ final class QuickPanelStore: ObservableObject {
         dark = QuickPalette(isDark: true)
     }
 
-    func isOpen(_ provider: ProviderCardModel) -> Bool {
-        rows[provider.id] ?? provider.isTuned
-    }
+    func isOpen(_ provider: ProviderCardModel) -> Bool { rows.contains(provider.id) }
     func toggle(_ provider: ProviderCardModel) {
-        rows[provider.id] = !isOpen(provider)
+        if rows.remove(provider.id) == nil { rows.insert(provider.id) }
         askRefit()
     }
 
@@ -829,9 +840,9 @@ final class QuickPanelStore: ObservableObject {
         dropped = nil
         detailId = nil
         limit = nil
-        rows = [:]
+        rows = []
         waitsOpen = false
-        dialsShown = false
+        opened = true
         refit = true
     }
 
@@ -847,13 +858,6 @@ final class QuickPanelStore: ObservableObject {
 
     func openMain(_ page: String, _ more: [String: Any] = [:]) {
         dispatch("openMain", more.merging(["page": page]) { mine, _ in mine })
-    }
-}
-
-extension ProviderCardModel {
-    /// Any of what the second line sets is not as it comes.
-    var isTuned: Bool {
-        handoffAfterCompaction || takeNewThreads || maxConcurrency > 0 || maxRpm > 0
     }
 }
 
@@ -1086,6 +1090,10 @@ struct PanelHeader: View, Equatable {
                     .labelStyle(CompactLabel())
                     .font(.panel(.sm, .medium))
                     .foregroundColor(freeze.frozen ? palette.onAccent : palette.ink)
+                    // It names a server, as long as that may be.
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 116)
             }
             .buttonStyle(PanelButton(palette: palette, kind: freeze.frozen ? .primary : .filled))
             .disabled(freeze.disabled)
@@ -1218,6 +1226,7 @@ struct PlatformTabs: View, Equatable {
         case "running": return t("运行中")
         case "piOnly": return t("仅为 pi 运行")
         case "attention": return t("需处理")
+        case "frozen": return t("已冻结")
         case "stopped": return t("已停用")
         default: return ""
         }
@@ -1234,6 +1243,10 @@ struct PlatformTabs: View, Equatable {
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.system(size: 9, weight: .bold))
                 .foregroundColor(palette.warning)
+        case "frozen":
+            Image(systemName: "snowflake")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundColor(palette.ice)
         default:
             Circle().fill(palette.muted.opacity(0.4)).frame(width: 6, height: 6)
         }
@@ -1718,9 +1731,15 @@ struct ProviderRow: View, Equatable {
     private var place: some View {
         Group {
             if auto {
+                let last = provider.lastSuccessful
                 Text(provider.priority ?? "")
                     .font(.panel(.xs, .semibold).monospacedDigit())
-                    .foregroundColor(palette.muted)
+                    .foregroundColor(last ? palette.accent : palette.muted)
+                    .fixedSize()
+                    .padding(.horizontal, 3)
+                    .padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(last ? palette.accentSoft : .clear))
+                    .help(last ? t("最近成功") : "")
             } else if provider.selected {
                 Image(systemName: "checkmark")
                     .font(.panel(.xs, .bold))
@@ -1900,7 +1919,13 @@ struct ProviderRow: View, Equatable {
 
     /// The panel a web view draws (`QuickProvider.tsx`) has the same menu.
     private func menu() -> [QuickPopupItemSpec] {
-        var items: [QuickPopupItemSpec] = [useItem, .separator]
+        var items: [QuickPopupItemSpec] = [useItem]
+        if auto && !provider.specialOnly {
+            items.append(QuickPopupItemSpec(title: t("只用这家（切到手动）")) {
+                store.act("selectProvider", ["id": provider.id])
+            })
+        }
+        items.append(.separator)
         items += moveItems()
         items.append(.separator)
         items += trialItems()
@@ -2797,8 +2822,9 @@ struct QuickPanelRootView: View {
         ZStack(alignment: .bottom) {
             VisualEffectSurface(isDark: palette.isDark)
             palette.ground
-            // Behind what is read and pressed.
-            QuickIceOverlayView(active: store.model.freeze.tone == "ice", isDark: palette.isDark)
+            // Behind what is read and pressed. A server's freeze is not of
+            // this machine.
+            QuickIceOverlayView(active: iced, isDark: palette.isDark)
             VStack(spacing: 0) {
                 top(palette).measured(PanelPart.top, PanelPartHeights.self)
                 if listed {
@@ -2838,6 +2864,8 @@ struct QuickPanelRootView: View {
         // again for what Rust tells alone.
         .id(store.model.language)
     }
+
+    private var iced: Bool { store.model.freeze.tone == "ice" && !store.model.remote }
 
     private func top(_ palette: QuickPalette) -> some View {
         let model = store.model

@@ -22,9 +22,9 @@ import { ModalFrame } from "./Modal";
 import { useOwnPreferences } from "./own-preferences";
 import { follow, refit, useQuickHeight } from "./quick-height";
 import QuickControls from "./QuickControls";
-import QuickFreeze from "./QuickFreeze";
+import QuickFreeze, { FreezeProvider } from "./QuickFreeze";
 import QuickPlatforms from "./QuickPlatforms";
-import QuickProvider, { tuned } from "./QuickProvider";
+import QuickProvider from "./QuickProvider";
 import QuickSpeed from "./QuickSpeed";
 import QuickToast, { Toasts } from "./QuickToast";
 import QuickWaits from "./QuickWaits";
@@ -55,7 +55,9 @@ export default function QuickPanel() {
   }, []);
   return (
     <div className="quick-panel">
-      <QuickShell key={key} instances={instances} ready={ready} />
+      <FreezeProvider key={key} surface="quick">
+        <QuickShell instances={instances} ready={ready} />
+      </FreezeProvider>
     </div>
   );
 }
@@ -442,7 +444,7 @@ function QuickContent({
     [action, clearShellError, edit],
   );
   const state = away || !clientVisible ? undefined : gateway;
-  /** The rows the user opened or closed, against what they are by themselves. */
+  /** The rows the user opened. */
   const [rows, setRows] = useState<Record<string, boolean>>({});
   // It goes with the provider, and with its quota once turned off.
   const [detailId, setDetailId] = useState("");
@@ -572,7 +574,7 @@ function QuickContent({
           }
         >
           {(p, priority, handle, rowBusy) => {
-            const opened = rows[p.id] ?? tuned(p);
+            const opened = rows[p.id] ?? false;
             const ids = state.providers.map((other) => other.id);
             const place = ids.indexOf(p.id);
             return (

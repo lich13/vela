@@ -1,22 +1,37 @@
 import { tr } from "./i18n";
 import { useEffect } from "react";
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, Snowflake } from "lucide-react";
 import { quickClientName } from "./ClientSelection";
 import { gateways } from "./gateway-actions";
+import { routesTo } from "./gateway-routing";
+import { useFreeze } from "./QuickFreeze";
 import { subscriptions } from "./subscriptions";
 import type { ClientId, GatewayState } from "./types";
 
 const stands = {
   attention: tr`需处理`,
+  frozen: tr`已冻结`,
   running: tr`运行中`,
   piOnly: tr`仅为 pi 运行`,
   stopped: tr`已停用`,
 };
 
-/** How a gateway stands, what needs the user's hand before what runs. */
-function standing(state: GatewayState): keyof typeof stands {
-  if (state.error || state.resumeError || state.recoveryPending)
+/**
+ * How a gateway stands (`platform_state` in quick_model.rs): what needs the
+ * user's hand first, as one that runs with no provider to send a request to
+ * now, then what holds its requests back, then what runs. A provider that is
+ * only full has a request wait a little, which is nothing to see to.
+ */
+function standing(state: GatewayState, frozen: boolean): keyof typeof stands {
+  if (
+    state.error ||
+    state.resumeError ||
+    state.recoveryPending ||
+    ((state.running || state.piOnly) &&
+      !state.providers.some((p) => routesTo(p, state) && p.health.available))
+  )
     return "attention";
+  if (frozen) return "frozen";
   if (state.running) return "running";
   return state.piOnly ? "piOnly" : "stopped";
 }
@@ -35,7 +50,9 @@ function Platform({
   select: (id: ClientId) => void;
 }) {
   const { value } = gateways.use(id);
-  const state = known && value ? standing(value) : undefined;
+  const { state: freeze } = useFreeze();
+  const frozen = freeze?.clients.find((c) => c.clientId === id)?.frozen;
+  const state = known && value ? standing(value, !!frozen) : undefined;
   return (
     <button
       type="button"
@@ -48,6 +65,8 @@ function Platform({
     >
       {state === "attention" ? (
         <CircleAlert size={12} className="warning" aria-hidden="true" />
+      ) : state === "frozen" ? (
+        <Snowflake size={12} className="quick-frozen" aria-hidden="true" />
       ) : (
         state && <i className="dot" data-state={state} />
       )}

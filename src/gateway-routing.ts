@@ -5,7 +5,7 @@ import type { ClientId, GatewayState, Provider } from "./types";
 type Routing = Pick<GatewayState, "mode" | "selected">;
 
 /** Whether an ordinary conversation may go to the provider: `Store::routes_to`. */
-const routesTo = (p: Provider, { mode, selected }: Routing) =>
+export const routesTo = (p: Provider, { mode, selected }: Routing) =>
   !p.specialOnly && (mode === "auto" ? p.queued : selected === p.id);
 
 /**

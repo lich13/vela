@@ -1,25 +1,9 @@
 import { tr } from "./i18n";
-import { createContext, use, type ReactNode } from "react";
 import { Snowflake } from "lucide-react";
 import { useInstance } from "./instance";
-import { IceLayer, useGatewayFreeze } from "./QuickFreeze";
+import { IceLayer, useFreeze } from "./QuickFreeze";
 import "./styles/sidebar-freeze.css";
-
-const Freeze = createContext<ReturnType<typeof useGatewayFreeze> | null>(null);
-
-/**
- * Follows the freeze for the whole window: its sidebar freezes every platform
- * and the overview each of them, by what is read once.
- */
-export function FreezeProvider({ children }: { children: ReactNode }) {
-  return <Freeze value={useGatewayFreeze("main")}>{children}</Freeze>;
-}
-
-export function useFreeze() {
-  const control = use(Freeze);
-  if (!control) throw new Error("useFreeze is used outside of FreezeProvider");
-  return control;
-}
+export { FreezeProvider, useFreeze } from "./QuickFreeze";
 
 /** Every platform frozen at once, in a row at the foot of the sidebar. */
 export default function SidebarFreeze() {
@@ -32,6 +16,8 @@ export default function SidebarFreeze() {
     draining,
     tone,
     label,
+    named,
+    remote,
     toggle,
     motion,
   } = useFreeze();
@@ -41,7 +27,9 @@ export default function SidebarFreeze() {
   const freezes = !retry && !state?.frozen;
   return (
     <>
-      <IceLayer ready={!!state?.frozen && !draining} motion={motion} />
+      {!remote && (
+        <IceLayer ready={!!state?.frozen && !draining} motion={motion} />
+      )}
       <section
         className="sidebar-freeze"
         data-tone={offline ? "neutral" : tone}
@@ -52,7 +40,7 @@ export default function SidebarFreeze() {
         <button
           type="button"
           className="secondary compact"
-          aria-label={freezes ? tr`全局冻结` : undefined}
+          aria-label={freezes && !named ? tr`全局冻结` : undefined}
           title={
             retry
               ? undefined
@@ -63,7 +51,9 @@ export default function SidebarFreeze() {
           disabled={offline || (!state && !readError) || busy}
           onClick={() => void toggle()}
         >
-          {retry ? tr`重试` : freezes ? tr`冻结` : tr`解冻`}
+          <span>
+            {retry ? tr`重试` : named || (freezes ? tr`冻结` : tr`解冻`)}
+          </span>
         </button>
         {error && !offline && (
           <p role="alert" title={error}>

@@ -32,6 +32,17 @@
   white-space: normal;
 }
 
+/* It names a server, as long as that may be. */
+.sidebar-freeze > button {
+  max-width: 50%;
+}
+
+.sidebar-freeze > button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sidebar-freeze > button:lang(en) {
   padding: 0 8px;
 }

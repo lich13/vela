@@ -1,5 +1,13 @@
 import { tr } from "./i18n";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  createContext,
+  use,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { Play, Snowflake } from "lucide-react";
 import { command } from "./bridge";
 import type { GatewayFreeze } from "./bridge-contracts";
@@ -14,7 +22,10 @@ const FREEZE_DURATION_MS = 1500;
 const THAW_DURATION_MS = 860;
 const CORNERS = ["nw", "ne", "se", "sw"] as const;
 
-export function useGatewayFreeze(surface: "quick" | "main") {
+type Surface = "quick" | "main";
+
+function useGatewayFreeze(surface: Surface) {
+  const { state: instance, remote } = useInstance();
   const [state, setState] = useState<GatewayFreeze | null>(null);
   const [busy, setBusy] = useState(false);
   // An unreadable state stays, with 重试, until a read or event succeeds; a
@@ -118,7 +129,18 @@ export function useGatewayFreeze(surface: "quick" | "main") {
           ? tr`未冻结`
           : draining
             ? tr`等待收尾`
-            : tr`可休眠`;
+            : // It is not this machine that may sleep by then.
+              remote
+              ? tr`已冻结`
+              : tr`可休眠`;
+  const machine =
+    remote && instance.machines.find((m) => m.id === instance.active)?.name;
+  /** What the switch does, by the name of the server; "" for this machine. */
+  const named = !machine
+    ? ""
+    : state?.frozen
+      ? tr`解冻 ${machine}`
+      : tr`冻结 ${machine}`;
   const edit = async (action: () => Promise<GatewayFreeze>) => {
     if (locked.current) return;
     locked.current = true;
@@ -171,12 +193,36 @@ export function useGatewayFreeze(surface: "quick" | "main") {
     draining,
     tone,
     label,
+    named,
+    remote,
     toggle,
     motion,
     setFrozen,
     setResume,
     retry,
   };
+}
+
+const Freeze = createContext<ReturnType<typeof useGatewayFreeze> | null>(null);
+
+/**
+ * Follows the freeze for a whole window: what freezes every platform and what
+ * shows each of them go by what is read once.
+ */
+export function FreezeProvider({
+  surface = "main",
+  children,
+}: {
+  surface?: Surface;
+  children: ReactNode;
+}) {
+  return <Freeze value={useGatewayFreeze(surface)}>{children}</Freeze>;
+}
+
+export function useFreeze() {
+  const control = use(Freeze);
+  if (!control) throw new Error("useFreeze is used outside of FreezeProvider");
+  return control;
 }
 
 export function IceLayer({
@@ -249,9 +295,11 @@ export default function QuickFreeze({
     draining,
     tone,
     label,
+    named,
+    remote,
     toggle,
     motion,
-  } = useGatewayFreeze("quick");
+  } = useFreeze();
   // Why a server does not answer is told where its providers would stand.
   const away =
     instance.active !== "local" && instance.connection.status !== "connected";
@@ -273,7 +321,7 @@ export default function QuickFreeze({
   const frozen = !!state?.frozen;
   return (
     <>
-      <IceLayer ready={frozen && !draining} motion={motion} />
+      {!remote && <IceLayer ready={frozen && !draining} motion={motion} />}
       <section
         className="quick-freeze"
         data-tone={away ? "neutral" : tone}
@@ -308,7 +356,11 @@ export default function QuickFreeze({
           ) : (
             <Snowflake size={13} />
           )}
-          {readError && !away ? tr`重试` : frozen ? tr`解冻` : tr`全局冻结`}
+          <span>
+            {readError && !away
+              ? tr`重试`
+              : named || (frozen ? tr`解冻` : tr`全局冻结`)}
+          </span>
         </button>
       </section>
       {actionError && (

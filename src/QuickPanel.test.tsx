@@ -7,7 +7,6 @@ vi.mock("./bridge", async () => ({
   preview: true,
 }));
 import QuickPanel from "./QuickPanel";
-import { tuned } from "./QuickProvider";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
 import { demo } from "./preview";
@@ -19,7 +18,7 @@ import {
   quotaPlan,
   tokyo,
 } from "./test-fixtures";
-import type { GatewayState } from "./types";
+import type { GatewayState, Provider } from "./types";
 beforeEach(() => {
   localStorage.clear();
   mock.command.mockReset();
@@ -72,6 +71,11 @@ it("keeps a newer hide event when the initial visibility read resolves late", as
     calls("get_clamshell_state"),
   ).toHaveLength(reads);
 });
+/** Opens the settings of the row of the provider `name`. */
+const unfold = async (user: ReturnType<typeof userEvent.setup>, name: string) =>
+  user.click(
+    await screen.findByRole("button", { name: `展开 ${name} 的设置` }),
+  );
 it.each(["codex", "claude", "grok", "dsh"] as const)(
   "opens %s connection testing in the main window instead of endpoints",
   async (clientId) => {
@@ -80,6 +84,7 @@ it.each(["codex", "claude", "grok", "dsh"] as const)(
     const provider = (clientId === "claude" ? claudeGatewayDemo : gatewayDemo)
       .providers[0];
     render(<QuickPanel />);
+    await unfold(user, provider.name);
     const entry = await screen.findByRole("button", {
       name: `${provider.name} 连接测试`,
     });
@@ -262,6 +267,7 @@ it("keeps provider settings HTTP/SSE-only and opens the API editor", async () =>
   expect(
     screen.queryByRole("button", { name: "api.example.com 白名单" }),
   ).not.toBeInTheDocument();
+  await unfold(user, "api.example.com");
   await user.click(
     screen.getByRole("button", { name: "api.example.com 编辑 API" }),
   );
@@ -318,6 +324,7 @@ it("keeps the provider quota beside the name in the quick panel", async () => {
 it("quick concurrency editing keeps drafts during events and consumes Escape before the panel", async () => {
   const user = userEvent.setup();
   render(<QuickPanel />);
+  await unfold(user, "api.example.com");
   await user.click(
     await screen.findByRole("button", { name: "api.example.com 并发上限" }),
   );
@@ -411,6 +418,7 @@ it("switches and remembers the quick client independently and routes actions usi
 it("protects an unsaved quick concurrency draft until a client switch is confirmed", async () => {
   const user = userEvent.setup();
   render(<QuickPanel />);
+  await unfold(user, "api.example.com");
   await user.click(
     await screen.findByRole("button", { name: "api.example.com 并发上限" }),
   );
@@ -1202,6 +1210,7 @@ it("offers in a provider's menu what can be done to it as it stands", async () =
     askMenu(name)!
       .filter((item) => item.disabled)
       .map((item) => item.textContent);
+  const only = "只用这家（切到手动）";
   const rest = ["移到最前", "上移", "下移", "连接测试", "编辑 API", "并发上限", "RPM 上限", "查看额度", "查看日志"];
 
   expect(texts(first.name)).toEqual(["已选择", ...rest]);
@@ -1219,6 +1228,7 @@ it("offers in a provider's menu what can be done to it as it stands", async () =
   });
   expect(texts(first.name)).toEqual([
     "移出队列",
+    only,
     ...rest.slice(0, 4),
     "重置熔断",
     ...rest.slice(4),
@@ -1226,12 +1236,68 @@ it("offers in a provider's menu what can be done to it as it stands", async () =
   expect(off(first.name)).toEqual(["移到最前", "上移"]);
   expect(texts(last.name)).toEqual([
     "加入队列",
+    only,
     ...rest.filter((item) => item !== "查看额度"),
   ]);
 
   // One kept for what it takes over is queued where the others are chosen.
   show({ providers: [first, { ...last, specialOnly: true }] });
   expect(texts(last.name)[0]).toBe("移出队列");
+  // Nor can it be the only one used.
+  show({ mode: "auto", providers: [first, { ...last, specialOnly: true }] });
+  expect(texts(first.name)).toContain(only);
+  expect(texts(last.name)).not.toContain(only);
+});
+
+it("marks how each platform stands, and the provider that answered last", async () => {
+  const gateway = {
+    ...structuredClone(gatewayDemo),
+    running: true,
+    mode: "auto" as const,
+    lastSuccessful: "backup",
+  };
+  const [first, second] = gateway.providers;
+  await serve(gateway);
+  const show = (change: Partial<GatewayState>) =>
+    act(() => mock.listeners.get("gateway-state")!({ ...gateway, ...change }));
+  const freeze = (frozen: boolean) =>
+    act(() =>
+      mock.listeners.get("gateway-freeze")!({
+        frozen: false,
+        draining: 0,
+        clients: [{ clientId: "codex", frozen }],
+      }),
+    );
+  const stands = () =>
+    screen.getByRole("button", { name: "Codex" }).getAttribute("title");
+  const down = (p: Provider) => ({
+    ...p,
+    health: { ...p.health, state: "open" as const, available: false },
+  });
+
+  expect(screen.getByText("P1")).not.toHaveAttribute("title");
+  expect(screen.getByText("P2")).toHaveAttribute("title", "最近成功");
+  expect(stands()).toBe("运行中");
+  // One of two that is away is nothing to see to, nor is one that is full.
+  show({
+    providers: [down(first), { ...second, maxConcurrency: 1, activeRequests: 1 }],
+  });
+  expect(stands()).toBe("运行中");
+  freeze(true);
+  expect(stands()).toBe("已冻结");
+  show({ providers: [down(first), down(second)] });
+  expect(stands()).toBe("需处理");
+  freeze(false);
+  show({ providers: [first, { ...second, queued: false }] });
+  expect(stands()).toBe("运行中");
+  show({ providers: [{ ...first, specialOnly: true }] });
+  expect(stands()).toBe("需处理");
+  show({ mode: "manual", selected: second.id, providers: [down(first), second] });
+  expect(stands()).toBe("运行中");
+  show({ mode: "manual", selected: null });
+  expect(stands()).toBe("需处理");
+  show({ mode: "manual", selected: null, running: false });
+  expect(stands()).toBe("已停用");
 });
 
 it("does by a provider's menu what the row and the main window do", async () => {
@@ -1253,6 +1319,8 @@ it("does by a provider's menu what the row and the main window do", async () => 
   await pickItem(user, second.name, "选择");
   show({ mode: "auto" });
   await pickItem(user, second.name, "移出队列");
+  show({ mode: "auto" });
+  await pickItem(user, "third", "只用这家（切到手动）");
   show({ providers: tripped });
   await pickItem(user, second.name, "重置熔断");
   expect(calls("update_gateway").map(([, args]) => args.edit)).toEqual([
@@ -1261,6 +1329,7 @@ it("does by a provider's menu what the row and the main window do", async () => 
     { op: "reorder", ids: ["backup", "primary", "third"] },
     { op: "select", id: "backup" },
     { op: "queueProvider", id: "backup", queued: false },
+    { op: "select", id: "third" },
     { op: "reset", id: "backup" },
   ]);
 
@@ -1368,33 +1437,23 @@ it("shows no quota and no refresh for a provider whose quota is switched off, an
   ).toBe(false);
 });
 
-it("shows a provider's settings where one of them is set, and by the end of its row where none is", async () => {
+it("shows a provider's settings by the end of its row alone, set or not", async () => {
   const gateway = structuredClone(gatewayDemo);
-  const [set, plain] = gateway.providers;
-  Object.assign(set, { maxConcurrency: 4 });
-  Object.assign(plain, {
-    handoffAfterCompaction: false,
-    takeNewThreads: false,
-    maxConcurrency: 0,
-    maxRpm: 0,
-  });
+  const set = gateway.providers[0];
+  Object.assign(set, { maxConcurrency: 4, takeNewThreads: true });
   const original = mock.command.getMockImplementation()!;
   mock.command.mockImplementation(async (name, args) =>
     name === "get_gateway" ? structuredClone(gateway) : original(name, args),
   );
   const user = userEvent.setup();
   render(<QuickPanel />);
-  expect(
-    await screen.findByRole("button", { name: `${set.name} 并发上限` }),
-  ).toBeInTheDocument();
-  const limit = { name: `${plain.name} 并发上限` };
+  await screen.findByText(set.name);
+  const limit = { name: `${set.name} 并发上限` };
   expect(screen.queryByRole("button", limit)).not.toBeInTheDocument();
-  await user.click(
-    screen.getByRole("button", { name: `展开 ${plain.name} 的设置` }),
-  );
+  await unfold(user, set.name);
   expect(screen.getByRole("button", limit)).toBeInTheDocument();
   await user.click(
-    screen.getByRole("button", { name: `收起 ${plain.name} 的设置` }),
+    screen.getByRole("button", { name: `收起 ${set.name} 的设置` }),
   );
   expect(screen.queryByRole("button", limit)).not.toBeInTheDocument();
 });
@@ -1478,7 +1537,7 @@ it("tells why a server does not answer where its providers would stand, for as l
       expect(screen.getByText("与 tokyo 的连接已断开")).toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(screen.queryByRole("switch")).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "全局冻结" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "冻结 东京" })).toBeDisabled();
     } finally {
       vi.useRealTimers();
     }
@@ -1559,7 +1618,7 @@ it("does nothing to the instance shown while another is being reached", async ()
   const lid = await screen.findByRole("switch", { name: "合盖不休眠" });
   try {
     act(() => setInstanceState(shows("local", null, "local")));
-    const freeze = () => screen.getByRole("button", { name: "全局冻结" });
+    const freeze = (name = "全局冻结") => screen.getByRole("button", { name });
     await waitFor(() => expect(freeze()).toBeEnabled());
     expect(lid).toBeEnabled();
     await user.click(screen.getByLabelText("当前实例：本机"));
@@ -1583,7 +1642,7 @@ it("does nothing to the instance shown while another is being reached", async ()
 
     await act(async () => reached.resolve(shows("connected")));
     await screen.findByText(gatewayDemo.providers[0].name);
-    await waitFor(() => expect(freeze()).toBeEnabled());
+    await waitFor(() => expect(freeze("冻结 东京")).toBeEnabled());
   } finally {
     act(() => setInstanceState(instanceState()));
   }
@@ -1600,7 +1659,7 @@ it("does nothing to a server on the way back from it", async () => {
     await user.click(screen.getByLabelText("当前实例：东京"));
     await user.click(screen.getByRole("button", { name: "本机" }));
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "全局冻结" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "冻结 东京" })).toBeDisabled();
     await act(async () => back.resolve(shows("local", null, "local")));
     expect(
       await screen.findByRole("switch", { name: /网关$/ }),
@@ -1650,7 +1709,7 @@ it("closes a quota's detail once the server it is of is away", async () => {
 
 it("opens again as it comes, whatever was open in it", async () => {
   const gateway = await withDetail();
-  const plain = gateway.providers.find((p) => !tuned(p))!;
+  const plain = gateway.providers[1];
   const turned = (open: boolean) => ({
     name: `${open ? "展开" : "收起"} ${plain.name} 的设置`,
   });
