@@ -99,7 +99,7 @@ pub mod failure_rules;
 mod first_byte_timeout_tests;
 #[cfg(test)]
 mod first_turn_structure_tests;
-mod followed_key;
+pub(crate) mod followed_key;
 mod forward;
 #[cfg(test)]
 mod handoff_websocket_tests;

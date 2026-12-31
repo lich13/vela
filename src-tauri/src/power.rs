@@ -1,12 +1,10 @@
 //! Battery clamshell control through the narrowly scoped, authorized power helper.
 use crate::errors::code;
+use crate::gateway::freeze::Gate;
 use crate::storage::{self, AppError, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{future::Future, sync::Arc, time::Duration};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,30 +49,52 @@ pub struct Service {
 /// What the freeze of every client asks of the setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
-    /// The requests under way have ended, which took this long.
+    /// The requests under way have ended, which took the freeze of this round
+    /// that long.
     Close {
+        round: u64,
         waited: Duration,
     },
     Restore,
 }
-/// Follows the freeze of every client as it comes and goes.
-#[derive(Default)]
-pub struct Follow {
-    since: Option<Instant>,
-    closed: bool,
+impl Step {
+    /// Whether the freeze still asks for it.
+    pub fn holds(self, freeze: &Gate) -> bool {
+        let v = freeze.view();
+        match self {
+            Self::Close { round, .. } => v.round == round && v.draining == 0,
+            Self::Restore => !v.frozen,
+        }
+    }
 }
-impl Follow {
-    pub fn step(&mut self, frozen: bool, draining: usize) -> Option<Step> {
-        if !frozen {
-            return std::mem::take(self).since.map(|_| Step::Restore);
+/// Has `take` do what the freeze of every client asks for as it comes and
+/// goes, one step after the other. It answers whether that is settled: what
+/// was no longer asked for by the time it was done is asked for again as soon
+/// as it is due.
+pub async fn follow<T>(freeze: Gate, mut take: impl FnMut(Step) -> T)
+where
+    T: Future<Output = bool>,
+{
+    let mut changes = freeze.subscribe();
+    let mut settled = 0;
+    loop {
+        let v = freeze.view();
+        let step = match v.since {
+            _ if v.round == settled => None,
+            Some(_) if v.draining != 0 => None,
+            Some(since) => Some(Step::Close {
+                round: v.round,
+                waited: since.elapsed(),
+            }),
+            None => Some(Step::Restore),
+        };
+        if let Some(step) = step {
+            if take(step).await {
+                settled = v.round;
+            }
+        } else if changes.changed().await.is_err() {
+            return;
         }
-        let since = *self.since.get_or_insert_with(Instant::now);
-        if draining != 0 || std::mem::replace(&mut self.closed, true) {
-            return None;
-        }
-        Some(Step::Close {
-            waited: since.elapsed(),
-        })
     }
 }
 impl Service {
@@ -128,13 +148,15 @@ impl Service {
     /// that is not ready is only told of.
     pub fn restore(&self, thawed: impl Fn() -> bool) -> Result<Option<State>> {
         let mut closed = self.closed.lock();
-        if !thawed() {
-            return Ok(None);
-        }
         let Some(revision) = closed.take() else {
             return Ok(None);
         };
         let before = self.state()?;
+        // The helper may have taken long to answer.
+        if !thawed() {
+            *closed = Some(revision);
+            return Ok(None);
+        }
         if before.revision != revision {
             return Ok(None);
         }

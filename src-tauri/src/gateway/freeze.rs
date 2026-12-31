@@ -51,6 +51,22 @@ pub struct View {
     pub total: Status,
     pub partial: bool,
     pub clients: Vec<ClientView>,
+    /// How often the freeze of every client has begun or ended so far. The lid
+    /// setting of a desktop goes by it.
+    #[serde(skip)]
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub round: u64,
+    /// When the one that is on began.
+    #[serde(skip)]
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub since: Option<Instant>,
+}
+impl View {
+    pub fn is_frozen(&self, client: ClientId) -> bool {
+        self.clients
+            .iter()
+            .any(|c| c.client_id == client && c.status.frozen)
+    }
 }
 impl std::ops::Deref for View {
     type Target = Status;
@@ -92,6 +108,8 @@ struct Frozen {
 #[derive(Default)]
 struct State {
     scopes: [Frozen; N],
+    round: u64,
+    since: Option<Instant>,
     next: u64,
     requests: BTreeMap<u64, Request>,
 }
@@ -126,6 +144,11 @@ impl State {
             frozen,
             ..Default::default()
         };
+        let every = self.scopes.iter().all(|v| v.frozen);
+        if every != self.since.is_some() {
+            self.round += 1;
+            self.since = every.then(Instant::now);
+        }
         for r in self.requests.values_mut().filter(|r| r.scope == scope) {
             if frozen && r.phase == Phase::Waiting {
                 r.paused_since = Some(Instant::now());
@@ -191,6 +214,8 @@ impl Gate {
                     resume_at: s.scopes[i].resume_at,
                 })
                 .collect(),
+            round: s.round,
+            since: s.since,
         }
     }
     pub fn view(&self) -> View {

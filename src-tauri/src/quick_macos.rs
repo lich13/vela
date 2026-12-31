@@ -808,9 +808,11 @@ impl Host {
     }
 
     async fn take_answer(&self) {
-        let Some((id, client)) = self.server().zip(self.current_selected_client()) else {
+        let Some(id) = self.server() else {
             return;
         };
+        // Where it hides every platform its freeze is still to be told.
+        let client = self.current_selected_client().unwrap_or(ALL_CLIENTS[0]);
         let cancelling = self.state.lock().cancelling_waits.clone();
         let args = json!({ "clientId": client, "cancelling": cancelling });
         let cards = self.ask_channel(&id, None, "quick_snapshot", args).await;
@@ -940,10 +942,10 @@ impl Host {
             .server
             .as_ref()
             .filter(|answer| Some(&answer.place) == place.as_ref());
-        let gate = r.gateway.freeze_gate();
+        let local = r.gateway.freeze_gate().view();
         let instances = instance_tabs(st.instances.as_ref());
         let mut freeze = match &server {
-            None => derive_freeze_card(Some(&gate.view())),
+            None => derive_freeze_card(Some(&local)),
             Some(id) => {
                 let named = instances.iter().find(|tab| tab.id == *id);
                 server_freeze(
@@ -967,13 +969,13 @@ impl Host {
                     (None, _) => st
                         .platforms
                         .get(&id)
-                        .map(|state| held_state(state, gate.is_frozen(id)).into()),
+                        .map(|state| held_state(state, local.is_frozen(id)).into()),
                     (_, Some(answer)) => answer.snapshot.platform(id),
                     (_, None) => None,
                 },
             })
             .collect();
-        let own_cards = own.map(|view| self.own_cards(&r, view, &st));
+        let own_cards = own.map(|view| self.own_cards(view, &local, &st));
         let cards = match own_cards {
             Some(mut cards) => {
                 tell_ends(cards.gateway.as_mut(), &mut st.wait_ends);
@@ -1071,8 +1073,8 @@ impl Host {
     /// be asked for.
     fn own_cards(
         &self,
-        r: &Runtime,
         view: std::result::Result<&gateway::View, &crate::storage::AppError>,
+        freeze: &gateway::freeze::View,
         st: &EphemeralState,
     ) -> Snapshot {
         let refused = view.iter().flat_map(|view| {
@@ -1081,9 +1083,7 @@ impl Host {
                 Some((p.id.clone(), refused_quota(p, refusal)?))
             })
         });
-        let refused = refused.collect();
-        let freeze = r.gateway.freeze_gate().view();
-        Snapshot::of(view, &freeze, &refused, &st.cancelling_waits)
+        Snapshot::of(view, freeze, &refused.collect(), &st.cancelling_waits)
     }
 
     fn render_if_visible(&'static self) {
@@ -1428,6 +1428,8 @@ pub fn toggle(app: &tauri::AppHandle) {
             return;
         }
         host.prepare();
+        // The dials go by what is read from here on.
+        host.state.lock().speed = None;
         let model = {
             let mut frames = host.frames.lock();
             let model = frames.reset(host.build_view_model_json(None));
@@ -1504,12 +1506,14 @@ pub fn gateway_changed(app: &tauri::AppHandle, view: &gateway::View) {
     let Some(host) = PANEL_HOST.get().filter(|_| is_visible()) else {
         return;
     };
+    // Also behind a server: the tabs are this machine's again after it.
+    let state = platform_state(view);
+    let anew = host.state.lock().platforms.insert(view.client_id, state) != Some(state);
     if host.server().is_some() {
         return;
     }
     if host.current_selected_client() != Some(view.client_id) {
-        let state = platform_state(view);
-        if host.state.lock().platforms.insert(view.client_id, state) != Some(state) {
+        if anew {
             host.render_if_visible();
         }
         return;

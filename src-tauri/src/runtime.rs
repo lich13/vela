@@ -133,8 +133,11 @@ pub(crate) trait Sink: Send + Sync + 'static {
     }
     /// Runs once per polling round, for upkeep the host does at that pace.
     fn tick(&self) {}
-    /// A request of `client` has waited for the thaw for long, which is worth
-    /// telling a user who is at the machine.
+    /// Whether a user is at the machine, who is told when a request of
+    /// `client` has waited for the thaw for long.
+    fn reminds(&self) -> bool {
+        false
+    }
     fn still_frozen(&self, _client: gateway::ClientId) {}
 }
 
@@ -149,7 +152,11 @@ fn watch_freeze(
     async move {
         loop {
             let resume = freeze.next_resume();
-            let reminder = freeze.next_reminder();
+            let reminder = if sink.reminds() {
+                freeze.next_reminder()
+            } else {
+                None
+            };
             tokio::select! {
                 changed = changes.changed() => if changed.is_err() { break; },
                 _ = async {
@@ -1787,6 +1794,9 @@ mod poll_tests {
         fn attentive(&self) -> bool {
             false
         }
+        fn reminds(&self) -> bool {
+            true
+        }
         fn still_frozen(&self, client: ClientId) {
             self.0.lock().push(client);
         }
@@ -1825,6 +1835,18 @@ mod poll_tests {
         gate.set(false).unwrap();
         minutes(10).await;
         assert_eq!(*sink.0.lock(), [ClientId::Codex]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_nobody_is_at_looks_for_no_reminder() {
+        let gate = gateway::freeze::Gate::default();
+        tokio::spawn(watch_freeze(gate.clone(), Arc::new(Silent)));
+        gate.set(true).unwrap();
+        let held = gate.request(ClientId::Codex);
+        held.waiting();
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        // Left for whoever would remind of it.
+        assert_eq!(gate.take_reminders(), [ClientId::Codex]);
     }
 
     /// Has a usage store hold its reading as soon as Antigravity's accounts

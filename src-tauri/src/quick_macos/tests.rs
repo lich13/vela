@@ -125,6 +125,8 @@ fn freeze_card_derives_tones_labels_and_nonzero_stages() {
         },
         partial: false,
         clients: vec![],
+        round: 0,
+        since: None,
     };
     let unfrozen = derive_freeze_card(Some(&v));
     assert_eq!(unfrozen.tone, "green");
@@ -597,6 +599,28 @@ fn a_platform_says_how_it_stands_and_what_it_needs_before_it_can_run() {
     assert_eq!(platform_state(&view), "piOnly");
     view.selected = None;
     assert_eq!(platform_state(&view), "attention");
+    // One that waits without end is asked again through its rest, unless it
+    // turned the request away for good.
+    view.selected = Some("p1".into());
+    assert_eq!(platform_state(&view), "attention");
+    view.providers[0].endless_mode = true;
+    view.providers[0].health.cooldown_reason = Some("circuit_open".into());
+    assert_eq!(platform_state(&view), "piOnly");
+    view.providers[0].health.cooldown_reason = Some("hard_rejection".into());
+    assert_eq!(platform_state(&view), "attention");
+    view.providers[0].endless_mode = false;
+    view.providers[0].health = sample_health();
+    // The key it follows may not be there.
+    let key = |available| gateway::followed_key::KeyStatus {
+        label: String::new(),
+        available,
+        message: None,
+    };
+    view.providers[0].account = Some(key(true));
+    assert_eq!(platform_state(&view), "piOnly");
+    view.providers[0].account = Some(key(false));
+    assert_eq!(platform_state(&view), "attention");
+    view.providers[0].account = None;
     view.pi_only = false;
     assert_eq!(platform_state(&view), "stopped");
     // A freeze is told of before what runs, and after what is wrong.
@@ -1021,6 +1045,15 @@ fn a_servers_cards_are_shown_with_what_only_this_panel_knows() {
     // It does not say how its other platforms stand, nor whether a reset
     // would do anything: without an alert there is nothing to reset.
     assert_eq!(cards.platform(ClientId::Codex), None);
+    // That it froze them all it says, of which it tells its platforms later.
+    cards.platforms = vec![PlatformModel {
+        id: "claude".into(),
+        state: "attention".into(),
+    }];
+    cards.freeze.frozen = true;
+    let stands = |id| cards.platform(id);
+    assert_eq!(stands(ClientId::Codex).as_deref(), Some("frozen"));
+    assert_eq!(stands(ClientId::Claude).as_deref(), Some("attention"));
     assert_eq!(
         cards.gateway.as_ref().unwrap().providers[0].can_reset,
         Some(false)

@@ -1,9 +1,11 @@
 // 覆盖电源助手修复、取消与状态冲突。
 //! Isolated helper transactions; no native power command or authorization UI runs.
 use super::{
+    follow,
     tests::{fixture, MockHelper, RepairGate},
-    Follow, Service, State, Step,
+    Service, State, Step,
 };
+use crate::gateway::{freeze::Gate, ClientId};
 use parking_lot::Mutex;
 use std::{
     sync::{atomic::Ordering, mpsc, Arc},
@@ -190,29 +192,80 @@ fn disable_if_enabled_turns_off_active_clamshell_and_repairs_when_needed() {
     }
 }
 
-#[test]
-fn the_setting_is_closed_once_a_freeze_has_drained_and_put_back_when_it_ends() {
-    let mut follow = Follow::default();
-    for (frozen, draining, expected) in [
-        (false, 0, None),
-        (true, 1, None),
-        (true, 0, Some("close")),
-        (true, 0, None),
-        (true, 1, None),
-        (false, 1, Some("restore")),
-        (false, 0, None),
-        (true, 0, Some("close")),
-        (false, 0, Some("restore")),
-        // Taken back before it was done.
-        (true, 2, None),
-        (false, 2, Some("restore")),
-    ] {
-        let step = follow.step(frozen, draining).map(|step| match step {
-            Step::Close { .. } => "close",
-            Step::Restore => "restore",
-        });
-        assert_eq!(step, expected);
-    }
+/// The steps a freeze asks for, each to be answered with whether it is settled.
+type Asked = tokio::sync::mpsc::UnboundedReceiver<(Step, tokio::sync::oneshot::Sender<bool>)>;
+fn followed(gate: &Gate) -> Asked {
+    let (asks, asked) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(follow(gate.clone(), move |step| {
+        let (settle, settled) = tokio::sync::oneshot::channel();
+        asks.send((step, settle)).unwrap();
+        async { settled.await.unwrap() }
+    }));
+    asked
+}
+async fn nothing_is_asked(asked: &mut Asked) {
+    let soon = Duration::from_secs(1);
+    assert!(tokio::time::timeout(soon, asked.recv()).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_setting_is_closed_once_a_freeze_has_drained_and_put_back_when_it_ends() {
+    let gate = Gate::default();
+    let mut asked = followed(&gate);
+    let sent = gate.request(ClientId::Codex);
+    assert!(sent.dispatch());
+    gate.set(true).unwrap();
+    nothing_is_asked(&mut asked).await;
+    sent.finish();
+    let (step, settle) = asked.recv().await.unwrap();
+    assert!(matches!(step, Step::Close { waited, .. } if waited == Duration::from_secs(1)));
+    settle.send(true).unwrap();
+    // What comes in and waits is no freeze of its own.
+    gate.request(ClientId::Codex).waiting();
+    nothing_is_asked(&mut asked).await;
+    gate.set(false).unwrap();
+    let (step, settle) = asked.recv().await.unwrap();
+    assert_eq!(step, Step::Restore);
+    settle.send(true).unwrap();
+    nothing_is_asked(&mut asked).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_that_was_overtaken_is_asked_for_again_when_it_is_due() {
+    let gate = Gate::default();
+    let mut asked = followed(&gate);
+    gate.set(true).unwrap();
+    let (first, settle) = asked.recv().await.unwrap();
+    // A request comes in before the setting was turned off.
+    let late = gate.request(ClientId::Codex);
+    assert!(!first.holds(&gate));
+    settle.send(false).unwrap();
+    nothing_is_asked(&mut asked).await;
+    late.waiting();
+    let (again, settle) = asked.recv().await.unwrap();
+    assert!(again.holds(&gate) && first.holds(&gate));
+
+    // Thawed and frozen again meanwhile: that is another freeze, of its own
+    // length, which the one before has no say in.
+    tokio::time::advance(Duration::from_secs(60)).await;
+    gate.set(false).unwrap();
+    gate.set(true).unwrap();
+    assert!(!again.holds(&gate));
+    settle.send(true).unwrap();
+    let (step, settle) = asked.recv().await.unwrap();
+    assert!(matches!(step, Step::Close { waited, .. } if waited.is_zero()));
+    settle.send(true).unwrap();
+
+    // Frozen again before the setting was put back, which is still owed.
+    gate.set(false).unwrap();
+    let (step, settle) = asked.recv().await.unwrap();
+    gate.set(true).unwrap();
+    assert!(step == Step::Restore && !step.holds(&gate));
+    let _late = gate.request(ClientId::Codex);
+    settle.send(false).unwrap();
+    nothing_is_asked(&mut asked).await;
+    gate.set(false).unwrap();
+    assert_eq!(asked.recv().await.unwrap().0, Step::Restore);
 }
 
 fn closed_by_a_freeze() -> (Service, Arc<MockHelper>, State, State) {
@@ -227,8 +280,13 @@ fn closed_by_a_freeze() -> (Service, Arc<MockHelper>, State, State) {
 #[test]
 fn a_thaw_puts_back_what_the_freeze_turned_off_and_only_once() {
     let (service, helper, enabled, _) = closed_by_a_freeze();
-    // Frozen again before the thaw was followed: it is still owed.
-    assert_eq!(service.restore(|| false).unwrap(), None);
+    // Frozen again while the setting was read: it is still owed.
+    let reads = helper.reads.load(Ordering::SeqCst);
+    let frozen_again = || {
+        assert_eq!(helper.reads.load(Ordering::SeqCst), reads + 1);
+        false
+    };
+    assert_eq!(service.restore(frozen_again).unwrap(), None);
     assert_eq!(service.disable_if_enabled(|| true).unwrap(), None);
     helper.reply(enabled.clone(), None);
     assert_eq!(service.restore(|| true).unwrap(), Some(enabled));

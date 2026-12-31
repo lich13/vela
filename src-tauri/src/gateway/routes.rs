@@ -79,9 +79,7 @@ impl Route {
     }
     pub(super) fn health_for(&self, requirement: &routing::Requirement) -> Health {
         let available = |mut health: Health| {
-            if self.endless() && health.cooldown_reason.as_deref() != Some("hard_rejection") {
-                health.available = true;
-            }
+            health.available = health.admits(self.endless());
             health
         };
         let provider = available(self.provider_circuit.health());

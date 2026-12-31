@@ -2823,8 +2823,10 @@ struct QuickPanelRootView: View {
             VisualEffectSurface(isDark: palette.isDark)
             palette.ground
             // Behind what is read and pressed. A server's freeze is not of
-            // this machine.
-            QuickIceOverlayView(active: iced, isDark: palette.isDark)
+            // this machine, whose ice is not to melt over it either.
+            if !store.model.remote {
+                QuickIceOverlayView(active: store.model.freeze.tone == "ice", isDark: palette.isDark)
+            }
             VStack(spacing: 0) {
                 top(palette).measured(PanelPart.top, PanelPartHeights.self)
                 if listed {
@@ -2864,8 +2866,6 @@ struct QuickPanelRootView: View {
         // again for what Rust tells alone.
         .id(store.model.language)
     }
-
-    private var iced: Bool { store.model.freeze.tone == "ice" && !store.model.remote }
 
     private func top(_ palette: QuickPalette) -> some View {
         let model = store.model

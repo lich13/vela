@@ -82,7 +82,9 @@ function useGatewayFreeze(surface: Surface) {
       const initial = ++version.current;
       void command("get_gateway_freeze")
         .then((next) => {
-          if (!disposed && initial === version.current) accept(next, false);
+          if (disposed || initial !== version.current) return;
+          accept(next, false);
+          setReadError("");
         })
         .catch((e) => {
           if (!disposed && initial === version.current)

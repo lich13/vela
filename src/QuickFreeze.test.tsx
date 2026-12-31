@@ -156,6 +156,29 @@ it("keeps an unreadable state past eight seconds until an event arrives", async 
   expect(screen.getByText("未冻结")).toBeInTheDocument();
 });
 
+it("shows a server that is back as it was read, in a window that stayed", async () => {
+  const server = (status: "connected" | "offline") => {
+    const state = instanceState("m1");
+    return { ...state, connection: { ...state.connection, status } };
+  };
+  setInstanceState(server("connected"));
+  mock.command.mockRejectedValueOnce({ message: "连接已断开" });
+  try {
+    render(
+      <FreezeProvider>
+        <SidebarFreeze />
+      </FreezeProvider>,
+    );
+    await screen.findByRole("alert");
+    act(() => setInstanceState(server("offline")));
+    act(() => setInstanceState(server("connected")));
+    expect(await screen.findByText("未冻结")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    act(() => setInstanceState(instanceState()));
+  }
+});
+
 it("lets a failed toggle go after eight seconds and keeps the state shown", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
