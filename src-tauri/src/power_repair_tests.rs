@@ -1,8 +1,8 @@
 // 覆盖电源助手修复、取消与状态冲突。
 //! Isolated helper transactions; no native power command or authorization UI runs.
 use super::{
-    tests::{fixture, RepairGate},
-    State,
+    tests::{fixture, MockHelper, RepairGate},
+    Follow, Service, State, Step,
 };
 use parking_lot::Mutex;
 use std::{
@@ -191,21 +191,126 @@ fn disable_if_enabled_turns_off_active_clamshell_and_repairs_when_needed() {
 }
 
 #[test]
-fn automatic_close_waits_for_drain_and_attempts_once_until_thawed() {
-    let mut attempted = false;
+fn the_setting_is_closed_once_a_freeze_has_drained_and_put_back_when_it_ends() {
+    let mut follow = Follow::default();
     for (frozen, draining, expected) in [
-        (false, 0, false),
-        (true, 1, false),
-        (true, 0, true),
-        (true, 0, false),
-        (false, 0, false),
-        (true, 0, true),
+        (false, 0, None),
+        (true, 1, None),
+        (true, 0, Some("close")),
+        (true, 0, None),
+        (true, 1, None),
+        (false, 1, Some("restore")),
+        (false, 0, None),
+        (true, 0, Some("close")),
+        (false, 0, Some("restore")),
+        // Taken back before it was done.
+        (true, 2, None),
+        (false, 2, Some("restore")),
     ] {
-        assert_eq!(
-            super::close_after_freeze(&mut attempted, frozen, draining),
-            expected
-        );
+        let step = follow.step(frozen, draining).map(|step| match step {
+            Step::Close { .. } => "close",
+            Step::Restore => "restore",
+        });
+        assert_eq!(step, expected);
     }
+}
+
+fn closed_by_a_freeze() -> (Service, Arc<MockHelper>, State, State) {
+    let enabled = state("ready", true, 0, "fixture-enabled");
+    let disabled = state("ready", false, 5, "fixture-disabled");
+    let (service, helper) = fixture(enabled.clone());
+    helper.reply(disabled.clone(), None);
+    assert!(service.disable_if_enabled(|| true).unwrap().is_some());
+    (service, helper, enabled, disabled)
+}
+
+#[test]
+fn a_thaw_puts_back_what_the_freeze_turned_off_and_only_once() {
+    let (service, helper, enabled, _) = closed_by_a_freeze();
+    // Frozen again before the thaw was followed: it is still owed.
+    assert_eq!(service.restore(|| false).unwrap(), None);
+    assert_eq!(service.disable_if_enabled(|| true).unwrap(), None);
+    helper.reply(enabled.clone(), None);
+    assert_eq!(service.restore(|| true).unwrap(), Some(enabled));
+    assert_eq!(service.restore(|| true).unwrap(), None);
+    assert_eq!(*helper.calls.lock(), [false, true]);
+    assert_eq!(helper.repair_count(), 0);
+}
+
+#[test]
+fn a_thaw_leaves_alone_what_the_freeze_did_not_turn_off() {
+    // It was off by itself.
+    let (service, helper) = fixture(state("ready", false, 5, "fixture-disabled"));
+    assert_eq!(service.disable_if_enabled(|| true).unwrap(), None);
+    assert_eq!(service.restore(|| true).unwrap(), None);
+    assert!(helper.calls.lock().is_empty());
+
+    // The user turned it on and off again, which is the same revision.
+    let (service, helper, enabled, disabled) = closed_by_a_freeze();
+    helper.reply(enabled.clone(), None);
+    service.set(true, &disabled.revision).unwrap();
+    helper.reply(disabled.clone(), None);
+    service.set(false, &enabled.revision).unwrap();
+    assert_eq!(service.state().unwrap(), disabled);
+    assert_eq!(service.restore(|| true).unwrap(), None);
+    assert_eq!(*helper.calls.lock(), [false, true, false]);
+
+    // Another program changed it.
+    let (service, helper, ..) = closed_by_a_freeze();
+    let elsewhere = state("ready", false, 17, "fixture-external");
+    helper.repair_to(elsewhere.clone());
+    service.install().unwrap();
+    assert_eq!(service.restore(|| true).unwrap(), None);
+    assert_eq!(service.state().unwrap(), elsewhere);
+    assert_eq!(*helper.calls.lock(), [false]);
+}
+
+#[test]
+fn a_thaw_asks_for_no_authorization() {
+    let (service, helper, _, disabled) = closed_by_a_freeze();
+    helper.lose();
+    let error = service.restore(|| true).unwrap_err();
+    assert_eq!(error.code, "POWER_HELPER");
+    assert_eq!(service.state().unwrap().revision, disabled.revision);
+    assert_eq!(helper.repair_count(), 0);
+    assert_eq!(*helper.calls.lock(), [false]);
+}
+
+/// The thaw comes while the setting is being turned off: whichever of the two
+/// is done first, the setting is on in the end.
+#[test]
+fn a_thaw_during_the_close_still_puts_the_setting_back() {
+    let initial = state("notInstalled", true, 0, "fixture-initial");
+    let (service, helper) = fixture(initial);
+    helper.repair_to(state("ready", true, 0, "fixture-repaired"));
+    helper.reply(state("ready", false, 5, "fixture-disabled"), None);
+    helper.reply(state("ready", true, 0, "fixture-enabled"), None);
+    let (entered, reached) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *helper.repair_gate.lock() = Some(RepairGate {
+        entered,
+        release: Mutex::new(released),
+    });
+    let service = Arc::new(service);
+    let closing = {
+        let service = service.clone();
+        std::thread::spawn(move || service.disable_if_enabled(|| true).unwrap())
+    };
+    reached.recv_timeout(Duration::from_secs(5)).unwrap();
+    let restoring = {
+        let service = service.clone();
+        std::thread::spawn(move || service.restore(|| true).unwrap())
+    };
+    release.send(()).unwrap();
+    assert!(!closing.join().unwrap().unwrap().enabled);
+    assert!(restoring.join().unwrap().unwrap().enabled);
+    assert_eq!(*helper.calls.lock(), [false, true]);
+
+    // The other way round there is nothing to close by then.
+    let (service, helper) = fixture(state("ready", true, 0, "fixture-enabled"));
+    assert_eq!(service.restore(|| true).unwrap(), None);
+    assert_eq!(service.disable_if_enabled(|| false).unwrap(), None);
+    assert!(helper.calls.lock().is_empty());
 }
 
 #[test]

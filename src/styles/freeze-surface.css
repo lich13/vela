@@ -53,6 +53,14 @@
 .quick-freeze > button {
   flex: none;
   gap: 4px;
+  max-width: 132px;
+}
+
+/* It names a server, as long as that may be. */
+.quick-freeze > button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* --- The ice over a window whose gateways are frozen: it grows in from the

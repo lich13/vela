@@ -231,6 +231,31 @@ fn a_version_is_news_until_it_was_shown() {
     assert_eq!(f.heard(), [(Loudness::Banner, true)]);
 }
 
+/// Each freeze is news of its own, and is told of with every kind of notice
+/// turned off.
+#[test]
+fn every_freeze_is_told_of() {
+    let mut f = Fixture::new();
+    f.rules = NoticePreferences {
+        faults: false,
+        quota: false,
+        routing: false,
+        instances: false,
+        updates: false,
+        ..f.rules
+    };
+    for _ in 0..2 {
+        for reason in [Reason::FreezeDone, Reason::StillFrozen] {
+            let sent = Sent {
+                run: String::new(),
+                notice: Notice::new(reason, None),
+            };
+            assert!(f.book.hear(LOCAL, sent, &f.rules, f.now));
+            assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+        }
+    }
+}
+
 #[test]
 fn a_machine_that_refuses_after_it_was_out_of_reach_is_heard_and_is_back_once() {
     let mut f = Fixture::new();

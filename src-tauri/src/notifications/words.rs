@@ -103,6 +103,10 @@ pub(super) fn target(post: &Post) -> Option<Target> {
         Reason::StartFailed | Reason::ResumeFailed | Reason::PortInUse | Reason::ConfigTaken => {
             at(Page::Gateway)
         }
+        Reason::FreezeDone | Reason::StillFrozen => Target {
+            client_id: None,
+            ..at(Page::Overview)
+        },
         // The update is offered beside every page, and a machine that cannot be
         // reached has none to show.
         Reason::UpdateAvailable
@@ -118,6 +122,9 @@ fn headline(told: &Told, machine: &impl Fn(&str) -> String) -> String {
     if notice.reason == Reason::UpdateAvailable {
         let version = notice.version.as_deref().unwrap_or_default();
         return tr!("Vela {} 可以更新", version);
+    }
+    if notice.reason == Reason::FreezeDone {
+        return tr!("可以合盖了");
     }
     let whose = if notice.category == Category::Instances {
         machine(&told.instance)
@@ -170,7 +177,8 @@ fn matter(told: &Told) -> String {
         Reason::ProviderSwitched => tr!("已接替处理请求"),
         Reason::InstanceUnreachable => tr!("已连不上 5 分钟"),
         Reason::InstanceRefused => tr!("已停止自动重连"),
-        Reason::UpdateAvailable | Reason::Unknown => String::new(),
+        Reason::StillFrozen => tr!("仍在冻结，有请求在等"),
+        Reason::UpdateAvailable | Reason::FreezeDone | Reason::Unknown => String::new(),
     }
 }
 /// What is well again.
@@ -293,6 +301,14 @@ fn body(told: &Told) -> Vec<String> {
             "点击侧栏的“更新到 v{}”即可安装",
             notice.version.as_deref().unwrap_or_default()
         )),
+        Reason::FreezeDone => {
+            lines.push(tr!("进行中的请求已全部收尾"));
+            lines.push(tr!("新请求会暂存，解冻后继续"));
+        }
+        Reason::StillFrozen => {
+            lines.push(tr!("有请求已等待 5 分钟"));
+            lines.push(tr!("请在总览解冻，或设置恢复时间"));
+        }
         Reason::Unknown => {}
     }
     if now_secs().saturating_sub(notice.at) > LATE {

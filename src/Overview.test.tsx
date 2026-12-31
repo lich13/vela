@@ -479,7 +479,7 @@ describe("the freeze of a platform", () => {
     const codex = await row("Codex");
     expect(await codex.findByText("等待收尾 · 暂存 3")).toBeInTheDocument();
     expect(codex.getByText("等待响应 1 · 传输中 1")).toBeInTheDocument();
-    expect(codex.getByRole("button", { name: "解冻" })).toBeDisabled();
+    expect(codex.getByRole("button", { name: "解冻" })).toBeEnabled();
     expect(codex.queryByRole("button", { name: "定时恢复" })).toBeNull();
     act(() =>
       mock.listeners.get("gateway-freeze")?.(codexFreeze({ frozen: true })),

@@ -49,6 +49,8 @@ pub(crate) enum Category {
     /// Of the desktop's own making.
     Instances,
     Updates,
+    /// What the user froze here, which they are always told of.
+    Freeze,
     /// One a newer Vela tells of.
     #[serde(other)]
     Unknown,
@@ -87,6 +89,10 @@ pub(crate) enum Reason {
     InstanceUnreachable,
     InstanceRefused,
     UpdateAvailable,
+    /// What was under way has ended, and the machine may sleep.
+    FreezeDone,
+    /// A request has waited for the thaw for long.
+    StillFrozen,
     #[serde(other)]
     Unknown,
 }
@@ -106,6 +112,7 @@ impl Reason {
             Self::ThreadHandedOver | Self::ProviderSwitched => Category::Routing,
             Self::InstanceUnreachable | Self::InstanceRefused => Category::Instances,
             Self::UpdateAvailable => Category::Updates,
+            Self::FreezeDone | Self::StillFrozen => Category::Freeze,
             Self::Unknown => Category::Unknown,
         }
     }

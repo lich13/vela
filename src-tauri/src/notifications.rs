@@ -4,6 +4,7 @@
 use crate::{
     core::{NoticePreferences, Preferences},
     errors::code,
+    gateway::ClientId,
     instances::{self, LOCAL},
     main_window,
     notice::{Notice, Reason, Sent, Since},
@@ -61,12 +62,13 @@ pub struct State {
 pub(crate) struct Target {
     pub instance: String,
     pub page: Page,
-    pub client_id: Option<crate::gateway::ClientId>,
+    pub client_id: Option<ClientId>,
     pub provider_id: Option<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Page {
+    Overview,
     Gateway,
     Logs,
     Accounts,
@@ -229,6 +231,12 @@ pub(crate) fn update_available(app: &tauri::AppHandle, version: &str) {
         version: Some(version.to_owned()),
         ..Notice::new(Reason::UpdateAvailable, None)
     };
+    let run = String::new();
+    hear(app, LOCAL, Sent { run, notice });
+}
+/// Something of the freeze of this machine's own requests.
+pub(crate) fn of_freeze(app: &tauri::AppHandle, reason: Reason, platform: Option<ClientId>) {
+    let notice = Notice::new(reason, platform);
     let run = String::new();
     hear(app, LOCAL, Sent { run, notice });
 }

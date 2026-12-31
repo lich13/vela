@@ -419,7 +419,7 @@ export default function Platform({
       </MenuItem>
       <MenuLine />
       <MenuItem
-        disabled={!freeze || control.busy || draining || offline}
+        disabled={!freeze || control.busy || offline}
         onPick={() => setFrozen(!freeze!.frozen)}
       >
         {freeze?.frozen ? tr`解冻` : tr`冻结`}
@@ -485,13 +485,11 @@ export default function Platform({
         <button
           type="button"
           className="secondary compact"
-          disabled={!freeze || control.busy || draining || offline}
+          disabled={!freeze || control.busy || offline}
           title={
-            draining
-              ? tr`进行中的请求收尾后才能解冻`
-              : freeze?.frozen
-                ? tr`恢复 ${name} 的请求`
-                : tr`暂存 ${name} 的新请求，等进行中的请求收尾`
+            freeze?.frozen
+              ? tr`恢复 ${name} 的请求`
+              : tr`暂存 ${name} 的新请求，等进行中的请求收尾`
           }
           onClick={() => setFrozen(!freeze!.frozen)}
         >

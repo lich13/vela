@@ -234,7 +234,10 @@ impl Book {
             let rested = notice.count == 1
                 && match reason {
                     // Each is news of its own, and so is each version.
-                    Reason::ThreadHandedOver | Reason::ProviderSwitched => true,
+                    Reason::ThreadHandedOver
+                    | Reason::ProviderSwitched
+                    | Reason::FreezeDone
+                    | Reason::StillFrozen => true,
                     Reason::UpdateAvailable => entry.told.notice.version != notice.version,
                     Reason::RequestFailed | Reason::NoProvider => entry
                         .heard
@@ -336,6 +339,7 @@ fn wanted(notice: &Notice, rules: &NoticePreferences) -> bool {
         Category::Routing => rules.routing,
         Category::Instances => rules.instances,
         Category::Updates => rules.updates,
+        Category::Freeze => true,
         Category::Unknown => false,
     };
     kind && notice.reason != Reason::Unknown

@@ -126,6 +126,9 @@ pub struct ProviderCardModel {
     pub name: String,
     /// Its place among the queued providers that take ordinary requests.
     pub priority: Option<String>,
+    /// It answered last of those in the queue. An earlier version does not say.
+    #[serde(default)]
+    pub last_successful: bool,
     /// Queued to take only what it takes over from the others: it has no
     /// place among those and cannot be chosen.
     pub special_only: bool,
@@ -231,7 +234,7 @@ pub(crate) fn derive_freeze_card(view: Option<&freeze::View>) -> FreezeCardModel
         label: label.into(),
         button_label: button_label.into(),
         frozen,
-        disabled: view.is_none() || draining,
+        disabled: view.is_none(),
         stages,
         error: None,
     }
@@ -785,10 +788,10 @@ pub(crate) fn quota_tone(quota: Option<&QuotaView>, now_secs: u64) -> &'static s
         .or_else(|| primary.used.map(|u| u + rem).filter(|&s| s > 0.0));
     if let Some(total) = total {
         let ratio = rem / total;
-        if ratio <= 0.08 {
+        if ratio <= 0.1 {
             return "critical";
         }
-        if ratio <= 0.25 {
+        if ratio <= 0.2 {
             return "warn";
         }
         if ratio >= 0.6 {
@@ -1112,6 +1115,9 @@ pub(crate) fn derive_gateway_card(
             ProviderCardModel {
                 id: p.id.clone(),
                 name: p.name.clone(),
+                last_successful: view.mode == "auto"
+                    && priority.is_some()
+                    && view.last_successful.as_deref() == Some(p.id.as_str()),
                 priority,
                 special_only,
                 selected,
@@ -1195,8 +1201,28 @@ fn attach_first(view: &gateway::View) -> Option<&'static str> {
     (!view.running && !view.recovery_pending).then_some(name)
 }
 
+/// Whether an ordinary request could be sent to some provider now, of those
+/// `Store::routes_to` lets it go to. One that is only full has it wait a
+/// little, which is nothing to see to.
+fn served(view: &gateway::View) -> bool {
+    view.providers.iter().any(|p| {
+        let routed = if view.mode == "auto" {
+            p.queued
+        } else {
+            view.selected.as_deref() == Some(p.id.as_str())
+        };
+        routed && !p.special_only && p.health.available
+    })
+}
+
+/// How a gateway stands, what needs the user's hand before what runs.
 pub(crate) fn platform_state(view: &gateway::View) -> &'static str {
-    if view.error.is_some() || view.resume_error.is_some() || view.recovery_pending {
+    let on = view.running || view.pi_only;
+    if view.error.is_some()
+        || view.resume_error.is_some()
+        || view.recovery_pending
+        || on && !served(view)
+    {
         "attention"
     } else if view.running {
         "running"
@@ -1204,6 +1230,15 @@ pub(crate) fn platform_state(view: &gateway::View) -> &'static str {
         "piOnly"
     } else {
         "stopped"
+    }
+}
+
+/// The same of a platform whose requests may be held back by a freeze.
+pub(crate) fn held_state(state: &'static str, frozen: bool) -> &'static str {
+    if frozen && state != "attention" {
+        "frozen"
+    } else {
+        state
     }
 }
 
@@ -1315,9 +1350,10 @@ pub(crate) fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<Stri
     snapshot.platforms = ALL_CLIENTS
         .into_iter()
         .filter_map(|id| {
+            let frozen = rt.gateway.freeze_gate().is_frozen(id);
             Some(PlatformModel {
                 id: client_key(id),
-                state: state(id)?.to_owned(),
+                state: held_state(state(id)?, frozen).to_owned(),
             })
         })
         .collect();

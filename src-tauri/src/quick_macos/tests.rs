@@ -144,7 +144,7 @@ fn freeze_card_derives_tones_labels_and_nonzero_stages() {
     let draining = derive_freeze_card(Some(&v));
     assert_eq!(draining.tone, "yellow");
     assert_eq!(draining.label, "等待收尾");
-    assert!(draining.disabled);
+    assert!(!draining.disabled);
 
     v.total.draining = 0;
     let ready = derive_freeze_card(Some(&v));
@@ -464,10 +464,10 @@ fn quota_tone_tiers_and_gateway_power_switch_follow_their_thresholds() {
     for (remaining, tone) in [
         (60.0, "good"),
         (59.0, "normal"),
-        (26.0, "normal"),
-        (25.0, "warn"),
-        (9.0, "warn"),
-        (8.0, "critical"),
+        (21.0, "normal"),
+        (20.0, "warn"),
+        (11.0, "warn"),
+        (10.0, "critical"),
         (0.0, "critical"),
     ] {
         assert_eq!(
@@ -527,6 +527,7 @@ fn a_platform_says_how_it_stands_and_what_it_needs_before_it_can_run() {
         Snapshot::of(Ok(view), &freeze, &HashMap::new(), &none).attach_first
     };
     view.recovery_pending = false;
+    view.mode = "auto".into();
     for (client, name) in [
         (ClientId::Codex, None),
         (ClientId::Grok, Some("Grok")),
@@ -559,6 +560,51 @@ fn a_platform_says_how_it_stands_and_what_it_needs_before_it_can_run() {
     assert_eq!(platform_state(&view), "piOnly");
     view.resume_error = Some("fixture failure".into());
     assert_eq!(platform_state(&view), "attention");
+
+    // The one that answered last is marked while it has its turn.
+    let last = |view: &gateway::View| card(view).providers[0].last_successful;
+    assert!(!last(&view));
+    view.last_successful = Some("p1".into());
+    assert!(last(&view));
+    view.mode = "manual".into();
+    assert!(!last(&view));
+    view.mode = "auto".into();
+    view.providers[0].special_only = true;
+    assert!(!last(&view));
+    view.providers[0].special_only = false;
+    view.providers[0].queued = false;
+    assert!(!last(&view));
+    view.providers[0].queued = true;
+
+    // One that runs with nobody to send to is to be seen to as well.
+    view.resume_error = None;
+    view.providers[0].health.available = false;
+    assert_eq!(platform_state(&view), "attention");
+    view.providers.push(sample_provider("p2", "乙"));
+    view.providers[1].queued = false;
+    assert_eq!(platform_state(&view), "attention");
+    view.providers[1].queued = true;
+    view.providers[1].max_concurrency = 1;
+    view.providers[1].active_requests = 1;
+    view.providers[1].rpm_limited = true;
+    assert_eq!(platform_state(&view), "piOnly");
+    view.providers[1].special_only = true;
+    assert_eq!(platform_state(&view), "attention");
+    view.mode = "manual".into();
+    view.selected = Some("p2".into());
+    assert_eq!(platform_state(&view), "attention");
+    view.providers[1].special_only = false;
+    assert_eq!(platform_state(&view), "piOnly");
+    view.selected = None;
+    assert_eq!(platform_state(&view), "attention");
+    view.pi_only = false;
+    assert_eq!(platform_state(&view), "stopped");
+    // A freeze is told of before what runs, and after what is wrong.
+    assert_eq!(held_state("running", false), "running");
+    assert_eq!(held_state("running", true), "frozen");
+    assert_eq!(held_state("attention", true), "attention");
+    view.providers.truncate(1);
+    view.providers[0].health.available = true;
 
     // A reset is offered for what it clears, not for a queue that is full.
     let reset = |view: &gateway::View| card(view).providers[0].can_reset;
@@ -933,6 +979,8 @@ fn the_speed_card_reads_every_shown_client_and_all_of_them_together() {
     speed.total = rate("0", 0.0, true);
     assert!(!derive_speed_card(&speed, &ALL_CLIENTS).idle);
 
+    assert!(card.read);
+
     // Before anything was read every dial rests.
     let resting = derive_speed_card(&Speed::idle(0), &ALL_CLIENTS);
     assert!(resting.idle);
@@ -977,6 +1025,7 @@ fn a_servers_cards_are_shown_with_what_only_this_panel_knows() {
         cards.gateway.as_ref().unwrap().providers[0].can_reset,
         Some(false)
     );
+    assert!(!cards.gateway.as_ref().unwrap().providers[0].last_successful);
 
     let mut agy = server_answer();
     agy["gateway"]["clientId"] = json!("agy");
@@ -1001,6 +1050,86 @@ fn a_servers_cards_are_shown_with_what_only_this_panel_knows() {
     });
     let unread: Snapshot = serde_json::from_value(unread).unwrap();
     assert!(unread.gateway.is_none() && unread.resume_error.is_none());
+}
+
+#[test]
+fn a_servers_freeze_is_told_as_the_servers() {
+    let told = |frozen: bool, draining: usize| {
+        let gate = freeze::Gate::default();
+        gate.set(frozen).unwrap();
+        let mut view = gate.view();
+        view.total.draining = draining;
+        let mut card = derive_freeze_card(Some(&view));
+        // So an earlier version has it.
+        card.disabled = draining > 0;
+        let card = server_freeze(Some(&card), "example");
+        (card.tone, card.label, card.button_label, card.disabled)
+    };
+    let said = |tone: &str, label: &str, button: &str, disabled| {
+        (tone.into(), label.into(), button.into(), disabled)
+    };
+    assert_eq!(
+        told(false, 0),
+        said("green", "未冻结", "冻结 example", false)
+    );
+    assert_eq!(told(true, 0), said("ice", "已冻结", "解冻 example", false));
+    assert_eq!(
+        told(true, 1),
+        said("yellow", "等待收尾", "解冻 example", false)
+    );
+    let unread = server_freeze(None, "example");
+    assert_eq!(unread.button_label, "冻结 example");
+    assert!(unread.disabled);
+}
+
+#[test]
+fn a_long_wait_is_told_by_when_it_ends() {
+    let noon = Local.with_ymd_and_hms(2026, 12, 31, 12, 0, 0).unwrap();
+    let noon = noon.timestamp();
+    let told = |line: &str, now: i64| by_the_clock(line, now, &mut None);
+    for (line, said) in [
+        (
+            "熔断 · 额度已耗尽 · 等待121秒",
+            "熔断 · 额度已耗尽 · 等待至 12:02",
+        ),
+        ("限流 429 · 等待120秒", "限流 429 · 等待120秒"),
+        (
+            "临时限流 · 原供应商等待3600秒 · 正在核验额度",
+            "临时限流 · 原供应商等待至 13:00 · 正在核验额度",
+        ),
+        (
+            "单供应商保护 · 冷却43200秒",
+            "单供应商保护 · 冷却至 01/01 00:00",
+        ),
+        ("WS 断开 · 重连500秒", "WS 断开 · 重连500秒"),
+        (
+            "熔断 · 首字超时 · 待请求探测",
+            "熔断 · 首字超时 · 待请求探测",
+        ),
+    ] {
+        assert_eq!(told(line, noon), said);
+    }
+    // Read a moment later it still ends when it did, unless it was put off.
+    let mut last = None;
+    assert_eq!(
+        by_the_clock("等待180秒", noon - 1, &mut last),
+        "等待至 12:02"
+    );
+    assert_eq!(by_the_clock("等待180秒", noon, &mut last), "等待至 12:02");
+    assert_eq!(
+        by_the_clock("等待180秒", noon + 60, &mut last),
+        "等待至 12:04"
+    );
+
+    let mut answer = server_answer();
+    answer["gateway"]["providers"][0]["runtimeAlert"] = json!("熔断 · 等待7200秒");
+    let mut cards: Snapshot = serde_json::from_value(answer).unwrap();
+    let mut ends = HashMap::new();
+    tell_ends(cards.gateway.as_mut(), &mut ends);
+    let gateway = cards.gateway.unwrap();
+    let alert = gateway.providers[0].runtime_alert.as_deref().unwrap();
+    assert!(alert.starts_with("熔断 · 等待至 "), "{alert}");
+    assert!(ends.contains_key("p1"));
 }
 
 /// What a server of v0.65.0 answers.

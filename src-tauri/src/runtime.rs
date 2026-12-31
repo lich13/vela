@@ -133,6 +133,50 @@ pub(crate) trait Sink: Send + Sync + 'static {
     }
     /// Runs once per polling round, for upkeep the host does at that pace.
     fn tick(&self) {}
+    /// A request of `client` has waited for the thaw for long, which is worth
+    /// telling a user who is at the machine.
+    fn still_frozen(&self, _client: gateway::ClientId) {}
+}
+
+/// Tells of the freeze as it changes, ends it where a time was set for that,
+/// and has the user reminded of one that holds a request for long.
+fn watch_freeze(
+    freeze: gateway::freeze::Gate,
+    sink: Arc<dyn Sink>,
+) -> impl std::future::Future<Output = ()> {
+    let mut changes = freeze.subscribe();
+    let mut was_frozen = false;
+    async move {
+        loop {
+            let resume = freeze.next_resume();
+            let reminder = freeze.next_reminder();
+            tokio::select! {
+                changed = changes.changed() => if changed.is_err() { break; },
+                _ = async {
+                    if let Some(at) = resume {
+                        let delay = at.saturating_sub(usage::model::now()).max(0) as u64;
+                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    } else { std::future::pending::<()>().await; }
+                } => {},
+                _ = async {
+                    if let Some(at) = reminder {
+                        tokio::time::sleep_until(at).await;
+                    } else { std::future::pending::<()>().await; }
+                } => {
+                    for client in freeze.take_reminders() {
+                        sink.still_frozen(client);
+                    }
+                    continue;
+                },
+            }
+            freeze.resume_due(usage::model::now());
+            let has_frozen = freeze.has_frozen();
+            if sink.attentive() || has_frozen || was_frozen {
+                sink.emit(Event::Freeze(&freeze.view()));
+            }
+            was_frozen = has_frozen;
+        }
+    }
 }
 
 /// The sink of a run nobody watches.
@@ -326,32 +370,7 @@ impl Runtime {
         for gateway in self.gateways() {
             gateway.report_diagnostics();
         }
-        {
-            let freeze = self.gateway.freeze_gate();
-            let mut freeze_events = freeze.subscribe();
-            let sink = self.sink.clone();
-            tokio::spawn(async move {
-                let mut was_frozen = false;
-                loop {
-                    let next = freeze.next_resume();
-                    tokio::select! {
-                        changed = freeze_events.changed() => if changed.is_err() { break; },
-                        _ = async {
-                            if let Some(at) = next {
-                                let delay = at.saturating_sub(usage::model::now()).max(0) as u64;
-                                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                            } else { std::future::pending::<()>().await; }
-                        } => {},
-                    }
-                    freeze.resume_due(usage::model::now());
-                    let has_frozen = freeze.has_frozen();
-                    if sink.attentive() || has_frozen || was_frozen {
-                        sink.emit(Event::Freeze(&freeze.view()));
-                    }
-                    was_frozen = has_frozen;
-                }
-            });
-        }
+        tokio::spawn(watch_freeze(self.gateway.freeze_gate(), self.sink.clone()));
         for probe_gateway in self.gateways() {
             let mut probe_freeze = probe_gateway.freeze_gate().subscribe_control();
             tokio::spawn(async move {
@@ -1757,6 +1776,55 @@ mod poll_tests {
         }
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].notice.reason, Reason::ConfigTaken);
+    }
+
+    use gateway::ClientId;
+    /// Keeps whose freeze the user is to be reminded of.
+    #[derive(Default)]
+    struct Reminded(parking_lot::Mutex<Vec<ClientId>>);
+    impl Sink for Reminded {
+        fn emit(&self, _event: Event<'_>) {}
+        fn attentive(&self) -> bool {
+            false
+        }
+        fn still_frozen(&self, client: ClientId) {
+            self.0.lock().push(client);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_user_is_reminded_of_a_freeze_that_holds_a_request() {
+        let minutes = |n: u64| tokio::time::sleep(Duration::from_secs(n * 60));
+        let gate = gateway::freeze::Gate::default();
+        let sink = Arc::new(Reminded::default());
+        tokio::spawn(watch_freeze(gate.clone(), sink.clone()));
+        let hold = |client| {
+            let held = gate.request(client);
+            held.waiting();
+            held
+        };
+        gate.set(true).unwrap();
+        minutes(10).await;
+        // The one goes on by itself, the other was given up in time.
+        let _scheduled = hold(ClientId::Claude);
+        let later = usage::model::now() + 3_600_000;
+        gate.schedule(ClientId::Claude, Some(later), 0).unwrap();
+        let cancelled = hold(ClientId::Grok);
+        let _held = hold(ClientId::Codex);
+        minutes(4).await;
+        drop(cancelled);
+        assert!(sink.0.lock().is_empty());
+        minutes(2).await;
+        assert_eq!(*sink.0.lock(), [ClientId::Codex]);
+        minutes(30).await;
+        assert_eq!(*sink.0.lock(), [ClientId::Codex]);
+        // Thawed in time.
+        gate.set(false).unwrap();
+        gate.set(true).unwrap();
+        minutes(4).await;
+        gate.set(false).unwrap();
+        minutes(10).await;
+        assert_eq!(*sink.0.lock(), [ClientId::Codex]);
     }
 
     /// Has a usage store hold its reading as soon as Antigravity's accounts

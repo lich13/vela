@@ -22,13 +22,6 @@ import type {
   ProviderQuota,
 } from "./types";
 
-/** Whether anything of its settings is other than a new provider has it. */
-export const tuned = (p: Provider) =>
-  p.handoffAfterCompaction ||
-  p.takeNewThreads ||
-  p.maxConcurrency > 0 ||
-  p.maxRpm > 0;
-
 /** A provider's row: what is read at a glance, and its settings once opened. */
 export default function QuickProvider({
   provider: p,
@@ -82,6 +75,7 @@ export default function QuickProvider({
   const selected = gateway.selected === p.id;
   const handoff = providerHandoffStatus(p, gateway);
   const fault = providerRuntimeStatus(p, gateway);
+  const last = gateway.lastSuccessful === p.id;
   // In automatic mode a provider is put to use by being queued, and one kept
   // for what it takes over is in either mode; in manual mode one of the others
   // is chosen.
@@ -109,6 +103,11 @@ export default function QuickProvider({
       >
         {by === "queue" ? queueing : says}
       </MenuItem>
+      {auto && !p.specialOnly && (
+        <MenuItem onPick={() => use("select")}>
+          {tr`只用这家（切到手动）`}
+        </MenuItem>
+      )}
       <MenuLine />
       <MenuItem disabled={place === 0} onPick={() => move(0)}>
         {tr`移到最前`}
@@ -163,7 +162,15 @@ export default function QuickProvider({
         {handle}
         <span className="quick-place">
           {auto
-            ? priority && <span className="quick-priority">P{priority}</span>
+            ? priority && (
+                <span
+                  className="quick-priority"
+                  data-last={last}
+                  title={last ? tr`最近成功` : undefined}
+                >
+                  P{priority}
+                </span>
+              )
             : selected && <Check size={13} />}
         </span>
         <span className="provider-title" title={p.name}>
