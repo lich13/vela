@@ -128,12 +128,6 @@
 .usage-told {
   flex: none;
   margin: 0 var(--page) 8px;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-.usage-told.form-error {
-  color: var(--error);
 }
 
 /* --- What scrolls. */
