@@ -366,6 +366,67 @@ async fn held_requests_share_one_probe_and_a_resend_is_held_again() {
     }
 }
 
+/// The address of a provider was changed while a request waited for the one
+/// before: neither that one's return nor its last request going ends the
+/// wait for the other.
+#[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "a refused loopback connection takes Windows about two seconds, which these timings do not allow for"
+)]
+async fn a_provider_waited_for_at_two_addresses_is_waited_for_until_neither_is() {
+    for back in [false, true] {
+        let (before, after) = (free_port(), free_port());
+        let (f, _dir, _changes) = fixture(before, true, true).await;
+        let first = send(&f);
+        held(&f, 1).await;
+        let view = f.gateway.view();
+        let id = &view.providers[0].id;
+        f.edit(form(serde_json::json!({
+            "id": id,
+            "baseUrl": format!("http://127.0.0.1:{after}/v1"),
+            "token": "",
+        })));
+        let second = send(&f);
+        held(&f, 2).await;
+        let links = &f.gateway.0.links;
+        let down = |port| links.down(&format!("{id}\nhttp://127.0.0.1:{port}/v1"));
+        assert!(down(before) && down(after));
+        let server = if back {
+            Some(upstream(before, Arc::default(), false).await)
+        } else {
+            // Sent again, it goes to the address there is now.
+            assert!(f.gateway.cancel_wait(&view.pending_requests[0].request_id));
+            None
+        };
+        tokio::time::timeout(LONG, async {
+            while down(before) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first address was still waited for");
+        // Long enough for its end to have been told.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(down(after) && stands(&f), "{back}");
+        f.stop().await;
+        first.await.unwrap();
+        second.await.unwrap();
+        released(&f).await;
+        tokio::time::timeout(LONG, async {
+            while stands(&f) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the outage was still to be told of");
+        assert_eq!(told(&f.gateway), []);
+        if let Some(server) = server {
+            server.abort();
+        }
+    }
+}
+
 fn freeze(f: &Fixture, frozen: bool) {
     f.gateway
         .freeze_gate()

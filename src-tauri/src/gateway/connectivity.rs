@@ -56,6 +56,15 @@ impl Links {
             .get(key)
             .is_some_and(|entry| *entry.link.borrow() == Link::Down)
     }
+    /// Whether a request is held on an endpoint of the provider `id`, which
+    /// may have several.
+    fn held(&self, id: &str) -> bool {
+        let of_provider = format!("{id}\n");
+        let entries = self.0.entries.lock();
+        entries
+            .iter()
+            .any(|(key, entry)| key.starts_with(&of_provider) && entry.held.load(Ordering::SeqCst))
+    }
     /// Wakes whenever `down` may answer differently. Watchers use this
     /// instead of an endpoint's own link, whose receivers keep its probe alive.
     pub fn subscribe(&self) -> watch::Receiver<()> {
@@ -253,6 +262,7 @@ async fn probe(
                             Reason::NetworkRestored,
                             Action::RetryingSame,
                         );
+                        still_held(&gateway, &route);
                     }
                     return;
                 }
@@ -319,17 +329,32 @@ async fn reachable(route: &Route) -> bool {
     )
 }
 
-/// The last request held here went without its network coming back.
+/// The last request held here went without its network coming back. That is
+/// no end of it for those held on another endpoint of the provider.
 fn released(gateway: &Gateway, route: &Route) {
+    if gateway.0.links.held(&route.provider.id) {
+        return;
+    }
     if let Some(events) = gateway.0.diagnostics.lock().as_ref() {
         events
             .notices()
             .released(route.client_id, &route.provider.id);
     }
 }
+/// The provider answers here, and where a request is held on another endpoint
+/// of it, that is to be told of all the same.
+fn still_held(gateway: &Gateway, route: &Route) {
+    if !gateway.0.links.held(&route.provider.id) {
+        return;
+    }
+    if let Some(events) = gateway.0.diagnostics.lock().as_ref() {
+        let held = record(route, Reason::NetworkHold, Action::Waiting);
+        events.notices().follow(&held);
+    }
+}
 
-fn report(gateway: &Gateway, route: &Route, reason: Reason, action: Action) {
-    let record = Record::new(
+fn record(route: &Route, reason: Reason, action: Action) -> Record {
+    Record::new(
         Some(route.client_id),
         Some(&route.provider.id),
         None,
@@ -337,8 +362,10 @@ fn report(gateway: &Gateway, route: &Route, reason: Reason, action: Action) {
         action,
         None,
         None,
-    );
+    )
+}
+fn report(gateway: &Gateway, route: &Route, reason: Reason, action: Action) {
     if let Some(events) = gateway.0.diagnostics.lock().as_ref() {
-        events.emit(record);
+        events.emit(record(route, reason, action));
     }
 }
