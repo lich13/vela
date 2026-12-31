@@ -437,10 +437,14 @@ export function trendPreview(f: UsageFilter, split: TrendSplit): UsageTrend {
         .sort((a, b) => a[0] - b[0]),
     }))
     .sort((a, b) => Number(b.totals.cost) - Number(a.totals.cost));
-  const before =
+  // As the instance does: the same hours of the day before, of a day at most.
+  const span: [number, number] | undefined =
     f.start == null
-      ? []
-      : selected({ ...f, start: f.start - (end - f.start), end: f.start - hour });
+      ? undefined
+      : end - f.start <= 24 * hour
+        ? [f.start - 24 * hour, end - 24 * hour]
+        : [2 * f.start - end, f.start - hour];
+  const before = span ? selected({ ...f, start: span[0], end: span[1] }) : [];
   return {
     unit,
     slots,
@@ -448,6 +452,7 @@ export function trendPreview(f: UsageFilter, split: TrendSplit): UsageTrend {
     totals: sum(of),
     series,
     previous: before.length ? sum(before) : null,
+    ...(before.length > 0 && { previousSpan: span }),
     detailSince: keptSince(),
     archived: sum(of.filter((cell) => cell.at < keptSince())).requests,
   };

@@ -131,6 +131,6 @@ it.each([
 it("charges a failure nothing and gives it no reason to", () => {
   show({ operation: "asr", status: 502, outcome: "failure", price: null });
 
-  expect(screen.getByText("没有可计费的用量")).toBeInTheDocument();
+  expect(screen.queryByText("费用")).not.toBeInTheDocument();
   expect(screen.queryByText(/未定价/)).not.toBeInTheDocument();
 });

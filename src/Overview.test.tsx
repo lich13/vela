@@ -159,17 +159,23 @@ describe("today", () => {
     const user = userEvent.setup();
     show();
     const today = await region("今日用量");
-    expect(await today.findByText("$1.5000")).toBeInTheDocument();
+    // As the usage page writes it, and what is not in it.
+    expect(await today.findByText("$1.50")).toBeInTheDocument();
     expect(today.getByText("10K")).toBeInTheDocument();
     expect(today.getByText("75.0%")).toBeInTheDocument();
     expect(today.getByText("0.50s")).toBeInTheDocument();
     expect(await today.findByText("$2.50/h")).toBeInTheDocument();
     const { filter } = calls("get_usage_dashboard")[0][1];
     expect(filter.start).toBe(new Date(filter.end).setHours(0, 0, 0, 0));
-    await user.click(today.getByRole("button"));
+    await user.click(today.getByRole("button", { name: /今日费用/ }));
     expect(go).toHaveBeenCalledWith({
       page: "usage",
       of: { clientId: null, providerId: null },
+    });
+    await user.click(today.getByRole("button", { name: "未定价 12" }));
+    expect(go).toHaveBeenLastCalledWith({
+      page: "usage",
+      of: { clientId: null, providerId: null, unpriced: true },
     });
   });
 });

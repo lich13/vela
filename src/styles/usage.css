@@ -51,6 +51,16 @@
   color: var(--muted);
 }
 
+.usage-time-button.is-set {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.usage-time-button.is-set > svg {
+  color: inherit;
+}
+
 /* --- What the page is narrowed to: quiet until something is chosen. */
 .usage-filters {
   display: flex;

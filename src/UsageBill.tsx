@@ -6,7 +6,7 @@ import { command } from "./bridge";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
 import { localSecond } from "./usage-format";
-import type { BillExport } from "./usage-types";
+import { billed, type BillExport } from "./usage-types";
 
 export function billTime(value: string, bound: "start" | "end" = "start") {
   const trimmed = value.trim().replace(" ", "T");
@@ -25,17 +25,14 @@ export default function UsageBill({
   close,
   saved,
 }: {
-  /** The platform the page is narrowed to, if it is. */
+  /** The platform the page is narrowed to, if it is: one that has a bill. */
   client?: string;
   start?: number;
   end?: number;
   close: () => void;
   saved: (result: BillExport) => void;
 }) {
-  const [clients, setClients] = useState(() =>
-    // The others have no bill of their own to export.
-    client && ["claude", "antigravity", "pi"].includes(client) ? client : "all",
-  );
+  const [clients, setClients] = useState(client || "all");
   const [from, setFrom] = useState(localSecond(start ?? 0));
   const [to, setTo] = useState(localSecond(end ?? Date.now()));
   const [clean, setClean] = useState(false);
@@ -65,7 +62,7 @@ export default function UsageBill({
               request: {
                 clients:
                   clients === "all"
-                    ? ["claude", "antigravity", "pi"]
+                    ? billed
                     : clients === "both"
                       ? ["claude", "antigravity"]
                       : [clients],

@@ -4,7 +4,7 @@ import { X } from "lucide-react";
 import { OPERATION_LABELS } from "./usage-operations";
 import { slotName } from "./usage-trend";
 import { clientName, ownEntryKey } from "./usage-types";
-import { unfiltered, type UsageView } from "./usage-view";
+import type { UsageView } from "./usage-view";
 
 const clients = ["codex", "claude", "antigravity", "grok", "dsh", "pi"];
 
@@ -39,6 +39,7 @@ function Filter({
 export default function UsageFilters({
   view,
   narrow,
+  clear,
   providers,
   providerName,
   models,
@@ -49,6 +50,8 @@ export default function UsageFilters({
 }: {
   view: UsageView;
   narrow: (next: Partial<UsageView>) => void;
+  /** Lets go of all of it and of the time, where there is any to let go. */
+  clear?: () => void;
   /** The providers the page can be narrowed to, by name. */
   providers: Record<string, string>;
   providerName: (id: string | null) => string;
@@ -63,12 +66,6 @@ export default function UsageFilters({
   // The curves know nothing of a request but its client and provider.
   const whole = tab !== "stability";
   const slot = whole ? view.slots.at(-1) : undefined;
-  const set =
-    client ||
-    provider ||
-    (whole && (model || operation || entryKey)) ||
-    (tab === "requests" && status) ||
-    slot;
   return (
     <div className="usage-filters" role="group" aria-label={tr`筛选`}>
       {slot && (
@@ -107,9 +104,9 @@ export default function UsageFilters({
             {name}
           </option>
         ))}
-        {/* The chart and the curves name every provider the records know: one
-            deleted since, and under Antigravity the agy gateway's, where the
-            choices are its accounts. Chosen there, it is a choice here. */}
+        {/* The page names every provider the records know: one deleted since,
+            and under Antigravity the agy gateway's, where the choices are its
+            accounts. Narrowed to from there, it is a choice here. */}
         {provider &&
           provider !== "session" &&
           !Object.hasOwn(providers, provider) && (
@@ -178,12 +175,8 @@ export default function UsageFilters({
           <option value="none">{tr`会话 / 无状态码`}</option>
         </Filter>
       )}
-      {set && (
-        <button
-          type="button"
-          className="text-button"
-          onClick={() => narrow({ ...unfiltered, slots: [] })}
-        >
+      {clear && (
+        <button type="button" className="text-button" onClick={clear}>
           {tr`清除筛选`}
         </button>
       )}

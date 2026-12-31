@@ -13,6 +13,7 @@ import {
   type Totals,
 } from "./usage-types";
 
+const DAY = 86_400_000;
 const share = (part: number | undefined, whole: number | undefined) =>
   whole ? (100 * (part ?? 0)) / whole : null;
 const percent = (value: number | null) =>
@@ -72,12 +73,15 @@ function Figure({
 export default function UsageFigures({
   totals: t,
   previous: p,
+  previousSpan,
   span,
   estimated,
 }: {
   totals?: Totals;
-  /** Over as long a time right before; null where nothing is known of it. */
+  /** Over as long a time before; null where nothing is known of it. */
   previous?: Totals | null;
+  /** From when to when that is; an older instance does not say. */
+  previousSpan?: [start: number, end: number];
   /** From when to when the figures are, for the one before to be told by. */
   span: { start?: number; end: number };
   /** An instance that does not price by the list prices alone. */
@@ -85,10 +89,15 @@ export default function UsageFigures({
 }) {
   const openPrices = useContext(OpenPrices);
   const known = p && p.requests > 0 ? p : null;
+  const [from, to] =
+    previousSpan ??
+    (span.start === undefined ? [] : [2 * span.start - span.end, span.start]);
   const earlier =
-    known && span.start !== undefined
-      ? tr`与上一段等长时间相比：${date(2 * span.start - span.end)} — ${date(span.start)}`
-      : undefined;
+    !known || from === undefined || to === undefined
+      ? undefined
+      : previousSpan && to - from <= DAY
+        ? tr`与前一天同时段相比：${date(from)} — ${date(to)}`
+        : tr`与上一段等长时间相比：${date(from)} — ${date(to)}`;
   const tokens = t ? tokenTotal(t.tokens) : null;
   const tokensBefore = known && tokenTotal(known.tokens);
   const cached = t ? cacheShare(t) : null;

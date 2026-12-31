@@ -26,7 +26,6 @@ import "./styles/usage-curves.css";
 export default function UsageCurvesPanel({
   curves,
   stale,
-  unread,
   unrecorded,
   selected,
   picked,
@@ -39,8 +38,6 @@ export default function UsageCurvesPanel({
   curves: UsageCurves | null;
   /** What is shown is of another time or client than the one being read. */
   stale: boolean;
-  /** There are none to show because reading them failed. */
-  unread: boolean;
   /** The gateway is not recording what it serves. */
   unrecorded: boolean;
   /** The provider the page is narrowed to, empty for none. */
@@ -50,10 +47,9 @@ export default function UsageCurvesPanel({
   /** The hosts whose providers are shown apart. */
   split: string[];
   name: (id: string) => string;
-  /** A row was chosen: which, and what the page's provider filter is with it. */
-  onSelect: (id: string, filter: string) => void;
+  onSelect: (id: string) => void;
   /** A host whose providers are from now on shown `apart`, or together again, and the row to go to. */
-  onPart: (host: string, apart: boolean, id: string, filter: string) => void;
+  onPart: (host: string, apart: boolean, id: string) => void;
   /** Of a row that is one provider the page can be narrowed to. */
   onMenu?: (event: MouseEvent, filter: string) => void;
 }) {
@@ -96,11 +92,7 @@ export default function UsageCurvesPanel({
     return best;
   }, [series]);
   if (!curves || !series)
-    return unread ? (
-      <div className="usage-empty" role="alert">
-        {tr`没有读到这段时间的稳定性`}
-      </div>
-    ) : (
+    return (
       <div className="usage-empty" aria-busy="true">
         {tr`正在读取…`}
       </div>
@@ -160,7 +152,7 @@ export default function UsageCurvesPanel({
                     type="button"
                     className="curve-pick"
                     aria-pressed={row.id === chosen?.id}
-                    onClick={() => onSelect(row.id, row.filter)}
+                    onClick={() => onSelect(row.id)}
                     onContextMenu={
                       row.filter ? (e) => onMenu?.(e, row.filter) : undefined
                     }
@@ -213,12 +205,7 @@ export default function UsageCurvesPanel({
                             chosen.members?.includes(provider.id),
                           )
                           .sort(byTrouble)[0];
-                        onPart(
-                          chosen.host as string,
-                          true,
-                          first?.id ?? "",
-                          first?.id ?? "",
-                        );
+                        onPart(chosen.host as string, true, first?.id ?? "");
                       }}
                     >
                       {tr`拆分`}
@@ -229,7 +216,7 @@ export default function UsageCurvesPanel({
                       type="button"
                       className="secondary compact"
                       onClick={() =>
-                        onPart(whole.host as string, false, whole.id, "")
+                        onPart(whole.host as string, false, whole.id)
                       }
                     >
                       {tr`合并同域`}

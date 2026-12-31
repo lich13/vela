@@ -12,6 +12,7 @@ import {
   type ClaudeCycle,
   type ClaudeCycles,
 } from "./usage-cycles";
+import { today } from "./usage-view";
 
 const ranges = [
   ["today", tr`今日`],
@@ -24,6 +25,18 @@ const ranges = [
 ];
 
 type Chosen = { range: string; from: string; to: string; live: boolean };
+
+/** A range of its own by its days, and by its times where it is not all of them. */
+function customBrief({ from, to, live }: Chosen) {
+  const whole = from.endsWith("T00:00") && (live || to.endsWith("T23:59"));
+  const day = (at: string) => at.slice(5, 10).replace("-", "/");
+  const clock = (at: string) => at.slice(11, 16);
+  const moment = (at: string) => (whole ? day(at) : `${day(at)} ${clock(at)}`);
+  if (live) return tr`${moment(from)} 起`;
+  if (from.slice(0, 10) !== to.slice(0, 10))
+    return `${moment(from)} – ${moment(to)}`;
+  return whole ? day(from) : `${moment(from)} – ${clock(to)}`;
+}
 
 /** When the page is of: a button that says so, and the menu under it. */
 export default function UsageTimeRange({
@@ -43,7 +56,7 @@ export default function UsageTimeRange({
       <button
         ref={button}
         type="button"
-        className="secondary usage-time-button"
+        className={`secondary usage-time-button${of.range === today.range ? "" : " is-set"}`}
         aria-label={tr`时间范围`}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -54,7 +67,9 @@ export default function UsageTimeRange({
         <span>
           {picked
             ? cycleBrief(picked)
-            : ranges.find(([id]) => id === of.range)?.[1]}
+            : of.range === "custom"
+              ? customBrief(of)
+              : ranges.find(([id]) => id === of.range)?.[1]}
         </span>
         <ChevronDown size={13} aria-hidden="true" />
       </button>

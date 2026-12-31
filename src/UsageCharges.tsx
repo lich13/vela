@@ -26,8 +26,6 @@ export default function UsageCharges({
     : reported != null
       ? tr`上游报价`
       : null;
-  if (!a.price && !unpriced(a) && !tokenTotal(a.tokens))
-    return <p className="muted">{tr`没有可计费的用量`}</p>;
   return (
     <>
       <table className="usage-charges" aria-label={tr`费用明细`}>

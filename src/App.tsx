@@ -588,6 +588,7 @@ function Shell({
     usage: () => (
       <Usage
         go={(to) => void go(to)}
+        notify={notify}
         onDirtyChange={draftChanged.usage}
         focus={focusUsage}
         consumed={() => setFocusUsage(null)}

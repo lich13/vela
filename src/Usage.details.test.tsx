@@ -316,6 +316,72 @@ describe("how it ended", () => {
   });
 });
 
+describe("a request that failed", () => {
+  it("says why before all else, and in the list that it did", async () => {
+    const drawer = await detailOf(
+      {
+        status: 502,
+        outcome: "failure",
+        errorCode: "CONNECT_TIMEOUT",
+        price: null,
+        tokens: { input: null, output: null, cacheRead: null, cacheWrite: null },
+        end: {
+          cause: "upstream_disconnected",
+          terminalReceived: false,
+          responseStarted: false,
+        },
+        transfer: transfer(),
+      },
+      { completed: false },
+    );
+    const terms = [...drawer.querySelectorAll("dt")].map((e) => e.textContent);
+    expect(terms.slice(0, 2)).toEqual(["错误码", "结束原因"]);
+    expect(terms.filter((term) => term === "错误码")).toHaveLength(1);
+    expect(detailValue(drawer, "错误码")).toHaveTextContent("CONNECT_TIMEOUT");
+    // It used nothing: there is no cost to tell of.
+    expect(within(drawer).queryByText("费用")).toBeNull();
+    expect(
+      [...document.querySelectorAll(".usage-log-notes .error")].map(
+        (e) => e.textContent,
+      ),
+    ).toEqual(["失败", "HTTP 502"]);
+  });
+
+  it("counts what an attempt waited from the end of the one before it", async () => {
+    records = [
+      request(
+        {},
+        {
+          attempts: [
+            usageAttempt({
+              id: "fixture-first",
+              status: 503,
+              outcome: "failure",
+              errorCode: "UPSTREAM_SERVICE_ERROR",
+              transfer: transfer({ endedAt: startedAt + 2_000 }),
+            }),
+            usageAttempt({
+              id: "fixture-second",
+              transfer: transfer({ sentAt: startedAt + 2_250 }),
+            }),
+          ],
+        },
+      ),
+    ];
+    await renderUsage();
+    const drawer = await openDetail();
+    expect(values(drawer, "排队").map((e) => e.textContent)).toEqual([
+      "0.250s",
+      "0.100s",
+    ]);
+    // Done in the end, it is no failure; what was tried before says why it was not.
+    expect(
+      within(drawer).getByText("错误码").closest("details"),
+    ).not.toBeNull();
+    expect(document.querySelector(".usage-log-notes .error")).toBeNull();
+  });
+});
+
 describe("what was carried", () => {
   it("shows transfer timestamps, byte counts, and timeout metadata in request details", async () => {
     const dialog = await detailOf({ transfer: transfer({ wsCloseCode: 1000 }) });
@@ -488,7 +554,8 @@ describe("what was not reported", () => {
         first_token: "not_applicable",
       },
     });
-    expect(within(drawer).getByText("没有可计费的用量")).toBeInTheDocument();
+    // Nothing was used, so nothing is said of what it cost.
+    expect(within(drawer).queryByText("费用")).not.toBeInTheDocument();
     for (const duration of values(drawer, "总耗时"))
       expect(duration).toHaveTextContent("0.000s");
     expect(

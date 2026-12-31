@@ -64,6 +64,11 @@ beforeEach(() => {
   });
 });
 
+/** Nothing is priced until all five prices are given. */
+const price = (each = "2") => {
+  for (const field of screen.getAllByRole("spinbutton"))
+    fireEvent.change(field, { target: { value: each } });
+};
 const ready = () =>
   waitFor(() =>
     expect(
@@ -200,6 +205,13 @@ it("defaults to today for every supplier and prices untimed cache writes at 5 mi
   });
   const before = Math.floor(Date.now() / 1000) * 1000;
   render(<UsageCostCalculator filter={{}} close={() => {}} />);
+  // No price is made up: each has to be given.
+  for (const field of screen.getAllByRole("spinbutton"))
+    expect(field).toHaveValue(null);
+  await user.click(screen.getByRole("button", { name: "计算" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("请填写全部单价");
+  expect(calls("get_usage_calculator_totals")).toEqual([]);
+  price();
   await user.click(screen.getByRole("button", { name: "计算" }));
   await screen.findByText("$5.685872");
   const [{ filter }] = calls("get_usage_calculator_totals").map(
@@ -228,6 +240,7 @@ it("reports a period without matching gateway usage and calculates nothing", asy
         : ([] as never),
   );
   render(<UsageCostCalculator filter={{}} close={() => {}} />);
+  price();
   await user.click(screen.getByRole("button", { name: "计算" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "所选周期没有符合条件的网关用量",
@@ -245,6 +258,7 @@ it("rejects a period that starts after it ends before asking for usage", async (
   fireEvent.change(screen.getByLabelText("结束"), {
     target: { value: "2026-01-02T00:00:00" },
   });
+  price();
   await user.click(screen.getByRole("button", { name: "计算" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "开始时间不能晚于结束时间",
@@ -263,6 +277,7 @@ it("keeps the inputs after a calculation failure and permits retry", async () =>
   const user = userEvent.setup();
   render(<UsageCostCalculator filter={{}} close={() => {}} />);
   await ready();
+  price();
   fireEvent.change(screen.getByLabelText("输入"), {
     target: { value: "3" },
   });
@@ -316,6 +331,7 @@ function handOutKeys() {
 }
 /** Calculates, and answers with the filter the usage was asked for with. */
 async function counted(user: ReturnType<typeof userEvent.setup>) {
+  price();
   await user.click(screen.getByRole("button", { name: "计算" }));
   await screen.findByText("$5.685872");
   const [, args] = calls("get_usage_calculator_totals").at(-1)!;
@@ -465,6 +481,7 @@ it("counts nothing under a key while the keys of the client shown cannot be read
   );
   await ready();
   expect(screen.queryByLabelText("Key")).toBeNull();
+  price();
   await user.click(screen.getByRole("button", { name: "计算" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "无法读取访问 Key，请重试",

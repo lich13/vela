@@ -239,12 +239,162 @@ it("goes from a row to its requests, those that were tried there too", async () 
     }),
   );
   expect(screen.getByLabelText("模型")).toHaveValue("model-cheap");
-  await user.click(screen.getByRole("button", { name: "清除筛选" }));
+  // None of them is listed: the way back is there as well as above.
+  expect(await screen.findByText("没有符合筛选条件的请求")).toBeInTheDocument();
+  await user.click(screen.getAllByRole("button", { name: "清除筛选" })[1]);
   await waitFor(() => expect(last("get_usage_logs").model).toBeUndefined());
   expect(last("get_usage_logs").anyAttempt).toBeUndefined();
   expect(
     screen.queryByRole("button", { name: "清除筛选" }),
   ).not.toBeInTheDocument();
+});
+
+it("splits by what is left to tell apart, and goes back to what was chosen", async () => {
+  const user = userEvent.setup();
+  sums.models = [group("model-dear")];
+  render(<Usage />);
+  await ready();
+  const splits = () =>
+    within(screen.getByRole("group", { name: "拆分方式" }))
+      .getAllByRole("button")
+      .map((one) => one.textContent);
+  await user.selectOptions(screen.getByLabelText("模型"), "model-dear");
+  await waitFor(() => expect(last("get_usage_trend").split).toBe("provider"));
+  expect(splits()).toEqual(["供应商", "平台"]);
+  await user.selectOptions(
+    screen.getByLabelText("供应商"),
+    "fixture-provider",
+  );
+  await waitFor(() => expect(last("get_usage_trend").split).toBe("client"));
+  await user.selectOptions(screen.getByLabelText("平台"), "codex");
+  await user.selectOptions(
+    screen.getByLabelText("供应商"),
+    "fixture-provider",
+  );
+  // One of each: there is what it comes to, and nothing to list.
+  await waitFor(() =>
+    expect(
+      screen.getByRole("group", { name: /^各时段的费用，按左右/ }),
+    ).toBeInTheDocument(),
+  );
+  expect(figure("费用（牌价）")).toHaveTextContent("$12.35");
+  expect(screen.queryByRole("group", { name: "拆分方式" })).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "清除筛选" }));
+  await waitFor(() => expect(last("get_usage_trend").split).toBe("model"));
+});
+
+it("says from when to when the figures before are, as the instance tells", async () => {
+  const at = (day: number, hour = 0) =>
+    new Date(2026, 9, day, hour).getTime();
+  trend = { previous: totals({ cost: "10" }), previousSpan: [at(7), at(7, 9)] };
+  const { unmount } = render(<Usage />);
+  await ready();
+  const was = () => within(figure("费用（牌价）")).getByText(/^上期/).title;
+  expect(was()).toBe(
+    "与前一天同时段相比：10/07 00:00:00 — 10/07 09:00:00",
+  );
+  unmount();
+  trend.previousSpan = [at(1), at(7)];
+  render(<Usage />);
+  await waitFor(() =>
+    expect(was()).toBe(
+      "与上一段等长时间相比：10/01 00:00:00 — 10/07 00:00:00",
+    ),
+  );
+});
+
+it("tells what the requests listed come to, unless they are of one status", async () => {
+  const user = userEvent.setup();
+  render(<Usage />);
+  await user.click(screen.getByRole("tab", { name: "请求" }));
+  expect(await screen.findByText("合计 $12.35")).toHaveAttribute(
+    "title",
+    "$12.34567",
+  );
+  await user.selectOptions(screen.getByLabelText("请求状态"), "5xx");
+  await waitFor(() => expect(last("get_usage_logs").status).toBe("5xx"));
+  expect(screen.queryByText(/^合计/)).not.toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("请求状态"), "");
+  sums = { ...sums, totals: totals({ unpriced: 3 }) };
+  await user.click(screen.getByRole("button", { name: "刷新用量" }));
+  expect(
+    await screen.findByText("合计 $12.35，另有 3 个未定价"),
+  ).toBeInTheDocument();
+});
+
+it("puts why nothing was read in the place of it, and reads it again from there", async () => {
+  const user = userEvent.setup();
+  const working = mock.command.getMockImplementation()!;
+  answer("get_usage_trend", () => {
+    throw { code: "IO", message: "用量库读取失败" };
+  });
+  render(<Usage />);
+  const failure = await screen.findByRole("alert");
+  expect(failure).toHaveTextContent("用量库读取失败");
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  mock.command.mockImplementation(working);
+  await user.click(within(failure).getByRole("button", { name: "重试" }));
+  await ready();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("opens on the prices that are missing where it is asked for them", async () => {
+  render(
+    <Usage
+      focus={{
+        clientId: null,
+        providerId: null,
+        unpriced: true,
+        sequence: 1,
+      }}
+    />,
+  );
+  expect(await screen.findByRole("tab", { name: "定价" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
+it("writes a range of its own by its dates, and lets go of it with the filters", async () => {
+  const user = userEvent.setup();
+  render(<Usage />);
+  await ready();
+  expect(screen.queryByRole("button", { name: "清除筛选" })).toBeNull();
+  const button = screen.getByRole("button", { name: "时间范围" });
+  const pick = async (from: string, to: string) => {
+    await user.click(button);
+    const range = within(
+      screen.getByRole("dialog", { name: "选择时间范围" }),
+    );
+    if (!range.queryByLabelText("开始时间"))
+      await user.click(range.getByRole("button", { name: "自定义" }));
+    const live = range.getByRole("checkbox", { name: "跟随当前" });
+    if ((live as HTMLInputElement).checked !== !to) await user.click(live);
+    fireEvent.change(range.getByLabelText("开始时间"), {
+      target: { value: from },
+    });
+    if (to)
+      fireEvent.change(range.getByLabelText("结束时间"), {
+        target: { value: to },
+      });
+    await user.click(range.getByRole("button", { name: "确定" }));
+  };
+  for (const [from, to, text] of [
+    ["2026-09-28T00:00", "2026-09-28T23:59", "09/28"],
+    ["2026-09-28T00:00", "2026-09-29T23:59", "09/28 – 09/29"],
+    ["2026-09-28T09:00", "2026-09-28T12:30", "09/28 09:00 – 12:30"],
+    ["2026-09-28T09:00", "2026-09-29T23:59", "09/28 09:00 – 09/29 23:59"],
+    ["2026-09-28T00:00", "", "09/28 起"],
+  ]) {
+    await pick(from, to);
+    expect(button).toHaveTextContent(text);
+    expect(button.textContent).toBe(text);
+  }
+  expect(button).toHaveClass("is-set");
+  await user.click(screen.getByRole("button", { name: "清除筛选" }));
+  expect(button).toHaveTextContent("今日");
+  expect(button).not.toHaveClass("is-set");
 });
 
 it("names what is on the page for what it is until it is split otherwise", async () => {

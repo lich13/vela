@@ -21,6 +21,7 @@ import {
   interruptionLabel,
   logTiming,
   measuredFirstToken,
+  metered,
 } from "./usage-log-columns";
 import { operationName } from "./usage-operations";
 import { numeric, type Attempt } from "./usage-types";
@@ -35,13 +36,15 @@ const noted = (text: string, note?: string | null) => (
 );
 
 /**
- * An attempt at a request: what it came to, when it was made and whom it was
- * sent to, and all else that is known of it folded away.
+ * An attempt at a request: why it failed, what it came to, when it was made
+ * and whom it was sent to, and all else that is known of it folded away.
  */
 export default function UsageAttempt({
   a,
   name,
   source,
+  failed,
+  after = 0,
   route = [],
   technical = [],
   children,
@@ -49,23 +52,42 @@ export default function UsageAttempt({
   a: Attempt;
   name: (id: string | null) => string;
   source: string;
+  failed: boolean;
+  /** When the attempt before it ended: it waited for nothing until then. */
+  after?: number;
   /** What is known of the request as a whole, to go with each. */
   route?: Fact[];
   technical?: Fact[];
   children?: ReactNode;
 }) {
   const named = a.responseModel ?? a.requestedModel;
+  const ended = endReason(a);
+  const why = facts(
+    a.errorCode != null && [tr`错误码`, a.errorCode],
+    ended && [tr`结束原因`, ended],
+  );
   return (
     <>
-      <h3>
-        {tr`费用`}
-        {named && a.price?.model && a.price.model !== named && (
-          <small>{tr`按 ${a.price.model} 计价`}</small>
-        )}
-      </h3>
-      <UsageCharges a={a} source={source} />
+      {failed && why.length > 0 && <Facts items={why} />}
+      {metered(a) && (
+        <>
+          <h3>
+            {tr`费用`}
+            {named && a.price?.model && a.price.model !== named && (
+              <small>{tr`按 ${a.price.model} 计价`}</small>
+            )}
+          </h3>
+          <UsageCharges a={a} source={source} />
+        </>
+      )}
       <h3>{tr`时间与路由`}</h3>
-      <Facts items={[...routeOf(a, name, source), ...route]} />
+      <Facts
+        items={[
+          ...routeOf(a, name, source, after),
+          ...(failed ? [] : why),
+          ...route,
+        ]}
+      />
       {children}
       <details>
         <summary>{tr`技术细节`}</summary>
@@ -122,6 +144,7 @@ function routeOf(
   a: Attempt,
   name: (id: string | null) => string,
   source: string,
+  after: number,
 ): Fact[] {
   const timing = logTiming(a, source);
   // A Claude Code or pi session file times each message from its request.
@@ -133,13 +156,18 @@ function routeOf(
   const generated = generationSpeed(a);
   const about = timing.estimated ? "≈" : "";
   const speedAsked = a.responseSpeed ?? a.requestedSpeed;
-  const ended = endReason(a);
+  const { receivedAt, sentAt } = a.transfer ?? {};
+  const waited =
+    receivedAt != null && sentAt != null
+      ? sentAt - Math.max(receivedAt, after)
+      : null;
   return facts(
     [
       tr`开始时间`,
       a.availability?.attempt_start !== "upstream_unreported" &&
         preciseDate(a.startedAt),
     ],
+    waited !== null && waited >= 0 && [tr`排队`, seconds(waited, 3)],
     [
       tr`首字`,
       first != null
@@ -193,8 +221,6 @@ function routeOf(
           ? tr`压缩`
           : tr`生成`),
     ],
-    a.errorCode != null && [tr`错误码`, a.errorCode],
-    ended && [tr`结束原因`, ended],
     a.routingDecision && [tr`线程调度`, routingReason(a.routingDecision)],
   );
 }

@@ -14,13 +14,13 @@ import OverviewQuota from "./OverviewQuota";
 import PageBar from "./PageBar";
 import { usePageRefresh } from "./page-refresh";
 import type { ClientId } from "./types";
+import { dollars } from "./usage-format";
 import { speedLabel, useUsageSpeed } from "./usage-speed";
 import {
   averageFirstToken,
   compact,
   firstTokenLabel,
   firstTokenTitle,
-  money,
   numeric,
   tokenTotal,
   type Totals,
@@ -59,7 +59,7 @@ function Today({ offline, go }: { offline: boolean; go: Go }) {
     ? (100 * (t.cacheReadEligible ?? 0)) / t.cacheInputEligible
     : null;
   const cells: [string, string | null, string?][] = [
-    [tr`今日费用`, t ? money(t.cost) : null, t?.cost],
+    [tr`今日费用`, t ? dollars(t.cost) : null, t && `$${t.cost}`],
     [
       tr`今日 Token`,
       t ? compact(tokenTotal(t.tokens)) : null,
@@ -82,24 +82,44 @@ function Today({ offline, go }: { offline: boolean; go: Go }) {
   ];
   return (
     <section aria-label={tr`今日用量`}>
-      <button
-        type="button"
-        className="group overview-today"
-        title={tr`打开用量页`}
-        onClick={() =>
-          go({ page: "usage", of: { clientId: null, providerId: null } })
-        }
-      >
-        {cells.map(([label, value, title]) => (
-          <span key={label} title={title}>
-            <small>{label}</small>
-            <strong>
-              {value ??
-                (error ? "—" : <span className="skeleton" aria-hidden="true" />)}
-            </strong>
-          </span>
-        ))}
-      </button>
+      <div className="group overview-today">
+        <button
+          type="button"
+          title={tr`打开用量页`}
+          onClick={() =>
+            go({ page: "usage", of: { clientId: null, providerId: null } })
+          }
+        >
+          {cells.map(([label, value, title]) => (
+            <span key={label} title={title}>
+              <small>{label}</small>
+              <strong>
+                {value ??
+                  (error ? (
+                    "—"
+                  ) : (
+                    <span className="skeleton" aria-hidden="true" />
+                  ))}
+              </strong>
+            </span>
+          ))}
+        </button>
+        {t && t.unpriced > 0 && (
+          <button
+            type="button"
+            className="text-button"
+            title={tr`打开定价`}
+            onClick={() =>
+              go({
+                page: "usage",
+                of: { clientId: null, providerId: null, unpriced: true },
+              })
+            }
+          >
+            {tr`未定价 ${numeric(t.unpriced)}`}
+          </button>
+        )}
+      </div>
       {error && !offline && (
         <p className="form-error" role="alert">
           {tr`今日用量读取失败：${error}`}

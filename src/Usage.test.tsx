@@ -1280,7 +1280,8 @@ it("refreshes state events without reusing an older state query", async () => {
 it.each(["sync", "export"])(
   "%s completion replaces an in-flight query for a fixed range",
   async (action) => {
-    render(<Usage />);
+    const notify = vi.fn();
+    render(<Usage notify={notify} />);
     await waitFor(() => expect(figure("Token")).toHaveTextContent("420"));
     await chooseRange("custom");
     await flush();
@@ -1322,7 +1323,7 @@ it.each(["sync", "export"])(
     );
     if (action === "sync")
       expect(calls("get_usage_state")).toHaveLength(stateReads);
-    else expect(screen.getByText("已导出 1 个请求、1 次尝试。")).toBeVisible();
+    else expect(notify).toHaveBeenCalledWith("已导出 1 个请求、1 次尝试。");
     await act(async () => {
       finish(usageTrend(using(999_999), "model"));
     });
@@ -1331,7 +1332,9 @@ it.each(["sync", "export"])(
 );
 
 it("reports export-only or export-and-clean summary based on bill cleanup checkbox", async () => {
-  await renderUsage();
+  const notify = vi.fn();
+  render(<Usage notify={notify} />);
+  await screen.findByRole("button", { name: "导出账单…" });
   answer("export_usage_bill", (args) => {
     const clean = Boolean(
       (args as { request?: { clean?: boolean } } | undefined)?.request?.clean,
@@ -1346,18 +1349,30 @@ it("reports export-only or export-and-clean summary based on bill cleanup checkb
   });
   fireEvent.click(screen.getByRole("button", { name: "导出账单…" }));
   fireEvent.click(screen.getByRole("button", { name: "开始导出" }));
-  expect(await screen.findByText("已导出 2 个请求、3 次尝试。")).toBeVisible();
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith("已导出 2 个请求、3 次尝试。"),
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "导出账单…" }));
   fireEvent.click(
     screen.getByRole("checkbox", { name: /删除历史记录用量/ }),
   );
   fireEvent.click(screen.getByRole("button", { name: "导出并清理" }));
-  expect(
-    await screen.findByText(
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith(
       "已导出 2 个请求、3 次尝试，清理 4 条已导出记录与对应统计，保留 1 条更新记录。",
     ),
-  ).toBeVisible();
+  );
+  // Of a platform that has none of its own there is no bill to export.
+  const bill = () => screen.getByRole("button", { name: "导出账单…" });
+  expect(bill()).toBeEnabled();
+  fireEvent.change(screen.getByLabelText("平台"), {
+    target: { value: "codex" },
+  });
+  expect(bill()).toBeDisabled();
+  expect(bill()).toHaveAttribute("title", "此平台没有可导出的账单");
+  fireEvent.change(screen.getByLabelText("平台"), { target: { value: "pi" } });
+  expect(bill()).toBeEnabled();
 });
 
 it("reads what the page shows again as the prices change", async () => {

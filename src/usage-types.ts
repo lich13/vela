@@ -521,10 +521,13 @@ export type UsageTrend = {
   /** The costliest first. */
   series: TrendSeries[];
   /**
-   * The same filter over as long a time right before. Null where the filter
+   * The same filter over the same hours of the day before, or over as long a
+   * time right before where it is of more than a day. Null where the filter
    * has no beginning, or nothing is known of then.
    */
   previous: Totals | null;
+  /** From when to when that is. */
+  previousSpan?: [start: number, end: number];
   detailSince: number;
   /** Requests that are counted but no longer kept one by one: no list has them. */
   archived: number;
@@ -831,6 +834,8 @@ export function money(cost: string | null | undefined): string {
     maximumFractionDigits: 4,
   })}`;
 }
+/** The platforms whose usage is in the bills that can be exported. */
+export const billed = ["claude", "antigravity", "pi"];
 /** True when nothing in the bucket could be priced, so its cost says nothing. */
 export const allUnpriced = (
   costUsd: string,

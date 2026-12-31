@@ -69,13 +69,13 @@ it("exports the selected clients without deleting history by default and cleans 
     },
   });
 });
-it("starts on the platform the page is narrowed to, where that has a bill", () => {
+it("starts on the platform the page is narrowed to, and on all without one", () => {
   const bill = (client: string) => (
     <UsageBill key={client} client={client} close={vi.fn()} saved={vi.fn()} />
   );
   const { rerender } = render(bill("claude"));
   expect(screen.getByLabelText("客户端")).toHaveValue("claude");
-  rerender(bill("codex"));
+  rerender(bill(""));
   expect(screen.getByLabelText("客户端")).toHaveValue("all");
 });
 it("preserves the dialog after native cancellation or failed save", async () => {

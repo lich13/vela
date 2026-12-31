@@ -284,7 +284,8 @@ describe("time ranges", () => {
       page: 1,
     });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(dateButton).toHaveTextContent("自定义");
+    expect(dateButton).toHaveTextContent("10/01 00:00 – 10/02 00:00");
+    expect(dateButton).toHaveClass("is-set");
     expect(dateButton).toHaveFocus();
 
     // Times go by the minute: the last one of a day is the whole of it.
