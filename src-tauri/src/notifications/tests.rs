@@ -99,6 +99,50 @@ async fn what_the_system_did_not_take_is_told_again_when_next_met_with() {
     assert!(found().is_none());
 }
 
+/// What is over by the time the system would take it is not told of, and has
+/// no end to tell of either.
+#[tokio::test(start_paused = true)]
+async fn what_ends_while_the_system_is_asked_is_left_out() {
+    let desk = Desk::default();
+    *desk.rules.lock() = Some(NoticePreferences::default());
+    let hear = |reason, state| {
+        let run = String::new();
+        let notice = Notice {
+            state,
+            ..Notice::new(reason, Some(ClientId::Codex))
+        };
+        desk.hear(LOCAL, Sent { run, notice });
+    };
+    let rejected = |state| hear(Reason::KeyRejected, state);
+    let four = [
+        Reason::RequestFailed,
+        Reason::KeyRejected,
+        Reason::ConfigTaken,
+        Reason::LoginExpired,
+    ];
+    for reason in four {
+        hear(reason, notice::State::Raised);
+    }
+    let post = take(&desk).unwrap();
+    assert_eq!(post.told.len(), 4);
+    rejected(notice::State::Cleared);
+    let last = deliver(&desk, post, |_| std::future::ready(Ok(())));
+    assert_eq!(last.await.unwrap().0.told.len(), 3);
+    assert!(take(&desk).is_none());
+
+    // Neither is it told to be well again where it no longer is.
+    rejected(notice::State::Raised);
+    take(&desk).unwrap();
+    rejected(notice::State::Cleared);
+    let over = take(&desk).unwrap();
+    rejected(notice::State::Raised);
+    let last = deliver(&desk, over, |_| -> std::future::Ready<_> {
+        unreachable!("it has begun again")
+    });
+    assert!(last.await.is_none());
+    assert_eq!(take(&desk).unwrap().loudness, Loudness::Sound);
+}
+
 /// Whichever way a freeze came to be told of, its end takes back what the
 /// system has not taken by then.
 #[tokio::test(start_paused = true)]

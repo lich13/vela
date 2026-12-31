@@ -392,11 +392,11 @@ async fn show(app: &tauri::AppHandle, desk: &Desk, post: Post) {
     delivered(app, &result);
 }
 /// Hands `post` over until the system takes it, each time without what the
-/// user has turned off by then, or thawed. What was handed over last and how that went,
-/// or `None` where nothing of it was left to be.
+/// user has turned off by then, or what is no longer so. What was handed over
+/// last and how that went, or `None` where nothing of it was left to be.
 async fn deliver<F: Future<Output = Result<()>>>(
     desk: &Desk,
-    post: Post,
+    mut post: Post,
     hand_over: impl Fn(&Post) -> F,
 ) -> Option<(Post, Result<()>)> {
     let quiet = post.loudness == Loudness::Quiet;
@@ -414,7 +414,11 @@ async fn deliver<F: Future<Output = Result<()>>>(
             break;
         }
     }
-    if !quiet && !matches!(last, Some((_, Ok(())))) {
+    if !quiet {
+        if let Some((shown, Ok(()))) = &last {
+            post.told
+                .retain(|told| !shown.told.iter().any(|other| other.key == told.key));
+        }
         desk.book.lock().unseen(&post);
     }
     last

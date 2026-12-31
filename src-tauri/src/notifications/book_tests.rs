@@ -288,16 +288,28 @@ fn an_answer_long_after_the_last_failure_is_not_shown() {
 
 #[test]
 fn a_failure_met_with_again_after_a_long_rest_is_news() {
-    let mut f = Fixture::new();
-    f.raise(Reason::RequestFailed, "a", 1);
-    f.take();
-    f.now += AFRESH - Duration::from_secs(1);
-    f.raise(Reason::RequestFailed, "a", 1);
-    // The same count again changes nothing where it stands.
-    assert!(f.take().is_empty());
-    f.now += Duration::from_secs(1);
-    f.raise(Reason::RequestFailed, "a", 1);
-    assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+    // How long whoever failed first goes on for, and what the first failure
+    // of another is half an hour after it was told of.
+    for (lasts, loudness) in [
+        (AFRESH.as_secs() - REST, Loudness::Sound),
+        (AFRESH.as_secs() - REST + 1, Loudness::Quiet),
+    ] {
+        let mut f = Fixture::new();
+        let first = f.notice(Reason::RequestFailed, "a");
+        let start = f.now;
+        let mut fails = |after: u64, provider| {
+            f.now = start + Duration::from_secs(after);
+            let at = first.at + after;
+            let notice = f.notice(Reason::RequestFailed, provider);
+            f.hear(LOCAL, Notice { at, ..notice });
+            f.heard()
+        };
+        assert_eq!(fails(0, "a"), [(Loudness::Sound, true)]);
+        // Neither is it news before that, whatever rest there was.
+        assert_eq!(fails(REST, "a"), []);
+        assert_eq!(fails(lasts, "a"), []);
+        assert_eq!(fails(AFRESH.as_secs(), "b"), [(loudness, true)]);
+    }
 }
 
 #[test]
@@ -316,6 +328,41 @@ fn one_heard_both_as_it_happened_and_as_missed_is_taken_once() {
     let rules = f.rules.clone();
     assert!(f.book.hear(SERVER, sent, &rules, f.now));
     assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+}
+
+#[test]
+fn what_was_missed_is_taken_in_after_what_happened_since() {
+    // A quota is read after requests were refused for it.
+    let mut f = Fixture::new();
+    let refused = f.notice(Reason::QuotaExhausted, "fixture");
+    assert!(!f.read(Some(80.), None));
+    f.hear(LOCAL, refused);
+    assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+
+    // A provider that is gone stays so.
+    let mut f = Fixture::new();
+    let rejected = f.notice(Reason::KeyRejected, "a");
+    let gone = Notice {
+        state: State::Cleared,
+        gone: true,
+        ..f.notice(Reason::KeyRejected, "a")
+    };
+    assert!(!f.hear(LOCAL, gone));
+    assert!(!f.hear(LOCAL, rejected));
+    assert!(f.take().is_empty());
+}
+
+#[test]
+fn who_had_a_part_in_what_is_over_is_not_kept_for_good() {
+    let mut f = Fixture::new();
+    for provider in ["a", "b", "c"] {
+        f.raise(Reason::RequestFailed, provider, 1);
+        f.take();
+        f.clear(Reason::RequestFailed, provider);
+        f.take();
+        let entry = f.book.entries.values().next().unwrap();
+        assert_eq!(entry.held.len(), 1);
+    }
 }
 
 #[test]
@@ -342,6 +389,11 @@ fn many_at_once_are_one_and_what_counts_on_in_it_stays_silent() {
     // Its end is told by itself.
     f.clear(Reason::RequestFailed, "f");
     assert_eq!(f.heard(), [(Loudness::Banner, false)]);
+    // One that was only counted was not shown, and has no end either.
+    f.clear(Reason::KeyRejected, "d");
+    assert!(f.take().is_empty());
+    f.raise(Reason::KeyRejected, "e", 2);
+    assert_eq!(f.heard(), [(Loudness::Sound, true)]);
 }
 
 #[test]
@@ -625,6 +677,26 @@ fn a_quota_that_has_run_out_is_a_fault_as_well() {
     f.rules.quota = true;
     f.raise(Reason::QuotaExhausted, "another", 1);
     assert_eq!(f.heard(), [(Loudness::Sound, true)]);
+
+    // It is none where another provider has the requests, but for its end.
+    let mut f = Fixture::new();
+    f.rules.quota = false;
+    let mut say = |state, passed_on| {
+        let notice = f.notice(Reason::QuotaExhausted, "fixture");
+        f.hear(
+            LOCAL,
+            Notice {
+                state,
+                passed_on,
+                ..notice
+            },
+        );
+        f.heard()
+    };
+    assert_eq!(say(State::Raised, true), []);
+    assert_eq!(say(State::Raised, false), [(Loudness::Sound, true)]);
+    assert_eq!(say(State::Raised, true), []);
+    assert_eq!(say(State::Cleared, true), [(Loudness::Banner, false)]);
 }
 
 /// Nothing is well again of a provider that was removed.
@@ -659,6 +731,16 @@ fn the_part_of_a_provider_that_is_gone_goes_without_a_word() {
     assert_eq!(part(&left).platform, Some(ClientId::Claude));
     assert!(!gone(&mut f, ClientId::Claude, Reason::KeyRejected));
     assert!(!gone(&mut f, ClientId::Codex, Reason::QuotaReading));
+    assert!(f.take().is_empty());
+
+    // Nor where one that was well again before had a part in it.
+    f.raise(Reason::KeyRejected, "fixture", 1);
+    let there = f.of(ClientId::Claude, Reason::KeyRejected, "fixture");
+    f.hear(LOCAL, there);
+    f.take();
+    f.clear(Reason::KeyRejected, "fixture");
+    f.take();
+    assert!(!gone(&mut f, ClientId::Claude, Reason::KeyRejected));
     assert!(f.take().is_empty());
 }
 

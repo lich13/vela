@@ -7,7 +7,7 @@
 use crate::{
     core::NoticePreferences,
     gateway::ClientId,
-    notice::{Category, Notice, Reason, Sent, State},
+    notice::{self, Category, Notice, Reason, Sent, State},
 };
 use std::{
     collections::HashMap,
@@ -23,6 +23,8 @@ const TOLD: usize = 4;
 /// is news once more when the user was last told this long ago. An answer that
 /// comes this long after the last failure is none.
 const AFRESH: Duration = Duration::from_secs(30 * 60);
+/// Seconds without a failure that make a rest, of whichever provider.
+const REST: u64 = 5 * 60;
 /// How far above the limit a quota must be to be well again, so that one
 /// that moves about the limit is told of once.
 const WELL_ABOVE: f64 = 5.;
@@ -180,8 +182,6 @@ impl Post {
 
 /// A part as it is kept.
 struct Held {
-    run: String,
-    seq: u64,
     part: Part,
     stands: bool,
     /// It has stood at some time since the matter began.
@@ -296,6 +296,7 @@ impl Entry {
     fn begin(&mut self, at: u64) {
         (self.since, self.shown, self.sounded) = (at, Shown::No, false);
         self.platforms.clear();
+        self.held.retain(|held| held.stands || held.read.is_some());
         for held in &mut self.held {
             held.stood = held.stands;
         }
@@ -312,11 +313,17 @@ impl Entry {
     }
 }
 
+/// The run of an instance's Vela that was last heard of, and the last notice
+/// of each condition it told of.
+#[derive(Default)]
+struct Run {
+    id: String,
+    last: HashMap<notice::Key, u64>,
+}
 #[derive(Default)]
 pub(super) struct Book {
     entries: HashMap<Key, Entry>,
-    /// The run of each instance's Vela that was last heard of.
-    runs: HashMap<String, String>,
+    runs: HashMap<String, Run>,
     order: u64,
 }
 impl Book {
@@ -333,20 +340,33 @@ impl Book {
         let Some(key) = Key::of(instance, &notice).filter(|_| wanted(&notice, rules)) else {
             return false;
         };
-        // That Vela started over and tells of nothing that was before, nor
-        // of the end of a refusal. What was read of a quota is the
-        // provider's all the same.
-        if notice.seq > 0 && self.runs.get(instance) != Some(&run) {
-            self.entries.retain(|key, entry| {
-                if key.instance == instance {
-                    entry.held.retain_mut(|held| {
-                        held.refused = held.refused.take().filter(|_| held.seq == 0);
-                        held.seq == 0 || held.read.is_some()
-                    });
-                }
-                !entry.held.is_empty()
-            });
-            self.runs.insert(instance.into(), run.clone());
+        if notice.seq > 0 {
+            let heard = self.runs.entry(instance.into()).or_default();
+            // That Vela started over and tells of nothing that was before, nor
+            // of the end of a refusal. What was read of a quota is the
+            // provider's all the same.
+            if heard.id != run {
+                self.entries.retain(|key, entry| {
+                    if key.instance == instance {
+                        entry.held.retain_mut(|held| {
+                            held.refused = None;
+                            held.part.notice.seq == 0 || held.read.is_some()
+                        });
+                    }
+                    !entry.held.is_empty()
+                });
+                (heard.id, heard.last) = (run, HashMap::new());
+            }
+            // One that came both ways, as it happened and among those missed,
+            // or after what was told of the same later on. Where requests go
+            // by now is one condition, whichever provider that is.
+            let mut own = notice.key();
+            own.provider.take_if(|_| key.matter == Matter::Routing);
+            let last = heard.last.entry(own).or_default();
+            if notice.seq <= *last {
+                return false;
+            }
+            *last = notice.seq;
         }
         // The provider may go by another name since.
         let known = self.entries.iter().find(|(held, entry)| {
@@ -360,13 +380,6 @@ impl Book {
             .held
             .iter()
             .position(|held| key.matter.latest_alone() || held.is(&notice));
-        // One that came both ways, as it happened and among those missed.
-        if at.is_some_and(|at| {
-            let held = &entry.held[at];
-            notice.seq > 0 && held.run == run && notice.seq <= held.seq
-        }) {
-            return false;
-        }
         let before = entry.told(&key);
         let left = entry.left();
         let raised = notice.state == State::Raised;
@@ -385,7 +398,7 @@ impl Book {
                     })
                 }
                 Reason::RequestFailed | Reason::NoProvider => {
-                    notice.count == 1
+                    notice.at.saturating_sub(entry.failed) >= REST
                         && entry
                             .heard
                             .is_some_and(|heard| now.saturating_duration_since(heard) >= AFRESH)
@@ -395,19 +408,17 @@ impl Book {
         // That a quota is low for one more platform, or that the port is in
         // use for it as well, is the same news.
         let spreads = !matches!(notice.reason, Reason::QuotaReading | Reason::PortInUse);
-        let platform = notice.platform;
+        let (platform, gone) = (notice.platform, notice.gone);
         entry.at = notice.at;
         if raised {
             entry.failed = notice.at;
         }
-        if notice.gone {
+        if gone {
             let Some(at) = at else { return false };
             entry.held.remove(at);
         } else {
             let mut held = at.map_or_else(
                 || Held {
-                    run: String::new(),
-                    seq: 0,
                     part: Part {
                         notice: notice.clone(),
                         left: Left::Enough,
@@ -420,7 +431,6 @@ impl Book {
                 |at| entry.held.remove(at),
             );
             let stood = held.stands;
-            (held.run, held.seq) = (run, notice.seq);
             held.take_in(notice, rules);
             held.stood |= held.stands;
             // They are told in the order they joined.
@@ -457,9 +467,9 @@ impl Book {
             };
             louder.max(entry.due)
         } else if before.stands {
-            // The user ended the freeze and knows. A part that is gone has not
-            // ended.
-            let ended = key.matter != Matter::Freeze && !entry.told(&key).parts.is_empty();
+            // The user ended the freeze and knows, and nothing is well again
+            // for a provider that is gone.
+            let ended = key.matter != Matter::Freeze && !gone;
             if entry.shown == Shown::No || !ended {
                 None
             } else if entry.sounded && rules.recovery && !entry.over_long_ago() {
@@ -511,7 +521,8 @@ impl Book {
                 });
                 continue;
             }
-            entry.shown = Shown::Summed;
+            // One that is only counted has not been shown.
+            entry.shown = if at < TOLD { Shown::Summed } else { Shown::No };
             let summary = summary.get_or_insert_with(|| Post {
                 id: uuid::Uuid::new_v4().simple().to_string(),
                 loudness,
@@ -523,16 +534,15 @@ impl Book {
         posts
     }
 
-    /// What of `post` the user is to be told by now, if anything. A freeze is
-    /// not told of once it is over.
+    /// What of `post` the user is to be told by now, if anything: not what is
+    /// over, nor that something is which has begun again.
     pub fn still(&self, post: &Post, rules: &NoticePreferences) -> Option<Post> {
         let mut post = post.clone();
         let ends = rules.recovery || post.loudness == Loudness::Quiet;
         post.told.retain_mut(|told| {
-            let thawed = told.key.matter == Matter::Freeze
-                && !self.entries.get(&told.key).is_some_and(Entry::stands);
+            let stands = self.entries.get(&told.key).map(Entry::stands);
             told.parts.retain(|part| wanted(&part.notice, rules));
-            !thawed && !told.parts.is_empty() && (told.stands || ends)
+            stands == Some(told.stands) && !told.parts.is_empty() && (told.stands || ends)
         });
         (!post.told.is_empty()).then_some(post)
     }
@@ -570,8 +580,11 @@ impl Book {
 
 fn wanted(notice: &Notice, rules: &NoticePreferences) -> bool {
     match notice.category {
-        // Requests fail for it as well.
-        Category::Quota if notice.reason == Reason::QuotaExhausted => rules.quota || rules.faults,
+        // Requests fail for it as well, where no other provider has them.
+        Category::Quota if notice.reason == Reason::QuotaExhausted => {
+            let fails = notice.state != State::Raised || !notice.passed_on;
+            rules.quota || (rules.faults && fails)
+        }
         Category::Fault => rules.faults,
         Category::Quota => rules.quota,
         Category::Routing => rules.routing,
