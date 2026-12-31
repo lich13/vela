@@ -1296,6 +1296,25 @@ it("marks how each platform stands, and the provider that answered last", async 
   expect(stands()).toBe("运行中");
   show({ mode: "manual", selected: null });
   expect(stands()).toBe("需处理");
+  // In endless mode it is asked again through a rest, though not through a
+  // hard rejection's; and one that follows a key has to have it.
+  const resting = (cooldownReason: string): Provider => ({
+    ...down(first),
+    endlessMode: true,
+    health: { ...down(first).health, cooldownReason },
+  });
+  show({ providers: [resting("circuit_open")] });
+  expect(stands()).toBe("运行中");
+  show({ providers: [resting("hard_rejection")] });
+  expect(stands()).toBe("需处理");
+  const following = (available: boolean): Provider => ({
+    ...first,
+    account: { label: "", available, message: null },
+  });
+  show({ providers: [following(true)] });
+  expect(stands()).toBe("运行中");
+  show({ providers: [following(false)] });
+  expect(stands()).toBe("需处理");
   show({ mode: "manual", selected: null, running: false });
   expect(stands()).toBe("已停用");
 });

@@ -6,7 +6,7 @@ import { gateways } from "./gateway-actions";
 import { routesTo } from "./gateway-routing";
 import { useFreeze } from "./QuickFreeze";
 import { subscriptions } from "./subscriptions";
-import type { ClientId, GatewayState } from "./types";
+import type { ClientId, GatewayState, Provider } from "./types";
 
 const stands = {
   attention: tr`需处理`,
@@ -15,6 +15,13 @@ const stands = {
   piOnly: tr`仅为 pi 运行`,
   stopped: tr`已停用`,
 };
+
+/** Whether the provider can be sent a request as it stands: it has a key, and
+ * in endless mode is asked again through any rest but a hard rejection's. */
+const ready = ({ account, endlessMode, health }: Provider) =>
+  account?.available !== false &&
+  (health.available ||
+    (endlessMode && health.cooldownReason !== "hard_rejection"));
 
 /**
  * How a gateway stands (`platform_state` in quick_model.rs): what needs the
@@ -28,7 +35,7 @@ function standing(state: GatewayState, frozen: boolean): keyof typeof stands {
     state.resumeError ||
     state.recoveryPending ||
     ((state.running || state.piOnly) &&
-      !state.providers.some((p) => routesTo(p, state) && p.health.available))
+      !state.providers.some((p) => routesTo(p, state) && ready(p)))
   )
     return "attention";
   if (frozen) return "frozen";

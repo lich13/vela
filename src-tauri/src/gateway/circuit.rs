@@ -47,6 +47,11 @@ impl Health {
     pub fn retry_seconds(&self) -> Option<u64> {
         (self.retry_in != Self::UNBOUNDED).then_some(self.retry_in)
     }
+    /// Whether the provider may be sent a request as it stands: in `endless`
+    /// mode it is asked again through any rest but a hard rejection's.
+    pub fn admits(&self, endless: bool) -> bool {
+        self.available || endless && self.cooldown_reason.as_deref() != Some("hard_rejection")
+    }
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

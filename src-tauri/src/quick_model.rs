@@ -1202,8 +1202,8 @@ fn attach_first(view: &gateway::View) -> Option<&'static str> {
 }
 
 /// Whether an ordinary request could be sent to some provider now, of those
-/// `Store::routes_to` lets it go to. One that is only full has it wait a
-/// little, which is nothing to see to.
+/// `Store::routes_to` lets it go to and that have a key to send. One that is
+/// only full has it wait a little, which is nothing to see to.
 fn served(view: &gateway::View) -> bool {
     view.providers.iter().any(|p| {
         let routed = if view.mode == "auto" {
@@ -1211,7 +1211,8 @@ fn served(view: &gateway::View) -> bool {
         } else {
             view.selected.as_deref() == Some(p.id.as_str())
         };
-        routed && !p.special_only && p.health.available
+        let keyless = p.account.as_ref().is_some_and(|key| !key.available);
+        routed && !p.special_only && !keyless && p.health.admits(p.endless_mode)
     })
 }
 
@@ -1234,7 +1235,7 @@ pub(crate) fn platform_state(view: &gateway::View) -> &'static str {
 }
 
 /// The same of a platform whose requests may be held back by a freeze.
-pub(crate) fn held_state(state: &'static str, frozen: bool) -> &'static str {
+pub(crate) fn held_state(state: &str, frozen: bool) -> &str {
     if frozen && state != "attention" {
         "frozen"
     } else {
@@ -1271,8 +1272,13 @@ impl Snapshot {
     #[cfg(all(target_os = "macos", feature = "desktop"))]
     pub(crate) fn platform(&self, id: ClientId) -> Option<String> {
         let key = client_key(id);
-        let platform = self.platforms.iter().find(|p| p.id == key)?;
-        Some(platform.state.clone())
+        let platform = self.platforms.iter().find(|p| p.id == key);
+        let state = platform.map(|p| p.state.as_str());
+        // An earlier version tells of the freeze in the card alone.
+        if self.freeze.frozen {
+            return Some(held_state(state.unwrap_or_default(), true).into());
+        }
+        state.map(Into::into)
     }
 
     /// What is shown of a gateway read as `view`. `refused` are the quotas
@@ -1350,10 +1356,9 @@ pub(crate) fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<Stri
     snapshot.platforms = ALL_CLIENTS
         .into_iter()
         .filter_map(|id| {
-            let frozen = rt.gateway.freeze_gate().is_frozen(id);
             Some(PlatformModel {
                 id: client_key(id),
-                state: held_state(state(id)?, frozen).to_owned(),
+                state: held_state(state(id)?, freeze.is_frozen(id)).to_owned(),
             })
         })
         .collect();
