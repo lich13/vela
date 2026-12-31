@@ -133,9 +133,39 @@ fn a_connection_that_failed_waits_to_be_held_and_the_wait_is_told_of_in_its_plac
     let mut heard = notices.subscribe();
     notices.follow(&unconnected());
     assert_eq!(said(&mut heard), []);
-    notices.follow(&record(Told::NetworkHold, Action::Waiting, None));
-    notices.follow(&record(Told::NetworkRestored, Action::RetryingSame, None));
+    let down = || notices.follow(&record(Told::NetworkHold, Action::Waiting, None));
+    let restored = || notices.follow(&record(Told::NetworkRestored, Action::RetryingSame, None));
+    down();
     later(&notices, MAY_BE_HELD);
+    // Back within a minute, it is no news: what waited was sent again.
+    restored();
+    later(&notices, OUTAGE);
+    assert_eq!(said(&mut heard), []);
+
+    // One that lasts is told of once, however often it is met with.
+    down();
+    down();
+    later(&notices, OUTAGE);
+    later(&notices, OUTAGE + AGAIN);
+    restored();
+    assert_eq!(
+        said(&mut heard),
+        [
+            (Reason::NetworkHold, State::Raised, 2),
+            (Reason::NetworkHold, State::Cleared, 1)
+        ]
+    );
+
+    // With nobody left waiting for it there is nothing to tell. One told of
+    // before stands until the network is back.
+    down();
+    notices.released(CLIENT, PROVIDER);
+    later(&notices, OUTAGE);
+    assert_eq!(said(&mut heard), []);
+    down();
+    later(&notices, OUTAGE);
+    notices.released(CLIENT, PROVIDER);
+    restored();
     assert_eq!(
         said(&mut heard),
         [
