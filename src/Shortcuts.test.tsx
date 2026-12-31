@@ -95,6 +95,9 @@ it("goes to the pages by their number and to the settings, and leaves the other 
   expect(press("1")).toBe(true);
   expect(press("k")).toBe(true);
   expect(current()).toBe("账号");
+  // Left be, this one would be the menu's on macOS.
+  expect(press(",")).toBe(false);
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
 });
 
 it("leaves a key to the editor that takes it, and to a word being composed", async () => {
@@ -106,6 +109,7 @@ it("leaves a key to the editor that takes it, and to a word being composed", asy
     press("k", editor);
     press("5", editor);
     press("k", document.body, { isComposing: true });
+    expect(press(",", document.body, { isComposing: true })).toBe(false);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(current()).toBe("总览");
   } finally {

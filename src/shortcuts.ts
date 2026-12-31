@@ -32,8 +32,9 @@ export function useShortcuts({
     const key = e.key.toLowerCase();
     const again = (held && key === "r") || (!mac && key === "f5");
     const taken = e.defaultPrevented;
-    // The webview would load the window anew, and drop whatever it holds.
-    if (again) e.preventDefault();
+    // The webview would load the window anew, and drop whatever it holds;
+    // macOS hands on what nobody took, and its menu has the settings' key.
+    if (again || (held && key === ",")) e.preventDefault();
     if (
       taken ||
       e.repeat ||
