@@ -1,5 +1,6 @@
 import { tr } from "./i18n";
 import { limitLabel, rpmWaitLabel } from "./limit-labels";
+import { shortTime } from "./short-time";
 import type { Provider, GatewayState } from "./types";
 function pendingHealth(h: Provider["health"]) {
   return !h.available || h.state !== "closed" || h.probeInFlight;
@@ -19,6 +20,43 @@ export function providerFault(p: Provider) {
     p.modelHealth.find((m) => pendingHealth(m.health))?.health.cause
   );
 }
+/**
+ * Whether what holds the provider back is its key or what is left on it, which
+ * no wait mends and another connection does.
+ */
+export function connectionAtFault(p: Provider): boolean {
+  const fault = providerFault(p);
+  return (
+    fault?.reason === "authentication" ||
+    ["authentication", "billing", "quota_exhausted"].includes(
+      fault?.errorBasis ?? "",
+    )
+  );
+}
+/** From how many seconds on a wait is told by the time it ends at. */
+const LONG_WAIT = 120;
+/** When each wait told of ends, and the last of each provider's. */
+const told = new WeakMap<object, number>();
+const last = new Map<string, number>();
+/**
+ * The time a long wait ends at, "" for one short enough to be told in seconds;
+ * `wait` is what of the gateway's state tells it. It counts from when that was
+ * first shown, however often it is drawn. A state told anew counts in whole
+ * seconds and comes a moment late, so that the same end would be told a minute
+ * apart: it stays the one it was.
+ */
+function until(p: Provider, wait: object, seconds: number): string {
+  if (seconds <= LONG_WAIT) return "";
+  let end = told.get(wait);
+  if (end === undefined) {
+    end = Date.now() + seconds * 1000;
+    const before = last.get(p.id);
+    if (before !== undefined && Math.abs(end - before) < 5000) end = before;
+    told.set(wait, end);
+    last.set(p.id, end);
+  }
+  return shortTime(end);
+}
 export function providerRuntimeStatus(
   p: Provider,
   state: GatewayState,
@@ -28,14 +66,16 @@ export function providerRuntimeStatus(
   const capacity = state.capacityRetries.find(
     (w) => w.providerId === p.id && w.existingOwner,
   );
-  if (capacity)
+  if (capacity) {
+    const at = until(p, capacity, capacity.retryIn);
     return [
       limit || tr`临时限流`,
-      tr`原供应商等待${capacity.retryIn}秒`,
+      at ? tr`原供应商等待至 ${at}` : tr`原供应商等待${capacity.retryIn}秒`,
       p.quotaChecking && tr`正在核验额度`,
     ]
       .filter(Boolean)
       .join(" · ");
+  }
   if (
     p.health.state !== "closed" ||
     p.modelHealth.some((m) => m.health.state !== "closed")
@@ -107,12 +147,16 @@ function providerStatus(p: Provider): string {
   // u64 as `retryIn`: no number of seconds, so the text names none.
   const seconds =
     h.retryIn >= Number.MAX_SAFE_INTEGER ? null : Math.max(0, h.retryIn);
-  const wait = (s: number | null) =>
-    s === null ? "" : s ? tr`等待${s}秒` : tr`待请求探测`;
+  const waiting = (of: object, s: number) => {
+    const at = until(p, of, s);
+    return at ? tr`等待至 ${at}` : tr`等待${s}秒`;
+  };
+  const wait =
+    seconds === null ? "" : seconds ? waiting(h, seconds) : tr`待请求探测`;
   if (h.probeInFlight)
     return [tr`恢复探测中`, reason].filter(Boolean).join(" · ");
   if (h.state === "open")
-    return [tr`熔断`, reason, wait(seconds)].filter(Boolean).join(" · ");
+    return [tr`熔断`, reason, wait].filter(Boolean).join(" · ");
   if (
     h.cooldownReason === "capacity_retry" ||
     h.cooldownReason === "rate_limit" ||
@@ -123,21 +167,26 @@ function providerStatus(p: Provider): string {
         (h.cause?.status === 429 || h.cooldownReason === "rate_limit"
           ? tr`限流 429`
           : tr`容量不足`),
-      wait(seconds),
+      wait,
     ]
       .filter(Boolean)
       .join(" · ");
   if (
     h.cooldownReason === "single_provider_protected" ||
     h.cooldownReason === "retry_after"
-  )
-    return [reason || tr`单供应商保护`, seconds === null ? "" : tr`冷却${seconds}秒`]
+  ) {
+    const at = seconds && until(p, h, seconds);
+    return [
+      reason || tr`单供应商保护`,
+      seconds !== null && (at ? tr`冷却至 ${at}` : tr`冷却${seconds}秒`),
+    ]
       .filter(Boolean)
       .join(" · ");
+  }
   if (h.state === "half_open")
     return [tr`待请求探测`, reason].filter(Boolean).join(" · ");
   if (p.rpmLimited)
-    return `${rpmWaitLabel(p.rpmWaitReason)} · ${wait(Math.max(1, p.rpmRetryIn))}`;
+    return `${rpmWaitLabel(p.rpmWaitReason)} · ${waiting(p, Math.max(1, p.rpmRetryIn))}`;
   if (p.maxConcurrency > 0 && p.activeRequests >= p.maxConcurrency)
     return tr`并发已满 · ${p.activeRequests}/${p.maxConcurrency}`;
   return "";

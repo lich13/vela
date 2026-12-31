@@ -610,6 +610,8 @@ export type ModelCatalog = {
   checkedAt: number | null;
   stale: boolean;
   error: string | null;
+  /** The error is that the provider has no list; left out before v0.70.0. */
+  unlisted?: boolean;
   retryAt: number | null;
 };
 export type ModelMetadata = {

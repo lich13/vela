@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { answer, calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import { hasDrafts } from "./drafts";
@@ -20,7 +20,7 @@ import {
   quotaPlan,
   usageDashboard,
 } from "./test-fixtures";
-import type { Provider } from "./types";
+import type { ModelCatalog, Provider } from "./types";
 
 const provider: Provider = {
   ...structuredClone(gatewayDemo.providers[0]),
@@ -33,6 +33,7 @@ let fails: (name: string) => boolean;
 const save = vi.fn();
 const openLog = vi.fn();
 const reset = vi.fn();
+const editConnection = vi.fn();
 
 const shown = (
   patch: Partial<Parameters<typeof ProviderOverview>[0]> = {},
@@ -46,6 +47,7 @@ const shown = (
     disabled={false}
     save={save}
     reset={reset}
+    editConnection={editConnection}
     refreshQuota={() => {}}
     openLog={openLog}
     {...patch}
@@ -59,6 +61,7 @@ beforeEach(() => {
   save.mockReset();
   openLog.mockReset();
   reset.mockReset();
+  editConnection.mockReset();
   mock.listeners.clear();
   mock.command.mockReset().mockImplementation(async (name: string) => {
     if (fails(name)) throw { code: "IO", message: "读取失败" };
@@ -263,6 +266,86 @@ it("says what holds the provider back, with a reset only for a tripped circuit",
   );
   await user.click(screen.getByRole("button", { name: "重置" }));
   expect(reset).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("button", { name: "编辑连接" })).toBeNull();
+  // No wait mends a key that is refused.
+  rerender(
+    shown({
+      status: "熔断 · 认证失败",
+      provider: {
+        ...provider,
+        health: {
+          ...provider.health,
+          state: "open",
+          available: false,
+          cause: {
+            eventId: "fixture-event",
+            code: "HTTP_ERROR",
+            reason: "authentication",
+            status: 401,
+            wsCloseCode: null,
+          },
+        },
+      },
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: "编辑连接" }));
+  expect(editConnection).toHaveBeenCalledOnce();
+});
+
+describe("the models a provider lists", () => {
+  const catalog = (patch: Partial<ModelCatalog>): ModelCatalog => ({
+    providerId: provider.id,
+    version: "v",
+    models: [],
+    checkedAt: 1,
+    stale: false,
+    error: null,
+    retryAt: null,
+    ...patch,
+  });
+  const reads = () =>
+    calls("list_provider_models").map(([, args]) => args.force);
+  /** Each connection is asked once for as long as the window is open. */
+  const of = (quotaVersion: string) => ({ ...provider, quotaVersion });
+  const models = () => part("额度、并发与 RPM");
+
+  it("are counted as they were last read, and asked for where they never were", async () => {
+    answer("list_provider_models", () => catalog({ models: ["a", "b"] }));
+    const { unmount } = render(shown({ provider: of("read") }));
+    await models().findByText("2 个模型");
+    expect(reads()).toEqual([false]);
+    unmount();
+    answer("list_provider_models", (args) =>
+      args.force
+        ? catalog({ models: ["a", "b", "c"] })
+        : catalog({ checkedAt: null }),
+    );
+    render(shown({ provider: of("unread") }));
+    await models().findByText("3 个模型");
+    expect(reads()).toEqual([false, false, true]);
+  });
+
+  it("are asked for once where that fails, which is told", async () => {
+    answer("list_provider_models", () =>
+      catalog({ stale: true, error: "模型列表认证失败（HTTP 401）" }),
+    );
+    const failing = shown({ provider: of("failing") });
+    const { unmount } = render(failing);
+    await models().findByText("模型列表认证失败（HTTP 401）");
+    unmount();
+    render(failing);
+    await models().findByText("模型列表认证失败（HTTP 401）");
+    expect(reads()).toEqual([false, true, false]);
+  });
+
+  it("are none where the provider has no list", async () => {
+    answer("list_provider_models", () =>
+      catalog({ error: "模型列表不可用（HTTP 404）", unlisted: true }),
+    );
+    render(shown({ provider: of("unlisted") }));
+    await models().findByText("未提供模型列表");
+    expect(models().queryByText(/404/)).toBeNull();
+  });
 });
 
 it("writes a cap where it is read, by itself, and lets go of it on Escape", async () => {

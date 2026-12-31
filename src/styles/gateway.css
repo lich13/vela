@@ -380,6 +380,10 @@
   color: var(--accent);
 }
 
+.provider-trouble .provider-reset + .provider-reset {
+  margin-left: 0;
+}
+
 .provider-trouble .provider-reset:hover:not(:disabled) {
   background: var(--accent-soft);
 }

@@ -938,6 +938,7 @@ async fn the_catalog_follows_page_tokens_and_keeps_chat_models_only() {
         models.error.as_deref(),
         Some("Vertex AI 没有模型列表接口，请在白名单填写模型 ID")
     );
+    assert!(models.unlisted);
 }
 
 #[tokio::test]

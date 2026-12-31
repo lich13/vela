@@ -302,6 +302,7 @@ function ProviderPane({
             status={status}
             quota={quota}
             reset={ask("reset")}
+            editConnection={ask("connection")}
             refreshQuota={ask("refreshQuota")}
             openLog={(eventId) => openLog(p.id, eventId)}
             {...editing}

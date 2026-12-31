@@ -25,6 +25,7 @@ import {
   type GatewayDialog,
 } from "./gateway-actions";
 import type { EditRevision } from "./gateway-edit";
+import { unrouted } from "./gateway-routing";
 import GatewayControls from "./GatewayControls";
 import GatewayDialogs, { type Dialog } from "./GatewayDialogs";
 import GatewayNotes from "./GatewayNotes";
@@ -572,6 +573,7 @@ function GatewayContent({
       </section>
     );
   const auto = state.mode === "auto";
+  const nowhere = unrouted(state);
   const ends = (id: string) => ({
     first: state.providers[0]?.id === id,
     last: state.providers.at(-1)?.id === id,
@@ -635,6 +637,9 @@ function GatewayContent({
         <div className="gateway-list" ref={list}>
           <div className="group-heading">
             <h2>{tr`供应商${sense}`}</h2>
+            {nowhere && (
+              <span className="status-pill warning">{nowhere}</span>
+            )}
             {state.waitingRequests > 0 && (
               <span className="status-pill warning">
                 {tr`等待 ${state.waitingRequests}`}

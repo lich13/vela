@@ -1,6 +1,7 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { gatewayDemo } from "./test-fixtures";
 import {
+  connectionAtFault,
   providerHandoffStatus,
   providerRuntimeStatus,
 } from "./provider-status";
@@ -110,6 +111,72 @@ it("names no seconds while only a reset by hand opens the circuit", () => {
     cause: null,
   };
   expect(providerStatus(p)).toBe("单供应商保护");
+});
+
+it("tells a long wait by the time it ends at, which stays the same however it is counted", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date(2027, 0, 5, 10, 0, 0, 400));
+    const p = provider();
+    const opened = (retryIn: number) => {
+      p.health = { ...p.health, state: "open", retryIn };
+      return providerStatus(p);
+    };
+    expect(opened(120)).toBe("熔断 · 等待120秒");
+    // Four and a half hours on, to the second.
+    expect(opened(4 * 3600 + 30 * 60)).toBe("熔断 · 等待至 14:30");
+    // Drawn again much later from the same state, it has not moved.
+    vi.advanceTimersByTime(180_000);
+    expect(providerStatus(p)).toBe("熔断 · 等待至 14:30");
+    // Told anew a moment early, as whole seconds are, it is still that time.
+    vi.setSystemTime(new Date(2027, 0, 5, 10, 10, 0, 0));
+    expect(opened(4 * 3600 + 20 * 60 - 1)).toBe("熔断 · 等待至 14:30");
+    // Another wait is another time.
+    expect(opened(8 * 3600)).toBe("熔断 · 等待至 18:10");
+    expect(opened(20 * 3600)).toBe("熔断 · 等待至 01/06 06:10");
+    p.health = {
+      ...p.health,
+      state: "closed",
+      cooldownReason: "retry_after",
+      retryIn: 3600,
+    };
+    expect(providerStatus(p)).toBe("单供应商保护 · 冷却至 11:10");
+    const capacityRetries = [
+      { providerId: p.id, retryIn: 7200, existingOwner: true },
+    ];
+    expect(
+      providerRuntimeStatus(
+        p,
+        state({ capacityRetries } as Partial<GatewayState>),
+      ),
+    ).toBe("临时限流 · 原供应商等待至 12:10");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("lays a refused key and a spent balance to the connection, and nothing else", () => {
+  const p = provider();
+  const held = (cause: object) => {
+    p.health = {
+      ...p.health,
+      state: "open",
+      cause: {
+        eventId: "fixture-event",
+        code: "HTTP_ERROR",
+        reason: "other",
+        status: 403,
+        wsCloseCode: null,
+        ...cause,
+      },
+    };
+    return connectionAtFault(p);
+  };
+  expect(held({ reason: "authentication" })).toBe(true);
+  expect(held({ errorBasis: "billing" })).toBe(true);
+  expect(held({ errorBasis: "quota_exhausted" })).toBe(true);
+  expect(held({ errorBasis: "rpm", reason: "rate_limit" })).toBe(false);
+  expect(connectionAtFault(provider())).toBe(false);
 });
 
 it("retains useful non-cause statuses and clamps negative retry values", () => {
@@ -366,7 +433,7 @@ it.each([
       ...p.health,
       available: false,
       cooldownReason: "hard_rejection",
-      retryIn: 300,
+      retryIn: 90,
       cause: {
         eventId: "fixture-policy",
         code: "RATE_LIMITED",
@@ -376,7 +443,7 @@ it.each([
       wsCloseCode: null,
       },
     };
-    expect(providerStatus(p)).toBe(`${label} · 等待300秒`);
+    expect(providerStatus(p)).toBe(`${label} · 等待90秒`);
     p.health.retryIn = 0;
     expect(providerStatus(p)).toBe(`${label} · 待请求探测`);
     p.health.probeInFlight = true;

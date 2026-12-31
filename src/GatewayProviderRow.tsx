@@ -5,7 +5,7 @@ import { followedKey } from "./followed-key";
 import type { Naming, ProviderAct } from "./GatewayProviderPane";
 import { idleTakeover } from "./gateway-routing";
 import NameInput, { renamedBy } from "./NameInput";
-import { circuitTripped } from "./provider-status";
+import { circuitTripped, connectionAtFault } from "./provider-status";
 import { QuotaInfo } from "./Quota";
 import type { ClientId, GatewayState, Provider, ProviderQuota } from "./types";
 
@@ -67,7 +67,7 @@ function ProviderRow({
   ].join(" · ");
   const troubles = [
     ...(followed?.failing ? [followed.text] : []),
-    idleTakeover(clientId, p, { mode, selected }),
+    idleTakeover(clientId, p),
     handoff,
   ].filter(Boolean);
   const pick = (action: ProviderAct) => () => act(action, p.id);
@@ -170,6 +170,17 @@ function ProviderRow({
               onClick={pick("reset")}
             >
               {tr`重置`}
+            </button>
+          )}
+          {status && connectionAtFault(p) && (
+            <button
+              type="button"
+              className="provider-reset"
+              aria-label={tr`编辑连接 ${p.name}`}
+              disabled={disabled}
+              onClick={pick("connection")}
+            >
+              {tr`编辑连接`}
             </button>
           )}
         </div>

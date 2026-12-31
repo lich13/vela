@@ -36,6 +36,10 @@ pub struct View {
     pub checked_at: Option<u64>,
     pub stale: bool,
     pub error: Option<String>,
+    /// The error is that the provider has no list to be read, which asking
+    /// again does not change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlisted: bool,
     pub retry_at: Option<u64>,
 }
 #[derive(Default)]
@@ -96,6 +100,7 @@ impl Service {
             checked_at: None,
             stale: false,
             error: None,
+            unlisted: false,
             retry_at: None,
         });
         view.stale = view.version != version;
@@ -202,6 +207,7 @@ impl Service {
         let mut next_view = self.cached(&input.id, &input.version);
         next_view.checked_at = Some(now());
         next_view.retry_at = None;
+        next_view.unlisted = false;
         match result {
             Ok(Ok((models, methods))) => {
                 next_view.version = input.version.clone();
@@ -211,13 +217,14 @@ impl Service {
                 next_view.error = None;
             }
             failure => {
-                let (message, retry) = match failure {
+                let failure = match failure {
                     Ok(Err(e)) => e,
-                    _ => ("模型列表查询超时".into(), None),
+                    _ => Failure::new("模型列表查询超时"),
                 };
                 next_view.stale = next_view.version != input.version;
-                next_view.error = Some(message);
-                next_view.retry_at = retry;
+                next_view.error = Some(failure.message);
+                next_view.unlisted = failure.unlisted;
+                next_view.retry_at = failure.retry_at;
             }
         }
         entry.completed = Some(Instant::now());
@@ -225,7 +232,20 @@ impl Service {
         Ok(next_view)
     }
 }
-type Failure = (String, Option<u64>);
+struct Failure {
+    message: String,
+    retry_at: Option<u64>,
+    unlisted: bool,
+}
+impl Failure {
+    fn new(message: &str) -> Self {
+        Self {
+            message: message.into(),
+            retry_at: None,
+            unlisted: false,
+        }
+    }
+}
 
 pub(super) fn local_list(
     gateway: &super::Gateway,
@@ -1001,7 +1021,7 @@ async fn fetch(
     input: &Query,
     connection: Option<&super::grok_config::Connection>,
 ) -> std::result::Result<Listed, Failure> {
-    let fail = |message: &str| (message.to_owned(), None);
+    let fail = Failure::new;
     let claude = input.client_id == super::ClientId::Claude
         || connection.is_some_and(|c| c.protocol == super::grok_config::Protocol::Messages);
     let protocol = connection.map_or_else(|| input.client_id.default_protocol(), |c| c.protocol);
@@ -1010,7 +1030,10 @@ async fn fetch(
     if (gemini && super::gemini::vertex(&input.base))
         || super::vertex::anthropic_provider(input.client_id, protocol, &input.base)
     {
-        return Err(fail("Vertex AI 没有模型列表接口，请在白名单填写模型 ID"));
+        return Err(Failure {
+            unlisted: true,
+            ..fail("Vertex AI 没有模型列表接口，请在白名单填写模型 ID")
+        });
     }
     // DeepSeek's own API lists its models at one address, whichever of its
     // protocols the provider is reached in: under Anthropic's it has none.
@@ -1097,7 +1120,10 @@ async fn fetch(
                 .and_then(circuit::retry_after)
                 .map(|d| d.as_secs().max(1))
                 .unwrap_or(60);
-            return Err(("模型列表查询被限流".into(), Some(now() + seconds)));
+            return Err(Failure {
+                retry_at: Some(now() + seconds),
+                ..fail("模型列表查询被限流")
+            });
         }
         if (300..400).contains(&status) {
             return Err(fail("模型接口要求跳转，已停止发送凭据"));
@@ -1124,7 +1150,10 @@ async fn fetch(
             continue;
         }
         if !(200..300).contains(&status) {
-            return Err(fail(&format!("模型列表不可用（HTTP {status}）")));
+            return Err(Failure {
+                unlisted: matches!(status, 404 | 405 | 501),
+                ..fail(&format!("模型列表不可用（HTTP {status}）"))
+            });
         }
         let mut bytes = Vec::new();
         while let Some(frame) = response.body_mut().frame().await {

@@ -9,12 +9,26 @@ const routesTo = (p: Provider, { mode, selected }: Routing) =>
   !p.specialOnly && (mode === "auto" ? p.queued : selected === p.id);
 
 /**
- * Whether what the provider takes over is sent to it: `Store::takers`. One
- * kept for that alone goes by the queue in either mode; any other takes over
- * only where an ordinary conversation may go to it as well.
+ * Why a gateway that runs has no provider to send an ordinary conversation to;
+ * "" where it has one, or does not run.
  */
-const takesOver = (p: Provider, routing: Routing) =>
-  p.specialOnly ? p.queued : routesTo(p, routing);
+export function unrouted(
+  state: Pick<
+    GatewayState,
+    "running" | "piOnly" | "mode" | "selected" | "providers"
+  >,
+): string {
+  if (
+    !(state.running || state.piOnly) ||
+    state.providers.some((p) => routesTo(p, state))
+  )
+    return "";
+  return !state.providers.length
+    ? tr`没有供应商`
+    : state.mode === "auto"
+      ? tr`队列为空`
+      : tr`未选择供应商`;
+}
 
 /** What a provider is set to take over, as its client hands it over. */
 function takeovers(clientId: ClientId, p: Provider): string[] {
@@ -69,16 +83,12 @@ export function providerUses(
 }
 
 /**
- * Why a provider that is set to take requests over is sent none of them now;
- * "" where it is sent them, or takes none over.
+ * Why a provider kept for what it takes over is sent none of it now; "" where
+ * it is. It goes by the queue in either mode, as `Store::takers` has it. Any
+ * other provider takes over what it does beside its conversations, and out of
+ * the queue is simply not in use.
  */
-export function idleTakeover(
-  clientId: ClientId,
-  p: Provider,
-  routing: Routing,
-): string {
-  if (!takeovers(clientId, p).length || takesOver(p, routing)) return "";
-  return p.specialOnly || routing.mode === "auto"
+export const idleTakeover = (clientId: ClientId, p: Provider): string =>
+  p.specialOnly && !p.queued && takeovers(clientId, p).length
     ? tr`未入队，接管未生效`
-    : tr`手动模式未选择，接管未生效`;
-}
+    : "";

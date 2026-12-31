@@ -2270,21 +2270,70 @@ it("offers a reset beside what a tripped circuit says, and beside nothing else",
   ]);
 });
 
-it("says what a provider is used for and why what it takes over is not sent to it, and leads to where that is set", async () => {
+it("says what a provider is used for and leads to where that is set, and only of one kept for what it takes over that none is sent to it", async () => {
   state.mode = "auto";
-  const [first] = state.providers;
+  const [first, second] = state.providers;
   first.queued = false;
   first.takeCompaction = true;
   first.takeWebSearch = true;
+  Object.assign(second, {
+    specialOnly: true,
+    queued: false,
+    takeCompaction: true,
+  });
   const user = userEvent.setup();
   render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
   const uses = await screen.findByRole("button", {
     name: `${first.name} 用途：对话 · 压缩 · 搜索`,
   });
-  expect(screen.getByText("未入队，接管未生效")).toBeInTheDocument();
+  expect(
+    within(rowOf(second.name)).getByText("未入队，接管未生效"),
+  ).toBeInTheDocument();
+  expect(within(rowOf(first.name)).queryByText(/接管未生效/)).toBeNull();
   await user.click(uses);
   await waitFor(() =>
     expect(screen.getByRole("tab", { name: "用途" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    ),
+  );
+});
+
+it("says beside the list that a running gateway has nowhere to send a conversation", async () => {
+  Object.assign(state, { running: true, mode: "manual", selected: null });
+  render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+  expect(await screen.findByText("未选择供应商")).toHaveClass("status-pill");
+  act(() =>
+    mock.listeners.get("gateway-state")!({
+      ...structuredClone(state),
+      selected: state.providers[0].id,
+    }),
+  );
+  expect(screen.queryByText("未选择供应商")).toBeNull();
+});
+
+it("leads from a refused key to the connection it is set in", async () => {
+  const [refused] = state.providers;
+  refused.health = {
+    ...refused.health,
+    state: "open",
+    available: false,
+    retryIn: 28800,
+    cause: {
+      eventId: "fixture-event",
+      code: "HTTP_ERROR",
+      reason: "authentication",
+      status: 401,
+      wsCloseCode: null,
+    },
+  };
+  const user = userEvent.setup();
+  render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+  await user.click(
+    await screen.findByRole("button", { name: `编辑连接 ${refused.name}` }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("tab", { name: "连接" })).toHaveAttribute(
       "aria-selected",
       "true",
     ),
