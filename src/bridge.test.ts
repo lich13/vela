@@ -70,6 +70,18 @@ test("local.command stays on this machine with a server selected", async () => {
   expect(tauri.invoke).not.toHaveBeenCalledWith("remote_call", expect.anything());
 });
 
+test("local.subscribe hears this machine alone with a server selected", async () => {
+  const { local, ready } = await load(instances("m1"));
+  await ready;
+  const seen: unknown[] = [];
+  const off = await local.subscribe("gateway-freeze", (view) => seen.push(view));
+  emit("gateway-freeze", "own");
+  emit("remote-event", { instance: "m1", event: "gateway-freeze", payload: "its" });
+  expect(seen).toEqual(["own"]);
+  off();
+  expect(listening("gateway-freeze")).toBe(0);
+});
+
 test("shared commands go through call on this machine", async () => {
   const { command } = await load(instances("local"));
   await expect(command("get_gateway", { clientId: "codex" })).resolves.toBe(
