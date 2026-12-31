@@ -562,23 +562,22 @@ impl Host {
         };
         let frozen = {
             let mut st = self.state.lock();
-            let card = match &place {
+            let frozen = match &place {
                 Place::Here => {
                     let r = self.app.state::<Arc<Runtime>>();
-                    derive_freeze_card(Some(&r.gateway.freeze_gate().view()))
+                    r.gateway.freeze_gate().view().frozen
                 }
                 Place::Server { .. } => {
                     match st.server.as_ref().filter(|answer| answer.place == place) {
-                        Some(answer) => answer.snapshot.freeze.clone(),
+                        Some(answer) => answer.snapshot.freeze.frozen,
                         None => return,
                     }
                 }
             };
-            if card.disabled || st.freeze_busy {
+            if std::mem::replace(&mut st.freeze_busy, true) {
                 return;
             }
-            st.freeze_busy = true;
-            card.frozen
+            frozen
         };
         self.render_if_visible();
         tauri::async_runtime::spawn(async move {

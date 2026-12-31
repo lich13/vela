@@ -208,14 +208,6 @@ impl Gate {
     ) -> crate::storage::Result<View> {
         let mut s = self.0.state.lock();
         let selected = |i: usize| client.is_none_or(|c| index(c) == i);
-        if !frozen
-            && s.statuses()
-                .iter()
-                .enumerate()
-                .any(|(i, v)| selected(i) && v.frozen && v.draining != 0)
-        {
-            return Err(crate::usage::model::failure("等待收尾完成后才能解冻"));
-        }
         let mut changed = false;
         for i in 0..s.scopes.len() {
             if selected(i) {
@@ -445,7 +437,6 @@ mod tests {
         assert!(active.dispatch());
         gate.set_selected(Some(ClientId::Codex), true).unwrap();
         assert!(gate.schedule(ClientId::Codex, Some(2000), 1000).is_err());
-        assert!(gate.set_selected(Some(ClientId::Codex), false).is_err());
         active.finish();
         assert!(gate.schedule(ClientId::Codex, Some(1000), 1000).is_err());
         gate.schedule(ClientId::Codex, Some(2000), 1000).unwrap();
@@ -454,7 +445,7 @@ mod tests {
         assert!(!Gate::default().view().frozen);
     }
     #[tokio::test(start_paused = true)]
-    async fn drain_blocks_thaw_and_waiting_time_is_excluded() {
+    async fn a_drain_is_waited_for_and_waiting_time_is_excluded() {
         let gate = Gate::default();
         let current = gate.request(ClientId::Codex);
         current.waiting();
@@ -465,7 +456,6 @@ mod tests {
         let view = gate.set(true).unwrap();
         assert_eq!((view.draining, view.streaming, view.queued), (1, 1, 1));
         assert!(!queued.dispatch());
-        assert!(gate.set(false).is_err());
         tokio::time::advance(Duration::from_secs(3600)).await;
         assert_eq!(queued.paused_for(), Duration::from_secs(3600));
         assert_eq!(current.paused_for(), Duration::ZERO);
@@ -476,6 +466,37 @@ mod tests {
         gate.set(false).unwrap();
         assert!(queued.dispatch());
         drop(queued);
+        assert_eq!(gate.view().draining, 0);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_thaw_does_not_wait_for_the_drain() {
+        let gate = Gate::default();
+        gate.set_selected(Some(ClientId::Codex), true).unwrap();
+        gate.schedule(ClientId::Codex, Some(60_000), 0).unwrap();
+        let sent = gate.request(ClientId::Claude);
+        assert!(sent.dispatch());
+        sent.streaming();
+        let queued = gate.request(ClientId::Claude);
+        queued.waiting();
+        let view = gate.set(true).unwrap();
+        assert_eq!((view.draining, view.queued), (1, 1));
+        tokio::time::advance(Duration::from_secs(20)).await;
+
+        // Codex' own time to go on goes with the thaw of them all.
+        let view = gate.set(false).unwrap();
+        assert!(!view.frozen && !view.partial);
+        assert!(view.clients.iter().all(|c| c.resume_at.is_none()));
+        assert_eq!((view.streaming, view.waiting, view.queued), (1, 1, 0));
+        // What was sent goes on, and what waited is let go and timed again.
+        assert!(!sent.paused() && !queued.paused());
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert_eq!(queued.paused_for(), Duration::from_secs(20));
+        assert_eq!(sent.paused_for(), Duration::ZERO);
+        assert!(queued.dispatch());
+        sent.finishing();
+        sent.finish();
+        assert_eq!(gate.view().draining, 1);
+        queued.finish();
         assert_eq!(gate.view().draining, 0);
     }
     #[test]

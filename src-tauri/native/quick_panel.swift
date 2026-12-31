@@ -1089,6 +1089,7 @@ struct PanelHeader: View, Equatable {
             }
             .buttonStyle(PanelButton(palette: palette, kind: freeze.frozen ? .primary : .filled))
             .disabled(freeze.disabled)
+            .help(freeze.frozen ? t("恢复所有平台的请求") : t("暂存所有平台的新请求，等进行中的请求收尾"))
             .fixedSize()
             if !instances.isEmpty { instanceMenu }
             HStack(spacing: 0) {

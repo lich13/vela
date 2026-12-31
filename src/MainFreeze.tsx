@@ -54,13 +54,13 @@ export default function SidebarFreeze() {
           className="secondary compact"
           aria-label={freezes ? tr`全局冻结` : undefined}
           title={
-            draining
-              ? tr`进行中的请求收尾后才能解冻`
+            retry
+              ? undefined
               : freezes
                 ? tr`暂存所有平台的新请求，等进行中的请求收尾`
-                : undefined
+                : tr`恢复所有平台的请求`
           }
-          disabled={offline || (!state && !readError) || busy || draining}
+          disabled={offline || (!state && !readError) || busy}
           onClick={() => void toggle()}
         >
           {retry ? tr`重试` : freezes ? tr`冻结` : tr`解冻`}

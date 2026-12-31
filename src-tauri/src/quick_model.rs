@@ -231,7 +231,7 @@ pub(crate) fn derive_freeze_card(view: Option<&freeze::View>) -> FreezeCardModel
         label: label.into(),
         button_label: button_label.into(),
         frozen,
-        disabled: view.is_none() || draining,
+        disabled: view.is_none(),
         stages,
         error: None,
     }

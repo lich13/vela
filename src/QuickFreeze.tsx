@@ -150,7 +150,7 @@ export function useGatewayFreeze(surface: "quick" | "main") {
     setRefresh((value) => value + 1);
   };
   const toggle = async () => {
-    if (locked.current || draining) return;
+    if (locked.current) return;
     if (!state || readError) {
       retry();
       return;
@@ -292,13 +292,13 @@ export default function QuickFreeze({
           type="button"
           className={`compact ${frozen && !readError ? "primary" : "secondary"}`}
           disabled={
-            disabled || away || (!state && !readError) || busy || draining
+            disabled || away || (!state && !readError) || busy
           }
           title={
-            draining
-              ? tr`进行中的请求收尾后才能解冻`
-              : frozen || readError
-                ? undefined
+            readError
+              ? undefined
+              : frozen
+                ? tr`恢复所有平台的请求`
                 : tr`暂存所有平台的新请求，等进行中的请求收尾`
           }
           onClick={() => void toggle()}

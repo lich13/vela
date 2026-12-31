@@ -283,8 +283,10 @@ async fn freeze_drains_http_and_releases_only_connected_requests() {
     let head = body.frame().await.unwrap().unwrap().into_data().unwrap();
     assert!(head.starts_with(b"data: "));
     settled(|| gate.view().streaming == 1).await;
+    // Taken back with a request still under way, and frozen again: it goes on.
     assert_eq!(gate.set(true).unwrap().draining, 1);
-    assert!(gate.set(false).is_err());
+    assert_eq!(gate.set(false).unwrap().streaming, 1);
+    assert_eq!(gate.set(true).unwrap().draining, 1);
 
     let gateway = fixture.gateway.clone();
     let queued = tokio::spawn(async move {

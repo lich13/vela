@@ -54,7 +54,7 @@ it("reads the initial status only after change subscription is ready", async () 
   expect(mock.command).toHaveBeenCalledExactlyOnceWith("get_gateway_freeze");
 });
 
-it("freezes globally, disables controls while draining, and thaws when safe", async () => {
+it("freezes globally and thaws whether or not what was under way has ended", async () => {
   const user = userEvent.setup();
   render(<QuickFreeze />);
   await screen.findByText("未冻结");
@@ -71,15 +71,17 @@ it("freezes globally, disables controls while draining, and thaws when safe", as
   });
   expect(await screen.findByText("等待收尾")).toBeInTheDocument();
   const thaw = screen.getByRole("button", { name: "解冻" });
-  expect(thaw).toBeDisabled();
-  mock.command.mockClear();
+  expect(thaw).toHaveAttribute("title", "恢复所有平台的请求");
+  mock.command.mockResolvedValue({ ...idle, streaming: 1 });
   await user.click(thaw);
-  expect(mock.command).not.toHaveBeenCalled();
+  expect(mock.command).toHaveBeenLastCalledWith("set_gateway_frozen", {
+    frozen: false,
+  });
+  expect(await screen.findByText("未冻结")).toBeInTheDocument();
   tell({ frozen: true, queued: 3 });
   expect(screen.getByText("可休眠")).toBeInTheDocument();
-  expect(thaw).toBeEnabled();
   mock.command.mockResolvedValue(idle);
-  await user.click(thaw);
+  await user.click(screen.getByRole("button", { name: "解冻" }));
   expect(mock.command).toHaveBeenLastCalledWith("set_gateway_frozen", {
     frozen: false,
   });

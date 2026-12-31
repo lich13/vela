@@ -144,7 +144,7 @@ fn freeze_card_derives_tones_labels_and_nonzero_stages() {
     let draining = derive_freeze_card(Some(&v));
     assert_eq!(draining.tone, "yellow");
     assert_eq!(draining.label, "等待收尾");
-    assert!(draining.disabled);
+    assert!(!draining.disabled);
 
     v.total.draining = 0;
     let ready = derive_freeze_card(Some(&v));
