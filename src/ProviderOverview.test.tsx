@@ -338,6 +338,36 @@ describe("the models a provider lists", () => {
     expect(reads()).toEqual([false, true, false]);
   });
 
+  it("are waited for by whoever comes back before they are read", async () => {
+    const read = deferred<ModelCatalog>();
+    answer("list_provider_models", ({ force }) =>
+      force ? read.promise : catalog({ checkedAt: null }),
+    );
+    const slow = shown({ provider: of("slow") });
+    const { unmount } = render(slow);
+    await waitFor(() => expect(reads()).toEqual([false, true]));
+    unmount();
+    render(slow);
+    await waitFor(() => expect(reads()).toEqual([false, true, false, true]));
+    expect(models().getByText("正在读取…")).toBeInTheDocument();
+    read.resolve(catalog({ models: ["a"] }));
+    await models().findByText("1 个模型");
+  });
+
+  it("are not those of the connection before", async () => {
+    answer("list_provider_models", () =>
+      catalog({
+        models: ["a", "b"],
+        stale: true,
+        error: "模型列表不可用（HTTP 404）",
+        unlisted: true,
+      }),
+    );
+    render(shown({ provider: of("moved") }));
+    await models().findByText("未提供模型列表");
+    expect(models().queryByText("2 个模型")).toBeNull();
+  });
+
   it("are none where the provider has no list", async () => {
     answer("list_provider_models", () =>
       catalog({ error: "模型列表不可用（HTTP 404）", unlisted: true }),
