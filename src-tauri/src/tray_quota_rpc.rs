@@ -346,10 +346,10 @@ async fn claude(runtime: &Arc<Runtime>, ask: bool) -> Result<TrayQuotaResponse> 
     // login in several organizations: only the ID tells which account it is.
     let saved = view
         .account_key
-        .and_then(|key| crate::claude_auth::saved_id(&runtime.data, &key));
+        .and_then(|key| crate::claude_auth::current_id(&runtime.data, &key));
     Ok(TrayQuotaResponse {
         accounts: vec![TrayQuotaAccount {
-            // Empty where that login is not saved.
+            // Empty where that login is not known for a saved one.
             id: saved.unwrap_or_default(),
             name: view.account,
             plan: view.plan.as_deref().map(capitalized),

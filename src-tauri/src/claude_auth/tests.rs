@@ -1166,6 +1166,9 @@ fn a_login_that_names_no_account_stays_its_own_while_the_global_file_names_the_o
     // The login just written is known for the saved one it is.
     assert_eq!(current(&switched), [a.as_str()]);
     assert!(switched.profile_pending);
+    // What is asked about it is told of `b` meanwhile, whose it is not.
+    let asked = |name: &str| current_id(&f.paths.data_dir, &key(name));
+    assert_eq!(asked("b"), None);
     // Claude Code renews it. Told from the global file it would be `b`'s,
     // and saved over that account's login: it is nobody's until the file
     // names its account.
@@ -1177,6 +1180,7 @@ fn a_login_that_names_no_account_stays_its_own_while_the_global_file_names_the_o
         "fixture-access-b-1"
     );
     assert_eq!(f.vault().pending_profile.as_deref(), Some(a.as_str()));
+    assert_eq!((asked("a"), asked("b")), (None, None));
     // Claude Code writes the file itself, as it does when it starts: the
     // login is told from it again, and nothing is owed.
     fs::remove_dir(&config).unwrap();
@@ -1185,6 +1189,7 @@ fn a_login_that_names_no_account_stays_its_own_while_the_global_file_names_the_o
     assert_eq!(current(&settled), [a.as_str()]);
     assert!(!settled.login_unidentified && !settled.profile_pending);
     assert_eq!(f.vault().pending_profile, None);
+    assert_eq!(asked("a").as_ref(), Some(&a));
     assert_eq!(
         f.saved(&a)["claudeAiOauth"]["accessToken"],
         "fixture-access-a-2"
@@ -1941,7 +1946,7 @@ fn an_account_whose_login_has_run_out_is_marked_and_not_switched_to() {
 }
 
 #[test]
-fn a_saved_account_is_found_by_its_key_where_one_address_is_in_two_organizations() {
+fn the_signed_in_account_is_told_by_its_key_where_one_address_is_in_two_organizations() {
     let f = fixture();
     let a = id(&f.sign_in("a", 1), "a");
     let mut other = profile("b");
@@ -1950,10 +1955,13 @@ fn a_saved_account_is_found_by_its_key_where_one_address_is_in_two_organizations
     f.record(Some(&other));
     let state = f.state();
     let b = &state.accounts.iter().find(|item| item.id != a).unwrap().id;
-    let saved = |key: &str| saved_id(&f.paths.data_dir, key);
-    assert_eq!(saved(&key("a")).as_ref(), Some(&a));
-    assert_eq!(saved(&key("b")).as_ref(), Some(b));
-    assert_eq!(saved(&key("c")), None);
+    let current = |key: &str| current_id(&f.paths.data_dir, key);
+    assert_eq!(current(&key("b")).as_ref(), Some(b));
+    // Only the one signed in is asked about.
+    assert_eq!(current(&key("a")), None);
+    assert_eq!(current(&key("c")), None);
+    f.sign_in("a", 2);
+    assert_eq!(current(&key("a")), Some(a));
 }
 
 #[test]

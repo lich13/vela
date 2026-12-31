@@ -635,8 +635,12 @@ impl Connected {
     }
     /// Has it be the connection of `account_id`, whose login is in auth.json
     /// by now. What it changed in Codex's configuration is the same for every
-    /// account.
-    pub fn hand_over(self, data: &Path, account_id: &str) -> Result<()> {
+    /// account, and has to be there still: another program may have written
+    /// that file since it was looked at.
+    pub fn hand_over(self, data: &Path, home: &Path, account_id: &str) -> Result<()> {
+        if view(data, home).state != "enabled" {
+            return Err(AppError::new(code::CONFLICT, "官方账号配置已被外部修改"));
+        }
         let record = Record {
             account_id: account_id.into(),
             ..self.record

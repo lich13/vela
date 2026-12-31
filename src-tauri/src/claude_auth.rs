@@ -1193,14 +1193,15 @@ pub(crate) fn usage_vault(data_dir: &Path) -> Result<(Vec<UsageAccount>, UsageTi
     Ok((accounts, timeline))
 }
 
-/// The ID of the account saved under the data directory `data_dir` whose
-/// `live::account_key` is `key`: what the accounts page knows it by.
-pub(crate) fn saved_id(data_dir: &Path, key: &str) -> Option<String> {
+/// What the accounts page knows the signed-in account by, where that is the
+/// one whose `live::account_key` is `key`. A login that names no account is
+/// told from Claude Code's global file, which goes on naming the one before
+/// until it follows a switch: such a key is not the signed-in account's.
+pub(crate) fn current_id(data_dir: &Path, key: &str) -> Option<String> {
     let vault = load_vault(&data_dir.join(live::VAULT_FILE)).ok()?;
     let mut entries = vault.entries.into_iter();
-    entries
-        .find(|entry| entry.identity().key() == key)
-        .map(|entry| entry.id)
+    let current = entries.find(|entry| Some(&entry.id) == vault.active_id.as_ref())?;
+    (current.identity().key() == key).then_some(current.id)
 }
 
 /// Whether the login of the account signed in has run out, by the end kept

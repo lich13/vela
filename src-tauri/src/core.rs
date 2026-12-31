@@ -936,18 +936,19 @@ impl Core {
             self.store = old;
             if target.current {
                 let revision = storage::digest(merged.as_bytes());
-                if storage::atomic_write_user(
-                    &path,
-                    before.as_deref().unwrap_or_default(),
-                    Some(&revision),
-                )
-                .is_err()
-                {
-                    return Err(AppError::new(
-                        code::CONFLICT,
-                        "账号库保存失败；登录文件随后又被其他程序修改，未还原为登录前的内容",
-                    ));
-                }
+                let before = before.as_deref().unwrap_or_default();
+                storage::atomic_write_user(&path, before, Some(&revision)).map_err(|error| {
+                    if error.code == code::CONFLICT {
+                        return AppError::new(
+                            code::CONFLICT,
+                            "账号库保存失败；登录文件随后又被其他程序修改，未还原为登录前的内容",
+                        );
+                    }
+                    AppError::new(
+                        &error.code,
+                        &format!("账号库保存失败，登录文件未能还原：{}", error.message),
+                    )
+                })?;
             }
             return Err(error);
         }
@@ -1384,8 +1385,10 @@ impl Core {
     /// Switches to the saved ChatGPT account `id` while the official
     /// connection is on, which is that account's from then on.
     pub fn switch_official(&mut self, id: &str, expected: &str) -> Result<ViewState> {
-        let data = self.data_dir.clone();
-        self.switch_official_by(id, expected, |connected| connected.hand_over(&data, id))
+        let (data, home) = (self.data_dir.clone(), self.home());
+        self.switch_official_by(id, expected, |connected| {
+            connected.hand_over(&data, &home, id)
+        })
     }
     /// `hand_over` records whose the connection is. Where it cannot, the
     /// login that was there before is put back.
@@ -1514,9 +1517,20 @@ fn put_back(path: &Path, written: &str, previous: Option<&[u8]>) -> Result<()> {
         None if storage::revision(storage::read_user_optional(path)?.as_deref()) == ours => {
             storage::remove_user_file(path)
         }
-        None => Err(conflict()),
+        None => return Err(conflict()),
     }
-    .map_err(|_| conflict())
+    .map_err(|error| {
+        if error.code == code::CONFLICT {
+            return conflict();
+        }
+        AppError::new(
+            &error.code,
+            &format!(
+                "官方连接未能改为新账号，登录文件未能还原：{}",
+                error.message
+            ),
+        )
+    })
 }
 fn clean_name(name: &str) -> Result<String> {
     let name = name.trim();
@@ -1701,9 +1715,9 @@ mod tests {
     #[test]
     fn a_connection_that_is_not_handed_over_leaves_the_login_it_was_for() {
         let (t, mut c) = setup();
-        let data = t.path().join("app");
-        let config = c.home().join("config.toml");
-        let auth = c.home().join("auth.json");
+        let (data, home) = (t.path().join("app"), c.home());
+        let config = home.join("config.toml");
+        let auth = home.join("auth.json");
         std::fs::write(
             &config,
             "model_provider='custom'\n[model_providers.custom]\nbase_url='https://api.example.invalid/v1'\n",
@@ -1739,6 +1753,36 @@ mod tests {
             oauth("b", "renewed meanwhile")
         );
 
+        // Nor is it said to have been where the file could not be put back
+        // for another reason.
+        std::fs::write(&auth, &current).unwrap();
+        let error = c
+            .switch_official_by(&b, &revision, |_| {
+                std::fs::remove_file(&auth).unwrap();
+                std::fs::create_dir(&auth).unwrap();
+                refuse()
+            })
+            .unwrap_err();
+        assert_ne!(error.code, code::CONFLICT);
+        assert!(error
+            .message
+            .starts_with("官方连接未能改为新账号，登录文件未能还原："));
+        std::fs::remove_dir(&auth).unwrap();
+        std::fs::write(&auth, &current).unwrap();
+
+        // Codex's configuration was changed while the login was written: the
+        // connection is not what it was, and stays the account's it was.
+        let connected = std::fs::read(&config).unwrap();
+        let error = c
+            .switch_official_by(&b, &revision, |connected| {
+                std::fs::write(&config, "model_provider = 'custom'\n").unwrap();
+                connected.hand_over(&data, &home, &b)
+            })
+            .unwrap_err();
+        assert_eq!(error.message, "官方账号配置已被外部修改");
+        assert_eq!(std::fs::read(&auth).unwrap(), current);
+        std::fs::write(&config, connected).unwrap();
+
         // There was no login before, and there is none again.
         std::fs::remove_file(&auth).unwrap();
         c.switch_official_by(&b, "missing", |_| refuse())
@@ -1753,7 +1797,7 @@ mod tests {
         let error = c
             .switch_official_by(&b, "missing", |connected| {
                 std::fs::write(data.join("official-mode.json"), b"{}").unwrap();
-                connected.hand_over(&data, &b)
+                connected.hand_over(&data, &home, &b)
             })
             .unwrap_err();
         assert_eq!(error.code, code::CONFLICT);
