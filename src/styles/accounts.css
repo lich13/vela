@@ -1,7 +1,13 @@
 /* The saved logins of each platform. */
 @layer pages {
 /* --- The bar: the clients, then what is done with all of the accounts. */
+.accounts-page .page-bar > .bar-end {
+  min-width: 0;
+}
+
+/* The one thing there that can do with less. */
 .accounts-page .page-bar .search {
+  flex-shrink: 100;
   width: 160px;
 }
 

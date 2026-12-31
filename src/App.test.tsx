@@ -664,6 +664,75 @@ describe("settings presentation", () => {
         }
       });
 
+      it("opens the settings though the server does not answer, and saves what is this machine's own", async () => {
+        const user = userEvent.setup();
+        answer("get_state", () => {
+          throw { code: "INSTANCE", message: "无法连接东京" };
+        });
+        const own = structuredClone(state);
+        mocks.local.mockImplementation(async (name: string, args) => {
+          if (name === "set_preferences") own.preferences = args.preferences;
+          return structuredClone(own);
+        });
+        answer("get_quick", () => ({ pinned: false }));
+        setInstanceState(server("offline"));
+        const view = renderAccounts();
+        try {
+          await openSettings(user);
+          const settings = within(screen.getByRole("dialog", { name: "设置" }));
+          await user.click(
+            await settings.findByRole("button", { name: "浅色" }),
+          );
+          await waitFor(() => expect(own.preferences.theme).toBe("light"));
+          expect(document.documentElement.dataset.theme).toBe("light");
+          expect(
+            settings.getByRole("combobox", { name: "语言" }),
+          ).toBeEnabled();
+          expect(
+            settings.getByRole("switch", { name: "系统提醒" }),
+          ).toBeEnabled();
+          expect(
+            await settings.findByLabelText(`${tokyo.name} Codex`),
+          ).toBeEnabled();
+          // What is asked of the server waits for it.
+          expect(
+            settings.getByText(`「${tokyo.name}」已离线`),
+          ).toBeInTheDocument();
+          expect(
+            settings.getByRole("button", { name: "检查平台 CLI 更新" }),
+          ).toBeDisabled();
+          expect(calls("check_agent_versions")).toHaveLength(0);
+        } finally {
+          view.unmount();
+          leave();
+        }
+      });
+
+      it("keeps an open dialog as the server comes back, and reads what is under it again", async () => {
+        const user = userEvent.setup();
+        mocks.local.mockImplementation(async () => structuredClone(state));
+        setInstanceState(server("connected"));
+        const view = renderAccounts();
+        try {
+          await screen.findByRole("heading", { name: "账号", level: 1 });
+          await openSettings(user);
+          const settings = screen.getByRole("dialog", { name: "设置" });
+          act(() => setInstanceState(server("offline")));
+          const read = (name: string) => calls(name).length;
+          const before = [read("get_state"), read("get_gateway_freeze")];
+          act(() => setInstanceState(server("connected")));
+          await waitFor(() =>
+            expect([read("get_state"), read("get_gateway_freeze")]).toEqual(
+              before.map((n) => n + 1),
+            ),
+          );
+          expect(settings).toBeInTheDocument();
+        } finally {
+          view.unmount();
+          leave();
+        }
+      });
+
       it("opens the settings from this machine's own preferences only", async () => {
         const user = userEvent.setup();
         const remote = structuredClone(state);
@@ -1788,20 +1857,31 @@ it("shows association errors recorded before frontend event subscriptions", asyn
 });
 
 describe("global error banner", () => {
-  it("lets an operation error go after eight seconds", async () => {
+  it("keeps an operation error until it is closed or something else is done", async () => {
     renderAccounts();
     await screen.findByRole("heading", { name: "账号", level: 1 });
+    const fail = () =>
+      act(() => mocks.listeners.get("switch-error")?.({ message: "切换失败" }));
     vi.useFakeTimers();
     try {
-      act(() => mocks.listeners.get("switch-error")?.({ message: "切换失败" }));
+      fail();
+      act(() => vi.advanceTimersByTime(20_000));
       expect(screen.getByText("切换失败")).toBeInTheDocument();
-      act(() => vi.advanceTimersByTime(7999));
-      expect(screen.getByText("切换失败")).toBeInTheDocument();
-      act(() => vi.advanceTimersByTime(1));
-      expect(screen.queryByText("切换失败")).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
+    fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
+    expect(screen.queryByText("切换失败")).not.toBeInTheDocument();
+
+    fail();
+    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    await screen.findByRole("heading", { name: "配置", level: 1 });
+    expect(screen.queryByText("切换失败")).not.toBeInTheDocument();
+    // The app shows a page for the error it just told of.
+    fail();
+    await act(async () => mocks.listeners.get("navigate")?.("accounts"));
+    await screen.findByRole("heading", { name: "账号", level: 1 });
+    expect(screen.getByText("切换失败")).toBeInTheDocument();
   });
 
   it("keeps a backend state error until the state no longer has it", async () => {

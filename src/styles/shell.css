@@ -37,6 +37,17 @@
   background: var(--canvas);
 }
 
+/* Another instance is being reached. One that answers at once is shown before
+   this is seen. */
+.app-shell main > * {
+  transition: opacity 120ms;
+}
+
+.app-shell main[inert] > * {
+  opacity: 0.5;
+  transition-delay: 150ms;
+}
+
 .brand {
   display: flex;
   flex: none;
@@ -84,8 +95,22 @@
   background: none;
 }
 
-.instance-switch > .form-error {
-  margin: 6px 2px 0;
+.instance-failure {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 6px 0 0 2px;
+}
+
+.instance-failure .form-error {
+  flex: 1;
+  min-width: 0;
+  margin: 3px 0 0;
+}
+
+.instance-failure .icon-button {
+  width: var(--control-sm);
+  height: var(--control-sm);
 }
 
 .sidebar nav {

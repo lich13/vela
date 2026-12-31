@@ -2,10 +2,10 @@ import { said, tr } from "./i18n";
 import {
   Suspense,
   lazy,
-  useImperativeHandle,
+  useCallback,
+  useEffect,
   useState,
   type ReactNode,
-  type Ref,
 } from "react";
 import {
   Check,
@@ -14,13 +14,13 @@ import {
   RefreshCw,
   Server,
   Settings2,
+  X,
 } from "lucide-react";
 import { command } from "./bridge";
 import { openMenu } from "./context-menu";
 import DetailsMenu, { MenuItem } from "./DetailsMenu";
-import { setInstanceState, useInstance } from "./instance";
+import { instanceKey, setInstanceState, useInstance } from "./instance";
 import { errorOf } from "./types";
-import { useTransientError } from "./transient-error";
 const InstanceManager = lazy(() => import("./InstanceManager"));
 
 /** The store follows the list again after another window changed it. */
@@ -32,16 +32,24 @@ export const reloadInstances = async () =>
  * current one again retries a lost connection.
  */
 export function useInstanceSelect(confirm?: () => Promise<boolean>) {
-  const { state, remote } = useInstance();
+  const { state, remote, key } = useInstance();
   const [pending, setPending] = useState<string | null>(null);
-  // A failed switch goes after a while; why a connection is lost stays with it.
-  const [failure, setFailure] = useTransientError();
+  // Why the last switch failed. It is over once another instance is shown, or
+  // the one that was lost is back.
+  const [failed, setFailed] = useState({ why: "", at: key });
+  const failure = failed.at === key ? failed.why : "";
+  const dismiss = useCallback(() => setFailed({ why: "", at: "" }), []);
   const offline = remote && state.connection.status === "offline";
+  // Why the connection itself is lost is told elsewhere, and changes there.
+  const told = offline && failure === said(state.connection.error);
+  useEffect(() => {
+    if (told) dismiss();
+  }, [told, dismiss]);
   const select = async (id: string) => {
     if (pending || (id === state.active && !offline)) return;
     if (id !== state.active && confirm && !(await confirm())) return;
     setPending(id);
-    setFailure("");
+    dismiss();
     try {
       setInstanceState(
         await command("select_instance", {
@@ -50,7 +58,7 @@ export function useInstanceSelect(confirm?: () => Promise<boolean>) {
         }),
       );
     } catch (e) {
-      setFailure(errorOf(e).message);
+      setFailed({ why: errorOf(e).message, at: instanceKey() });
       if (errorOf(e).code === "CONFLICT")
         await reloadInstances().catch(() => {});
     } finally {
@@ -64,6 +72,8 @@ export function useInstanceSelect(confirm?: () => Promise<boolean>) {
     state,
     remote,
     pending,
+    /** Another instance is being reached: nothing is done to the one shown. */
+    switching: pending !== null && pending !== state.active,
     select,
     options: [
       { id: "local", name: tr`本机` },
@@ -74,8 +84,8 @@ export function useInstanceSelect(confirm?: () => Promise<boolean>) {
       : remote
         ? state.connection.status
         : ("local" as const),
-    /** What failed other than the connection itself, where that is told elsewhere. */
-    failure: offline && failure === said(state.connection.error) ? "" : failure,
+    failure: told ? "" : failure,
+    dismiss,
   };
 }
 const statusLabel = {
@@ -90,27 +100,28 @@ export type Select = ReturnType<typeof useInstanceSelect>;
 /** The instances as a menu under the current one. */
 export function InstanceMenu({
   state,
-  remote,
   pending,
   select,
   options,
+  at = state.active,
   connected = false,
   children,
-}: Pick<Select, "state" | "remote" | "pending" | "select" | "options"> & {
+}: Pick<Select, "state" | "pending" | "select" | "options"> & {
+  /** The one it is named after, where that is not the one shown yet. */
+  at?: string;
   /** Marks the server shown as one that answers. */
   connected?: boolean;
   /** What follows the instances in the menu. */
   children?: ReactNode;
 }) {
-  const current =
-    options.find((o) => o.id === state.active)?.name ?? state.active;
+  const current = options.find((o) => o.id === at)?.name ?? at;
   return (
     <DetailsMenu
       className="instance-menu"
       label={tr`当前实例：${current}`}
       summary={
         <>
-          {remote ? <Server size={15} /> : <Monitor size={15} />}
+          {at === "local" ? <Monitor size={15} /> : <Server size={15} />}
           <span>{current}</span>
           {connected && <i className="dot" title={statusLabel.connected} />}
           <ChevronsUpDown size={13} />
@@ -138,20 +149,14 @@ export function InstanceMenu({
  * list. Why a server does not answer stands over the page, not here as well.
  */
 export default function InstanceSwitch({
-  ref,
-  confirm,
+  instances,
   onDirtyChange,
 }: {
-  /** Shows another instance as choosing it here does. */
-  ref?: Ref<Select["select"]>;
-  /** Asked before another instance replaces the pages and their drafts. */
-  confirm: () => Promise<boolean>;
+  instances: Select;
   /** Reports whether the server management form holds unsaved edits. */
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const instances = useInstanceSelect(confirm);
-  const { state, select, status, failure } = instances;
-  useImperativeHandle(ref, () => select);
+  const { state, pending, select, status, failure, dismiss } = instances;
   const [managing, setManaging] = useState(false);
   const manage = (
     <MenuItem icon={Settings2} onPick={() => setManaging(true)}>
@@ -179,7 +184,11 @@ export default function InstanceSwitch({
           )
         }
       >
-        <InstanceMenu {...instances} connected={status === "connected"}>
+        <InstanceMenu
+          {...instances}
+          at={pending ?? state.active}
+          connected={status === "connected"}
+        >
           {manage}
         </InstanceMenu>
         {status === "connected" && (
@@ -208,9 +217,20 @@ export default function InstanceSwitch({
           </div>
         )}
         {failure && (
-          <p className="form-error" role="alert">
-            {failure}
-          </p>
+          <div className="instance-failure">
+            <p className="form-error" role="alert">
+              {failure}
+            </p>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={tr`关闭提示`}
+              title={tr`关闭提示`}
+              onClick={dismiss}
+            >
+              <X size={13} />
+            </button>
+          </div>
         )}
       </div>
       {managing && (

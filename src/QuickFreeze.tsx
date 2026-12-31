@@ -15,6 +15,8 @@ const THAW_DURATION_MS = 860;
 const CORNERS = ["nw", "ne", "se", "sw"] as const;
 
 export function useGatewayFreeze(surface: "quick" | "main") {
+  // A server that is back is asked again: what happened meanwhile was not told.
+  const { returns } = useInstance();
   const [state, setState] = useState<GatewayFreeze | null>(null);
   const [busy, setBusy] = useState(false);
   // An unreadable state stays, with 重试, until a read or event succeeds; a
@@ -95,7 +97,7 @@ export function useGatewayFreeze(surface: "quick" | "main") {
       events.dispose();
       document.removeEventListener("visibilitychange", documentVisibility);
     };
-  }, [refresh, surface]);
+  }, [refresh, surface, returns]);
   const draining = !!state?.frozen && state.draining > 0;
   const tone = readError
     ? "red"
