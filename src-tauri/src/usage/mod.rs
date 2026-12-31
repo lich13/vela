@@ -937,6 +937,7 @@ impl Service {
             id: uuid::Uuid::new_v4().to_string(),
             at: now(),
             attempts: Mutex::new(Vec::new()),
+            ended: std::sync::atomic::AtomicI64::new(0),
             failover: Mutex::new(None),
             recording: self.settings().recording,
         }))
@@ -1075,6 +1076,8 @@ struct TraceInner {
     id: String,
     at: i64,
     attempts: Mutex<Vec<Attempt>>,
+    /// When the attempt before ended, one that is left out too.
+    ended: std::sync::atomic::AtomicI64,
     failover: Mutex<Option<crate::gateway::failover::Evidence>>,
     recording: bool,
 }
@@ -1233,7 +1236,15 @@ impl AttemptTrace {
     pub fn id(&self) -> &str {
         &self.attempt.id
     }
-    pub fn transfer(&mut self, value: model::TransferMetadata) {
+    pub fn transfer(&mut self, mut value: model::TransferMetadata) {
+        let before = self
+            .trace
+            .0
+            .ended
+            .load(std::sync::atomic::Ordering::Relaxed);
+        value.queued_ms = value
+            .received_at
+            .and_then(|at| u64::try_from(value.sent_at - at.max(before)).ok());
         self.attempt.transfer = Some(value);
     }
     pub fn end(&mut self, end: EndMetadata) {
@@ -1356,6 +1367,10 @@ impl AttemptTrace {
 }
 impl Drop for AttemptTrace {
     fn drop(&mut self) {
+        self.trace
+            .0
+            .ended
+            .store(now(), std::sync::atomic::Ordering::Relaxed);
         if !self.done {
             self.attempt.outcome = "unknown".into();
             self.attempt.end.get_or_insert(EndMetadata {

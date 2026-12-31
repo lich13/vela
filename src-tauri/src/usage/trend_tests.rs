@@ -1,6 +1,7 @@
 //! What was used over time, and lists by any attempt.
 use super::{
     model::*,
+    query,
     store::Store,
     test_support::{attempt, between, local_boundary, price, record},
     trend::{Split, Trend, Unit},
@@ -343,6 +344,74 @@ fn a_list_may_go_by_any_attempt_of_a_request() {
     assert_eq!(ids(None, None, true).len(), 2);
 }
 
+#[test]
+fn a_list_tells_what_all_it_lists_cost() {
+    let (_dir, mut db) = store();
+    let cost = |db: &Store, f: Filter| {
+        let page = db.logs(&f).unwrap();
+        (page.total, page.cost, page.unpriced)
+    };
+    assert_eq!(cost(&db, Filter::default()), (0, "0".into(), 0));
+
+    let at = local_boundary(AT, 0, 9);
+    let mut failed = one("failed", at + HOUR);
+    failed.attempts[0].status = Some(500);
+    failed.attempts[0].outcome = "failure".into();
+    let unpriced = asked("unpriced", "fixture-p2", "fixture-c", at + 2 * HOUR, "");
+    let mut rows = vec![
+        moved("moved", at),
+        failed,
+        record("unpriced", "proxy", at + 2 * HOUR, vec![unpriced]),
+    ];
+    // More than a page of it holds.
+    rows.extend((0..30).map(|n| one(&format!("one-{n}"), at + 3 * HOUR + n)));
+    db.write_batch(&rows, None).unwrap();
+    let of = |provider: &str| Filter {
+        provider: Some(provider.into()),
+        any_attempt: true,
+        ..Filter::default()
+    };
+    // Of a request that was moved, what it cost with either of them.
+    assert_eq!(cost(&db, Filter::default()), (33, "66".into(), 1));
+    assert_eq!(cost(&db, of("fixture-p1")), (32, "66".into(), 0));
+    assert_eq!(cost(&db, of("fixture-p2")), (2, "4".into(), 1));
+    let status = Filter {
+        status: Some("5xx".into()),
+        ..Filter::default()
+    };
+    assert_eq!(cost(&db, status.clone()), (1, "2".into(), 0));
+    // What is kept only as the sum of its day is not listed.
+    db.archive_batch(&["failed".into()]).unwrap();
+    assert_eq!(cost(&db, status), (0, "0".into(), 0));
+    assert_eq!(cost(&db, Filter::default()), (32, "64".into(), 1));
+    // One that may be another's is, and is in no sum.
+    let marked = db.connection.execute(
+        "UPDATE v12_rows SET effective=2 WHERE key=usage_key('moved')",
+        [],
+    );
+    assert_eq!(marked.unwrap(), 1);
+    query::changed(&db.connection).unwrap();
+    assert_eq!(cost(&db, Filter::default()), (32, "60".into(), 1));
+}
+
+#[test]
+fn a_day_under_way_is_told_beside_the_same_moment_of_the_day_before() {
+    let (_dir, mut db) = store();
+    let noon = |back: i64| local_boundary(AT, -back, 12);
+    let rows = [
+        one("long ago", noon(9)),
+        one("the noon before", noon(1) + 20_000),
+        one("today", local_boundary(AT, 0, 9)),
+    ];
+    db.write_batch(&rows, None).unwrap();
+    // Nothing came since, and it is the same minute still.
+    for (second, requests) in [(5, 0), (45, 1)] {
+        let f = between(local_boundary(AT, 0, 0), noon(0) + second * 1000);
+        let trend = db.trend(&f, Split::Model).unwrap();
+        assert_eq!(trend.previous.unwrap().requests, requests);
+    }
+}
+
 /// The zone is the process's, so one of its own runs this in New York.
 #[cfg(unix)]
 #[test]
@@ -386,6 +455,19 @@ fn a_day_is_as_long_as_the_clock_has_it() {
         .map(|w| (w[1] - w[0]) / HOUR)
         .collect();
     assert_eq!(lengths, [24, 24, 23]);
+    // Noon is noon the day before too, however many hours ago that was.
+    for (day, start, noon) in [
+        ("2025-03-09", "05:00", "04:00"),
+        ("2025-11-02", "04:00", "05:00"),
+    ] {
+        let f = between(
+            at(&format!("{day}T00:00:00-{start}")),
+            at(&format!("{day}T12:00:00-{noon}")),
+        );
+        let (from, to) = super::trend::earlier(&f, f.end.unwrap()).unwrap();
+        assert_eq!(from, f.start.unwrap() - DAY);
+        assert_eq!(to, from + 12 * HOUR);
+    }
     let slots: Vec<_> = points(&trend, "fixture-a")
         .iter()
         .map(|p| (p.0, p.3))

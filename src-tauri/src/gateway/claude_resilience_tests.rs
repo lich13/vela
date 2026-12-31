@@ -235,7 +235,7 @@ async fn first_token_timing_and_timeout_exclude_local_admission_wait() {
         assert_eq!(attempt.outcome, "success");
         assert!(attempt.first_token_ms.unwrap() < 1000);
         let transfer = attempt.transfer.as_ref().unwrap();
-        assert!(transfer.sent_at - transfer.received_at.unwrap() >= 1000);
+        assert!(transfer.queued_ms.unwrap() >= 1000);
         f.stop().await;
     }
 }
@@ -452,6 +452,10 @@ async fn endless_header_timeout_is_omitted() {
     settled(&f).await;
     let rows = recorded(&f.usage, 1).await;
     assert_eq!(rows[0].attempts.len(), 1);
+    // The second the provider was asked in vain for was no wait.
+    let transfer = rows[0].attempts[0].transfer.as_ref().unwrap();
+    let since = transfer.sent_at - transfer.received_at.unwrap();
+    assert!(since - transfer.queued_ms.unwrap() as i64 >= 1000);
     assert_eq!(hits.load(Ordering::SeqCst), 2);
     f.stop().await;
 }

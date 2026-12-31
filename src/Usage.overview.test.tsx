@@ -280,6 +280,13 @@ it("splits by what is left to tell apart, and goes back to what was chosen", asy
   expect(figure("费用（牌价）")).toHaveTextContent("$12.35");
   expect(screen.queryByRole("group", { name: "拆分方式" })).toBeNull();
   expect(screen.queryByRole("table")).toBeNull();
+  // Whatever models a request went through, it is of one key.
+  expect(last("get_usage_trend").split).toBe("entryKey");
+  await user.click(screen.getByRole("button", { name: "显示表格" }));
+  expect(
+    screen.getAllByRole("columnheader").map((head) => head.textContent),
+  ).toEqual(["时间", "合计"]);
+  await user.click(screen.getByRole("button", { name: "显示图表" }));
   await user.click(screen.getByRole("button", { name: "清除筛选" }));
   await waitFor(() => expect(last("get_usage_trend").split).toBe("model"));
 });
@@ -304,23 +311,29 @@ it("says from when to when the figures before are, as the instance tells", async
   );
 });
 
-it("tells what the requests listed come to, unless they are of one status", async () => {
+it("tells what the requests listed cost as the list itself does, or not at all", async () => {
   const user = userEvent.setup();
+  const listed = { rows: [], total: 4, page: 1, detailSince: 0 };
+  answer("get_usage_logs", ({ filter }) => ({
+    ...listed,
+    ...(filter.status ? { cost: "3", unpriced: 1 } : { cost: "1.5004" }),
+  }));
   render(<Usage />);
   await user.click(screen.getByRole("tab", { name: "请求" }));
-  expect(await screen.findByText("合计 $12.35")).toHaveAttribute(
+  // Whatever the overview's figures come to.
+  expect(await screen.findByText("合计 $1.50")).toHaveAttribute(
     "title",
-    "$12.34567",
+    "$1.5004",
   );
   await user.selectOptions(screen.getByLabelText("请求状态"), "5xx");
-  await waitFor(() => expect(last("get_usage_logs").status).toBe("5xx"));
-  expect(screen.queryByText(/^合计/)).not.toBeInTheDocument();
-  await user.selectOptions(screen.getByLabelText("请求状态"), "");
-  sums = { ...sums, totals: totals({ unpriced: 3 }) };
-  await user.click(screen.getByRole("button", { name: "刷新用量" }));
   expect(
-    await screen.findByText("合计 $12.35，另有 3 个未定价"),
+    await screen.findByText("合计 $3.00，另有 1 个未定价"),
   ).toBeInTheDocument();
+  // An older instance says how many there are and no more.
+  answer("get_usage_logs", () => listed);
+  await user.click(screen.getByRole("button", { name: "刷新用量" }));
+  await waitFor(() => expect(screen.queryByText(/^合计/)).toBeNull());
+  expect(screen.getByText("4 条")).toBeInTheDocument();
 });
 
 it("puts why nothing was read in the place of it, and reads it again from there", async () => {

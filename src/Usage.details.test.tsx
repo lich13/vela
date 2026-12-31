@@ -347,7 +347,7 @@ describe("a request that failed", () => {
     ).toEqual(["失败", "HTTP 502"]);
   });
 
-  it("counts what an attempt waited from the end of the one before it", async () => {
+  it("tells what each attempt waited, where the gateway did", async () => {
     records = [
       request(
         {},
@@ -358,11 +358,13 @@ describe("a request that failed", () => {
               status: 503,
               outcome: "failure",
               errorCode: "UPSTREAM_SERVICE_ERROR",
-              transfer: transfer({ endedAt: startedAt + 2_000 }),
+              transfer: transfer({ queuedMs: 100 }),
             }),
+            // Of before it was kept, or with nothing to go by.
+            usageAttempt({ id: "fixture-between", transfer: transfer() }),
             usageAttempt({
               id: "fixture-second",
-              transfer: transfer({ sentAt: startedAt + 2_250 }),
+              transfer: transfer({ queuedMs: 250 }),
             }),
           ],
         },

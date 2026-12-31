@@ -402,7 +402,6 @@ export default function Usage({
         : [];
   const load = (inTurn = false) => {
     for (const reading of readings) void reading.load(inTurn);
-    if (tab === "requests") void sums.load(inTurn);
   };
   const refresh = () => {
     load();
@@ -890,10 +889,8 @@ export default function Usage({
           <UsagePagination
             page={rows.value.page}
             total={rows.value.total}
-            sums={
-              // They know nothing of how a request was answered.
-              status || rows.stale || sums.stale ? undefined : sums.value?.totals
-            }
+            cost={rows.value.cost}
+            unpriced={rows.value.unpriced}
             onChange={(page) => change({ page })}
           />
         )}

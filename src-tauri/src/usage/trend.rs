@@ -5,7 +5,7 @@ use super::{
     store::db,
 };
 use crate::storage::Result;
-use chrono::{Datelike, Months, NaiveDate, TimeZone};
+use chrono::{Datelike, Days, Months, NaiveDate, TimeZone};
 use rusqlite::{types::Value, Connection};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -102,19 +102,28 @@ fn slots(start: i64, end: i64) -> (Unit, Vec<i64>) {
     (unit, starts)
 }
 
-/// The time what was used from `start` to `end` is told beside: the same hours
-/// of the day before where that is a day at most, as a day still under way is
-/// not to be told beside the night before it; and else as long a time right
-/// before.
-fn earlier(start: i64, end: i64) -> (i64, i64) {
-    let long = end - start;
-    let before = if long <= DAY {
-        // A whole day and the one before share no moment.
-        (start - DAY, (end - DAY).min(start - 1))
-    } else {
-        (start - long - 1, start - 1)
+/// The time what `f` counts up to `end` is told beside: the same hours of the
+/// day before where that is a day at most, as a day still under way is not to
+/// be told beside the night before it; and else as long a time right before.
+/// None where `f` has no beginning.
+pub(super) fn earlier(f: &Filter, end: i64) -> Option<(i64, i64)> {
+    let start = f.start.filter(|start| *start > 0)?.min(end);
+    // As the clock of this machine has it, which may be set forward or back
+    // in between.
+    let day_before = |at: i64| {
+        chrono::Local
+            .timestamp_millis_opt(at)
+            .single()
+            .and_then(|t| t.checked_sub_days(Days::new(1)))
+            .map_or(at - DAY, |t| t.timestamp_millis())
     };
-    (before.0.max(0), before.1)
+    let before = if day_before(end) <= start {
+        // A whole day and the one before share no moment.
+        (day_before(start), day_before(end).min(start - 1))
+    } else {
+        (start - (end - start) - 1, start - 1)
+    };
+    Some((before.0.max(0), before.1))
 }
 fn known_before(c: &Connection, start: i64) -> Result<bool> {
     db(c.query_row(
@@ -197,11 +206,8 @@ pub fn trend(
             _ => found.entry(id).or_default().1.add(slot, &sum),
         }
     }
-    let previous_span = match f.start.filter(|start| *start > 0) {
-        Some(start) => {
-            let span = earlier(start.min(end), end);
-            known_before(c, span.1 + 1)?.then_some(span)
-        }
+    let previous_span = match earlier(f, end) {
+        Some(span) => known_before(c, span.1 + 1)?.then_some(span),
         None => None,
     };
     let previous = match previous_span {

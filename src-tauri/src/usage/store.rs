@@ -34,8 +34,9 @@ pub struct Shared {
     prices: Option<super::pricing::Pricing>,
     dashboards: Recent<Dashboard>,
     trends: Recent<super::trend::Trend>,
-    /// How many requests a filter lists.
-    counts: Recent<u64>,
+    /// How many requests a filter lists, what they cost and how many of them
+    /// have no price.
+    lists: Recent<(u64, String, u64)>,
     source_counts: SourceCounts,
 }
 impl Shared {

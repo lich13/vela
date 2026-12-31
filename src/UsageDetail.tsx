@@ -212,7 +212,6 @@ export default function Detail({
         name={name}
         source={r.source}
         failed={failedRequest(r)}
-        after={turn ? undefined : r.attempts.at(-2)?.transfer?.endedAt}
         // Only a request that came in with a handed-out key says so.
         route={r.entryKey ? [[tr`访问 Key`, keyName(r.entryKey)]] : []}
         technical={technicalOf(r, a)}
@@ -252,7 +251,6 @@ export default function Detail({
                   source={r.source}
                   // Another was asked after it.
                   failed={!turn}
-                  after={others[i - 1]?.transfer?.endedAt}
                 />
               </details>
             ))}

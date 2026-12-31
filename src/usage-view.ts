@@ -122,7 +122,8 @@ export function splitsOf(
   ).flatMap(([split, apart]) => (apart ? [split] : []));
   return {
     splits,
-    split: splits.includes(view.split) ? view.split : (splits[0] ?? "model"),
+    // Of one key, or of clients that have but their own: one series of it all.
+    split: splits.includes(view.split) ? view.split : (splits[0] ?? "entryKey"),
   };
 }
 export type UsageSpan = Pick<UsageFilter, "start" | "end">;

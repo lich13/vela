@@ -122,6 +122,8 @@ export type Attempt = {
   transfer?: {
     receivedAt?: number | null;
     sentAt: number;
+    /** None of a record of before v0.70.0. */
+    queuedMs?: number | null;
     firstByteAt: number | null;
     terminalAt: number | null;
     terminalEvent?: string | null;
@@ -581,6 +583,12 @@ export type RepriceProgress = {
 export type UsagePage = {
   rows: UsageRecord[];
   total: number;
+  /**
+   * What all of them cost in dollars, and how many have no price. An instance
+   * before v0.70.0 tells neither.
+   */
+  cost?: string;
+  unpriced?: number;
   page: number;
   detailSince: number;
 };
