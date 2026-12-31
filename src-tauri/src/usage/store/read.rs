@@ -13,6 +13,10 @@ use std::collections::BTreeMap;
 pub struct Page {
     pub rows: Vec<Record>,
     pub total: u64,
+    /// What all of them cost in dollars, on every page, and how many of them
+    /// have no price. One that may be another's is listed and not counted.
+    pub cost: String,
+    pub unpriced: u64,
     pub page: u32,
     pub detail_since: i64,
 }
@@ -99,18 +103,20 @@ impl Store {
         // Ambiguous records remain inspectable, but are excluded from aggregates.
         let eligible = query::eligible(f, "r", true);
         let where_sql = format!("{eligible} AND {condition}");
-        // Every page of a filter has the same count, which takes a look at
-        // all it lists; a page itself stops at its twentieth.
+        // Every page of a filter has the same count and cost, which take a look
+        // at all it lists; a page itself stops at its twentieth.
         let asked = format!("{}:{:?}:{}", self.asked(f)?, f.status, f.any_attempt);
-        let total = self.shared.counts.get(asked, || {
-            db(self.connection.query_row(
+        let (total, cost, unpriced) = self.shared.lists.get(asked, || {
+            let total = db(self.connection.query_row(
                 &format!(
                     "SELECT count(*) FROM {} r WHERE {where_sql}",
                     query::RECORD_ROWS
                 ),
                 rusqlite::params_from_iter(args.iter()),
                 |r| r.get(0),
-            ))
+            ))?;
+            let (cost, unpriced) = query::listed_cost(&self.connection, f)?;
+            Ok((total, cost, unpriced))
         })?;
         let page = f.page.clamp(1, (total.div_ceil(20) as u32).max(1));
         // Of a long list the latest few are soon come upon going back in time.
@@ -141,6 +147,8 @@ impl Store {
         Ok(Page {
             rows: records,
             total,
+            cost,
+            unpriced,
             page,
             detail_since: self.detail_since()?,
         })
@@ -176,9 +184,11 @@ impl Store {
     pub fn trend(&self, f: &Filter, split: trend::Split) -> Result<trend::Trend> {
         let _snapshot = self.read_snapshot()?;
         let f = &self.whole(f);
-        // Until when it goes on is part of the answer.
+        // Until when it goes on is part of the answer, and so is the time it
+        // is told beside, which goes on along with it.
         let end = f.end.unwrap_or(i64::MAX).min(now());
-        let asked = format!("{split:?}:{}:{}", end / 60_000, self.asked(f)?);
+        let before = trend::earlier(f, end);
+        let asked = format!("{split:?}:{}:{before:?}:{}", end / 60_000, self.asked(f)?);
         self.shared.trends.get(asked, || {
             trend::trend(&self.connection, f, split, end, self.detail_since()?)
         })

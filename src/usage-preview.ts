@@ -19,6 +19,7 @@ import type {
   UsageState,
 } from "./usage-types";
 import { ownEntryKey } from "./usage-types";
+import { unpriced } from "./usage-log-columns";
 import { densePreview, previewKeys } from "./preview-fixtures";
 import {
   cardOf,
@@ -261,6 +262,7 @@ if (densePreview) {
   completed.transfer = {
     receivedAt: completed.startedAt,
     sentAt: completed.startedAt + 100,
+    queuedMs: 100,
     firstByteAt: completed.startedAt + 300,
     terminalAt: completed.startedAt + 5100,
     terminalEvent: "response.completed",
@@ -290,6 +292,7 @@ if (densePreview) {
   interrupted.attempts[0].transfer = {
     receivedAt: interrupted.startedAt,
     sentAt: interrupted.startedAt + 100,
+    queuedMs: 100,
     firstByteAt: interrupted.startedAt + 300,
     terminalAt: null,
     endedAt: interrupted.startedAt + 5200,
@@ -341,6 +344,7 @@ if (densePreview) {
     ...completed.transfer,
     receivedAt: incomplete.startedAt,
     sentAt: incomplete.startedAt + 100,
+    queuedMs: 100,
     firstByteAt: incomplete.startedAt + 300,
     terminalAt: incomplete.startedAt + 5100,
     endedAt: incomplete.startedAt + 5200,
@@ -1193,9 +1197,14 @@ export function usagePreview(
           : String(r.attempts.at(-1)!.status).startsWith(f.status[0])),
     );
     const page = f.page ?? 1;
+    const attempts = filtered.map((r) => r.attempts);
     return {
       rows: structuredClone(filtered.slice((page - 1) * 20, page * 20)),
       total: filtered.length,
+      cost: String(
+        attempts.flat().reduce((sum, a) => sum + Number(a.price?.cost ?? 0), 0),
+      ),
+      unpriced: attempts.filter((of) => of.some(unpriced)).length,
       page,
       detailSince: 0,
     };

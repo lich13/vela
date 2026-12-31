@@ -44,7 +44,6 @@ export default function UsageAttempt({
   name,
   source,
   failed,
-  after = 0,
   route = [],
   technical = [],
   children,
@@ -53,8 +52,6 @@ export default function UsageAttempt({
   name: (id: string | null) => string;
   source: string;
   failed: boolean;
-  /** When the attempt before it ended: it waited for nothing until then. */
-  after?: number;
   /** What is known of the request as a whole, to go with each. */
   route?: Fact[];
   technical?: Fact[];
@@ -83,7 +80,7 @@ export default function UsageAttempt({
       <h3>{tr`时间与路由`}</h3>
       <Facts
         items={[
-          ...routeOf(a, name, source, after),
+          ...routeOf(a, name, source),
           ...(failed ? [] : why),
           ...route,
         ]}
@@ -144,7 +141,6 @@ function routeOf(
   a: Attempt,
   name: (id: string | null) => string,
   source: string,
-  after: number,
 ): Fact[] {
   const timing = logTiming(a, source);
   // A Claude Code or pi session file times each message from its request.
@@ -156,18 +152,14 @@ function routeOf(
   const generated = generationSpeed(a);
   const about = timing.estimated ? "≈" : "";
   const speedAsked = a.responseSpeed ?? a.requestedSpeed;
-  const { receivedAt, sentAt } = a.transfer ?? {};
-  const waited =
-    receivedAt != null && sentAt != null
-      ? sentAt - Math.max(receivedAt, after)
-      : null;
+  const queued = a.transfer?.queuedMs;
   return facts(
     [
       tr`开始时间`,
       a.availability?.attempt_start !== "upstream_unreported" &&
         preciseDate(a.startedAt),
     ],
-    waited !== null && waited >= 0 && [tr`排队`, seconds(waited, 3)],
+    queued != null && [tr`排队`, seconds(queued, 3)],
     [
       tr`首字`,
       first != null

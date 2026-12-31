@@ -438,11 +438,15 @@ export function trendPreview(f: UsageFilter, split: TrendSplit): UsageTrend {
     }))
     .sort((a, b) => Number(b.totals.cost) - Number(a.totals.cost));
   // As the instance does: the same hours of the day before, of a day at most.
+  const dayBefore = (at: number) => {
+    const day = new Date(at);
+    return day.setDate(day.getDate() - 1);
+  };
   const span: [number, number] | undefined =
     f.start == null
       ? undefined
-      : end - f.start <= 24 * hour
-        ? [f.start - 24 * hour, end - 24 * hour]
+      : dayBefore(end) <= f.start
+        ? [dayBefore(f.start), Math.min(dayBefore(end), f.start - 1)]
         : [2 * f.start - end, f.start - hour];
   const before = span ? selected({ ...f, start: span[0], end: span[1] }) : [];
   return {

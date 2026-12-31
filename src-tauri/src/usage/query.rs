@@ -365,6 +365,14 @@ pub(super) fn projected(c: &Connection, owner: &str) -> Result<Vec<Sum>> {
 fn gateway_kind(alias: &str) -> String {
     format!("CASE WHEN EXISTS(SELECT 1 FROM v12_original o WHERE o.owner={alias}.rid AND o.metrics_changed) THEN 2 ELSE 0 END")
 }
+/// Which metrics of a record `r` those of `f` are.
+fn metric_kind(f: &Filter) -> String {
+    if f.source.as_deref() == Some("proxy") {
+        gateway_kind("r")
+    } else {
+        "0".into()
+    }
+}
 pub fn eligible(f: &Filter, alias: &str, review: bool) -> String {
     let effective = if review {
         format!("{alias}.effective IN (1,2)")
@@ -564,6 +572,36 @@ pub(super) fn totals(row: &Row<'_>, i: usize) -> rusqlite::Result<Totals> {
         cache_input_eligible: row.get(i + 23)?,
     })
 }
+/// The metrics of the owners in `selected`, with these of its columns. Each
+/// part of them is read by the owners selected, which is what joining the view
+/// did; the view itself would be made whole first. A CROSS JOIN keeps the
+/// owners outside, as SQLite would otherwise read a part through and look each
+/// of its rows up among them.
+fn metrics_of_selected(columns: &str) -> String {
+    super::storage_v12::metric_parts()
+        .iter()
+        .map(|part| format!("SELECT {columns},x.* FROM selected s CROSS JOIN ({part}) x ON x.kind=s.kind AND x.owner=s.owner"))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ")
+}
+/// What the requests a list of `f` is of cost, each with all its attempts,
+/// and how many of them have no price.
+pub(super) fn listed_cost(c: &Connection, f: &Filter) -> Result<(String, u64)> {
+    let (condition, args) = conditions(f, "r", true);
+    let eligible = eligible(f, "r", false);
+    let kind = metric_kind(f);
+    let joined = metrics_of_selected("s.source");
+    let without = unpriced("m", "m.model");
+    let sql = format!(
+        "WITH selected AS (SELECT {kind} kind,r.rid owner,r.source FROM {RECORD_ROWS} r WHERE {eligible} AND {condition}), m AS ({joined})
+         SELECT decimal_sum(cost),unpriced_requests(CASE WHEN {without} AND source<>'grok' THEN owner||'' END,1) FROM m"
+    );
+    db(
+        c.query_row(&sql, rusqlite::params_from_iter(args.iter()), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        }),
+    )
+}
 /// The attempts `f` counts, and the rollups', as `m`. `Totals` are its `sums`.
 pub(super) fn selection(f: &Filter) -> (String, Vec<Value>) {
     let (condition, mut args) = conditions(f, "r", false);
@@ -614,11 +652,7 @@ pub(super) fn selection(f: &Filter) -> (String, Vec<Value>) {
         args.push(Value::Text(operation.into()));
     }
     let eligible = eligible(f, "r", false);
-    let kind = if f.source.as_deref() == Some("proxy") {
-        gateway_kind("r")
-    } else {
-        "0".into()
-    };
+    let kind = metric_kind(f);
     daily.push("coalesce(json_extract(d.body,'$.scope'),'all')=?".into());
     args.push(Value::Text(
         f.source
@@ -639,15 +673,7 @@ pub(super) fn selection(f: &Filter) -> (String, Vec<Value>) {
     } else {
         ("", "")
     };
-    // Each part of the metrics is read by the owners selected, which is what
-    // joining the view did; the view itself would be made whole first. A
-    // CROSS JOIN keeps the owners outside, as SQLite would otherwise read a
-    // part through and look each of its rows up among them.
-    let joined = super::storage_v12::metric_parts()
-        .iter()
-        .map(|part| format!("SELECT s.time,s.source,s.client,s.entry_key,x.* FROM selected s CROSS JOIN ({part}) x ON x.kind=s.kind AND x.owner=s.owner"))
-        .collect::<Vec<_>>()
-        .join(" UNION ALL ");
+    let joined = metrics_of_selected("s.time,s.source,s.client,s.entry_key");
     // The key goes along as text, so that one key's records and rollups make
     // one group.
     let cte=format!("WITH selected AS (SELECT {kind} kind,usage_text(r.entry) entry_key,r.rid owner,r.time,r.source,r.client_code client FROM {RECORD_ROWS} r WHERE {eligible} AND {condition} UNION ALL SELECT 1,json_extract(d.body,'$.entryKey'),d.id,d.day,json_extract(d.body,'$.source'),usage_label(json_extract(d.body,'$.client')) FROM daily d WHERE {}), joined AS ({joined}), m AS (SELECT * FROM (SELECT x.*{round_count} FROM joined x){subset}) ",daily.join(" AND "));

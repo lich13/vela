@@ -1130,6 +1130,10 @@ pub struct TransferMetadata {
     pub connection: Option<ConnectionEvidence>,
     pub received_at: Option<i64>,
     pub sent_at: i64,
+    /// How long it waited to be sent, since the request came in or the attempt
+    /// before it ended, whether that one is told of or not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued_ms: Option<u64>,
     pub first_byte_at: Option<i64>,
     pub terminal_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]

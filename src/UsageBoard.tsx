@@ -143,7 +143,11 @@ export default function UsageBoard({
   }, [memory, colours]);
   const drawn = entries.map((entry) => ({
     ...entry,
-    name: entry.id === null ? tr`其他` : nameOf(entry.id),
+    name: !splits.length
+      ? tr`合计`
+      : entry.id === null
+        ? tr`其他`
+        : nameOf(entry.id),
     colour: colourOf(made, entry.id, colours),
   }));
 

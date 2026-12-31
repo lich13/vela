@@ -1,18 +1,20 @@
 import { tr } from "./i18n";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { dollars } from "./usage-format";
-import { compact, numeric, type Totals } from "./usage-types";
+import { compact, numeric } from "./usage-types";
 
 export default function UsagePagination({
   page,
   total,
-  sums,
+  cost,
+  unpriced = 0,
   onChange,
 }: {
   page: number;
   total: number;
-  /** What all of them come to, where that is known. */
-  sums?: Totals;
+  /** What all of them cost, where that is told, and how many have no price. */
+  cost?: string;
+  unpriced?: number;
   onChange: (page: number) => void;
 }) {
   const count = Math.max(1, Math.ceil(total / 20));
@@ -22,11 +24,11 @@ export default function UsagePagination({
   return (
     <div className="usage-pagination">
       <span title={numeric(total)}>{tr`${compact(total)} 条`}</span>
-      {sums && (
-        <span title={`$${sums.cost}`}>
-          {sums.unpriced > 0
-            ? tr`合计 ${dollars(sums.cost)}，另有 ${numeric(sums.unpriced)} 个未定价`
-            : tr`合计 ${dollars(sums.cost)}`}
+      {cost !== undefined && (
+        <span title={`$${cost}`}>
+          {unpriced > 0
+            ? tr`合计 ${dollars(cost)}，另有 ${numeric(unpriced)} 个未定价`
+            : tr`合计 ${dollars(cost)}`}
         </span>
       )}
       <button
