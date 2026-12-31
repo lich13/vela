@@ -5,6 +5,8 @@ let power = {
   batterySleep: 0,
   revision: "power-preview",
 };
+/** The freeze turned the lid setting off, and the user left it at that. */
+let closed = false;
 export const powerCommands = [
   "get_startup_error",
   "get_clamshell_state",
@@ -28,10 +30,12 @@ export async function powerPreview(
       emit("clamshell-state", power);
       return power;
     case "remove_power_helper":
+      closed = false;
       power = { ...power, helper: "notInstalled", enabled: false };
       emit("clamshell-state", power);
       return power;
     case "set_clamshell_awake":
+      closed = false;
       power = {
         ...power,
         enabled: !!args.enabled,
@@ -45,14 +49,14 @@ export async function powerPreview(
   }
 }
 
-export function disableClamshellOnFreeze(
+/** Turns the lid setting off for a freeze, and on again when that is over. */
+export function followFreeze(
+  frozen: boolean,
+  draining: number,
   emit: (name: string, payload: unknown) => void,
 ) {
-  if (!power.enabled) return;
-  power = {
-    ...power,
-    enabled: false,
-    revision: crypto.randomUUID(),
-  };
+  if (frozen ? draining > 0 || !power.enabled : !closed) return;
+  closed = frozen;
+  power = { ...power, enabled: !frozen, revision: crypto.randomUUID() };
   emit("clamshell-state", power);
 }

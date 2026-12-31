@@ -1,7 +1,7 @@
 import type { EventRecord } from "./EventLog";
 import { usageCommands, usagePreview } from "./usage-preview";
 import {
-  disableClamshellOnFreeze,
+  followFreeze,
   powerCommands,
   powerPreview,
 } from "./power-preview";
@@ -103,7 +103,9 @@ function scheduleFreeze() {
           s.queued = 0;
           s.resumeAt = null;
         }
-      emit("gateway-freeze", freezeView());
+      const state = freezeView();
+      emit("gateway-freeze", state);
+      followFreeze(state.frozen, state.draining, emit);
       scheduleFreeze();
     },
     Math.min(2_147_483_647, Math.max(0, Math.min(...times) - Date.now())),
@@ -326,8 +328,6 @@ export async function run(
     const selected = freezeScopes.filter(
       (s) => !args.clientId || args.clientId === s.clientId,
     );
-    if (!args.frozen && selected.some((s) => s.frozen && s.draining))
-      throw { code: "BUSY", message: "等待收尾完成后才能解冻" };
     for (const s of selected) {
       s.frozen = !!args.frozen;
       if (!s.frozen) {
@@ -338,7 +338,7 @@ export async function run(
     scheduleFreeze();
     const state = freezeView();
     emit("gateway-freeze", state);
-    if (state.frozen && state.draining === 0) disableClamshellOnFreeze(emit);
+    followFreeze(state.frozen, state.draining, emit);
     return state;
   }
   if (name === "set_gateway_freeze_resume") {

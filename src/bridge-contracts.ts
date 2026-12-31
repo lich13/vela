@@ -1671,7 +1671,7 @@ type SharedEvents = {
 /** What a clicked notice is of. */
 export type NoticeTarget = {
   instance: string;
-  page: "gateway" | "logs" | "accounts";
+  page: "overview" | "gateway" | "logs" | "accounts";
   clientId: ClientId | null;
   providerId: string | null;
 };

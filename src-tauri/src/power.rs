@@ -3,7 +3,10 @@ use crate::errors::code;
 use crate::storage::{self, AppError, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,59 +44,107 @@ struct Native;
 mod repair_tests;
 pub struct Service {
     system: Arc<dyn System>,
-    lock: Mutex<()>,
+    /// Held by whoever changes the setting. The revision a freeze left it in,
+    /// which is put back once the freeze is over.
+    closed: Mutex<Option<String>>,
 }
-pub fn close_after_freeze(attempted: &mut bool, frozen: bool, draining: usize) -> bool {
-    if !frozen {
-        *attempted = false;
-    }
-    if frozen && draining == 0 && !*attempted {
-        *attempted = true;
-        true
-    } else {
-        false
+/// What the freeze of every client asks of the setting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    /// The requests under way have ended, which took this long.
+    Close {
+        waited: Duration,
+    },
+    Restore,
+}
+/// Follows the freeze of every client as it comes and goes.
+#[derive(Default)]
+pub struct Follow {
+    since: Option<Instant>,
+    closed: bool,
+}
+impl Follow {
+    pub fn step(&mut self, frozen: bool, draining: usize) -> Option<Step> {
+        if !frozen {
+            return std::mem::take(self).since.map(|_| Step::Restore);
+        }
+        let since = *self.since.get_or_insert_with(Instant::now);
+        if draining != 0 || std::mem::replace(&mut self.closed, true) {
+            return None;
+        }
+        Some(Step::Close {
+            waited: since.elapsed(),
+        })
     }
 }
 impl Service {
     pub fn new() -> Self {
         Self {
             system: Arc::new(Native),
-            lock: Mutex::new(()),
+            closed: Mutex::new(None),
         }
     }
     pub fn state(&self) -> Result<State> {
         self.system.read()
     }
     pub fn install(&self) -> Result<State> {
-        let _lock = self.lock.lock();
+        let _closed = self.closed.lock();
         self.system.prepare()?;
         self.state()
     }
     pub fn remove(&self) -> Result<State> {
-        let _lock = self.lock.lock();
+        let mut closed = self.closed.lock();
         // The helper puts back the state it remembered before removing itself.
         self.system.remove()?;
+        *closed = None;
         self.state()
     }
 
     pub fn set(&self, enabled: bool, expected: &str) -> Result<State> {
-        let _lock = self
-            .lock
+        let mut closed = self
+            .closed
             .try_lock()
             .ok_or_else(|| AppError::new(code::BUSY, "电源操作正在进行"))?;
-        self.set_locked(enabled, expected)
+        let actual = self.set_locked(enabled, expected)?;
+        // The user's own choice is the one to keep.
+        *closed = None;
+        Ok(actual)
     }
     pub fn disable_if_enabled(&self, still_frozen: impl Fn() -> bool) -> Result<Option<State>> {
-        let _lock = self
-            .lock
-            .try_lock()
-            .ok_or_else(|| AppError::new(code::BUSY, "电源操作正在进行"))?;
+        let mut closed = self.closed.lock();
         let before = self.state()?;
         if !before.supported || !before.enabled {
             return Ok(None);
         }
         let actual = self.apply_locked(before, false, &still_frozen)?;
-        Ok((!actual.enabled).then_some(actual))
+        if actual.enabled {
+            return Ok(None);
+        }
+        *closed = Some(actual.revision.clone());
+        Ok(Some(actual))
+    }
+    /// Turns the setting on again where a freeze turned it off and it was left
+    /// alone since. The user is not there to authorize anything, so a helper
+    /// that is not ready is only told of.
+    pub fn restore(&self, thawed: impl Fn() -> bool) -> Result<Option<State>> {
+        let mut closed = self.closed.lock();
+        if !thawed() {
+            return Ok(None);
+        }
+        let Some(revision) = closed.take() else {
+            return Ok(None);
+        };
+        let before = self.state()?;
+        if before.revision != revision {
+            return Ok(None);
+        }
+        if before.helper != "ready" {
+            return Err(AppError::new(
+                code::POWER_HELPER,
+                "合盖不休眠助手未就绪，解冻后没有重新开启",
+            ));
+        }
+        self.system.apply(true).map(Some)
     }
     fn set_locked(&self, enabled: bool, expected: &str) -> Result<State> {
         let before = self.state()?;
@@ -301,6 +352,10 @@ mod tests {
         }
         pub(super) fn repair_to(&self, state: State) {
             *self.after_prepare.lock() = Some(state);
+        }
+        /// The helper is there no more.
+        pub(super) fn lose(&self) {
+            self.ready.store(false, Ordering::SeqCst);
         }
         pub(super) fn repair_count(&self) -> usize {
             self.prepares.load(Ordering::SeqCst)

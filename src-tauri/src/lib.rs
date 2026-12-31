@@ -154,13 +154,58 @@ impl Shell {
     }
 }
 
+/// A freeze that was done in less was seen to end by whoever asked for it.
+#[cfg(feature = "desktop")]
+const SEEN_TO_END: std::time::Duration = std::time::Duration::from_secs(5);
+/// Has the lid setting follow the freeze of every client, and says when the
+/// machine may sleep. The helper may ask for an authorization meanwhile.
+#[cfg(feature = "desktop")]
+fn follow_freeze(app: &tauri::AppHandle, step: power::Step) {
+    let app = app.clone();
+    let r = app.state::<Arc<Runtime>>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let gate = r.gateway.freeze_gate();
+        let done = || {
+            let v = gate.view();
+            v.frozen && v.draining == 0
+        };
+        let result = match step {
+            power::Step::Close { .. } => r.shell.power.disable_if_enabled(done),
+            power::Step::Restore => r.shell.power.restore(|| !gate.view().frozen),
+        };
+        let handled = result.is_ok();
+        match result {
+            Ok(Some(state)) => {
+                #[cfg(target_os = "macos")]
+                {
+                    quick_macos::push_power_state(&app, state.clone());
+                    quick_macos::push_power_error(&app, None);
+                }
+                let _ = app.emit("clamshell-state", state);
+                let _ = app.emit("clamshell-error", Option::<AppError>::None);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                #[cfg(target_os = "macos")]
+                quick_macos::push_power_error(&app, Some(err.message.clone()));
+                let _ = app.emit("clamshell-error", Some(err));
+            }
+        }
+        if let power::Step::Close { waited } = step {
+            if handled && waited > SEEN_TO_END && done() {
+                notifications::of_freeze(&app, notice::Reason::FreezeDone, None);
+            }
+        }
+    });
+}
+
 /// The desktop end of the runtime's sink: visible windows, the tray and the
 /// native panel.
 #[cfg(feature = "desktop")]
 struct Host {
     app: tauri::AppHandle,
-    /// Whether the lid setting was already closed for the current freeze.
-    power_attempted: Mutex<bool>,
+    /// What the lid setting is to follow.
+    freeze: Mutex<power::Follow>,
     #[cfg(windows)]
     tray_dark: Mutex<Option<bool>>,
     /// The machines this app lets control it are told every event too.
@@ -206,40 +251,8 @@ impl runtime::Sink for Host {
                 }
                 #[cfg(target_os = "macos")]
                 quick_macos::on_freeze_changed(app);
-                if power::close_after_freeze(
-                    &mut self.power_attempted.lock(),
-                    view.frozen,
-                    view.draining,
-                ) {
-                    let r = app.state::<Arc<Runtime>>().inner().clone();
-                    let gate = r.gateway.freeze_gate();
-                    let app_handle = app.clone();
-                    tauri::async_runtime::spawn_blocking(move || {
-                        match r.shell.power.disable_if_enabled(|| {
-                            let v = gate.view();
-                            v.frozen && v.draining == 0
-                        }) {
-                            Ok(Some(state)) => {
-                                #[cfg(target_os = "macos")]
-                                {
-                                    quick_macos::push_power_state(&app_handle, state.clone());
-                                    quick_macos::push_power_error(&app_handle, None);
-                                }
-                                let _ = app_handle.emit("clamshell-state", state);
-                                let _ =
-                                    app_handle.emit("clamshell-error", Option::<AppError>::None);
-                            }
-                            Ok(None) => {}
-                            Err(err) => {
-                                #[cfg(target_os = "macos")]
-                                quick_macos::push_power_error(
-                                    &app_handle,
-                                    Some(err.message.clone()),
-                                );
-                                let _ = app_handle.emit("clamshell-error", Some(err));
-                            }
-                        }
-                    });
+                if let Some(step) = self.freeze.lock().step(view.frozen, view.draining) {
+                    follow_freeze(app, step);
                 }
             }
             #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
@@ -289,6 +302,9 @@ impl runtime::Sink for Host {
             codex: active,
             codex_account: codex.target_account_id.filter(|_| active),
         }
+    }
+    fn still_frozen(&self, client: gateway::ClientId) {
+        notifications::of_freeze(&self.app, notice::Reason::StillFrozen, Some(client));
     }
     fn tick(&self) {
         #[cfg(windows)]
@@ -857,7 +873,7 @@ pub fn run() {
             let control = Arc::new(server::Control::default());
             let runtime = Runtime::new(Arc::new(Host {
                 app: app.handle().clone(),
-                power_attempted: Mutex::new(false),
+                freeze: Mutex::default(),
                 #[cfg(windows)]
                 tray_dark: Mutex::new(None),
                 #[cfg(target_os = "macos")]

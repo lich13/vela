@@ -175,6 +175,14 @@ fn a_click_goes_where_the_matter_can_be_seen_to() {
         ..Notice::new(Reason::UpdateAvailable, None)
     };
     assert_eq!(target(&post(vec![(LOCAL, update)])), None);
+    // Every freeze is seen on the overview, whichever platform it is of.
+    for (reason, platform) in [
+        (Reason::FreezeDone, None),
+        (Reason::StillFrozen, Some(ClientId::Codex)),
+    ] {
+        let page = target(&post(vec![(LOCAL, Notice::new(reason, platform))])).unwrap();
+        assert_eq!((page.page, page.client_id), (Page::Overview, None));
+    }
     let unreachable = Notice::new(Reason::InstanceUnreachable, None);
     assert_eq!(to(unreachable), None);
     // What a click hands back is read as it was written.
@@ -208,6 +216,8 @@ fn every_reason_has_its_words() {
         InstanceUnreachable,
         InstanceRefused,
         UpdateAvailable,
+        FreezeDone,
+        StillFrozen,
     ] {
         for (stands, left) in [
             (true, Left::Little),

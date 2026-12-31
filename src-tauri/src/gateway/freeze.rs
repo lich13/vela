@@ -15,6 +15,8 @@ const CLIENTS: &[ClientId] = &[
     ClientId::Pi,
 ];
 const N: usize = CLIENTS.len();
+/// How long a request is held by a freeze before the user is reminded of it.
+const REMIND_AFTER: Duration = Duration::from_secs(5 * 60);
 /// Where the scope of `client` is kept.
 fn index(client: ClientId) -> usize {
     CLIENTS
@@ -84,6 +86,8 @@ impl Request {
 struct Frozen {
     frozen: bool,
     resume_at: Option<i64>,
+    /// The user was reminded of this freeze.
+    reminded: bool,
 }
 #[derive(Default)]
 struct State {
@@ -118,10 +122,10 @@ impl State {
         if self.scopes[scope].frozen == frozen {
             return false;
         }
-        self.scopes[scope].frozen = frozen;
-        if !frozen {
-            self.scopes[scope].resume_at = None;
-        }
+        self.scopes[scope] = Frozen {
+            frozen,
+            ..Default::default()
+        };
         for r in self.requests.values_mut().filter(|r| r.scope == scope) {
             if frozen && r.phase == Phase::Waiting {
                 r.paused_since = Some(Instant::now());
@@ -130,6 +134,17 @@ impl State {
             }
         }
         true
+    }
+    /// When the user is to be reminded that the scope is still frozen: once a
+    /// freeze, for what is held by then, and only where nothing else ends it.
+    fn reminder(&self, scope: usize) -> Option<Instant> {
+        let kept = &self.scopes[scope];
+        if !kept.frozen || kept.reminded || kept.resume_at.is_some() {
+            return None;
+        }
+        let held = self.requests.values().filter(|r| r.scope == scope);
+        let since = held.filter_map(|r| r.paused_since).min()?;
+        Some(since + REMIND_AFTER)
     }
 }
 struct Shared {
@@ -276,6 +291,23 @@ impl Gate {
             self.0.control_changes.send_replace(());
             self.0.changes.send_replace(());
         }
+    }
+    pub fn next_reminder(&self) -> Option<Instant> {
+        let s = self.0.state.lock();
+        (0..N).filter_map(|i| s.reminder(i)).min()
+    }
+    /// The clients whose freeze the user is to be reminded of now.
+    pub fn take_reminders(&self) -> Vec<ClientId> {
+        let mut s = self.0.state.lock();
+        let now = Instant::now();
+        let mut due = Vec::new();
+        for (i, &client) in CLIENTS.iter().enumerate() {
+            if s.reminder(i).is_some_and(|at| at <= now) {
+                s.scopes[i].reminded = true;
+                due.push(client);
+            }
+        }
+        due
     }
     pub fn request(&self, client: ClientId) -> Ticket {
         let mut s = self.0.state.lock();
@@ -498,6 +530,38 @@ mod tests {
         assert_eq!(gate.view().draining, 1);
         queued.finish();
         assert_eq!(gate.view().draining, 0);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_freeze_that_holds_a_request_for_long_is_reminded_of_once() {
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        let gate = Gate::default();
+        gate.set(true).unwrap();
+        // Nothing waits, so there is nothing to be reminded of.
+        assert_eq!(gate.next_reminder(), None);
+        let cancelled = gate.request(ClientId::Codex);
+        cancelled.waiting();
+        tokio::time::advance(minutes(1)).await;
+        let held = gate.request(ClientId::Codex);
+        held.waiting();
+        let other = gate.request(ClientId::Claude);
+        other.waiting();
+        assert_eq!(gate.next_reminder(), Some(Instant::now() + minutes(4)));
+        // It goes by those that still wait, and not by a client that goes on
+        // by itself.
+        drop(cancelled);
+        gate.schedule(ClientId::Claude, Some(1), 0).unwrap();
+        assert_eq!(gate.next_reminder(), Some(Instant::now() + minutes(5)));
+        tokio::time::advance(minutes(4)).await;
+        assert!(gate.take_reminders().is_empty());
+        tokio::time::advance(minutes(1)).await;
+        assert_eq!(gate.take_reminders(), [ClientId::Codex]);
+        assert!(gate.take_reminders().is_empty());
+        assert_eq!(gate.next_reminder(), None);
+        // The next freeze is another.
+        gate.set(false).unwrap();
+        assert_eq!(gate.next_reminder(), None);
+        gate.set_selected(Some(ClientId::Codex), true).unwrap();
+        assert_eq!(gate.next_reminder(), Some(Instant::now() + minutes(5)));
     }
     #[test]
     fn cancelled_waiter_is_removed_and_idle_connections_are_not_requests() {
