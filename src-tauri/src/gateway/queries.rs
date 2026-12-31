@@ -29,7 +29,48 @@ impl Gateway {
                 "供应商配置已变化，已丢弃旧额度结果",
             ));
         }
+        drop(s);
+        self.follow_windows(id, &result);
         Ok(result)
+    }
+    /// Has the provider `id` rest as long as the windows of its quota say,
+    /// where it was turned away for want of it.
+    fn follow_windows(&self, id: &str, quota: &QuotaView) {
+        let Some(windows) = quota.windows() else {
+            return;
+        };
+        let prefix = format!("provider:{id}:");
+        let s = self.0.inner.lock();
+        let circuits = s
+            .circuits
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix));
+        let followed = circuits
+            .filter(|(_, circuit)| circuit.follow_window(windows))
+            .count();
+        drop(s);
+        if followed > 0 {
+            self.0.admission.signal();
+            self.changed();
+        }
+    }
+    /// The provider `id` turned a request away for want of quota. An account
+    /// that can be asked says when it has some again.
+    pub(super) fn turned_away_for_quota(&self, id: &str) {
+        if !self
+            .0
+            .inner
+            .lock()
+            .store
+            .quota_access_tokens
+            .contains_key(id)
+        {
+            return;
+        }
+        let (gateway, id) = (self.clone(), id.to_owned());
+        tokio::spawn(async move {
+            let _ = gateway.query_quota(&id, true).await;
+        });
     }
     pub(super) fn query_input(&self, id: &str) -> Result<quota::Query> {
         self.query_snapshot(id, true).map(|(query, _)| query)

@@ -1,6 +1,8 @@
 //! Read-only quota display and bounded error-triggered verification. Cached display amounts never authorize routing.
 #[path = "quota_probe.rs"]
 mod probe;
+#[path = "quota_windows.rs"]
+mod windows;
 use super::{circuit, connector, replay, HttpClient};
 use crate::errors::code;
 use crate::storage::{AppError, Result};
@@ -19,6 +21,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{broadcast, watch, Semaphore};
+pub(super) use windows::Windows;
 const LIMIT: usize = 2_000_000;
 /// Where DeepSeek's own API says what a key's account holds.
 const BALANCE: &str = "/user/balance";
@@ -879,6 +882,31 @@ async fn key_quota(input: &Query, reply: &Reply, status: &str) -> Option<Data> {
     }
     Some(data)
 }
+/// The active subscriptions of the account whose access token `input` has,
+/// and whether requests are charged to them before the balance. None where
+/// its site knows of no subscriptions or it has none. `status` is the address
+/// of the site's status.
+async fn account_subscriptions(
+    input: &Query,
+    status: &str,
+) -> std::result::Result<Option<(Vec<Subscription>, bool)>, Failure> {
+    let token = input.quota_access_token.as_deref();
+    let site = status.trim_end_matches("/status");
+    let ask = async |path: &str| {
+        let reply = get_with_token(input, format!("{site}/subscription/{path}"), token).await?;
+        if reply.status >= 500 {
+            return Err(Failure::new("订阅服务暂时不可用"));
+        }
+        let body = reply.body.filter(|body| body["success"] == true);
+        Ok(body.filter(|_| (200..300).contains(&reply.status)))
+    };
+    let Some(account) = ask("self").await?.filter(windows::subscribed) else {
+        return Ok(None);
+    };
+    let plans = ask("plans").await?;
+    let subscriptions = windows::subscriptions(&account, plans.as_ref());
+    Ok(Some((subscriptions, windows::charged_first(&account))))
+}
 /// The quota of a provider. `last` is the interface it was read from before,
 /// where it was read at all. A key of DeepSeek's own API is asked its
 /// balance there, and nothing a relay would be.
@@ -912,6 +940,20 @@ async fn fetch(input: &Query, last: Option<&str>) -> std::result::Result<Option<
             }),
             ..Default::default()
         };
+        match account_subscriptions(input, &status).await {
+            Ok(Some((subscriptions, first))) => {
+                // What requests are charged to is what the quota is told by.
+                if let Some(headline) = windows::headline(&subscriptions).filter(|_| first) {
+                    data.plans.insert(0, headline);
+                }
+                data.subscriptions = subscriptions;
+            }
+            Ok(None) => {}
+            Err(failure) => {
+                data.warning = Some(format!("账户余额已更新，订阅查询失败：{}", failure.message));
+                data.retry_at = failure.retry_at;
+            }
+        }
         // Resolve units before the optional Key query so its failure cannot
         // change a successfully read account balance into raw quota units.
         let units = match get(input, status, false).await {

@@ -154,6 +154,18 @@ fn a_reading_compares_a_share_of_one_period_and_dollars_alone() {
     // Another currency beside it, or alone, is compared to nothing.
     assert_eq!(read(vec![balance(3.5, "CNY")]), None);
     assert_eq!(read(vec![balance(3.5, "USD"), balance(9., "CNY")]), None);
+    // What requests are not charged to may well be empty.
+    let of = |kind, plan| quota::Plan {
+        kind: Some(kind),
+        ..plan
+    };
+    let reading = read(vec![
+        of(quota::PlanKind::Subscription, share(10., 50.)),
+        of(quota::PlanKind::Balance, balance(0., "USD")),
+    ])
+    .unwrap();
+    assert_eq!((reading.percent, reading.usd), (Some(80.), None));
+    assert!(!reading.exhausted);
     assert_eq!(read(vec![]), None);
     // Neither is a plan without an end, nor a total nobody told the use of.
     let mut unlimited = share(50., 50.);

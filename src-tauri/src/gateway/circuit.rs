@@ -96,6 +96,8 @@ struct State {
     retry_reason: Option<&'static str>,
     retry_probe: bool,
     retry_generation: u64,
+    /// The rest lasts until a window of the provider's quota starts over.
+    window: bool,
     rate_streak: u32,
     protection: Option<Duration>,
     revision: u64,
@@ -117,6 +119,7 @@ impl Default for State {
             retry_reason: None,
             retry_probe: false,
             retry_generation: 0,
+            window: false,
             rate_streak: 0,
             protection: None,
             revision: 0,
@@ -192,6 +195,7 @@ impl State {
         self.retry_reason = Some(reason);
         self.retry_probe = false;
         self.retry_generation += 1;
+        self.window = false;
     }
 }
 #[derive(Clone, Default)]
@@ -340,6 +344,46 @@ impl Circuit {
             }
         }
         s.revision += 1;
+    }
+    /// Has a provider that turned a request away for want of quota rest until
+    /// its window starts over, or no longer where one has room again. Whether
+    /// that changed anything.
+    pub(super) fn follow_window(&self, windows: super::quota::Windows) -> bool {
+        use super::quota::Windows;
+        /// The site's clock may be a little behind.
+        const BEHIND: Duration = Duration::from_secs(5);
+        let mut s = self.0.lock();
+        let basis = s.cause.as_ref().and_then(|cause| cause.error_basis);
+        let now = Instant::now();
+        if s.retry_reason != Some("hard_rejection")
+            || basis != Some(crate::events::ErrorBasis::QuotaExhausted)
+            || s.retry_until.is_none_or(|until| until <= now)
+        {
+            return false;
+        }
+        let until = match windows {
+            Windows::SpentUntil(at) => {
+                let wait = Duration::from_secs(at.saturating_sub(super::quota::now())) + BEHIND;
+                let Some(until) = now.checked_add(wait) else {
+                    return false;
+                };
+                // Read again, the same moment is a second off at most.
+                let near = |old: Instant| {
+                    old.saturating_duration_since(until) + until.saturating_duration_since(old)
+                };
+                if s.window && s.retry_until.is_some_and(|old| near(old) < BEHIND) {
+                    return false;
+                }
+                until
+            }
+            // A rest that no window was found for goes on as it is.
+            Windows::Open if !s.window => return false,
+            Windows::Open => now,
+        };
+        s.window = matches!(windows, Windows::SpentUntil(_));
+        s.retry_until = Some(until);
+        s.revision += 1;
+        true
     }
     pub fn reset(&self) {
         let mut s = self.0.lock();

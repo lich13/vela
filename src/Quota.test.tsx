@@ -297,6 +297,35 @@ describe("quota display and refresh", () => {
     expect(within(area).queryByText("订阅窗口")).not.toBeInTheDocument();
     expect(within(area).queryByText("Key 配额")).not.toBeInTheDocument();
   });
+  it("lists the windows of a New API subscription once, with when each starts over", () => {
+    const left = { used: 49.4, unit: "USD", unlimited: false };
+    const session = { ...left, name: "5 小时", remaining: 0.6, total: 50, resetAt: "2027-01-01T06:49:39+00:00" };
+    const q = {
+      ...result(),
+      source: "newapi" as const,
+      plans: [
+        { ...session, name: "Fixture Pro", kind: "subscription" as const },
+        { ...left, name: "账户余额", kind: "balance" as const, remaining: 13.9, total: null, resetAt: null },
+      ],
+      subscriptions: [
+        {
+          name: "Fixture Pro",
+          status: "active",
+          expiresAt: "2027-01-31T01:49:39+00:00",
+          active: true,
+          plans: [
+            session,
+            { ...left, name: "每周", remaining: 270.6, total: 320, resetAt: "2027-01-07T01:49:39+00:00" },
+          ],
+        },
+      ],
+    };
+    render(<QuotaInfo provider={provider} quota={q} refresh={() => {}} />);
+    expect(screen.getByRole("row", { name: /5 小时.*重置/ })).toHaveTextContent("0.6");
+    expect(screen.getByRole("row", { name: /每周.*重置/ })).toHaveTextContent("270.6");
+    expect(screen.getByRole("row", { name: /账户余额/ })).toHaveTextContent("13.9");
+    expect(screen.queryByRole("row", { name: /Fixture Pro/ })).not.toBeInTheDocument();
+  });
   it("hides wallet placeholder subscription badges and compacts large balances in compact mode", () => {
     const q = {
       ...result(),

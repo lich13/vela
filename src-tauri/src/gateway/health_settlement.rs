@@ -165,6 +165,9 @@ pub(super) struct Permits {
     /// The scheduler that admitted the request, and its provider there. It is
     /// told once when the permits are back.
     admitted: Option<(super::admission::Scheduler, String)>,
+    /// Whom to ask when the provider has quota again, once it rests for want
+    /// of it.
+    spent: Option<(Gateway, String)>,
 }
 impl Drop for Permits {
     fn drop(&mut self) {
@@ -269,6 +272,9 @@ impl Permits {
             details.rpm_wait_reason = Some(crate::events::RpmWaitReason::UpstreamBackoff);
         }
         details.health_scope = Some(self.scope);
+        self.spent = (details.error_basis == Some(crate::events::ErrorBasis::QuotaExhausted)
+            && !route.endless())
+        .then(|| (g.clone(), route.provider.id.clone()));
         self.failure = Some((status, details.clone()));
         if self.scope == HealthScope::Request {
             details.counted_failure = Some(false);
@@ -302,8 +308,12 @@ impl Permits {
         use crate::events::HealthScope;
         match self.scope {
             HealthScope::Provider => {
+                let rests = matches!(outcome, Outcome::HardRejected(_));
                 if let Some(p) = self.provider.take() {
                     p.finish(outcome, cfg);
+                }
+                if let Some((g, id)) = self.spent.take().filter(|_| rests) {
+                    g.turned_away_for_quota(&id);
                 }
                 if let Some(p) = self.model.take() {
                     p.finish(Outcome::Neutral, cfg);
@@ -396,6 +406,7 @@ impl Permits {
             scope,
             failure: None,
             admitted: None,
+            spent: None,
         })
     }
     pub(super) fn success(&mut self, cfg: &Settings) {

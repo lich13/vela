@@ -500,13 +500,15 @@ export function QuotaInfo({
       ? currentSubscription.name
       : null;
   const subscriptionLabel = subscriptionName || (subscriptions.length > 1 ? tr`${subscriptions.length} 个套餐` : null);
-  const repeatedSubscriptionSummary = quota?.source === "sub2api" && subscriptions.length === 1 &&
+  const repeatedSubscriptionSummary = subscriptions.length === 1 &&
     subscriptions[0].plans.length > 0 && !!first &&
-    (first.kind ? first.kind === "subscription" : first.name === (subscriptions[0].name ?? cjk`订阅`));
+    (first.kind
+      ? first.kind === "subscription"
+      : quota?.source === "sub2api" && first.name === (subscriptions[0].name ?? cjk`订阅`));
   const standalonePlans = (quota?.plans ?? []).filter((plan, index) => {
-    // Sub2API's single-subscription summary combines the most restrictive
-    // remaining amount with a different window's usage. It belongs only in the
-    // headline, never as a second, misleading cycle row.
+    // The summary of a single subscription repeats one of its windows, or
+    // combines two of them in Sub2API's case. It belongs only in the headline,
+    // never as a second, misleading cycle row.
     if (!repeatedSubscriptionSummary) return true;
     return index !== 0 && !subscriptions[0].plans.some((p) => samePlan(p, plan));
   });
