@@ -467,7 +467,7 @@ fn by_the_clock(line: &str, now: i64, last: &mut Option<i64>) -> String {
     let mut told = |clause: &str| {
         // words: off
         let wait = clause.strip_suffix("秒")?;
-        let waits = ["原供应商等待", "等待", "冷却"];
+        let waits = ["原供应商等待", "等待", "冷却", "重连", "原线路重试"];
         // words: on
         let (kind, seconds) = waits
             .iter()
@@ -483,7 +483,9 @@ fn by_the_clock(line: &str, now: i64, last: &mut Option<i64>) -> String {
         Some(match kind {
             0 => format!("原供应商等待至 {at}"),
             1 => format!("等待至 {at}"),
-            _ => format!("冷却至 {at}"),
+            2 => format!("冷却至 {at}"),
+            3 => format!("将于 {at} 重连"),
+            _ => format!("原线路将于 {at} 重试"),
         })
     };
     let clauses: Vec<_> = line
