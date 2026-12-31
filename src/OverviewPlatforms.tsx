@@ -26,7 +26,7 @@ const stages = [
 ] as const;
 
 const standing = (state: GatewayState): string => {
-  if (!state.running && state.recoveryPending) return tr`有未完成的事务`;
+  if (!state.running && state.recoveryPending) return tr`客户端配置尚未恢复`;
   if (state.running || state.piOnly) {
     const requests = state.pendingRequests.length;
     return [
@@ -409,7 +409,7 @@ export default function Platform({
           settling ? actions.stop() : actions.turn(on ? "off" : "on")
         }
       >
-        {settling ? tr`处理事务` : on ? tr`停用` : tr`启用`}
+        {settling ? tr`恢复配置` : on ? tr`停用网关` : tr`启用网关`}
       </MenuItem>
       <MenuItem
         disabled={busy || offline}

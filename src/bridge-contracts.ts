@@ -304,6 +304,9 @@ export type ProviderTestJob = {
   elapsedMs: number;
   firstByteMs: number | null;
   error: string | null;
+  /** What the upstream refused a connection test with; kept since v0.70.0. */
+  httpStatus?: number | null;
+  errorBasis?: string | null;
   report: FingerprintReport | null;
   groups: ProviderTestGroup[];
   automatic: boolean;
@@ -334,6 +337,8 @@ export type ProviderTestJob = {
 };
 export type ProviderTestError = {
   httpStatus: number | null;
+  /** What the gateway would tell the error as; told since v0.70.0. */
+  errorBasis?: string | null;
   message: string;
   body: string;
   truncated: boolean;
@@ -419,6 +424,11 @@ export type ProviderTestModels = {
   fetchedAt: number | null;
   error: string | null;
   errorDetail?: ProviderTestError | null;
+  /**
+   * What a connection test with no model picked is made of; "" where nothing
+   * names one. An instance before v0.70.0 does not say.
+   */
+  connectionModel?: string;
 };
 
 export type PendingImport = {

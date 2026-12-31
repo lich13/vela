@@ -102,7 +102,7 @@ it("submits a one-click swap and reflects the returned runtime endpoints", async
   ).toHaveValue("https://primary.fixture.invalid/v1");
 });
 
-it("offers a failed swap again while its error is told, and no longer once that has gone", async () => {
+it("offers a failed swap again for as long as its error is told, which is until something else is done", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
@@ -118,9 +118,12 @@ it("offers a failed swap again while its error is told, and no longer once that 
 
     await swap();
     expect(await screen.findByRole("alert")).toHaveTextContent("网关设置已变化");
-    act(() => vi.advanceTimersByTime(8000));
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(screen.getByRole("button", { name: "重试" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "添加" }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "删除辅助端点 2" }));
 
     save.mockRejectedValueOnce({ code: "CONFLICT", message: "网关设置已变化" });
     await swap();

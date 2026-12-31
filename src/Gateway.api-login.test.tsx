@@ -129,8 +129,8 @@ describe("Codex API login gateway controls", () => {
     ["bearer", "experimental_bearer_token"],
     ["apiKey", "OPENAI_API_KEY"],
   ] as const)(
-    "uses %s credential labels for adding and editing suppliers",
-    async (connectionMode, label) => {
+    "names the %s credential as Codex keeps it only where the label is pointed at",
+    async (connectionMode, name) => {
       codexState.connectionMode = connectionMode;
       const user = userEvent.setup();
       render(<Gateway notify={() => {}} />);
@@ -143,17 +143,11 @@ describe("Codex API login gateway controls", () => {
       for (const name of ["压缩请求", "辅助请求", "网络搜索"])
         expect(within(addDialog).getByRole("checkbox", { name })).toBeChecked();
       await user.click(within(addDialog).getByRole("tab", { name: "连接" }));
-      expect(within(addDialog).getByLabelText(label)).toHaveAttribute(
+      expect(within(addDialog).getByLabelText("API Key")).toHaveAttribute(
         "type",
         "password",
       );
-      expect(
-        within(addDialog).queryByLabelText(
-          connectionMode === "apiKey"
-            ? "experimental_bearer_token"
-            : "OPENAI_API_KEY",
-        ),
-      ).not.toBeInTheDocument();
+      expect(within(addDialog).getByText("API Key")).toHaveAttribute("title", name);
       await user.click(within(addDialog).getByRole("button", { name: "取消" }));
 
       const editDialog = await openProviderEditor(user, "edit");
@@ -163,17 +157,11 @@ describe("Codex API login gateway controls", () => {
           within(editDialog).getByRole("checkbox", { name }),
         ).not.toBeChecked();
       await user.click(within(editDialog).getByRole("tab", { name: "连接" }));
-      expect(within(editDialog).getByLabelText(label)).toHaveAttribute(
+      expect(within(editDialog).getByLabelText("API Key")).toHaveAttribute(
         "type",
         "password",
       );
-      expect(
-        within(editDialog).queryByLabelText(
-          connectionMode === "apiKey"
-            ? "experimental_bearer_token"
-            : "OPENAI_API_KEY",
-        ),
-      ).not.toBeInTheDocument();
+      expect(within(editDialog).getByText("API Key")).toHaveAttribute("title", name);
     },
   );
 
@@ -199,11 +187,11 @@ describe("Codex API login gateway controls", () => {
     await screen.findByText("添加");
     const dialog = await openProviderEditor(user, "add");
     await user.type(
-      within(dialog).getByLabelText("base_url"),
+      within(dialog).getByLabelText("地址"),
       "https://api.fixture.invalid/v1",
     );
     await user.type(
-      within(dialog).getByLabelText("OPENAI_API_KEY"),
+      within(dialog).getByLabelText("API Key"),
       "fixture-api-key",
     );
     await user.click(within(dialog).getByRole("button", { name: "保存" }));
@@ -211,10 +199,10 @@ describe("Codex API login gateway controls", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "供应商保存失败",
     );
-    expect(within(dialog).getByLabelText("base_url")).toHaveValue(
+    expect(within(dialog).getByLabelText("地址")).toHaveValue(
       "https://api.fixture.invalid/v1",
     );
-    expect(within(dialog).getByLabelText("OPENAI_API_KEY")).toHaveValue(
+    expect(within(dialog).getByLabelText("API Key")).toHaveValue(
       "fixture-api-key",
     );
     expect(codexState).toEqual(original);
@@ -255,11 +243,11 @@ describe("Codex API login gateway controls", () => {
     await screen.findByText("添加");
     const dialog = await openProviderEditor(user, "add");
     await user.type(
-      within(dialog).getByLabelText("base_url"),
+      within(dialog).getByLabelText("地址"),
       "https://draft.fixture.invalid/v1",
     );
     await user.type(
-      within(dialog).getByLabelText("OPENAI_API_KEY"),
+      within(dialog).getByLabelText("API Key"),
       "draft-api-key",
     );
 
@@ -271,10 +259,10 @@ describe("Codex API login gateway controls", () => {
       }),
     );
 
-    expect(within(dialog).getByLabelText("base_url")).toHaveValue(
+    expect(within(dialog).getByLabelText("地址")).toHaveValue(
       "https://draft.fixture.invalid/v1",
     );
-    expect(within(dialog).getByLabelText("OPENAI_API_KEY")).toHaveValue(
+    expect(within(dialog).getByLabelText("API Key")).toHaveValue(
       "draft-api-key",
     );
   });
@@ -304,9 +292,9 @@ it("edits search policy only beside the list and discards a cancelled draft", as
     within(dialog).getByRole("checkbox", { name: "网络搜索" }),
   );
   await show("连接");
-  await user.clear(within(dialog).getByLabelText("base_url"));
+  await user.clear(within(dialog).getByLabelText("地址"));
   await user.type(
-    within(dialog).getByLabelText("base_url"),
+    within(dialog).getByLabelText("地址"),
     "https://changed.example.invalid/v1",
   );
   await user.click(within(dialog).getByRole("button", { name: "保存" }));

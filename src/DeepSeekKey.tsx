@@ -5,9 +5,9 @@ import type { DeepSeekKeyResult, DshDeepSeekKey } from "./bridge-contracts";
 import { clientName } from "./ClientSelection";
 import { useInstance } from "./instance";
 import Modal from "./Modal";
+import PlatformChecks, { PlatformFailures } from "./PlatformChecks";
 import SecretInput from "./SecretInput";
 import { errorOf, type ClientId } from "./types";
-import { useTransientError } from "./transient-error";
 import { useWindowDialog } from "./window-dialogs";
 
 /** The platforms told by name, as a notice lists them. */
@@ -93,7 +93,7 @@ export default function DeepSeekKey({
   const [name, setName] = useState("");
   const [chosen, setChosen] = useState<readonly ClientId[]>(clients);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useTransientError();
+  const [error, setError] = useState("");
   useWindowDialog(close, busy, () => !!key);
   // The last answer that held a failure: it stays until the next attempt.
   const [results, setResults] = useState<DeepSeekKeyResult[] | null>(null);
@@ -122,6 +122,8 @@ export default function DeepSeekKey({
     <Modal title={tr`添加 DeepSeek Key`} close={close} busy={busy} compact>
       <form
         className="gateway-form"
+        // What went wrong stays until something is changed.
+        onChange={() => setError("")}
         onSubmit={(e) => {
           e.preventDefault();
           if (busy || !ready) return;
@@ -232,39 +234,22 @@ export default function DeepSeekKey({
             placeholder="DeepSeek"
           />
         </label>
-        <div className="provider-switches" role="group" aria-label={tr`添加到的平台`}>
-          {clients.map((id) => (
-            <label key={id} className="provider-option">
-              <input
-                type="checkbox"
-                checked={chosen.includes(id)}
-                disabled={busy}
-                onChange={(e) =>
-                  setChosen((all) =>
-                    e.target.checked
-                      ? [...all, id]
-                      : all.filter((other) => other !== id),
-                  )
-                }
-              />
-              {clientName(id)}
-            </label>
-          ))}
-        </div>
+        <PlatformChecks
+          platforms={clients}
+          checked={(id) => chosen.includes(id)}
+          disabled={busy}
+          toggle={(id, on) =>
+            setChosen((all) =>
+              on ? [...all, id] : all.filter((other) => other !== id),
+            )
+          }
+        />
         {results && summary(results) && (
           <p className="muted confirmation-message" role="status">
             {summary(results)}
           </p>
         )}
-        {failed.length > 0 && (
-          <div className="form-error" role="alert">
-            {failed.map((r) => (
-              <div key={r.clientId}>
-                {tr`${clientName(r.clientId)}：${said(r.message) || tr`添加失败`}`}
-              </div>
-            ))}
-          </div>
-        )}
+        <PlatformFailures failed={failed} />
         {error && (
           <p className="form-error" role="alert">
             {error}

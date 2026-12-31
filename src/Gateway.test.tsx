@@ -95,14 +95,8 @@ describe("gateway controls", () => {
       // Explicit UI selection also covers independent client preferences.
       await screen.findByText("添加");
       await addProvider(user);
-      const address = screen.getByLabelText(
-        client === "codex" ? "base_url" : "ANTHROPIC_BASE_URL",
-      );
-      const key = screen.getByLabelText(
-        client === "codex"
-          ? "experimental_bearer_token"
-          : "ANTHROPIC_AUTH_TOKEN",
-      );
+      const address = screen.getByLabelText("地址");
+      const key = screen.getByLabelText("API Key");
       await user.type(address, "https://new.invalid/v1");
       await user.type(key, "fixture-key");
       const original = current.revision;
@@ -452,10 +446,10 @@ describe("gateway controls", () => {
     await addProvider(user);
     await user.type(screen.getByLabelText("名称"), "主力供应商");
     await user.type(
-      screen.getByLabelText("base_url"),
+      screen.getByLabelText("地址"),
       "https://new.example.com/sub/v1",
     );
-    const token = screen.getByLabelText("experimental_bearer_token");
+    const token = screen.getByLabelText("API Key");
     expect(token).toHaveAttribute("type", "password");
     await user.type(token, "fixture-token");
     act(() =>
@@ -501,11 +495,11 @@ describe("gateway controls", () => {
     render(<Gateway notify={() => {}} />);
     await addProvider(user);
     await user.type(
-      screen.getByLabelText("base_url"),
+      screen.getByLabelText("地址"),
       "http://127.0.0.1:15722/v1",
     );
     await user.type(
-      screen.getByLabelText("experimental_bearer_token"),
+      screen.getByLabelText("API Key"),
       "fixture",
     );
     mock.command.mockRejectedValueOnce({
@@ -516,7 +510,7 @@ describe("gateway controls", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "上游不能指向本网关",
     );
-    expect(screen.getByLabelText("base_url")).toHaveValue(
+    expect(screen.getByLabelText("地址")).toHaveValue(
       "http://127.0.0.1:15722/v1",
     );
   });
@@ -813,12 +807,13 @@ describe("client isolation", () => {
     expect(screen.queryByLabelText("Claude 配置来源")).not.toBeInTheDocument();
     await addProvider(user);
     const dialog = screen.getByRole("dialog", { name: "添加供应商" });
-    const base = within(dialog).getByLabelText("ANTHROPIC_BASE_URL");
-    const token = within(dialog).getByLabelText("ANTHROPIC_AUTH_TOKEN");
+    const base = within(dialog).getByLabelText("地址");
+    const token = within(dialog).getByLabelText("API Key");
     expect(token).toHaveAttribute("type", "password");
-    expect(
-      within(dialog).queryByLabelText("experimental_bearer_token"),
-    ).not.toBeInTheDocument();
+    expect(within(dialog).getByText("API Key")).toHaveAttribute(
+      "title",
+      "ANTHROPIC_AUTH_TOKEN",
+    );
     await user.type(base, "https://claude.fixture.invalid/deployment");
     await user.type(token, "claude-form-fixture");
     act(() =>
@@ -1029,7 +1024,7 @@ it("asks of a provider that is not saved yet what it is reached by and used for 
       .getAllByRole("tab")
       .map((tab) => tab.textContent),
   ).toEqual(["连接", "用途"]);
-  expect(within(dialog).getByLabelText("base_url")).toBeInTheDocument();
+  expect(within(dialog).getByLabelText("地址")).toBeInTheDocument();
 });
 
 describe("what is edited beside the list", () => {
@@ -1181,7 +1176,7 @@ describe("what is edited beside the list", () => {
 
   it("is not written over by what is told of the provider meanwhile", async () => {
     const { user, pane } = await open();
-    const address = pane.getByRole("textbox", { name: "base_url" });
+    const address = pane.getByRole("textbox", { name: "地址" });
     await user.clear(address);
     await user.type(address, "https://draft.example.invalid/v1");
     act(() =>
@@ -1468,7 +1463,7 @@ it("opens the connection on request", async () => {
     "aria-selected",
     "true",
   );
-  expect(pane.getByRole("textbox", { name: "base_url" })).toHaveValue(baseUrl);
+  expect(pane.getByRole("textbox", { name: "地址" })).toHaveValue(baseUrl);
 });
 
 it.each(["codex", "claude", "grok", "dsh"] as const)(
@@ -1582,7 +1577,7 @@ it("shows the API tab the address an endpoint swap made primary", async () => {
   );
   await waitFor(() => expect(notify).toHaveBeenCalledWith("主副端点已互换"));
   await openPane(name, "连接");
-  expect(pane.getByRole("textbox", { name: "base_url" })).toHaveValue(backup);
+  expect(pane.getByRole("textbox", { name: "地址" })).toHaveValue(backup);
 });
 
 it("shows the platforms the instance has on, and the first of them where the stored one is off", async () => {
@@ -2270,21 +2265,70 @@ it("offers a reset beside what a tripped circuit says, and beside nothing else",
   ]);
 });
 
-it("says what a provider is used for and why what it takes over is not sent to it, and leads to where that is set", async () => {
+it("says what a provider is used for and leads to where that is set, and only of one kept for what it takes over that none is sent to it", async () => {
   state.mode = "auto";
-  const [first] = state.providers;
+  const [first, second] = state.providers;
   first.queued = false;
   first.takeCompaction = true;
   first.takeWebSearch = true;
+  Object.assign(second, {
+    specialOnly: true,
+    queued: false,
+    takeCompaction: true,
+  });
   const user = userEvent.setup();
   render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
   const uses = await screen.findByRole("button", {
     name: `${first.name} 用途：对话 · 压缩 · 搜索`,
   });
-  expect(screen.getByText("未入队，接管未生效")).toBeInTheDocument();
+  expect(
+    within(rowOf(second.name)).getByText("未入队，接管未生效"),
+  ).toBeInTheDocument();
+  expect(within(rowOf(first.name)).queryByText(/接管未生效/)).toBeNull();
   await user.click(uses);
   await waitFor(() =>
     expect(screen.getByRole("tab", { name: "用途" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    ),
+  );
+});
+
+it("says beside the list that a running gateway has nowhere to send a conversation", async () => {
+  Object.assign(state, { running: true, mode: "manual", selected: null });
+  render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+  expect(await screen.findByText("未选择供应商")).toHaveClass("status-pill");
+  act(() =>
+    mock.listeners.get("gateway-state")!({
+      ...structuredClone(state),
+      selected: state.providers[0].id,
+    }),
+  );
+  expect(screen.queryByText("未选择供应商")).toBeNull();
+});
+
+it("leads from a refused key to the connection it is set in", async () => {
+  const [refused] = state.providers;
+  refused.health = {
+    ...refused.health,
+    state: "open",
+    available: false,
+    retryIn: 28800,
+    cause: {
+      eventId: "fixture-event",
+      code: "HTTP_ERROR",
+      reason: "authentication",
+      status: 401,
+      wsCloseCode: null,
+    },
+  };
+  const user = userEvent.setup();
+  render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+  await user.click(
+    await screen.findByRole("button", { name: `编辑连接 ${refused.name}` }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("tab", { name: "连接" })).toHaveAttribute(
       "aria-selected",
       "true",
     ),

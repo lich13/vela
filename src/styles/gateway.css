@@ -380,6 +380,10 @@
   color: var(--accent);
 }
 
+.provider-trouble .provider-reset + .provider-reset {
+  margin-left: 0;
+}
+
 .provider-trouble .provider-reset:hover:not(:disabled) {
   background: var(--accent-soft);
 }
@@ -827,6 +831,17 @@
 .provider-switches {
   display: grid;
   gap: 4px;
+}
+
+.provider-platforms > span {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.provider-platforms > .provider-switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 18px;
 }
 
 /* The form's tabs: one of its sections stands at a time. */

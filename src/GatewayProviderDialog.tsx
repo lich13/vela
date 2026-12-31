@@ -20,18 +20,23 @@ export default function GatewayProviderDialog({
   clientId,
   connectionMode,
   revision,
+  platforms,
   close,
   added,
   save,
+  notify,
   onDirtyChange,
 }: {
   clientId: ClientId;
   connectionMode: "bearer" | "apiKey";
   revision: string;
+  /** The platforms the instance shows, of which others can be added to as well. */
+  platforms: readonly ClientId[];
   close: () => void;
   /** Takes the provider that was added, once all of it is saved. */
   added: (id: string | undefined) => void;
   save: SaveProvider;
+  notify: (text: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const ids = useId();
@@ -81,6 +86,8 @@ export default function GatewayProviderDialog({
           revision={revision}
           save={save}
           dialog={{
+            platforms,
+            notify,
             cancel: () => void leave(),
             added,
             onDirtyChange: mark,

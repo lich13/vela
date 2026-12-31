@@ -11,7 +11,6 @@ import {
   type GatewayState,
   type Provider,
 } from "./types";
-import { useTransientError } from "./transient-error";
 import { useEdit } from "./use-edit";
 
 const same = (a: string[], b: string[]) =>
@@ -68,13 +67,18 @@ export default function ProviderEndpoints({
   });
   const { value: urls, dirty } = edit;
   const [probing, setProbing] = useState(false);
-  const [error, setError] = useTransientError();
+  const [error, setError] = useState("");
   const [swapping, setSwapping] = useState(false);
   // A swap that failed can be asked for again for as long as that is told.
-  const [failed, setFailed] = useTransientError<{
+  const [failed, setFailed] = useState<{
     url: string;
     message: string;
   } | null>(null);
+  const change: typeof edit.change = (patch) => {
+    setError("");
+    setFailed(null);
+    edit.change(patch);
+  };
   const busy = edit.busy || swapping;
   const swap = async (baseUrl: string, revision: EditRevision) => {
     setSwapping(true);
@@ -160,7 +164,7 @@ export default function ProviderEndpoints({
           type="button"
           className="text-button"
           disabled={busy || urls.length >= 8}
-          onClick={() => edit.change((urls) => [...urls, ""])}
+          onClick={() => change((urls) => [...urls, ""])}
         >
           <Plus size={14} />
           {tr`添加`}
@@ -177,7 +181,7 @@ export default function ProviderEndpoints({
               value={url}
               disabled={busy}
               onChange={(e) =>
-                edit.change((urls) =>
+                change((urls) =>
                   urls.map((v, i) => (i === index ? e.target.value : v)),
                 )
               }
@@ -201,7 +205,7 @@ export default function ProviderEndpoints({
                 title={tr`删除`}
                 disabled={busy}
                 onClick={() =>
-                  edit.change((urls) => urls.filter((_, i) => i !== index))
+                  change((urls) => urls.filter((_, i) => i !== index))
                 }
               >
                 <Trash2 size={15} />

@@ -86,6 +86,7 @@ export function providerTestingPreview(
           { id: "gpt-6-luna", name: "gpt-6-luna" },
         ],
         defaultModel: "fixture-model",
+        connectionModel: "fixture-model",
         fetchedAt: Date.now(),
         error: null,
       });
@@ -93,6 +94,7 @@ export function providerTestingPreview(
       catalogs.get(cacheKey) ?? {
         models: [],
         defaultModel: "",
+        connectionModel: clientId === "pi" ? "" : "fixture-model",
         fetchedAt: null,
         error: null,
       },

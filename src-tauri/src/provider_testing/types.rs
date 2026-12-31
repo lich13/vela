@@ -1,4 +1,4 @@
-use crate::gateway::ClientId;
+use crate::{events::ErrorBasis, gateway::ClientId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -199,6 +199,12 @@ pub struct Job {
     pub elapsed_ms: u64,
     pub first_byte_ms: Option<u64>,
     pub error: Option<String>,
+    /// What the upstream refused a connection test with, kept after its answer
+    /// is gone. Records from before they were kept have neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_basis: Option<ErrorBasis>,
     pub report: Option<ReportValue>,
     pub groups: Vec<Group>,
     pub automatic: bool,
@@ -238,6 +244,9 @@ pub struct Output {
 #[serde(rename_all = "camelCase")]
 pub struct TestError {
     pub http_status: Option<u16>,
+    /// What the gateway would tell the error as.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_basis: Option<ErrorBasis>,
     pub message: String,
     pub body: String,
     pub truncated: bool,
@@ -401,4 +410,8 @@ pub struct Models {
     pub error: Option<String>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub error_detail: Option<TestError>,
+    /// What a connection test with no model picked is made of, as things stand
+    /// when this is answered; "" where nothing names one. Never kept.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub connection_model: Option<String>,
 }

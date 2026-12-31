@@ -58,7 +58,7 @@ export default function Advanced({
   const [localDraft, setLocalDraft] = useState<GatewaySettings | null>(null),
     [rawValues, setRawValues] = useState<DraftValues>({}),
     [retrySave, setRetrySave] = useState(false),
-    [error, setError] = useTransientError();
+    [error, setError] = useState("");
   const editing = localDraft !== null || Object.keys(rawValues).length > 0;
   const draft = localDraft ?? settings;
   // The revision the draft was begun from.
@@ -133,12 +133,8 @@ export default function Advanced({
   ) => {
     const next = { ...(localDraft ?? settings), ...patch };
     const hasRaw = Object.keys(nextRaw).length > 0;
-    if (
-      !hasRaw &&
-      !error &&
-      !retrySave &&
-      sameScalarSettings(next, settings)
-    ) {
+    setError("");
+    if (!hasRaw && !retrySave && sameScalarSettings(next, settings)) {
       if (editing) {
         setLocalDraft(null);
         setRawValues({});

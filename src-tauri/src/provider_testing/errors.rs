@@ -1,4 +1,5 @@
 use super::{types::TestError, Target};
+use crate::events::ErrorBasis;
 use serde_json::Value;
 use std::{error::Error, sync::LazyLock};
 
@@ -22,6 +23,13 @@ pub(super) fn is_client_restricted(text: &str) -> bool {
         .contains("this account only allows codex official clients")
 }
 
+/// What the gateway would tell an upstream's error as.
+pub(super) fn basis(status: Option<u16>, text: &str) -> Option<ErrorBasis> {
+    crate::gateway::external_details(status, "", text).0
+}
+
+/// What an upstream answered; only what it refused is told as an error of some
+/// kind, not a reply that could not be read.
 pub(super) fn body(status: Option<u16>, text: &str, mut truncated: bool) -> TestError {
     let mut body = serde_json::from_str::<Value>(text)
         .ok()
@@ -32,6 +40,9 @@ pub(super) fn body(status: Option<u16>, text: &str, mut truncated: bool) -> Test
     }
     TestError {
         http_status: status,
+        error_basis: status
+            .filter(|status| *status >= 400)
+            .and_then(|status| basis(Some(status), text)),
         message: if is_client_restricted(text) {
             status.map_or_else(
                 || CLIENT_RESTRICTED.into(),

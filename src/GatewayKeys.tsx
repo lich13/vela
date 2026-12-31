@@ -16,7 +16,6 @@ import {
   type EntryKey,
   type GatewayState,
 } from "./types";
-import { useTransientError } from "./transient-error";
 import { useWindowDialog } from "./window-dialogs";
 
 type Save = (
@@ -244,7 +243,7 @@ function NewKey({
   // only its copy left to make, and no second key.
   const [made, setMade] = useState<{ instance: string; keyId: string }>();
   const [busy, setBusy] = useState(false),
-    [error, setError] = useTransientError();
+    [error, setError] = useState("");
   useWindowDialog(close, busy, () => !made && !!name);
   const submit = async () => {
     const value = name.trim();
@@ -289,7 +288,10 @@ function NewKey({
             value={name}
             maxLength={120}
             disabled={busy || !!made}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setError("");
+              setName(e.target.value);
+            }}
           />
         </label>
         {error && (

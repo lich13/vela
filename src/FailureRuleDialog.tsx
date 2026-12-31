@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import Modal from "./Modal";
 import { errorOf, type ClientId, type GatewayState } from "./types";
 import { useCommand } from "./pinned";
-import { useTransientError } from "./transient-error";
 import { useWindowDialog } from "./window-dialogs";
 import { failureCategories, type FailureRule } from "./failure-policy-types";
 
@@ -31,7 +30,7 @@ export default function FailureRuleDialog({
   const [revision, setRevision] = useState<string | null>(null);
   const [ready, setReady] = useState(false),
     [busy, setBusy] = useState(false),
-    [error, setError] = useTransientError(),
+    [error, setError] = useState(""),
     // The form cannot save without the revision, so this one stays.
     [readError, setReadError] = useState("");
   useWindowDialog(close, busy, () => rule !== opened.current);
@@ -59,6 +58,7 @@ export default function FailureRuleDialog({
       className="failure-rule-dialog"
     >
       <form
+        onChange={() => setError("")}
         onSubmit={async (e) => {
           e.preventDefault();
           if (busy) return;

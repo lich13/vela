@@ -844,6 +844,7 @@ mod tests {
                     checked_at: Some(1),
                     stale: false,
                     error: None,
+                    unlisted: false,
                     retry_at: None,
                     metadata: BTreeMap::new(),
                 })

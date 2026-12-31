@@ -1,7 +1,6 @@
 import { useCallback, useRef, useState, type RefObject } from "react";
 import { useDraft } from "./drafts";
 import type { EditRevision } from "./gateway-edit";
-import { useTransientError } from "./transient-error";
 import { errorOf } from "./types";
 
 /** An edit under way: what it was begun from, and what it has come to. */
@@ -69,7 +68,8 @@ export function useEdit<T>({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [dropped, setDropped] = useState(0);
-  const [error, setError] = useTransientError();
+  // It says what became of the save, and stays until something is done of it.
+  const [error, setError] = useState("");
   const dirty = !!held && !same(held.base, held.value);
   // Put back as it was, it gives way to what has been saved since.
   if (held && !dirty && !busy && held.revision !== revision) {
@@ -84,6 +84,7 @@ export function useEdit<T>({
     value: now.current.saved,
   });
   const change = useCallback((patch: (value: T) => T) => {
+    setError("");
     setHeld((old) => {
       const from = old ?? begin();
       return { ...from, value: patch(from.value) };
@@ -94,7 +95,7 @@ export function useEdit<T>({
     setFailed(false);
     setError("");
     setDropped((n) => n + 1);
-  }, [setError]);
+  }, []);
   const pending = useRef(false);
   const submit = async () => {
     if (pending.current) return false;

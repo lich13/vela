@@ -662,7 +662,7 @@ it("opens only the selected provider and reads cache without fetching upstream",
   expect(screen.queryByText("全选")).not.toBeInTheDocument();
   expect(screen.queryByLabelText("接口")).not.toBeInTheDocument();
 });
-it("refreshes only by explicit click and retains the cached model across reopen", async () => {
+it("refreshes the connection's list only by explicit click and retains the cached model across reopen", async () => {
   const user = userEvent.setup();
   const first = open();
   await user.click(await screen.findByRole("button", { name: "重新拉取模型" }));
@@ -740,8 +740,6 @@ it("allows default chat without a directory but requires a cached fingerprint mo
     expect(screen.getByRole("button", { name: "开始测试" })).toBeEnabled(),
   );
   await user.click(screen.getByRole("tab", { name: "模型指纹" }));
-  expect(screen.getByRole("button", { name: "开始测试" })).toBeDisabled();
-  await user.click(screen.getByRole("button", { name: "重新拉取模型" }));
   await screen.findByRole("option", { name: "Fixture (fixture-model)" });
   await user.selectOptions(
     screen.getByRole("combobox", { name: "指纹并发" }),
@@ -1227,7 +1225,7 @@ it("switches between strict and relaxed verdict modes and persists the degraded 
     }),
   );
 });
-it("lets a failed save go after eight seconds and keeps the state's own error until a read clears it", async () => {
+it("keeps why something failed until something else is done, and the state's own error until a read clears it", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
@@ -1243,7 +1241,9 @@ it("lets a failed save go after eight seconds and keeps the state's own error un
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "检测设置已变化",
     );
-    act(() => vi.advanceTimersByTime(8000));
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.getByRole("alert")).toHaveTextContent("检测设置已变化");
+    await user.type(input, "{Backspace}");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     states[id].error = "检测服务不可用";
     await emit();
@@ -1255,4 +1255,123 @@ it("lets a failed save go after eight seconds and keeps the state's own error un
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each([
+  ["Antigravity", "agy", "gemini_native"],
+  ["pi with Gemini's protocol", "pi", "gemini_native"],
+] as const)(
+  "tests only the connection of a provider of %s",
+  async (_, clientId, protocol) => {
+    gateway.clientId = clientId;
+    gateway.providers[0].protocol = protocol;
+    open();
+    expect(
+      (await screen.findAllByRole("tab")).map((tab) => tab.textContent),
+    ).toEqual(["连接测试", "测试结果"]);
+  },
+);
+
+it("names the model a test asks for by default, and has one picked or typed where there is none", async () => {
+  const user = userEvent.setup();
+  let connectionModel: string | undefined = "fixture-default";
+  answer("provider_test_models", () => ({ ...emptyCatalog(), connectionModel }));
+  const first = open();
+  const model = screen.getByRole("combobox", { name: "测试模型" });
+  await screen.findByRole("option", { name: "默认模型（fixture-default）" });
+  expect(model).toHaveValue("");
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "开始测试" })).toBeEnabled(),
+  );
+  first.unmount();
+
+  connectionModel = "";
+  const second = open();
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: "测试模型" }),
+    await screen.findByRole("option", { name: "手动填写…" }),
+  );
+  expect(screen.getByRole("button", { name: "开始测试" })).toBeDisabled();
+  await user.type(
+    screen.getByRole("textbox", { name: "模型 ID" }),
+    " fixture-typed ",
+  );
+  await user.click(screen.getByRole("button", { name: "开始测试" }));
+  await screen.findByRole("button", { name: "停止测试" });
+  expect(calls("provider_test_start")[0][1].request.model).toBe(
+    "fixture-typed",
+  );
+  second.unmount();
+
+  // Come back to, it is there to be tested again.
+  states[gateway.providers[0].id].jobs = [];
+  open();
+  expect(await screen.findByRole("textbox", { name: "模型 ID" })).toHaveValue(
+    "fixture-typed",
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "开始测试" })).toBeEnabled(),
+  );
+});
+
+it("reads a list never read once as a tab that needs it is shown, whatever becomes of it", async () => {
+  const user = userEvent.setup();
+  refreshFailure = true;
+  open();
+  await waitFor(() => expect(calls("provider_test_models")).toHaveLength(1));
+  const forced = () =>
+    calls("provider_test_models").filter(([, { refresh }]) => refresh);
+  expect(forced()).toHaveLength(0);
+  await user.click(screen.getByRole("tab", { name: "模型指纹" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "fixture upstream unavailable",
+  );
+  await user.click(screen.getByRole("tab", { name: "定时检测" }));
+  await user.click(screen.getByRole("tab", { name: "模型指纹" }));
+  await emit();
+  expect(forced()).toHaveLength(1);
+});
+
+it("says at the top of a result whether the provider can be used, and why not", async () => {
+  const provider = gateway.providers[0];
+  const base = {
+    ...makeJob({
+      clientId: "codex",
+      providerId: provider.id,
+      expectedRevision: "fixture",
+      endpoint: provider.baseUrl,
+      model: "fixture-model",
+      kind: "connection",
+      concurrency: 1,
+    }),
+    elapsedMs: 1240,
+  };
+  const heading = async (job: Partial<ProviderTestJob>) => {
+    states[provider.id].jobs = [{ ...base, ...job }];
+    const { unmount } = open();
+    const { textContent: text } = await screen.findByText(/^(不)?可用 ·/);
+    unmount();
+    return text;
+  };
+  expect(await heading({ status: "completed" })).toBe("可用 · 1.2 秒");
+  errorDetail = {
+    httpStatus: 429,
+    errorBasis: "quota_exhausted",
+    message: "上游返回 HTTP 429",
+    body: "",
+    truncated: false,
+  };
+  const failed = { status: "failed", error: "上游返回错误" };
+  expect(await heading(failed)).toBe("不可用 · 额度已耗尽");
+  // What it was refused with is kept after the answer is gone.
+  outputAvailable = false;
+  expect(await heading({ ...failed, httpStatus: 401, errorBasis: "authentication" })).toBe(
+    "不可用 · 认证失败",
+  );
+  expect(await heading({ ...failed, httpStatus: 503 })).toBe(
+    "不可用 · HTTP 503",
+  );
+  expect(await heading({ status: "failed", error: "连接失败" })).toBe(
+    "不可用 · 连接失败",
+  );
 });

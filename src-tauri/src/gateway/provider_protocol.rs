@@ -101,7 +101,7 @@ impl Connection {
         };
         headers.insert(
             hyper::header::HeaderName::from_static(name),
-            hyper::header::HeaderValue::from_str(&token).map_err(|_| error("Token 格式无效"))?,
+            hyper::header::HeaderValue::from_str(&token).map_err(|_| error("API Key 格式无效"))?,
         );
         for (name, value) in &self.headers {
             headers.insert(

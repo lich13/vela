@@ -497,7 +497,7 @@ impl Store {
             if saved.key_from.is_some() && !token.is_empty() {
                 return Err(AppError::new(
                     code::TOKEN,
-                    "该供应商使用 DeepSeek Harness 的 Key，不能填写 Token；要用自己的 Key，请另外添加供应商",
+                    "该供应商使用 DeepSeek Harness 的 Key，不能填写 API Key；要用自己的 Key，请另外添加供应商",
                 ));
             }
             let moved = Provider {
@@ -510,7 +510,7 @@ impl Store {
             }
         }
         if token.contains(['\r', '\n']) {
-            return Err(AppError::new(code::TOKEN, "Token 不得包含换行"));
+            return Err(AppError::new(code::TOKEN, "API Key 不得包含换行"));
         }
         let given = form.name.as_deref();
         let label = match given.filter(|value| !value.trim().is_empty()) {
@@ -520,7 +520,7 @@ impl Store {
         let base_url = address.as_str().trim_end_matches('/').to_owned();
         let new = saved.is_none();
         if new && token.trim().is_empty() {
-            return Err(AppError::new(code::TOKEN, "请输入供应商 Token"));
+            return Err(AppError::new(code::TOKEN, "请输入 API Key"));
         }
         let mut p = saved.unwrap_or_else(|| Provider {
             id: fresh(),

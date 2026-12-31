@@ -198,3 +198,175 @@ async fn an_edit_of_other_clients_is_refused_before_anything_is_changed() {
         }
     }
 }
+
+const OLD: &str = "https://old.example.invalid/v1";
+const NEW: &str = "https://new.example.invalid/v1";
+
+/// A gateway that is off, over a `client` home whose files name its one
+/// provider, chosen by hand.
+fn chosen(client: ClientId) -> (tempfile::TempDir, Gateway, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let codex = Gateway::new(dir.path().join("data")).unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    leave(client, &home, OLD, "old-key");
+    let gateway = if client == ClientId::Claude {
+        codex.companion(dir.path().join("data/claude")).unwrap()
+    } else {
+        codex
+    };
+    gateway.import_initial(&home).unwrap();
+    assert_eq!(gateway.view().mode, "manual");
+    assert!(gateway.view().selected.is_some());
+    (dir, gateway, home)
+}
+/// Has the client's own file name `base` and `key`.
+fn leave(client: ClientId, home: &Path, base: &str, key: &str) {
+    let (file, text) = if client == ClientId::Claude {
+        let env = serde_json::json!({"ANTHROPIC_BASE_URL": base, "ANTHROPIC_AUTH_TOKEN": key});
+        (
+            "settings.json",
+            serde_json::json!({ "env": env }).to_string(),
+        )
+    } else {
+        (
+            "config.toml",
+            format!("model_provider = 'custom'\n[model_providers.custom]\nbase_url = '{base}'\nexperimental_bearer_token = '{key}'\n"),
+        )
+    };
+    std::fs::write(home.join(file), text).unwrap();
+}
+/// Saves the form of the provider that is chosen, with `fields` over it.
+fn save_chosen(gateway: &Gateway, home: &Path, fields: serde_json::Value) -> Result<View> {
+    let view = gateway.view();
+    let mut all = serde_json::json!({"id": view.selected, "baseUrl": NEW, "token": "new-key"});
+    all.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    gateway.edit(form(all), &view.revision, home)
+}
+fn named(gateway: &Gateway, home: &Path) -> takeover::Pair {
+    let connection = gateway.0.inner.lock().store.connection.clone();
+    takeover::read_connection(gateway.0.client, home, &connection)
+        .unwrap()
+        .1
+}
+
+#[test]
+fn a_file_that_names_the_provider_chosen_by_hand_follows_what_is_saved_of_it() {
+    for (client, written) in [
+        (ClientId::Codex, NEW),
+        // Claude Code adds the `/v1` itself.
+        (ClientId::Claude, "https://new.example.invalid"),
+    ] {
+        let (dir, gateway, home) = chosen(client);
+        save_chosen(&gateway, &home, serde_json::json!({})).unwrap();
+        assert!(
+            named(&gateway, &home) == takeover::Pair::new(written, "new-key"),
+            "{client:?}"
+        );
+        // Another key alone, the form left without one, and a form that
+        // changes neither.
+        save_chosen(&gateway, &home, serde_json::json!({"token": "newer-key"})).unwrap();
+        assert_eq!(named(&gateway, &home).token.as_deref(), Some("newer-key"));
+        let before = std::fs::metadata(client.config(&home))
+            .unwrap()
+            .modified()
+            .unwrap();
+        save_chosen(
+            &gateway,
+            &home,
+            serde_json::json!({"token": "", "name": "Another name"}),
+        )
+        .unwrap();
+        let after = std::fs::metadata(client.config(&home))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(before, after, "{client:?}");
+        assert!(!dir.path().join("data/gateway-recovery.json").exists());
+        assert!(!dir
+            .path()
+            .join("data/claude/gateway-recovery.json")
+            .exists());
+    }
+}
+
+#[test]
+fn the_files_of_a_codex_signed_in_with_a_key_follow_as_well() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        format!("model_provider = 'named'\n[model_providers.named]\nbase_url = '{OLD}'\nrequires_openai_auth = true\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("auth.json"),
+        r#"{"auth_mode":"apikey","OPENAI_API_KEY":"old-key","future":1}"#,
+    )
+    .unwrap();
+    let gateway = Gateway::new(dir.path().join("data")).unwrap();
+    gateway.import_initial(&home).unwrap();
+    assert_eq!(gateway.view().connection_mode, "apiKey");
+    save_chosen(&gateway, &home, serde_json::json!({})).unwrap();
+    assert!(named(&gateway, &home) == takeover::Pair::new(NEW, "new-key"));
+    let auth: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(auth["future"], 1);
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_the_chosen_provider_s_to_follow_is_left_alone() {
+    let kept = |client, prepare: &dyn Fn(&Gateway, &Path), fields: serde_json::Value| {
+        let (_dir, gateway, home) = chosen(client);
+        prepare(&gateway, &home);
+        let before = std::fs::read(client.config(&home)).unwrap();
+        save_chosen(&gateway, &home, fields).unwrap();
+        assert_eq!(std::fs::read(client.config(&home)).unwrap(), before);
+    };
+    let make = |edit: fn() -> Edit| {
+        move |gateway: &Gateway, home: &Path| {
+            gateway
+                .edit(edit(), &gateway.view().revision, home)
+                .unwrap();
+        }
+    };
+    let auto = || Edit::Mode {
+        mode: "auto".into(),
+    };
+    for client in [ClientId::Codex, ClientId::Claude] {
+        let all = serde_json::json!({});
+        // The key there is another's: the address alone says nothing.
+        let other_key = |_: &Gateway, home: &Path| leave(client, home, OLD, "other-key");
+        kept(client, &other_key, all.clone());
+        kept(client, &make(auto), all.clone());
+        // Kept from now on for what it takes over, it is chosen no more.
+        let special = serde_json::json!({"specialOnly": true, "takeCompaction": true});
+        kept(client, &|_, _| {}, special);
+    }
+    // Left signed in to Anthropic, Claude Code is given no provider.
+    let signed_in = |gateway: &Gateway, home: &Path| {
+        make(|| Edit::OfficialLogin { enabled: true })(gateway, home);
+        leave(ClientId::Claude, home, OLD, "old-key");
+    };
+    kept(ClientId::Claude, &signed_in, serde_json::json!({}));
+
+    // Run for pi alone, the gateway holds no file and follows none.
+    let (_dir, gateway, home) = chosen(ClientId::Codex);
+    gateway
+        .set_listener_port(
+            crate::gateway::test_support::free_port(),
+            &gateway.listener_view().revision,
+        )
+        .unwrap();
+    gateway
+        .set_pi_only(true, &gateway.view().revision, &home)
+        .await
+        .unwrap();
+    let before = std::fs::read(home.join("config.toml")).unwrap();
+    save_chosen(&gateway, &home, serde_json::json!({})).unwrap();
+    assert_eq!(std::fs::read(home.join("config.toml")).unwrap(), before);
+    gateway.stop().await.unwrap();
+}

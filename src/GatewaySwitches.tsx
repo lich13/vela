@@ -29,7 +29,7 @@ export default function GatewaySwitches({
           onClick={stop}
         >
           <Power size={15} />
-          {tr`处理事务`}
+          {tr`恢复配置`}
         </button>
       ) : (
         <div

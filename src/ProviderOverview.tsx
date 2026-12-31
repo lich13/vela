@@ -7,7 +7,8 @@ import { reasonText } from "./event-text";
 import type { SaveProvider } from "./gateway-edit";
 import { live } from "./live";
 import { usePageRefresh } from "./page-refresh";
-import { circuitTripped } from "./provider-status";
+import { useProviderModels } from "./provider-models";
+import { circuitTripped, connectionAtFault } from "./provider-status";
 import { QuotaInfo, quotaNote } from "./Quota";
 import { shortTime } from "./short-time";
 import type { ClientId, Provider, ProviderQuota } from "./types";
@@ -90,6 +91,52 @@ const errors = live({
     };
   },
 });
+
+/** The connections whose models were asked for from here: each is once. */
+const asked = new Set<string>();
+
+/** How many models a provider lists, or why that is not known. */
+function ModelsRow({
+  clientId,
+  provider: p,
+}: {
+  clientId: ClientId;
+  provider: Provider;
+}) {
+  const { catalog, models, loading, error, load } = useProviderModels(
+    clientId,
+    p.id,
+    p.quotaVersion,
+  );
+  const unread = !!catalog && (catalog.checkedAt == null || catalog.stale);
+  const connection = `${keyOf(clientId, p.id)}:${p.quotaVersion}`;
+  useEffect(() => {
+    if (!unread || asked.has(connection)) return;
+    asked.add(connection);
+    void load(true);
+  }, [unread, connection]);
+  const reading = loading || (unread && !error);
+  const missing = !!catalog?.unlisted && !models.length;
+  return (
+    <div className="group-row">
+      <div className="row-copy">
+        {tr`模型`}
+        {error && !reading && !missing && (
+          <small className="error">{error}</small>
+        )}
+      </div>
+      <span className="muted" role="status">
+        {models.length || (catalog && !reading && !error)
+          ? tr`${models.length} 个模型`
+          : reading
+            ? tr`正在读取…`
+            : missing
+              ? tr`未提供模型列表`
+              : "—"}
+      </span>
+    </div>
+  );
+}
 
 /** One of a provider's caps, set where it is read. */
 function CapRow({
@@ -189,6 +236,7 @@ export default function ProviderOverview({
   disabled,
   save,
   reset,
+  editConnection,
   refreshQuota,
   openLog,
 }: {
@@ -200,6 +248,7 @@ export default function ProviderOverview({
   disabled: boolean;
   save: SaveProvider;
   reset: () => void;
+  editConnection: () => void;
   refreshQuota: () => void;
   /** Opens the log on one of its events, or on what holds the provider back. */
   openLog: (eventId?: string) => void;
@@ -253,6 +302,16 @@ export default function ProviderOverview({
               {tr`重置`}
             </button>
           )}
+          {connectionAtFault(p) && (
+            <button
+              type="button"
+              className="text-button"
+              disabled={disabled}
+              onClick={editConnection}
+            >
+              {tr`编辑连接`}
+            </button>
+          )}
         </div>
       )}
       <section aria-label={tr`额度、并发与 RPM`}>
@@ -278,6 +337,7 @@ export default function ProviderOverview({
           )}
           <CapRow cap="concurrency" used={tr`处理中 ${p.activeRequests}`} {...caps} />
           <CapRow cap="rpm" used={tr`近一分钟 ${p.rpmUsed}`} {...caps} />
+          <ModelsRow clientId={clientId} provider={p} />
         </div>
       </section>
       <section aria-label={tr`今日用量`}>
