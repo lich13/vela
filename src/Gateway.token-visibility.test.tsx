@@ -35,11 +35,6 @@ let gateways: Record<ClientId, GatewayState>;
 let revealToken: (clientId: ClientId) => Promise<string>;
 let nextUpdateError: unknown | null;
 
-const tokenLabel = (clientId: ClientId) =>
-  clientId === "claude" ? "ANTHROPIC_AUTH_TOKEN" : "experimental_bearer_token";
-const baseUrlLabel = (clientId: ClientId) =>
-  clientId === "claude" ? "ANTHROPIC_BASE_URL" : "base_url";
-
 function emit(name: string, value: unknown) {
   act(() => {
     mock.listeners.get(name)?.(value);
@@ -104,10 +99,10 @@ describe("gateway provider token visibility", () => {
 
       await addProvider(user);
       await screen.findByRole("dialog", { name: "添加供应商" });
-      const token = screen.getByLabelText(tokenLabel(clientId));
+      const token = screen.getByLabelText("API Key");
       expect(token).toHaveAttribute("type", "password");
 
-      const show = screen.getByRole("button", { name: "显示 Token" });
+      const show = screen.getByRole("button", { name: "显示 Key" });
       expect(show.textContent).toBe("");
       await user.click(show);
       expect(token).toHaveAttribute("type", "text");
@@ -119,7 +114,7 @@ describe("gateway provider token visibility", () => {
         ),
       ).toBe(false);
 
-      const hide = screen.getByRole("button", { name: "隐藏 Token" });
+      const hide = screen.getByRole("button", { name: "隐藏 Key" });
       expect(hide.textContent).toBe("");
       await user.click(hide);
       expect(token).toHaveAttribute("type", "password");
@@ -128,7 +123,7 @@ describe("gateway provider token visibility", () => {
       const name = `fixture ${clientId} provider`;
       const baseUrl = "https://new.example.invalid/v1";
       await user.type(screen.getByLabelText("名称"), name);
-      await user.type(screen.getByLabelText(baseUrlLabel(clientId)), baseUrl);
+      await user.type(screen.getByLabelText("地址"), baseUrl);
       await user.click(screen.getByRole("button", { name: "保存" }));
 
       await waitFor(() =>
@@ -178,11 +173,11 @@ describe("gateway provider token visibility", () => {
       const user = userEvent.setup();
       render(<Gateway notify={() => {}} />);
       const provider = await openConnection(clientId);
-      const token = screen.getByLabelText(tokenLabel(clientId));
+      const token = screen.getByLabelText("API Key");
       expect(token).toHaveAttribute("type", "password");
       expect(token).toHaveValue("");
 
-      const show = screen.getByRole("button", { name: "显示 Token" });
+      const show = screen.getByRole("button", { name: "显示 Key" });
       expect(show.textContent).toBe("");
       await user.click(show);
       await waitFor(() =>
@@ -227,9 +222,9 @@ describe("gateway provider token visibility", () => {
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
     const provider = await openConnection("codex");
-    const token = screen.getByLabelText(tokenLabel("codex"));
+    const token = screen.getByLabelText("API Key");
 
-    await user.click(screen.getByRole("button", { name: "显示 Token" }));
+    await user.click(screen.getByRole("button", { name: "显示 Key" }));
     await waitFor(() =>
       expect(token).toHaveValue("fixture-stored-codex-token"),
     );
@@ -278,9 +273,9 @@ describe("gateway provider token visibility", () => {
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
     await openConnection("codex");
-    const token = screen.getByLabelText(tokenLabel("codex"));
+    const token = screen.getByLabelText("API Key");
 
-    await user.click(screen.getByRole("button", { name: "显示 Token" }));
+    await user.click(screen.getByRole("button", { name: "显示 Key" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(error.message);
     expect(token).toHaveAttribute("type", "password");
     expect(token).toHaveValue("");
@@ -296,8 +291,8 @@ describe("gateway provider token visibility", () => {
       const user = userEvent.setup();
       render(<Gateway notify={() => {}} />);
       await openConnection("codex");
-      const token = screen.getByLabelText(tokenLabel("codex"));
-      await user.click(screen.getByRole("button", { name: "显示 Token" }));
+      const token = screen.getByLabelText("API Key");
+      await user.click(screen.getByRole("button", { name: "显示 Key" }));
       await waitFor(() =>
         expect(token).toHaveValue("fixture-stored-codex-token"),
       );
@@ -321,9 +316,9 @@ describe("gateway provider token visibility", () => {
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
     await openConnection("codex");
-    const token = () => screen.getByLabelText(tokenLabel("codex"));
+    const token = () => screen.getByLabelText("API Key");
 
-    await user.click(screen.getByRole("button", { name: "显示 Token" }));
+    await user.click(screen.getByRole("button", { name: "显示 Key" }));
     await waitFor(() =>
       expect(token()).toHaveValue("fixture-stored-codex-token"),
     );
@@ -335,7 +330,7 @@ describe("gateway provider token visibility", () => {
 
     const { promise, resolve } = deferred<string>();
     revealToken = () => promise;
-    await user.click(screen.getByRole("button", { name: "显示 Token" }));
+    await user.click(screen.getByRole("button", { name: "显示 Key" }));
     touch();
     await user.click(screen.getByRole("button", { name: "取消" }));
     await waitFor(() => expect(hasDrafts()).toBe(false));
@@ -349,23 +344,23 @@ describe("gateway provider token visibility", () => {
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
     await openConnection("codex");
-    const token = screen.getByLabelText(tokenLabel("codex"));
+    const token = screen.getByLabelText("API Key");
 
-    await user.click(screen.getByRole("button", { name: "显示 Token" }));
+    await user.click(screen.getByRole("button", { name: "显示 Key" }));
     await waitFor(() =>
       expect(token).toHaveValue("fixture-stored-codex-token"),
     );
-    await user.click(screen.getByRole("button", { name: "隐藏 Token" }));
+    await user.click(screen.getByRole("button", { name: "隐藏 Key" }));
     expect(token).toHaveAttribute("type", "password");
     expect(token).toHaveValue("");
 
-    await user.click(screen.getByRole("button", { name: "显示 Token" }));
+    await user.click(screen.getByRole("button", { name: "显示 Key" }));
     await waitFor(() =>
       expect(token).toHaveValue("fixture-stored-codex-token"),
     );
     await user.clear(token);
     await user.type(token, "fixture-user-draft-token");
-    await user.click(screen.getByRole("button", { name: "隐藏 Token" }));
+    await user.click(screen.getByRole("button", { name: "隐藏 Key" }));
     expect(token).toHaveAttribute("type", "password");
     expect(token).toHaveValue("fixture-user-draft-token");
   });
@@ -400,7 +395,7 @@ describe("gateway provider token visibility", () => {
       quotaAccess: true,
     });
     // The provider's own token stays as it was.
-    expect(screen.getByLabelText(tokenLabel("codex"))).toHaveValue("");
+    expect(screen.getByLabelText("API Key")).toHaveValue("");
 
     await user.click(screen.getByRole("button", { name: "隐藏访问令牌" }));
     expect(access).toHaveAttribute("type", "password");
@@ -424,7 +419,7 @@ describe("gateway provider token visibility", () => {
       const user = userEvent.setup();
       render(<Gateway notify={() => {}} />);
       await openConnection("codex");
-      await user.click(screen.getByRole("button", { name: "显示 Token" }));
+      await user.click(screen.getByRole("button", { name: "显示 Key" }));
       await waitFor(() =>
         expect(mock.command).toHaveBeenCalledWith(
           "reveal_provider_token",
@@ -435,7 +430,7 @@ describe("gateway provider token visibility", () => {
       if (left === "another provider")
         await openPane(gateways.codex.providers[1].name);
       else if (left === "the list") {
-        const before = screen.getByLabelText(tokenLabel("codex"));
+        const before = screen.getByLabelText("API Key");
         fireEvent.click(
           screen.getByRole("button", { name: "返回供应商列表" }),
         );
@@ -459,7 +454,7 @@ describe("gateway provider token visibility", () => {
       if (left === "another client")
         await user.click(screen.getByRole("button", { name: "Codex" }));
       await openConnection("codex");
-      const token = screen.getByLabelText(tokenLabel("codex"));
+      const token = screen.getByLabelText("API Key");
       expect(token).toHaveAttribute("type", "password");
       expect(token).toHaveValue("");
     },

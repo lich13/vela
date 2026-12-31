@@ -77,10 +77,10 @@ it("switches to Grok and saves a provider with the selected upstream protocol", 
   await user.selectOptions(protocol, "messages");
   await user.type(within(dialog).getByLabelText("名称"), "fixture grok provider");
   await user.type(
-    within(dialog).getByLabelText("base_url"),
+    within(dialog).getByLabelText("地址"),
     "https://api.example.invalid/v1",
   );
-  await user.type(within(dialog).getByLabelText("api_key"), "fixture-token");
+  await user.type(within(dialog).getByLabelText("API Key"), "fixture-token");
   await user.click(within(dialog).getByRole("button", { name: "保存" }));
 
   await waitFor(() =>

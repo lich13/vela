@@ -91,10 +91,10 @@ function useReveal(
 }
 
 /** What is said of showing each credential, and of one saved elsewhere. */
-const TOKEN = {
-  show: tr`显示 Token`,
-  hide: tr`隐藏 Token`,
-  kept: tr`服务器上保存的 Token 不能在本机显示`,
+const KEY = {
+  show: tr`显示 Key`,
+  hide: tr`隐藏 Key`,
+  kept: tr`服务器上保存的 Key 不能在本机显示`,
 };
 const ACCESS_TOKEN = {
   show: tr`显示访问令牌`,
@@ -105,6 +105,7 @@ const ACCESS_TOKEN = {
 /** A credential's field, with the button that shows what stands in it. */
 function SecretField({
   label,
+  title,
   names,
   secret,
   value,
@@ -116,7 +117,8 @@ function SecretField({
   children,
 }: {
   label: string;
-  names: typeof TOKEN;
+  title?: string;
+  names: typeof KEY;
   secret: ReturnType<typeof useReveal>;
   value: string;
   required?: boolean;
@@ -129,7 +131,7 @@ function SecretField({
 }) {
   return (
     <label>
-      {label}
+      <span title={title}>{label}</span>
       <SecretInput
         names={names}
         shown={secret.shown}
@@ -151,20 +153,24 @@ function SecretField({
   );
 }
 
-/** What the provider's address and key are called where the client keeps them. */
-const addressLabel = (clientId: ClientId) =>
-  clientId === "claude"
-    ? "ANTHROPIC_BASE_URL"
-    : clientId === "pi"
-      ? "baseUrl"
-      : "base_url";
-const keyLabel = (clientId: ClientId, mode: "bearer" | "apiKey") =>
+/** What the client itself calls the address and the key, where it keeps them. */
+const ADDRESS_NAMES: Partial<Record<ClientId, string>> = {
+  codex: "base_url",
+  claude: "ANTHROPIC_BASE_URL",
+  grok: "base_url",
+  dsh: "base_url",
+  pi: "baseUrl",
+};
+const keyName = (
+  clientId: ClientId,
+  mode: "bearer" | "apiKey",
+): string | undefined =>
   ({
     claude: "ANTHROPIC_AUTH_TOKEN",
     grok: "api_key",
     dsh: "api_key",
     pi: "apiKey",
-    agy: "API Key",
+    agy: undefined,
     codex: mode === "apiKey" ? "OPENAI_API_KEY" : "experimental_bearer_token",
   })[clientId];
 const ADDRESS_LIKE: Partial<Record<ClientId, string>> = {
@@ -377,7 +383,7 @@ export default function ProviderConnection({
       )}
       <label>
         <span className="field-label-row">
-          <span>{addressLabel(clientId)}</span>
+          <span title={ADDRESS_NAMES[clientId]}>{tr`地址`}</span>
           {clientId === "dsh" && !item && (
             <button
               type="button"
@@ -420,15 +426,14 @@ export default function ProviderConnection({
       )}
       {!followed && (
         <SecretField
-          label={
-            vertex ? "Google API Key" : keyLabel(clientId, connectionMode)
-          }
-          names={TOKEN}
+          label="API Key"
+          title={vertex ? "Google API Key" : keyName(clientId, connectionMode)}
+          names={KEY}
           secret={secret}
           value={token}
           required={!item}
           disabled={busy}
-          placeholder={item ? tr`留空保留当前 Token` : tr`输入 Token`}
+          placeholder={item ? tr`留空保留当前 Key` : tr`输入 Key`}
           // A saved token is revealed from this machine's store only.
           kept={remote && !token && !!item}
           onChange={(token) => change({ token })}

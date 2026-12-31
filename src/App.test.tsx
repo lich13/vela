@@ -1023,11 +1023,11 @@ describe("user workflows", () => {
     await u.click(screen.getByRole("button", { name: "网关" }));
     await addProvider(u);
     await u.type(
-      screen.getByLabelText("base_url"),
+      screen.getByLabelText("地址"),
       "https://draft.example.invalid/v1",
     );
     await u.type(
-      screen.getByLabelText("experimental_bearer_token"),
+      screen.getByLabelText("API Key"),
       "draft-fixture-key",
     );
     fireEvent(window, new Event("blur"));
@@ -1039,7 +1039,7 @@ describe("user workflows", () => {
       });
       mocks.listeners.get("navigate")?.("gateway");
     });
-    expect(screen.getByLabelText("experimental_bearer_token")).toHaveValue(
+    expect(screen.getByLabelText("API Key")).toHaveValue(
       "draft-fixture-key",
     );
     await act(async () => {
@@ -1051,7 +1051,7 @@ describe("user workflows", () => {
         { name: "取消" },
       ),
     );
-    expect(screen.getByLabelText("base_url")).toHaveValue(
+    expect(screen.getByLabelText("地址")).toHaveValue(
       "https://draft.example.invalid/v1",
     );
     await act(async () => {
@@ -1064,11 +1064,11 @@ describe("user workflows", () => {
       ),
     );
     expect(
-      screen.queryByLabelText("experimental_bearer_token"),
+      screen.queryByLabelText("API Key"),
     ).not.toBeInTheDocument();
     await u.click(screen.getByRole("button", { name: "网关" }));
     await addProvider(u);
-    expect(screen.getByLabelText("experimental_bearer_token")).toHaveValue("");
+    expect(screen.getByLabelText("API Key")).toHaveValue("");
   });
   it("saves the global prompt before accepting another quick-panel testing target", async () => {
     localStorage.clear();
@@ -1115,11 +1115,11 @@ describe("user workflows", () => {
     await u.click(screen.getByRole("button", { name: "网关" }));
     await addProvider(u);
     await u.type(
-      screen.getByLabelText("base_url"),
+      screen.getByLabelText("地址"),
       "https://draft.example.invalid/v1",
     );
     await u.type(
-      screen.getByLabelText("experimental_bearer_token"),
+      screen.getByLabelText("API Key"),
       "draft-fixture-key",
     );
     pendingImports = [
@@ -1135,10 +1135,10 @@ describe("user workflows", () => {
       },
     ];
     await act(async () => mocks.listeners.get("provider-imports")?.(null));
-    expect(screen.getByLabelText("base_url")).toHaveValue(
+    expect(screen.getByLabelText("地址")).toHaveValue(
       "https://draft.example.invalid/v1",
     );
-    expect(screen.getByLabelText("experimental_bearer_token")).toHaveValue(
+    expect(screen.getByLabelText("API Key")).toHaveValue(
       "draft-fixture-key",
     );
     expect(
@@ -1183,7 +1183,7 @@ describe("user workflows", () => {
       await screen.findByRole("heading", { name: "账号", level: 1 });
       await openSettings(user);
       await send("provider-settings", toProvider);
-      expect(await screen.findByLabelText("base_url")).toBeInTheDocument();
+      expect(await screen.findByLabelText("地址")).toBeInTheDocument();
       expect(
         screen.queryByRole("dialog", { name: "设置" }),
       ).not.toBeInTheDocument();
@@ -1241,10 +1241,10 @@ describe("user workflows", () => {
 
       await addProvider(user);
       const address = "https://draft.example.invalid/v1";
-      await user.type(screen.getByLabelText("base_url"), address);
+      await user.type(screen.getByLabelText("地址"), address);
       await send("navigate", "settings");
       await answerAsked("取消");
-      expect(screen.getByLabelText("base_url")).toHaveValue(address);
+      expect(screen.getByLabelText("地址")).toHaveValue(address);
       expect(
         screen.queryByRole("dialog", { name: "设置" }),
       ).not.toBeInTheDocument();
@@ -1335,11 +1335,11 @@ describe("user workflows", () => {
           const user = userEvent.setup();
           await user.click(screen.getByRole("button", { name: "网关" }));
           await addProvider(user);
-          await user.type(screen.getByLabelText("base_url"), "https://draft");
+          await user.type(screen.getByLabelText("地址"), "https://draft");
           const elsewhere = { ...notice, instance: tokyo.id, page: "logs" };
           await send("notice-target", elsewhere);
           await answerAsked("取消");
-          expect(screen.getByLabelText("base_url")).toHaveValue("https://draft");
+          expect(screen.getByLabelText("地址")).toHaveValue("https://draft");
           expect(calls("select_instance")).toHaveLength(0);
 
           await send("notice-target", elsewhere);

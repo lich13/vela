@@ -11,7 +11,7 @@ const OPERATIONS: [&str; 4] = [
     "savePiProvider",
 ];
 const URL: &str = "请输入完整的 HTTP 或 HTTPS base_url";
-const TOKEN: &str = "请输入供应商 Token";
+const TOKEN: &str = "请输入 API Key";
 /// The protocol each form is sent with; `saveProvider` has none to send.
 fn protocol(op: &str) -> Option<&'static str> {
     match op {
@@ -268,7 +268,7 @@ fn what_a_form_may_not_leave_out_is_refused_and_nothing_is_kept() {
         for (field, value, refused) in [
             ("baseUrl", json!(""), URL),
             ("token", json!(""), TOKEN),
-            ("token", json!("one\ntwo"), "Token 不得包含换行"),
+            ("token", json!("one\ntwo"), "API Key 不得包含换行"),
             ("baseUrl", Value::Null, "unreadable"),
             ("token", Value::Null, "unreadable"),
             ("quotaAccessToken", json!(" x"), "账号访问令牌格式无效"),

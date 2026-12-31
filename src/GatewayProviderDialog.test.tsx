@@ -373,17 +373,11 @@ describe("request takeover", () => {
 
       await go(user, "连接");
       await user.type(
-        screen.getByLabelText(
-          clientId === "claude" ? "ANTHROPIC_BASE_URL" : "base_url",
-        ),
+        screen.getByLabelText("地址"),
         "https://fixture.example.invalid",
       );
       await user.type(
-        screen.getByLabelText(
-          clientId === "claude"
-            ? "ANTHROPIC_AUTH_TOKEN"
-            : "experimental_bearer_token",
-        ),
+        screen.getByLabelText("API Key"),
         "fixture-token",
       );
       await user.click(screen.getByRole("button", { name: "保存" }));
@@ -557,7 +551,7 @@ describe("request takeover", () => {
     // An address that would have left both off changes neither.
     await go(user, "连接");
     await user.type(dshAddress(), "https://fixture.example.invalid/v1");
-    await user.type(screen.getByLabelText("api_key"), "fixture-token");
+    await user.type(screen.getByLabelText("API Key"), "fixture-token");
     await go(user, "用途");
     expect(screen.getByRole("checkbox", { name: search })).toBeChecked();
     await user.click(screen.getByRole("button", { name: "保存" }));
@@ -585,7 +579,7 @@ describe("request takeover", () => {
       const save = open("dsh");
       await go(user, "连接");
       await user.type(dshAddress(), address);
-      await user.type(screen.getByLabelText("api_key"), "fixture-token");
+      await user.type(screen.getByLabelText("API Key"), "fixture-token");
       await go(user, "用途");
       // DeepSeek's own address has both endpoints; another is not known to.
       for (const name of [search, fetch])
@@ -637,7 +631,7 @@ describe("request takeover", () => {
     expect(box(fetch)).toBeChecked();
 
     await go(user, "连接");
-    await user.type(screen.getByLabelText("api_key"), "fixture-token");
+    await user.type(screen.getByLabelText("API Key"), "fixture-token");
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -759,8 +753,8 @@ describe("request takeover", () => {
         .map((option) => option.textContent);
     const retype = async (address: string) => {
       await go(user, "连接");
-      await user.clear(screen.getByLabelText("ANTHROPIC_BASE_URL"));
-      await user.type(screen.getByLabelText("ANTHROPIC_BASE_URL"), address);
+      await user.clear(screen.getByLabelText("地址"));
+      await user.type(screen.getByLabelText("地址"), address);
       await go(user, "用途");
     };
     await retype("https://api.deepseek.com/anthropic");
@@ -793,7 +787,7 @@ describe("request takeover", () => {
     ).toEqual(["跟随客户端", "low", "medium", "high", "xhigh", "max"]);
     await go(user, "连接");
     await user.type(
-      screen.getByLabelText("ANTHROPIC_AUTH_TOKEN"),
+      screen.getByLabelText("API Key"),
       "fixture-token",
     );
     await user.click(screen.getByRole("button", { name: "保存" }));
@@ -876,10 +870,10 @@ describe("request takeover", () => {
     await user.selectOptions(effort, "low");
     await go(user, "连接");
     await user.type(
-      screen.getByLabelText("base_url"),
+      screen.getByLabelText("地址"),
       "https://fixture.example.invalid/v1",
     );
-    await user.type(screen.getByLabelText("api_key"), "fixture-token");
+    await user.type(screen.getByLabelText("API Key"), "fixture-token");
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
       {
@@ -1104,11 +1098,11 @@ describe("ordinary requests and quota queries", () => {
     await user.click(box(quota));
     expect(screen.queryByText(accessToken)).toBeNull();
     await user.type(
-      screen.getByLabelText("base_url"),
+      screen.getByLabelText("地址"),
       "https://fixture.example.invalid/v1",
     );
     await user.type(
-      screen.getByLabelText("experimental_bearer_token"),
+      screen.getByLabelText("API Key"),
       "fixture-token",
     );
     await press(user);
@@ -1198,7 +1192,7 @@ describe("Claude provider address", () => {
       },
       save,
     });
-    expect(screen.getByLabelText("ANTHROPIC_BASE_URL")).toHaveValue(
+    expect(screen.getByLabelText("地址")).toHaveValue(
       "https://fixture.example.invalid",
     );
     // Showing it the other way is not an edit.
@@ -1226,7 +1220,7 @@ describe("Vertex AI access", () => {
     const user = userEvent.setup();
     const save = open("claude");
     await user.click(screen.getByRole("button", { name: "Vertex AI" }));
-    const address = screen.getByLabelText("ANTHROPIC_BASE_URL");
+    const address = screen.getByLabelText("地址");
     expect(address).toHaveAttribute("readonly");
     expect(address).toHaveValue(
       "https://aiplatform.googleapis.com/v1/publishers/anthropic",
@@ -1236,7 +1230,7 @@ describe("Vertex AI access", () => {
       "https://aiplatform.googleapis.com/v1/projects/fixture-project/locations/global/publishers/anthropic",
     );
     await user.selectOptions(screen.getByLabelText("区域"), "us-east5");
-    await user.type(screen.getByLabelText("Google API Key"), "fixture-key");
+    await user.type(screen.getByLabelText("API Key"), "fixture-key");
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1304,9 +1298,9 @@ describe("pi provider", () => {
       ["gemini_native", "Gemini Native"],
     ]);
     expect(protocol).toHaveValue("responses");
-    // Neither Codex's key names, its connection modes nor Vertex.
-    expect(screen.queryByLabelText("OPENAI_API_KEY")).toBeNull();
-    expect(screen.queryByLabelText("experimental_bearer_token")).toBeNull();
+    // What pi calls them itself, and neither connection modes nor Vertex.
+    expect(screen.getByText("地址")).toHaveAttribute("title", "baseUrl");
+    expect(screen.getByText("API Key")).toHaveAttribute("title", "apiKey");
     expect(screen.queryByRole("button", { name: "Vertex AI" })).toBeNull();
     expect(screen.queryByRole("group", { name: "认证方式" })).toBeNull();
     // pi has nothing to take over, so no provider to keep to that.
@@ -1333,10 +1327,10 @@ describe("pi provider", () => {
 
     await go(user, "连接");
     await user.type(
-      screen.getByLabelText("baseUrl"),
+      screen.getByLabelText("地址"),
       "https://fixture.example.invalid",
     );
-    await user.type(screen.getByLabelText("apiKey"), "fixture-token");
+    await user.type(screen.getByLabelText("API Key"), "fixture-token");
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledTimes(1);
     // Field for field: endless mode as Codex has it, no search takeover.
@@ -1501,7 +1495,7 @@ describe("Antigravity search takeover", () => {
     expect(screen.queryByLabelText("搜索模型")).toBeNull();
     await go(user, "连接");
     await user.type(
-      screen.getByLabelText("base_url"),
+      screen.getByLabelText("地址"),
       "https://fixture.example.invalid",
     );
     await user.type(screen.getByLabelText("API Key"), "fixture-token");
@@ -1643,11 +1637,11 @@ describe("one draft over the form's tabs", () => {
     const save = answering();
     const added = open(save);
     await user.type(
-      screen.getByLabelText("base_url"),
+      screen.getByLabelText("地址"),
       "https://fixture.example.invalid/v1",
     );
     await user.type(
-      screen.getByLabelText("experimental_bearer_token"),
+      screen.getByLabelText("API Key"),
       "fixture-token",
     );
     await go(user, "用途");
@@ -1736,11 +1730,11 @@ describe("a provider that follows DSH's key", () => {
     const user = userEvent.setup();
     const save = open(login({ available: true, label: "a1b2" }));
     expect(screen.getByRole("status")).toHaveTextContent("跟随 DSH · …a1b2");
-    expect(screen.queryByLabelText("ANTHROPIC_AUTH_TOKEN")).toBeNull();
-    expect(screen.queryByRole("button", { name: "显示 Token" })).toBeNull();
+    expect(screen.queryByLabelText("API Key")).toBeNull();
+    expect(screen.queryByRole("button", { name: "显示 Key" })).toBeNull();
     expect(screen.queryByRole("group", { name: "接入方式" })).toBeNull();
     // DSH's key goes to DeepSeek alone.
-    expect(screen.getByLabelText("ANTHROPIC_BASE_URL")).toHaveAttribute(
+    expect(screen.getByLabelText("地址")).toHaveAttribute(
       "readonly",
     );
     touch();

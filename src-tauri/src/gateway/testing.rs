@@ -458,7 +458,7 @@ impl Gateway {
             &provider.base_url,
         ) && super::vertex::headers(&mut headers, &provider.token).is_none()
         {
-            return Err(AppError::new(code::PROVIDER, "Token 格式无效"));
+            return Err(AppError::new(code::PROVIDER, "API Key 格式无效"));
         }
         if self.client_id() == ClientId::Codex {
             let installation =
