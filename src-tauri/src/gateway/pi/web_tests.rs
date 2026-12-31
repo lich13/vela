@@ -68,6 +68,7 @@ impl Fixture {
     }
     fn add_grok(&self, name: &str, protocol: Protocol, models: &[&str]) {
         let edit = Edit::SaveGrokProvider {
+            messages_auth: None,
             buffer_complete_response: None,
             delegate: Default::default(),
             quota_access_token: None,

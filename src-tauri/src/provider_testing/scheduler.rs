@@ -100,7 +100,7 @@ impl Service {
         expected: &str,
     ) -> Result<()> {
         if client == ClientId::Agy && config.enabled {
-            return Err(failure("Antigravity 支持连接测试"));
+            return Err(failure("Antigravity 仅支持连接测试"));
         }
         if config.enabled && self.gateway(client)?.pi_gemini_provider(provider) {
             return Err(failure(super::PI_GEMINI));

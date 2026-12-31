@@ -578,6 +578,7 @@ fn auxiliary_endpoint_clear_preserves_connection_and_deleted_providers_leave_no_
     store
         .edit(
             Edit::SaveGrokProvider {
+                messages_auth: None,
                 buffer_complete_response: None,
                 delegate: Default::default(),
                 id: None,

@@ -35,6 +35,8 @@ export function connectionAtFault(p: Provider): boolean {
 }
 /** From how many seconds on a wait is told by the time it ends at. */
 const LONG_WAIT = 120;
+/** And up to how many: past thousands of years there is no date to tell. */
+const LONGEST_WAIT = 1e11;
 /** When each wait told of ends, and the last of each provider's. */
 const told = new WeakMap<object, number>();
 const last = new Map<string, number>();
@@ -46,7 +48,7 @@ const last = new Map<string, number>();
  * apart: it stays the one it was.
  */
 function until(p: Provider, wait: object, seconds: number): string {
-  if (seconds <= LONG_WAIT) return "";
+  if (seconds <= LONG_WAIT || seconds > LONGEST_WAIT) return "";
   let end = told.get(wait);
   if (end === undefined) {
     end = Date.now() + seconds * 1000;
@@ -82,10 +84,20 @@ export function providerRuntimeStatus(
   )
     return providerStatus(p);
   const reconnect = state.websocketRetries.find((w) => w.providerId === p.id);
-  if (reconnect) return tr`WS 断开 · 重连${reconnect.retryIn}秒`;
+  if (reconnect) {
+    const at = until(p, reconnect, reconnect.retryIn);
+    return at
+      ? tr`WS 断开 · 将于 ${at} 重连`
+      : tr`WS 断开 · 重连${reconnect.retryIn}秒`;
+  }
   const retry = state.transientRetries.find((w) => w.providerId === p.id);
-  if (retry)
-    return `${causeText(p) || tr`上游波动`} · ${tr`原线路重试${retry.retryIn}秒`}`;
+  if (retry) {
+    const at = until(p, retry, retry.retryIn);
+    const again = at
+      ? tr`原线路将于 ${at} 重试`
+      : tr`原线路重试${retry.retryIn}秒`;
+    return `${causeText(p) || tr`上游波动`} · ${again}`;
+  }
   return providerStatus(p);
 }
 export function providerHandoffStatus(

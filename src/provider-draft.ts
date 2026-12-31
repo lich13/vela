@@ -16,7 +16,12 @@ import {
   type Provider,
   type ProviderAbility,
 } from "./types";
-import { parseVertexUrl, vertexPublisher, type VertexPlace } from "./vertex";
+import {
+  isClaudeOnVertex,
+  parseVertexUrl,
+  vertexPublisher,
+  type VertexPlace,
+} from "./vertex";
 
 /** The tabs the provider form is spread over: they share a draft and its save. */
 export type FormTab = "connection" | "uses" | "reliability";
@@ -186,7 +191,12 @@ export function alsoOn(
   platforms: readonly ClientId[],
 ): ClientId[] {
   const protocol = protocolOf(clientId, values);
-  if (values.vertex || protocol === "gemini_native") return [];
+  if (
+    protocol === "gemini_native" ||
+    values.vertex ||
+    (protocol === "messages" && isClaudeOnVertex(values.baseUrl))
+  )
+    return [];
   return platforms.filter(
     (id) => id !== clientId && clientProtocols[id].includes(protocol),
   );
@@ -374,6 +384,9 @@ export function formEdit(
         op: "saveGrokProvider",
         ...common,
         protocol,
+        // Its form has no field for it: one added from another platform's
+        // goes on being sent its key as it is there.
+        ...(values.messagesAuth ? { messagesAuth: values.messagesAuth } : {}),
         ...webSearch,
         ...special,
         bufferCompleteResponse,

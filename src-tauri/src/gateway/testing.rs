@@ -332,18 +332,33 @@ impl Gateway {
             .map(|url| url.trim_end_matches('/').to_owned())
             .ok_or_else(|| AppError::new(code::PROVIDER, "测试端点未配置或已删除，请重新选择"))
     }
-    /// The models a provider is sent and no others; none where it is sent any.
-    pub(crate) fn test_whitelist(&self, id: &str) -> Result<Vec<String>> {
-        Ok(self
-            .request_state()
+    /// What says which model a test of a provider asks for where none is
+    /// picked: those it is sent and no others, none where it is sent any, and
+    /// whether Vertex AI is what answers at `endpoint`.
+    pub(crate) fn test_defaults(&self, id: &str, endpoint: &str) -> Result<(Vec<String>, bool)> {
+        let state = self.request_state();
+        let provider = state
             .store
             .providers
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| AppError::new(code::PROVIDER, "供应商已删除，请刷新列表"))?
-            .allowed_models
-            .clone()
-            .unwrap_or_default())
+            .ok_or_else(|| AppError::new(code::PROVIDER, "供应商已删除，请刷新列表"))?;
+        let client = self.client_id();
+        let protocol = (state.store.grok_connections.get(id))
+            .map_or_else(|| client.default_protocol(), |c| c.protocol);
+        let vertex = (protocol == provider_protocol::Protocol::GeminiNative
+            && super::gemini::vertex(endpoint))
+            || super::vertex::anthropic_provider(client, protocol, endpoint);
+        Ok((provider.allowed_models.clone().unwrap_or_default(), vertex))
+    }
+    /// The model a test asks the provider for where `requested` is: DeepSeek
+    /// Harness's own names go by the provider's mapping.
+    pub(crate) fn test_model(&self, id: &str, requested: &str) -> String {
+        let state = self.request_state();
+        (state.store.dsh_models.get(id))
+            .and_then(|mapping| mapping.resolve(requested))
+            .unwrap_or(requested)
+            .to_owned()
     }
     /// Whether a provider of pi's speaks Gemini's protocol, which no
     /// fingerprint bank holds a model of.

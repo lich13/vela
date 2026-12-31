@@ -150,6 +150,16 @@ it("tells a long wait by the time it ends at, which stays the same however it is
         state({ capacityRetries } as Partial<GatewayState>),
       ),
     ).toBe("临时限流 · 原供应商等待至 12:10");
+    p.health = { ...p.health, cooldownReason: null, retryIn: 0 };
+    const again = (list: "websocketRetries" | "transientRetries", retryIn: number) =>
+      providerRuntimeStatus(p, state({ [list]: [{ providerId: p.id, retryIn }] }));
+    expect(again("websocketRetries", 120)).toBe("WS 断开 · 重连120秒");
+    expect(again("websocketRetries", 121)).toBe("WS 断开 · 将于 10:12 重连");
+    expect(again("transientRetries", 121)).toBe(
+      "上游波动 · 原线路将于 10:12 重试",
+    );
+    // Past every date there is, it is told in seconds still.
+    expect(opened(1e13)).toBe("熔断 · 等待10000000000000秒");
   } finally {
     vi.useRealTimers();
   }

@@ -24,6 +24,7 @@ fn held(f: &Fixture, protocol: Protocol) {
     let provider = &f.gateway.view().providers[0];
     f.edit(if f.gateway.client_id() == ClientId::Grok {
         Edit::SaveGrokProvider {
+            messages_auth: None,
             buffer_complete_response: Some(true),
             delegate: Default::default(),
             id: Some(provider.id.clone()),

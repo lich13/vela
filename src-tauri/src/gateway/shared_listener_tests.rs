@@ -368,6 +368,7 @@ fn add_provider(gateway: &Gateway, home: &Path, base_url: &str, token: &str) {
         ClientId::Agy => panic!("Antigravity has its own tests beside agy.rs"),
         ClientId::Pi => panic!("pi has its own tests beside pi.rs"),
         ClientId::Grok => Edit::SaveGrokProvider {
+            messages_auth: None,
             buffer_complete_response: None,
             delegate: Default::default(),
             quota_access_token: None,

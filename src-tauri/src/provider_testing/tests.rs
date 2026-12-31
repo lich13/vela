@@ -565,6 +565,65 @@ async fn a_test_with_no_model_picked_tells_beforehand_what_it_asks_for() {
     );
 }
 #[tokio::test]
+async fn what_is_asked_for_by_default_is_told_as_the_provider_is_asked_for_it() {
+    let (dir, service) = fixture();
+    let id = add(&service, dir.path(), ClientId::Dsh, 1, "chat_completions");
+    ua(&service, ClientId::Dsh);
+    let gateway = service.gateway(ClientId::Dsh).unwrap();
+    let mapping =
+        json!({"op":"dshModelsProvider","id":id,"mapping":{"deepseek-v4-pro":"fixture-upstream"}});
+    gateway
+        .edit(
+            serde_json::from_value(mapping).unwrap(),
+            &gateway.view().revision,
+            dir.path(),
+        )
+        .unwrap();
+    let mut r = request(&service, ClientId::Dsh, &id);
+    r.model.clear();
+    let told = service
+        .models(ClientId::Dsh, &id, &r.expected_revision, None, false)
+        .await
+        .unwrap();
+    let job = service.start(r).unwrap();
+    assert_eq!(job.requested_model, "deepseek-v4-pro");
+    assert_eq!(job.forwarded_model, "fixture-upstream");
+    assert_eq!(told.connection_model.as_deref(), Some("fixture-upstream"));
+}
+#[tokio::test]
+async fn an_address_that_ends_as_vertex_ai_s_do_is_its_own_in_another_protocol() {
+    let list = r#"{"data":[{"id":"fixture-listed"}]}"#;
+    let port = server(move |_| async move { response(200, "application/json", list) }).await;
+    let (dir, service) = fixture();
+    let gateway = service.gateway(ClientId::Codex).unwrap();
+    let relay = json!({"op":"saveProvider","baseUrl":format!("http://127.0.0.1:{port}/v1/publishers/google"),"token":"fixture-test-token"});
+    gateway
+        .edit(
+            serde_json::from_value(relay).unwrap(),
+            &gateway.view().revision,
+            dir.path(),
+        )
+        .unwrap();
+    ua(&service, ClientId::Codex);
+    let view = gateway.view();
+    let models = |refresh| {
+        service.models(
+            ClientId::Codex,
+            &view.providers[0].id,
+            &view.revision,
+            None,
+            refresh,
+        )
+    };
+    assert_eq!(
+        models(false).await.unwrap().connection_model.as_deref(),
+        Some(connection::default_model(ClientId::Codex))
+    );
+    let listed = models(true).await.unwrap();
+    assert_eq!(listed.error, None);
+    assert_eq!(listed.models[0].id, "fixture-listed");
+}
+#[tokio::test]
 async fn a_gemini_relay_with_no_list_of_its_own_is_asked_for_the_one_under_v1() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let capture = seen.clone();

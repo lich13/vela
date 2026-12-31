@@ -92,7 +92,7 @@ const errors = live({
   },
 });
 
-/** The connections whose models were asked for from here: each is once. */
+/** The connections that answered for their models from here: each is asked once. */
 const asked = new Set<string>();
 
 /** How many models a provider lists, or why that is not known. */
@@ -103,7 +103,7 @@ function ModelsRow({
   clientId: ClientId;
   provider: Provider;
 }) {
-  const { catalog, models, loading, error, load } = useProviderModels(
+  const { catalog, loading, error, load } = useProviderModels(
     clientId,
     p.id,
     p.quotaVersion,
@@ -112,10 +112,11 @@ function ModelsRow({
   const connection = `${keyOf(clientId, p.id)}:${p.quotaVersion}`;
   useEffect(() => {
     if (!unread || asked.has(connection)) return;
-    asked.add(connection);
-    void load(true);
+    void load(true).then(() => asked.add(connection));
   }, [unread, connection]);
-  const reading = loading || (unread && !error);
+  // A list left of another connection is not this one's.
+  const models = catalog && !catalog.stale ? catalog.models : [];
+  const reading = loading || (unread && !error && !asked.has(connection));
   const missing = !!catalog?.unlisted && !models.length;
   return (
     <div className="group-row">
