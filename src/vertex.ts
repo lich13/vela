@@ -38,6 +38,10 @@ export const vertexUrl = (
   return `https://${host}/v1/projects/${project}/locations/${region}/publishers/${publisher}`;
 };
 
+/** Whether an address is one Vertex AI has Claude's models at, however it was written: `gateway::vertex::anthropic`. */
+export const isClaudeOnVertex = (url: string) =>
+  /\/publishers\/anthropic\/*$/.test(url.trim());
+
 /** What an address `vertexUrl` builds was built from, or null for any other. */
 export const parseVertexUrl = (
   publisher: string,

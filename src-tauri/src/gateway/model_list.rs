@@ -816,6 +816,7 @@ mod tests {
                 store
                     .edit(
                         super::super::Edit::SaveGrokProvider {
+                            messages_auth: None,
                             buffer_complete_response: None,
                             delegate: Default::default(),
                             quota_access_token: None,

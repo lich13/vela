@@ -98,32 +98,50 @@ export default function ProviderForm({
   const [failures, setFailures] = useState<PlatformFailure[]>([]);
   const others = (values: ProviderValues) =>
     dialog ? alsoOn(clientId, values, dialog.platforms) : [];
-  // The key it was added with, which the form of a saved provider holds no
-  // more, for the platforms still to be added to.
-  const typed = useRef<Pick<ProviderValues, "token" | "quotaAccessToken">>({
-    token: "",
+  // The keys it was last saved with and the address they were for, which the
+  // form of a saved provider holds no more, for the platforms still to be
+  // added to. The one its quota is asked with goes no further than its
+  // address, as in the store.
+  const typed = useRef<
+    Pick<ProviderValues, "baseUrl" | "token" | "quotaAccessToken">
+  >({ baseUrl: "", token: "" });
+  const keysOf = ({ baseUrl, token, quotaAccessToken }: ProviderValues) => ({
+    baseUrl,
+    token: token || typed.current.token,
+    quotaAccessToken:
+      quotaAccessToken ??
+      (baseUrl === typed.current.baseUrl
+        ? typed.current.quotaAccessToken
+        : undefined),
   });
+  // The providers each of them had as this one, saved as it is, was first to
+  // be added there: an answer may be lost and the provider not.
+  const had = useRef<Partial<Record<ClientId, string[]>>>({});
   /** Adds it to each other platform ticked, and answers all it was added to. */
-  const addElsewhere = async (value: ProviderValues) => {
+  const addElsewhere = async (value: ProviderValues, here?: Provider) => {
     const failed: PlatformFailure[] = [];
     const added = [...done];
-    const filled = {
-      ...value,
-      token: value.token || typed.current.token,
-      quotaAccessToken: value.quotaAccessToken ?? typed.current.quotaAccessToken,
-    };
+    const filled = { ...value, ...typed.current };
     for (const id of others(value)) {
       if (!ticked.includes(id) || added.includes(id)) continue;
       try {
         const gateway = await command("get_gateway", { clientId: id });
-        await saveGatewayEdit(
-          id,
-          gateway,
-          formEdit(id, valuesOn(id, clientId, filled)),
-          gateway.revision,
-          gateways.entry(id).set,
-          command,
+        const before = (had.current[id] ??= gateway.providers.map((p) => p.id));
+        const landed = gateway.providers.some(
+          (p) =>
+            !before.includes(p.id) &&
+            p.name === here?.name &&
+            p.baseUrl === here.baseUrl,
         );
+        if (!landed)
+          await saveGatewayEdit(
+            id,
+            gateway,
+            formEdit(id, valuesOn(id, clientId, filled)),
+            gateway.revision,
+            gateways.entry(id).set,
+            command,
+          );
         added.push(id);
       } catch (e) {
         failed.push({ clientId: id, message: errorOf(e).message });
@@ -150,12 +168,14 @@ export default function ProviderForm({
         ? next.providers.find((p) => p.id === id)
         : next.providers.at(-1);
       id = provider?.id;
+      if (!given) setAdded(provider);
       return provider;
     };
     const receives = receivingDiffers(base, value);
     setFailures([]);
+    let provider = item;
     if (!item || fieldsDiffer(base, value)) {
-      const provider = await send(
+      provider = await send(
         formEdit(clientId, value, item),
         !item || receives ? undefined : tr`供应商已保存`,
       );
@@ -167,15 +187,10 @@ export default function ProviderForm({
         base: { ...value, receiving: base.receiving },
         revision,
       });
-      if (!item) {
-        typed.current = {
-          token: value.token,
-          quotaAccessToken: value.quotaAccessToken,
-        };
-        if (receives || ticked.length) setAdded(provider);
-      }
+      typed.current = keysOf(value);
+      had.current = {};
     }
-    const elsewhere = await addElsewhere(value);
+    const elsewhere = await addElsewhere(value, provider);
     if (receives && id)
       try {
         await send(
@@ -187,6 +202,7 @@ export default function ProviderForm({
           },
           item ? tr`供应商已保存` : undefined,
         );
+        wrote({ value, base: value, revision });
       } catch (e) {
         const { code, message } = errorOf(e);
         throw { code, message: tr`接收范围未保存，其余设置已保存：${message}` };
@@ -296,6 +312,7 @@ export default function ProviderForm({
               held={(id) => id === clientId || done.includes(id)}
               disabled={busy}
               toggle={(id, on) => {
+                setError("");
                 setFailures([]);
                 setTicked((all) =>
                   on ? [...all, id] : all.filter((other) => other !== id),

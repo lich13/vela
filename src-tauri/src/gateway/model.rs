@@ -973,6 +973,9 @@ pub enum Edit {
         #[serde(default)]
         name: Option<String>,
         protocol: super::grok_config::Protocol,
+        /// Absent keeps how a Messages provider is sent its key.
+        #[serde(default)]
+        messages_auth: Option<super::provider_protocol::MessagesAuth>,
         #[serde(default)]
         quota_off: Option<bool>,
     },

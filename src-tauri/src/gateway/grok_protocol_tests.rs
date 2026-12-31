@@ -208,6 +208,7 @@ api_backend = "responses"
 
 fn add_provider(fixture: &Fixture, base_url: String, token: &str, protocol: Protocol) {
     fixture.edit(Edit::SaveGrokProvider {
+        messages_auth: None,
         buffer_complete_response: None,
         delegate: Default::default(),
         quota_access_token: None,
@@ -329,6 +330,27 @@ fn assert_body_and_model(request: &ObservedRequest, original: &[u8], model: &str
 }
 
 #[tokio::test]
+async fn a_messages_provider_is_sent_its_key_as_a_bearer_token_until_its_protocol_changes() {
+    let fixture = Fixture::native("https://fixture.example.invalid/v1").await;
+    let form = |id: Option<&str>, protocol: &str, auth: Option<&str>| {
+        let mut edit = serde_json::json!({"op": "saveGrokProvider", "id": id, "baseUrl": "https://relay.example.invalid/v1", "token": MESSAGES_TOKEN, "protocol": protocol});
+        if let Some(auth) = auth {
+            edit["messagesAuth"] = auth.into();
+        }
+        fixture.edit(serde_json::from_value(edit).unwrap());
+        let view = fixture.gateway.view();
+        let provider = view.providers.last().unwrap();
+        (provider.id.clone(), provider.messages_auth)
+    };
+    let bearer = Some(crate::gateway::provider_protocol::MessagesAuth::Bearer);
+    let (id, auth) = form(None, "messages", Some("bearer"));
+    assert_eq!(auth, bearer);
+    // Its own form does not name it.
+    assert_eq!(form(Some(&id), "messages", None).1, bearer);
+    assert_eq!(form(Some(&id), "responses", Some("bearer")).1, None);
+}
+
+#[tokio::test]
 async fn grok_gateway_routes_each_native_protocol_with_private_connection_data() {
     let responses_seen = Arc::new(Mutex::new(Vec::new()));
     let chat_seen = Arc::new(Mutex::new(Vec::new()));
@@ -342,6 +364,7 @@ async fn grok_gateway_routes_each_native_protocol_with_private_connection_data()
     let original_config = std::fs::read(fixture.config_path()).unwrap();
     let responses_id = fixture.gateway.view().providers[0].id.clone();
     fixture.edit(Edit::SaveGrokProvider {
+        messages_auth: None,
         buffer_complete_response: None,
         delegate: Default::default(),
         quota_access_token: None,
@@ -673,6 +696,7 @@ async fn grok_initial_discovery_is_read_only_and_manual_connection_survives_reop
     gateway
         .edit(
             Edit::SaveGrokProvider {
+                messages_auth: None,
                 buffer_complete_response: None,
                 delegate: Default::default(),
                 quota_access_token: None,

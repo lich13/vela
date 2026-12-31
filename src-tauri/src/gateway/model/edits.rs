@@ -118,6 +118,7 @@ impl Store {
                 quota_access_token,
                 name,
                 protocol,
+                messages_auth,
                 quota_off,
             } => {
                 if protocol == Protocol::GeminiNative {
@@ -137,7 +138,7 @@ impl Store {
                     delegate,
                     ..Default::default()
                 };
-                self.save_connected(form, protocol, None)?;
+                self.save_connected(form, protocol, messages_auth.map(Some))?;
             }
             Edit::SaveDshProvider {
                 buffer_complete_response,

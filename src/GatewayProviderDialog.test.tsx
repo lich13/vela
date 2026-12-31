@@ -1827,8 +1827,13 @@ describe("adding to other platforms at once", () => {
       ["Claude Code", true],
       ["pi", false],
     ]);
-    // Vertex AI's address is for Claude's models alone.
+    // Vertex AI's address is for Claude's models alone, typed as well.
     await user.click(screen.getByRole("button", { name: "Vertex AI" }));
+    expect(offered()).toBeNull();
+    await user.click(screen.getByRole("button", { name: "普通端点" }));
+    expect(screen.getByLabelText("地址")).toHaveDisplayValue(
+      /\/publishers\/anthropic$/,
+    );
     expect(offered()).toBeNull();
   });
 
@@ -1863,12 +1868,16 @@ describe("adding to other platforms at once", () => {
     expect(written()).toEqual([
       {
         clientId: "grok",
-        edit: expect.objectContaining({ op: "saveGrokProvider", ...connection }),
+        edit: expect.objectContaining({
+          op: "saveGrokProvider",
+          ...connection,
+          // Claude Code's key goes as a bearer token.
+          messagesAuth: "bearer",
+        }),
         expectedRevision: "grok-revision",
       },
       {
         clientId: "pi",
-        // Claude Code's key goes as a bearer token.
         edit: expect.objectContaining({
           op: "savePiProvider",
           ...connection,
@@ -1927,5 +1936,127 @@ describe("adding to other platforms at once", () => {
         expectedRevision: "grok-revision",
       },
     ]);
+  });
+
+  /** Saves the provider as the gateway does, and tells it as it is by then. */
+  const saving = () => {
+    let provider: Provider = {
+      ...gatewayDemo.providers[0],
+      id: "added",
+      name: "relay",
+    };
+    let saves = 0;
+    return vi.fn(async (edit: GatewayEdit) => {
+      const { quotaOff = provider.quotaOff } = edit as { quotaOff?: boolean };
+      provider = {
+        ...provider,
+        quotaOff,
+        ...(edit.op === "takeoverProvider"
+          ? { takeNewThreads: !!edit.takeNewThreads }
+          : { baseUrl: (edit as { baseUrl: string }).baseUrl }),
+      };
+      const revision = `saved-${++saves}`;
+      return { ...gatewayDemo, revision, providers: [provider] };
+    });
+  };
+  const retry = async (user: ReturnType<typeof userEvent.setup>) => {
+    const tries = calls("update_gateway").length;
+    await user.click(screen.getByRole("button", { name: /^(重试|保存)$/ }));
+    await waitFor(() =>
+      expect(calls("update_gateway")).toHaveLength(tries + 1),
+    );
+    await screen.findByText("Grok Build：grok 写入失败");
+  };
+
+  it("sends what the quota is asked with to no other site it is moved to", async () => {
+    const user = userEvent.setup();
+    elsewhere(() => ["grok"]);
+    openProvider({ clientId: "codex", platforms: every, save: saving() });
+    await fill(user);
+    await user.type(screen.getByLabelText(/^账号访问令牌/), "fixture-access");
+    await tick(user, "Grok Build");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await screen.findByText("Grok Build：grok 写入失败");
+    await retry(user);
+    const address = screen.getByLabelText("地址");
+    await user.clear(address);
+    await user.type(address, "https://other.example.invalid");
+    await retry(user);
+    expect(
+      written().map(({ edit }) => [edit.baseUrl, edit.token, edit.quotaAccessToken]),
+    ).toEqual([
+      ["https://relay.example.invalid", "fixture-token", "fixture-access"],
+      ["https://relay.example.invalid", "fixture-token", "fixture-access"],
+      ["https://other.example.invalid", "fixture-token", undefined],
+    ]);
+  });
+
+  it("writes what is changed again here while it waits to be added elsewhere", async () => {
+    const user = userEvent.setup();
+    elsewhere(() => ["grok"]);
+    const save = saving();
+    openProvider({ clientId: "codex", platforms: every, save });
+    await fill(user);
+    await tick(user, "Grok Build");
+    await go(user, "用途");
+    const receiving = screen.getByRole("combobox", { name: "接收" });
+    await user.selectOptions(receiving, "只接新对话");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await screen.findByText("Grok Build：grok 写入失败");
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(receiving).toHaveDisplayValue("只接新对话");
+    // Nothing more is to be written of it here.
+    await retry(user);
+    expect(save).toHaveBeenCalledTimes(2);
+    await user.selectOptions(receiving, "全部对话");
+    await go(user, "连接");
+    const asked = screen.getByRole("checkbox", { name: "查询额度" });
+    await user.click(asked);
+    await retry(user);
+    await user.click(asked);
+    await retry(user);
+    expect(save.mock.calls.slice(2).map(([edit]) => edit)).toEqual([
+      expect.objectContaining({ op: "saveProvider", quotaOff: true }),
+      expect.objectContaining({ op: "takeoverProvider", takeNewThreads: false }),
+      expect.objectContaining({ op: "saveProvider", quotaOff: false }),
+    ]);
+  });
+
+  it("adds none a second time where only the answer was lost", async () => {
+    const user = userEvent.setup();
+    const grok = { ...gatewayDemo, clientId: "grok" as const };
+    answer("get_gateway", () => grok);
+    answer("update_gateway", () => {
+      grok.providers = [
+        ...grok.providers,
+        {
+          ...gatewayDemo.providers[0],
+          id: "landed",
+          name: "relay",
+          baseUrl: "https://relay.example.invalid",
+        },
+      ];
+      throw { code: "TIMEOUT", message: "等待超时" };
+    });
+    const added = vi.fn();
+    openProvider({ clientId: "codex", platforms: every, save: saving(), added });
+    await fill(user);
+    await tick(user, "Grok Build");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await screen.findByText("Grok Build：等待超时");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(added).toHaveBeenCalledExactlyOnceWith("added"));
+    expect(written()).toHaveLength(1);
+  });
+
+  it("lets go of why it could not be saved once another platform is ticked", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn().mockRejectedValue({ code: "WRITE", message: "写入失败" });
+    openProvider({ clientId: "codex", platforms: every, save });
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("写入失败");
+    await tick(user, "pi");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

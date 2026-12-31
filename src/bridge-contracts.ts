@@ -650,6 +650,8 @@ export type GatewayEdit =
       quotaAccessToken?: string;
       name?: string | null;
       protocol: GrokProtocol;
+      /** How a Messages provider is sent its key; absent keeps that. */
+      messagesAuth?: "apiKey" | "bearer";
       specialOnly?: boolean;
       quotaOff?: boolean;
     }
