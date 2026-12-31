@@ -13,6 +13,9 @@ struct Reach {
     /// settings follow at once wherever the gateway does not hold them, run
     /// for pi alone or not at all.
     official: bool,
+    /// The form of the provider chosen by hand, saved with the gateway off:
+    /// the client's own file may name what it was reached by until now.
+    connection: bool,
     /// What DeepSeek Harness's profiles list as models.
     dsh_models: bool,
     /// What the client's own picker lists.
@@ -31,6 +34,11 @@ impl Reach {
         Self {
             select: !s.running && matches!(edit, Edit::Select { .. }),
             official: !s.taken_over() && matches!(edit, Edit::OfficialLogin { .. }),
+            connection: !s.running
+                && matches!(client, ClientId::Codex | ClientId::Claude)
+                && s.store.mode == "manual"
+                && s.store.selected.is_some()
+                && matches!(edit, Edit::SaveProvider { id, .. } if *id == s.store.selected),
             dsh_models: client == ClientId::Dsh
                 && matches!(edit, Edit::DshModelsProvider { .. } | Edit::Settings { .. }),
             catalog: matches!(
@@ -590,6 +598,8 @@ impl Gateway {
                     && takeover::codex_lacks_custom(home)?));
         let switched = if reach.official {
             self.official_switch(s, next, home, config_revision)?
+        } else if reach.connection {
+            self.reconnection(s, next, home)
         } else {
             None
         };
@@ -684,6 +694,46 @@ impl Gateway {
             .clients
             .lock()
             .retain(|key, _| *key == query || *key == probe || (has_providers && *key == route));
+    }
+    /// What the client's own file is to name where the provider chosen by
+    /// hand is reached otherwise than before and the file names what it was
+    /// reached by, address and key both; with the revision it was read at. A
+    /// file that names anything else is not the provider's to follow, and one
+    /// that cannot be read keeps nobody from saving the provider.
+    fn reconnection(
+        &self,
+        s: &Inner,
+        next: &Store,
+        home: &Path,
+    ) -> Option<(takeover::Pair, String)> {
+        if next.official_login
+            || (self.0.client == ClientId::Codex && crate::official::blocks_gateway(&self.0.data))
+        {
+            return None;
+        }
+        let chosen = |store: &Store| {
+            let provider = store.providers.iter().find(|p| store.routes_to(p))?;
+            provider.stored().then(|| provider.clone())
+        };
+        let (before, after) = (chosen(&s.store)?, chosen(next)?);
+        let target = takeover::Pair::direct(self.0.client, &after);
+        if before.id != after.id || target == takeover::Pair::direct(self.0.client, &before) {
+            return None;
+        }
+        let (revision, named) =
+            takeover::read_connection(self.0.client, home, &next.connection).ok()?;
+        let owner = Store {
+            providers: vec![before],
+            ..Default::default()
+        };
+        let own = matches!(
+            current::pair(self.0.client, &named, &owner, &[]).state,
+            current::Kind::Provider {
+                by: current::Match::UrlToken,
+                ..
+            }
+        );
+        own.then_some((target, revision))
     }
     /// What throwing the switch that leaves Claude Code signed in to
     /// Anthropic leaves in its settings while the gateway does not hold them,
