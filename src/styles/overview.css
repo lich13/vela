@@ -318,6 +318,10 @@
     font-weight: 600;
   }
 
+  .quota-period small {
+    margin-left: 4px;
+  }
+
   .quota-period[data-tone="warning"] strong {
     color: var(--warning);
   }

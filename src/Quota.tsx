@@ -394,8 +394,8 @@ function quotaTone(
   if (primary.remaining <= 0) return "critical";
   const share = shareLeft(primary);
   if (share != null) {
-    if (share <= 0.08) return "critical";
-    if (share <= 0.25) return "warn";
+    if (share <= 0.1) return "critical";
+    if (share <= 0.2) return "warn";
     if (share >= 0.6) return "good";
   }
   return "normal";

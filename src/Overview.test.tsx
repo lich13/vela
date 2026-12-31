@@ -615,6 +615,42 @@ describe("the official quota", () => {
     expect(quotas.getByText("40%").closest("button")).toBeNull();
   });
 
+  it("is as old as the oldest of what it shows, and tells no share of a period that is over", async () => {
+    const hour = 3_600_000;
+    const at = new Date();
+    at.setHours(12, 0, 0, 0);
+    vi.useFakeTimers({ toFake: ["Date"], now: at });
+    const old = account("旧", "5");
+    old.refreshedAt = Date.now() - 2 * hour;
+    old.tracks[0].periods[0].bounds.end = Date.now() - 1;
+    answer("get_official_quota", () =>
+      quota([
+        { client: "codex", accounts: [account("新", "20")] },
+        { client: "claude", accounts: [old] },
+        {
+          client: "pi",
+          accounts: [{ ...account("未查", "20"), refreshedAt: null, tracks: [] }],
+        },
+      ]),
+    );
+    try {
+      show();
+      const quotas = await region("官方额度");
+      await quotas.findByText("旧");
+      expect(quotas.getByText("更新于 10:00")).toBeInTheDocument();
+      const line = (name: string) => quotas.getByText(name).closest("button");
+      expect(line("旧")).toHaveTextContent("5H 已重置");
+      expect(line("旧")).not.toHaveTextContent("5%");
+      expect(line("新")).toHaveTextContent("5H 20%13:00 重置");
+      expect(quotas.getByText("20%").parentElement).toHaveAttribute(
+        "data-tone",
+        "warning",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says a failure all platforms share once, and that nobody is signed in once asked", async () => {
     answer("get_official_quota", () => ({
       ...quota(),

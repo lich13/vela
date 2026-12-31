@@ -3,13 +3,17 @@ import { useState } from "react";
 import { command } from "./bridge";
 import type { OfficialQuota } from "./bridge-contracts";
 import { currentInstance } from "./instance";
-import { officialQuota } from "./official-quota";
+import {
+  officialQuota,
+  standing,
+  usePeriodEnds,
+  type QuotaPeriod,
+} from "./official-quota";
 import { errorOf } from "./types";
 import { date } from "./usage-format";
 import type { TrayQuotaAccount } from "./usage-types";
 
 export type QuotaClient = OfficialQuota["clients"][number]["client"];
-type Period = TrayQuotaAccount["tracks"][number]["periods"][number];
 
 const useClientQuota = (client: QuotaClient) =>
   officialQuota
@@ -41,15 +45,21 @@ export function useQuotaRefresh(client: QuotaClient) {
   };
 }
 
-const leftOf = ({ remaining }: Period) =>
-  remaining == null ? NaN : parseFloat(remaining);
-const percent = (left: number) =>
-  Number.isNaN(left) ? "—" : `${Math.round(left)}%`;
+const percent = (left: number | null) =>
+  left === null ? "—" : `${Math.round(left)}%`;
+/** What a period says in full, on hovering it. */
+function told(label: string, period: QuotaPeriod) {
+  const { left, end, over } = standing(period);
+  if (end === null) return tr`${label} 剩余 ${percent(left)}`;
+  return over
+    ? tr`${label} 已于 ${date(end)} 重置`
+    : tr`${label} 剩余 ${percent(left)}，周期至 ${date(end)}`;
+}
 
 /**
  * What is left to an account in two of its periods, all of them being told
  * on hovering it: the first two, or where its models are counted apart, the
- * one of each kind that runs out first.
+ * one of each kind that runs out first of those that still run.
  */
 export default function AccountQuota({
   account,
@@ -64,21 +74,19 @@ export default function AccountQuota({
         label: [name, period.label].map(said).filter(Boolean).join(" "),
       })),
     );
+  usePeriodEnds(tracks.flat().map(({ period }) => period));
   const tightest = (periods: (typeof tracks)[number]) =>
-    periods.reduce((least, next) =>
-      leftOf(next.period) < leftOf(least.period) ||
-      Number.isNaN(leftOf(least.period))
+    periods.reduce((least, next) => {
+      const [kept, other] = [standing(least.period), standing(next.period)];
+      return other.left !== null &&
+        (kept.left === null || other.left < kept.left)
         ? next
-        : least,
-    );
+        : least;
+    });
   const shown =
     tracks.length > 1 ? tracks.map(tightest) : (tracks[0] ?? []);
   const about = [
-    ...tracks.flat().map(({ label, period }) =>
-      period.bounds
-        ? tr`${label} 剩余 ${percent(leftOf(period))}，周期至 ${date(period.bounds.end)}`
-        : tr`${label} 剩余 ${percent(leftOf(period))}`,
-    ),
+    ...tracks.flat().map(({ label, period }) => told(label, period)),
     said(account?.note),
     account?.refreshedAt && tr`刷新于 ${date(account.refreshedAt)}`,
   ].filter(Boolean);
@@ -89,16 +97,31 @@ export default function AccountQuota({
     >
       {shown.length
         ? shown.slice(0, 2).map(({ label, period }) => {
-            const left = leftOf(period);
-            const tone =
-              left <= 8 ? "error" : left <= 25 ? "warning" : undefined;
+            const { left, over, tone, resets } = standing(period);
+            const color =
+              tone === "danger"
+                ? "error"
+                : tone === "warning"
+                  ? "warning"
+                  : undefined;
             return (
               <span key={label}>
                 <span>{label}</span>
-                <span className={`quota-bar ${tone ?? ""}`}>
-                  <span style={{ width: `${left || 0}%` }} />
-                </span>
-                <span className={tone}>{percent(left)}</span>
+                {over ? (
+                  <span className="quota-over">{tr`已重置`}</span>
+                ) : (
+                  <>
+                    <span className={`quota-bar ${color ?? ""}`}>
+                      <span style={{ width: `${left ?? 0}%` }} />
+                    </span>
+                    <span className={`quota-left ${color ?? ""}`}>
+                      {percent(left)}
+                    </span>
+                    {resets && (
+                      <span className="quota-resets">{tr`${resets} 重置`}</span>
+                    )}
+                  </>
+                )}
               </span>
             );
           })

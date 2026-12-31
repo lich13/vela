@@ -136,7 +136,7 @@
 .account-quota {
   display: grid;
   flex: none;
-  grid-template-columns: auto 44px 4ch;
+  grid-template-columns: auto 44px minmax(4ch, auto);
   align-items: center;
   justify-content: end;
   column-gap: 6px;
@@ -151,13 +151,27 @@
   grid-template-columns: auto;
 }
 
-/* Its three parts keep the columns of the line above or below. */
+/* Its parts keep the columns of the line above or below; when it starts over
+   comes in one of its own, where that is told of either. */
 .account-quota > span {
   display: contents;
 }
 
-.account-quota > span > :last-child {
+.account-quota > span > :first-child {
+  grid-column: 1;
+}
+
+.quota-left,
+.quota-over {
   text-align: right;
+}
+
+.quota-over {
+  grid-column: 2 / 4;
+}
+
+.quota-resets {
+  grid-column: 4;
 }
 
 .quota-bar {
@@ -176,12 +190,20 @@
 
 @media (max-width: 1060px) {
   .account-quota {
-    grid-template-columns: auto 4ch;
+    grid-template-columns: auto minmax(4ch, auto);
     min-width: 64px;
   }
 
   .quota-bar {
     display: none;
+  }
+
+  .quota-over {
+    grid-column: 2;
+  }
+
+  .quota-resets {
+    grid-column: 3;
   }
 }
 

@@ -57,8 +57,7 @@ const read = (): OfficialQuota["clients"] => [
     accounts:
       shown === "partial"
         ? []
-        : // Claude's is known by the email of the login in use alone.
-          [account("", "d@example.invalid", "Max 20x", ["88", "54"])],
+        : [account("claude-1", "d***@example.invalid", "Max 20x", ["88", "54"])],
     error: shown === "partial" ? "额度查询失败：连接超时" : null,
   },
   {

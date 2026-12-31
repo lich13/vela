@@ -1193,6 +1193,16 @@ pub(crate) fn usage_vault(data_dir: &Path) -> Result<(Vec<UsageAccount>, UsageTi
     Ok((accounts, timeline))
 }
 
+/// The ID of the account saved under the data directory `data_dir` whose
+/// `live::account_key` is `key`: what the accounts page knows it by.
+pub(crate) fn saved_id(data_dir: &Path, key: &str) -> Option<String> {
+    let vault = load_vault(&data_dir.join(live::VAULT_FILE)).ok()?;
+    let mut entries = vault.entries.into_iter();
+    entries
+        .find(|entry| entry.identity().key() == key)
+        .map(|entry| entry.id)
+}
+
 /// Whether the login of the account signed in has run out, by the end kept
 /// with it. `None` where none is known to be: how one stands that nobody uses
 /// is no news. Nothing is asked of Anthropic.

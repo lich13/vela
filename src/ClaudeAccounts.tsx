@@ -73,12 +73,6 @@ export default function ClaudeAccounts({
       .toLowerCase()
       .includes(search.toLowerCase()),
   );
-  // The quota says whose it is by the email alone, which does not tell apart
-  // the organizations one email has a login in.
-  const quotaOf = (email: string | null) =>
-    accounts.filter((a) => a.email === email).length === 1
-      ? quota.find((q) => q.name === email)
-      : undefined;
 
   return (
     <AccountsView
@@ -146,7 +140,7 @@ export default function ClaudeAccounts({
               </>
             }
             details={[item.email, item.organization]}
-            quota={quotaOf(item.email)}
+            quota={quota.find((q) => q.id === item.id)}
             // A login that has run out cannot be used, and one nobody can
             // name would be lost by putting another in its place.
             switchDisabled={busy || item.expired || state!.loginUnidentified}

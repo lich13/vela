@@ -3,12 +3,13 @@ import type { ReactNode } from "react";
 import { date } from "./usage-format";
 import { compact, numeric } from "./usage-types";
 
+/** How little is left, by the thresholds the menu of the tray has as well. */
 export function quotaTone(
   remainingPercent: number,
 ): "healthy" | "warning" | "danger" {
-  if (remainingPercent >= 50) return "healthy";
-  if (remainingPercent >= 20) return "warning";
-  return "danger";
+  if (remainingPercent <= 10) return "danger";
+  if (remainingPercent <= 20) return "warning";
+  return "healthy";
 }
 
 export function formatRemainingPercent(value: number): string {

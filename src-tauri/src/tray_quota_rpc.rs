@@ -342,9 +342,15 @@ async fn claude(runtime: &Arc<Runtime>, ask: bool) -> Result<TrayQuotaResponse> 
         return Ok(TrayQuotaResponse::default());
     }
     let periods = claude_periods(&view.windows);
+    // The name is masked on its way to a window, and one address may have a
+    // login in several organizations: only the ID tells which account it is.
+    let saved = view
+        .account_key
+        .and_then(|key| crate::claude_auth::saved_id(&runtime.data, &key));
     Ok(TrayQuotaResponse {
         accounts: vec![TrayQuotaAccount {
-            id: String::new(),
+            // Empty where that login is not saved.
+            id: saved.unwrap_or_default(),
             name: view.account,
             plan: view.plan.as_deref().map(capitalized),
             current: false,

@@ -1941,6 +1941,22 @@ fn an_account_whose_login_has_run_out_is_marked_and_not_switched_to() {
 }
 
 #[test]
+fn a_saved_account_is_found_by_its_key_where_one_address_is_in_two_organizations() {
+    let f = fixture();
+    let a = id(&f.sign_in("a", 1), "a");
+    let mut other = profile("b");
+    other["emailAddress"] = json!(shown("a"));
+    f.store.set(Some(&login("b", 1)));
+    f.record(Some(&other));
+    let state = f.state();
+    let b = &state.accounts.iter().find(|item| item.id != a).unwrap().id;
+    let saved = |key: &str| saved_id(&f.paths.data_dir, key);
+    assert_eq!(saved(&key("a")).as_ref(), Some(&a));
+    assert_eq!(saved(&key("b")).as_ref(), Some(b));
+    assert_eq!(saved(&key("c")), None);
+}
+
+#[test]
 fn only_the_login_of_who_is_signed_in_is_told_to_have_run_out() {
     let f = fixture();
     let expired = || login_expired(&f.root.path().join(".vela"));

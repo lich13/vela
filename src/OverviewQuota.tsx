@@ -4,28 +4,41 @@ import { command } from "./bridge";
 import type { OfficialQuota } from "./bridge-contracts";
 import type { Go } from "./destination";
 import { currentInstance } from "./instance";
-import { officialQuota } from "./official-quota";
+import {
+  officialQuota,
+  standing,
+  usePeriodEnds,
+  type QuotaPeriod,
+} from "./official-quota";
 import { shortTime } from "./short-time";
 import { useTransientError } from "./transient-error";
 import { errorOf } from "./types";
 import { date } from "./usage-format";
 import { clientName, type TrayQuotaAccount } from "./usage-types";
-import { quotaTone } from "./UsageQuotaWindow";
 
 type Client = OfficialQuota["clients"][number];
-type Period = TrayQuotaAccount["tracks"][number]["periods"][number];
 
-function Remaining({ label, period }: { label: string; period: Period }) {
-  const told = period.remaining === null ? NaN : Number(period.remaining);
-  const left = Number.isFinite(told) ? Math.max(0, Math.min(100, told)) : null;
-  const end = period.bounds?.end;
+function Remaining({ label, period }: { label: string; period: QuotaPeriod }) {
+  const { left, end, over, tone, resets } = standing(period);
   return (
     <span
       className="quota-period"
-      data-tone={left === null ? "unknown" : quotaTone(left)}
-      title={end == null ? tr`未返回重置时间` : tr`${date(end)} 重置`}
+      data-tone={tone}
+      title={
+        end === null
+          ? tr`未返回重置时间`
+          : over
+            ? tr`已于 ${date(end)} 重置`
+            : tr`${date(end)} 重置`
+      }
     >
-      {label} <strong>{left === null ? "—" : `${Math.round(left)}%`}</strong>
+      {label}{" "}
+      {over ? (
+        tr`已重置`
+      ) : (
+        <strong>{left === null ? "—" : `${Math.round(left)}%`}</strong>
+      )}
+      {resets && <small>{tr`${resets} 重置`}</small>}
     </span>
   );
 }
@@ -49,6 +62,7 @@ function Account({
       label: [track.name, period.label].map(said).filter(Boolean).join(" "),
     })),
   );
+  usePeriodEnds(periods.map(({ period }) => period));
   const name = account.name ?? tr`账号`;
   const line = (
     <>
@@ -152,9 +166,9 @@ export default function OverviewQuota({
     }));
   });
   const asked = clients.some((c) => c.asked);
-  const read = Math.max(
-    0,
-    ...listed.map(({ account }) => account.refreshedAt ?? 0),
+  // As old as the oldest of them, which a newer one beside it does not hide.
+  const read = Math.min(
+    ...listed.map(({ account }) => account.refreshedAt ?? Infinity),
   );
   const button = (
     <button
@@ -171,7 +185,7 @@ export default function OverviewQuota({
     <section className="overview-quota" aria-label={tr`官方额度`}>
       <div className="group-heading">
         <h2>{tr`官方额度`}</h2>
-        {read > 0 && <small className="muted">{tr`更新于 ${shortTime(read)}`}</small>}
+        {Number.isFinite(read) && <small className="muted">{tr`更新于 ${shortTime(read)}`}</small>}
         {button}
       </div>
       <div className="group">

@@ -1,5 +1,5 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ClaudeAccounts from "./ClaudeAccounts";
 import PiAccounts from "./PiAccounts";
 import type { OfficialQuota } from "./bridge-contracts";
@@ -48,6 +48,7 @@ beforeEach(() => {
   mock.listeners.clear();
   mock.command.mockReset().mockResolvedValue(undefined);
 });
+afterEach(() => vi.useRealTimers());
 
 it("shows what was last heard of an account beside it, asks nobody for it, and follows what comes", async () => {
   const item = (id: string, name: string) => ({
@@ -105,7 +106,7 @@ it("shows what was last heard of an account beside it, asks nobody for it, and f
 it("shows two periods and tells all of them on hovering", async () => {
   const [work, personal] = claudeAuthState.accounts;
   answer("get_claude_auth_state", () => claudeAuthState);
-  const several = account("", work.email!, [
+  const several = account(work.id, "w***@example.invalid", [
     ["5H", "88"],
     ["7D", "40"],
     ["Fable", "12"],
@@ -144,21 +145,77 @@ it("shows two periods and tells all of them on hovering", async () => {
   expect(told(work.name)).toContain("Gemini 5H 剩余 —");
 });
 
-it("gives Claude's quota to the one account of its email, and to none where two organizations share it", async () => {
+it("gives Claude's quota to the account it is of, however its name is told", async () => {
   const [work, personal] = claudeAuthState.accounts;
-  answer("get_claude_auth_state", () => claudeAuthState);
+  // One address with a login in two organizations.
+  answer("get_claude_auth_state", () => ({
+    ...claudeAuthState,
+    accounts: [work, { ...personal, email: work.email }],
+  }));
   answer("get_official_quota", () =>
-    quota("claude", [account("", work.email!, [["5H", "88"]])]),
+    quota("claude", [account(work.id, "w***@example.invalid", [["5H", "88"]])]),
   );
   render(<ClaudeAccounts notify={vi.fn()} setError={vi.fn()} />);
   await waitFor(() => expect(left(work.name)).toBe("5H88%"));
   expect(left(personal.name)).toBe("—");
+  // An instance that does not say which account it is of.
   act(() =>
-    mock.listeners.get("claude-auth-state")?.({
-      ...claudeAuthState,
-      accounts: [work, { ...personal, email: work.email }],
-    }),
+    mock.listeners.get("official-quota")?.(
+      quota("claude", [account("", work.email!, [["5H", "88"]])]),
+    ),
   );
   expect(left(work.name)).toBe("—");
   expect(left(personal.name)).toBe("—");
+});
+
+it("says a period that is over has started over, and tells when one that runs low does", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const start = new Date(2026, 11, 1, 9, 0).getTime();
+  const minutes = (n: number) => start + n * 60_000;
+  vi.setSystemTime(start);
+  const [work] = claudeAuthState.accounts;
+  answer("get_claude_auth_state", () => claudeAuthState);
+  const track = (
+    name: string,
+    left: [label: string, remaining: string, end: number][],
+  ) => ({
+    name,
+    periods: left.map(([label, remaining, end]) => ({
+      label,
+      remaining,
+      bounds: { kind: "until" as const, end },
+    })),
+  });
+  answer("get_official_quota", () =>
+    quota("claude", [
+      {
+        ...account(work.id, "", []),
+        tracks: [
+          track("Gemini", [
+            ["5H", "10", minutes(30)],
+            ["7D", "64", minutes(9_000)],
+          ]),
+          track("GPT", [["5H", "20", minutes(60)]]),
+        ],
+      },
+    ]),
+  );
+  render(<ClaudeAccounts notify={vi.fn()} setError={vi.fn()} />);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(left(work.name)).toBe("Gemini 5H10%09:30 重置GPT 5H20%10:00 重置");
+  expect(screen.getByText("10%")).toHaveClass("error");
+  expect(screen.getByText("20%")).toHaveClass("warning");
+  // The one that ran out first is over: the other of its kind is what counts.
+  await act(() => vi.advanceTimersByTimeAsync(30 * 60_000));
+  expect(left(work.name)).toBe("Gemini 7D64%GPT 5H20%10:00 重置");
+  const about = screen
+    .getByText(work.name)
+    .closest(".account-row")!
+    .querySelector(".account-quota")!;
+  expect(about.getAttribute("title")).toMatch(/^Gemini 5H 已于 .+ 重置\n/);
+  await act(() => vi.advanceTimersByTimeAsync(30 * 60_000));
+  expect(left(work.name)).toBe("Gemini 7D64%GPT 5H已重置");
+  expect(about.querySelectorAll(".quota-bar")).toHaveLength(1);
+  expect(calls("refresh_official_quota")).toEqual([]);
+  expect(calls("get_official_quota")).toHaveLength(1);
 });
