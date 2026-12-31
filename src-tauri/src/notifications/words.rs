@@ -71,15 +71,21 @@ pub(super) fn words(post: &Post, others: bool, name: impl Fn(&str) -> Option<Str
 pub(super) fn target(post: &Post) -> Option<Target> {
     let first = &post.told[0];
     let notice = &first.notice;
+    // What became of the connection to a server is in this machine's own log:
+    // the server's is out of reach with it.
+    let machine = |told: &Told| match told.notice.category {
+        Category::Instances => LOCAL.to_owned(),
+        _ => told.instance.clone(),
+    };
     let at = |page| Target {
-        instance: first.instance.clone(),
+        instance: machine(first),
         page,
         client_id: notice.platform,
         provider_id: None,
     };
     if post.told.len() > 1 {
         // Several are looked up in the log they are all in.
-        let alone = post.told.iter().all(|told| told.instance == first.instance);
+        let alone = post.told.iter().all(|told| machine(told) == machine(first));
         return alone.then(|| Target {
             client_id: None,
             ..at(Page::Logs)
@@ -99,16 +105,13 @@ pub(super) fn target(post: &Post) -> Option<Target> {
         | Reason::NetworkHold
         | Reason::ThreadHandedOver
         | Reason::ProviderSwitched => of_provider(Page::Logs),
+        Reason::InstanceUnreachable | Reason::InstanceRefused => at(Page::Logs),
         Reason::LoginExpired => at(Page::Accounts),
         Reason::StartFailed | Reason::ResumeFailed | Reason::PortInUse | Reason::ConfigTaken => {
             at(Page::Gateway)
         }
-        // The update is offered beside every page, and a machine that cannot be
-        // reached has none to show.
-        Reason::UpdateAvailable
-        | Reason::InstanceUnreachable
-        | Reason::InstanceRefused
-        | Reason::Unknown => return None,
+        // The update is offered beside every page.
+        Reason::UpdateAvailable | Reason::Unknown => return None,
     })
 }
 

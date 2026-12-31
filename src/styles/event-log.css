@@ -1,5 +1,5 @@
-/* The log: where its events come from in the bar, what it is narrowed to in
-   one row under it, and an event to a line. */
+/* The log: whose events it lists in the bar, what it is narrowed to in one row
+   under it, and an event to a line. */
 @layer pages {
 .event-page {
   container-type: inline-size;
@@ -22,6 +22,11 @@
 }
 
 .event-filters :is(select, summary) {
+  font-size: var(--text-sm);
+}
+
+.event-filters > .switch {
+  flex: none;
   font-size: var(--text-sm);
 }
 
@@ -264,15 +269,15 @@
   text-overflow: ellipsis;
 }
 
-.event-line > code {
+.event-line > span {
   flex: 0 1 auto;
-  font: 500 var(--text-sm) / 27px var(--font-mono);
 }
 
-.event-line > span {
-  flex: 1 1 0;
-  min-width: 36%;
+.event-line > code {
+  flex: none;
+  max-width: 40%;
   color: var(--muted);
+  font: var(--text-xs) / 27px var(--font-mono);
 }
 
 .event-line > small {
@@ -333,7 +338,7 @@
 
 /* --- An event's details. */
 .event-raw {
-  margin-bottom: 14px;
+  margin: 14px 0;
 }
 
 .event-raw pre {

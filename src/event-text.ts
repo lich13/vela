@@ -2,6 +2,7 @@ import { said, tr } from "./i18n";
 import type { EventRecord } from "./EventLog";
 import type { ErrorResponse, FailureRule } from "./failure-policy-types";
 import { limitLabel, quotaCheckLabel } from "./limit-labels";
+import { failureCodes } from "./provider-status";
 import { routingOutcome } from "./routing-labels";
 
 // What an event of the log says in a line, wherever it is listed.
@@ -30,7 +31,6 @@ export const reasons = {
 
 /** Events the summary names by what happened; their records may carry a narrower code. */
 const eventCodes: Partial<Record<keyof typeof reasons, string>> = {
-  failover_exhausted: "FAILOVER_EXHAUSTED",
   failover: "FAILOVER",
   circuit_open: "CIRCUIT_OPEN",
   thread_handoff: "THREAD_HANDOFF",
@@ -39,6 +39,16 @@ const eventCodes: Partial<Record<keyof typeof reasons, string>> = {
   network_restored: "NETWORK_RESTORED",
   instance_link: "INSTANCE_LINK",
 };
+
+/** The code of a request that no provider was there to take. */
+export const UNSERVED = "NO_ELIGIBLE_PROVIDER";
+const causes: Record<string, string> = {
+  ...failureCodes,
+  [UNSERVED]: tr`没有可用的供应商`,
+};
+/** What the gateway found to be the matter, or what an upstream told it. */
+const causeOf = ({ details }: EventRecord) =>
+  causes[details?.localCode ?? ""] ?? limitLabel(details);
 
 export function reasonText(r: EventRecord) {
   if (
@@ -51,10 +61,10 @@ export function reasonText(r: EventRecord) {
     if (r.details?.healthScope === "model") return tr`模型熔断`;
     return r.details?.healthScope === "provider" ? tr`供应商熔断` : tr`熔断`;
   }
-  if (r.origin === "upstream" || r.details?.quotaCheck) {
-    const limit = limitLabel(r.details);
-    if (limit) return limit;
-  }
+  if (r.origin === "gateway" && !eventCodes[r.reason])
+    return causeOf(r) || reasons[r.reason];
+  if (r.origin === "upstream" || r.details?.quotaCheck)
+    return limitLabel(r.details) || reasons[r.reason];
   return reasons[r.reason];
 }
 
@@ -97,8 +107,16 @@ export function messageOf(r: EventRecord) {
 }
 
 export function summaryMessage(r: EventRecord) {
-  if (r.reason === "circuit_open")
-    return [reasonText(r), circuitTrigger(r)].filter(Boolean).join(" · ");
+  if (r.reason === "circuit_open") {
+    const cause = r.details?.circuit?.causeReason;
+    return [
+      reasonText(r),
+      causeOf(r) || (cause && reasons[cause]),
+      circuitTrigger(r),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
   if (r.reason === "thread_routing" && r.details?.routing)
     return [reasonText(r), routingOutcome(r.details.routing.outcome)]
       .filter(Boolean)
@@ -135,7 +153,7 @@ export const responseText = (raw: ErrorResponse) =>
   [headersText(raw), raw.body].filter(Boolean).join("\n\n");
 
 export function summary(r: EventRecord) {
-  return [primaryCode(r), summaryMessage(r)]
+  return [summaryMessage(r), primaryCode(r)]
     .filter((v, i, all) => v && all.indexOf(v) === i)
     .join(" · ");
 }

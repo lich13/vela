@@ -1,5 +1,10 @@
 import { tr } from "./i18n";
-import type { EventOrigin, EventRecord, ExternalClient } from "./EventLog";
+import type {
+  EventOrigin,
+  EventRecord,
+  ExternalClient,
+  LogSource,
+} from "./EventLog";
 import { messageOf, reasons } from "./event-text";
 import type { Tab } from "./Tabs";
 import type { ClientId } from "./types";
@@ -23,12 +28,6 @@ export const categories = {
   status: tr`状态记录`,
 } as const;
 
-export const levels = {
-  warning: tr`警告`,
-  error: tr`错误`,
-  info: tr`状态`,
-} as const;
-
 export const statusGroups = {
   success: "2xx",
   client_error: "4xx",
@@ -36,14 +35,13 @@ export const statusGroups = {
   no_status: tr`无状态码`,
 } as const;
 
-/** Whether the tab lists another application's errors, not gateway events. */
-export const external = (origin: EventOrigin) =>
+/** Whether they are another application's errors, not gateway events. */
+export const external = (origin: EventOrigin | LogSource) =>
   origin === "antigravity" ||
   origin === "claude_code" ||
   origin === "pi_session";
-export const origins: readonly Tab<EventOrigin>[] = [
-  ["upstream", tr`上游报错`],
-  ["gateway", tr`网关内部`],
+export const sources: readonly Tab<LogSource>[] = [
+  ["all", tr`全部`],
   ["claude_code", "Claude Code"],
   ["antigravity", "Antigravity"],
   ["pi_session", "pi"],

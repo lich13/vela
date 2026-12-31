@@ -175,8 +175,25 @@ fn a_click_goes_where_the_matter_can_be_seen_to() {
         ..Notice::new(Reason::UpdateAvailable, None)
     };
     assert_eq!(target(&post(vec![(LOCAL, update)])), None);
+    // What became of a connection is in the log of this machine, which can be
+    // shown whether or not the server answers.
     let unreachable = Notice::new(Reason::InstanceUnreachable, None);
-    assert_eq!(to(unreachable), None);
+    let here = Some(Target {
+        instance: LOCAL.into(),
+        page: Page::Logs,
+        client_id: None,
+        provider_id: None,
+    });
+    assert_eq!(to(unreachable.clone()), here);
+    let mixed = [
+        ("server", unreachable.clone()),
+        ("server", notice(Reason::RequestFailed)),
+        ("server", notice(Reason::KeyRejected)),
+        ("server", notice(Reason::NoProvider)),
+    ];
+    assert_eq!(target(&post(mixed.into())), None);
+    let all = ["a", "b", "c", "d"].map(|server| (server, unreachable.clone()));
+    assert_eq!(target(&post(all.into())), here);
     // What a click hands back is read as it was written.
     let read = serde_json::to_string(&at(Page::Logs, id)).unwrap();
     assert_eq!(

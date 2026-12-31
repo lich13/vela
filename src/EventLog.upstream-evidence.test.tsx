@@ -71,7 +71,7 @@ it("normalizes a numeric upstream code in the summary and keeps local code as a 
   eventRecords = [numericUpstream];
   const firstView = render(<EventLog />);
 
-  const summary = (await screen.findByTitle("429 · 上游容量暂时不足")).closest(
+  const summary = (await screen.findByTitle("上游容量暂时不足 · 429")).closest(
     "button",
   )!;
   expect(summary).toHaveTextContent("429");
@@ -91,7 +91,7 @@ it("normalizes a numeric upstream code in the summary and keeps local code as a 
   firstView.unmount();
   render(<EventLog />);
   expect(
-    await screen.findByTitle("CONNECTION_FAILED · 连接失败", { exact: true }),
+    await screen.findByTitle("连接失败 · CONNECTION_FAILED", { exact: true }),
   ).toBeInTheDocument();
 });
 

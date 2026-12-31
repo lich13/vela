@@ -26,19 +26,25 @@ export type Destination =
       page: "usage";
       /**
        * With `at`, in seconds, the usage of that day. Without a platform, what
-       * all of them used today.
+       * all of them used today, or the models of it that have no price.
        */
-      of: { clientId: ClientId | null; providerId: string | null; at?: number };
+      of: {
+        clientId: ClientId | null;
+        providerId: string | null;
+        at?: number;
+        unpriced?: boolean;
+      };
     }
   | {
       page: "logs";
       /**
-       * Without an `id`, what the log holds of the platform or its provider;
-       * with `at`, in milliseconds, of the minutes around that time.
+       * Without an `id`, what the log holds of the platform or its provider,
+       * or all of it; with `at`, in milliseconds, of the minutes around that
+       * time.
        */
       event: {
         id: string | null;
-        clientId: ClientId;
+        clientId: ClientId | null;
         providerId: string | null;
         /** Of these alone: why they went wrong. */
         reason?: string;
@@ -47,16 +53,22 @@ export type Destination =
     };
 export type Go = (to: Destination) => void;
 
+/** The log and all of it, whatever it was narrowed to before. */
+export const wholeLog: Destination = {
+  page: "logs",
+  event: { id: null, clientId: null, providerId: null },
+};
+
 /** Where what a notice is of is shown. */
 export function noticeDestination({
   page,
   clientId,
   providerId,
 }: NoticeTarget): Destination {
-  if (!clientId) return { page };
-  if (page === "accounts") return { page, clientId };
   if (page === "logs")
     return { page, event: { id: null, clientId, providerId } };
+  if (!clientId) return { page };
+  if (page === "accounts") return { page, clientId };
   return {
     page,
     clientId,

@@ -19,8 +19,8 @@ import EventRow from "./EventRow";
 import {
   displayName,
   external,
-  origins,
   platform,
+  sources,
   type actions,
   type categories,
 } from "./event-labels";
@@ -46,6 +46,8 @@ export type EventOrigin =
   "upstream" | "gateway" | "antigravity" | "claude_code" | "pi_session";
 /** Identities of applications whose own error files the log page reads. */
 export type ExternalClient = "antigravity" | "claude_code" | "pi_session";
+/** Everything the log holds, or what one of these applications wrote. */
+export type LogSource = "all" | ExternalClient;
 export type EventRecord = {
   id: string;
   origin: EventOrigin;
@@ -128,9 +130,9 @@ const PAGE = 50;
 const AROUND = 5 * 60_000;
 const minute = (at: number) => localSecond(at).slice(0, 16);
 
-type View = { origin: EventOrigin; page: number; filters: Filters };
+type View = { source: LogSource; page: number; filters: Filters };
 const initialView = (): View => ({
-  origin: "upstream",
+  source: "all",
   page: 1,
   filters: noFilters,
 });
@@ -143,7 +145,8 @@ export default function EventLog({
   focus?: {
     /** Without one, the log of the provider or the platform. */
     id: string | null;
-    clientId: ClientId;
+    /** Without one, all of the log. */
+    clientId: ClientId | null;
     providerId: string | null;
     reason?: string;
     /** A time, in milliseconds: only the minutes around it. */
@@ -177,13 +180,12 @@ export default function EventLog({
   const [focused, setFocused] = useState(0);
   if (focus && focus.sequence !== focused) {
     setFocused(focus.sequence);
-    setView((now) => ({
-      // Which one an event is of is told once it is read.
-      origin: focus.id && !external(now.origin) ? now.origin : "upstream",
+    setView({
+      source: "all",
       page: 1,
       filters: {
         ...noFilters,
-        clientId: focus.clientId,
+        clientId: focus.clientId ?? "",
         providerId: focus.providerId ?? "",
         reason: focus.reason ?? "",
         ...(focus.at !== undefined && {
@@ -192,7 +194,7 @@ export default function EventLog({
           to: minute(focus.at + AROUND + 59_999),
         }),
       },
-    }));
+    });
   }
   useEffect(() => {
     if (!focus) return;
@@ -205,7 +207,6 @@ export default function EventLog({
     void command("get_app_event", { id: focus.id })
       .then((record) => {
         if (record && request === detailSequence.current) {
-          setView((now) => ({ ...now, origin: record.origin }));
           setAsked(record.id);
           setSelected(record);
         }
@@ -215,7 +216,7 @@ export default function EventLog({
       });
   }, [focus?.sequence]);
 
-  const { origin, page, filters } = view;
+  const { source, page, filters } = view;
   const scope = JSON.stringify(view);
   const log = useReading({
     name: "events",
@@ -229,7 +230,7 @@ export default function EventLog({
           ...Object.fromEntries(
             Object.entries(filters).filter(([, value]) => value),
           ),
-          origin,
+          origin: source === "all" ? undefined : source,
           page,
           from: second(new Date(filters.from).getTime()),
           to: second(endOf(filters.to)),
@@ -244,12 +245,15 @@ export default function EventLog({
   const items = read?.items ?? [];
   const waiting = !log.lost && (!read || (log.stale && items.length === 0));
 
-  // The other applications' files tell of nothing by themselves.
+  // The other applications' files tell of nothing by themselves. Among
+  // everything else they are few, and looked at less often.
+  const gateways = filters.clientId || filters.providerId;
+  const every = external(source) ? 5_000 : gateways ? 0 : 30_000;
   useEffect(() => {
-    if (!visible || !external(origin)) return;
-    const timer = window.setInterval(() => void load(true), 5_000);
+    if (!visible || !every) return;
+    const timer = window.setInterval(() => void load(true), every);
     return () => window.clearInterval(timer);
-  }, [visible, origin, load]);
+  }, [visible, every, load]);
   useEffect(() => {
     if (!visible) return;
     const events = subscriptions((e) => setError(errorOf(e).message));
@@ -410,21 +414,16 @@ export default function EventLog({
       >
         <Tabs
           label={tr`日志来源`}
-          tabs={origins}
-          shown={origin}
-          onPick={(origin) => {
+          tabs={sources}
+          shown={source}
+          onPick={(source) => {
             setView(({ filters }) => ({
-              origin,
+              source,
               page: 1,
-              filters: {
-                ...noFilters,
-                from: filters.from,
-                to: filters.to,
-                ...(!external(origin) && {
-                  clientId: filters.clientId,
-                  providerId: filters.providerId,
-                }),
-              },
+              // The gateways' platforms and providers are none of theirs.
+              filters: external(source)
+                ? { ...filters, clientId: "", providerId: "" }
+                : filters,
             }));
             close();
           }}
@@ -436,7 +435,7 @@ export default function EventLog({
         clear={() =>
           setView((now) => ({ ...now, page: 1, filters: noFilters }))
         }
-        ofGateways={!external(origin)}
+        ofGateways={!external(source)}
         providers={providers}
       />
       {problem && (

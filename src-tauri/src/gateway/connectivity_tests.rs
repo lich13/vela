@@ -3,7 +3,6 @@
 use super::*;
 use crate::events::{Change, Reason};
 use crate::gateway::test_support::{form, free_port, told};
-use crate::notice;
 use std::sync::atomic::AtomicBool;
 
 const MESSAGE: &[u8] = br#"{"id":"msg_fixture","type":"message","model":"claude-fixture","stop_reason":"end_turn","content":[{"type":"text","text":"complete"}],"usage":{"input_tokens":5,"output_tokens":3}}"#;

@@ -54,8 +54,8 @@ export default memo(function EventRow({
           aria-label={reasonText(r)}
           title={summary(r)}
         >
-          <code>{primaryCode(r)}</code>
           <span>{summaryMessage(r)}</span>
+          <code>{primaryCode(r)}</code>
           {r.count > 1 && <small>×{r.count.toLocaleString(localeTag())}</small>}
         </button>
       </td>

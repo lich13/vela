@@ -225,7 +225,7 @@ function Shell({
 
   const [focusEvent, setFocusEvent] = useState<{
     id: string | null;
-    clientId: ClientId;
+    clientId: ClientId | null;
     providerId: string | null;
     reason?: string;
     at?: number;
@@ -242,6 +242,7 @@ function Shell({
     clientId: ClientId | null;
     providerId: string | null;
     at?: number;
+    unpriced?: boolean;
     sequence: number;
   } | null>(null);
   const [jumping, setJumping] = useState(false);
