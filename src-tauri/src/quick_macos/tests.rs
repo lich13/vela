@@ -125,6 +125,8 @@ fn freeze_card_derives_tones_labels_and_nonzero_stages() {
         },
         partial: false,
         clients: vec![],
+        round: 0,
+        since: None,
     };
     let unfrozen = derive_freeze_card(Some(&v));
     assert_eq!(unfrozen.tone, "green");
