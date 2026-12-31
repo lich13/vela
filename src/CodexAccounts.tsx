@@ -90,11 +90,10 @@ export default function CodexAccounts({
               : undefined;
         return target === (next.targetAccountId ?? null) ? null : open;
       });
-      notify(said(next.message));
     });
     void command("get_login")
       .then((next) => {
-        // One that went through was told of when it did.
+        // One that went through was told of when it did, by the window.
         if (!disposed && !received && next && next.phase !== "success")
           setLogin(next);
       })

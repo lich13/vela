@@ -443,6 +443,10 @@ function Shell({
       events.watch("switch-state", setState),
       events.watch("switch-notice", (text) => setMessage(said(text))),
       events.watch("switch-error", failed),
+      // Told here: the accounts page may have been left since it was begun.
+      events.watch("login-state", (next) => {
+        if (next.phase === "success") setMessage(said(next.message));
+      }),
       events.watch("navigate", (p) =>
         p === "settings"
           ? openSettings()

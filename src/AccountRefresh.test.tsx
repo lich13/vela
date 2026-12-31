@@ -446,4 +446,21 @@ describe("targeted account credential refresh", () => {
       dialog.queryByText("账号已添加，选择后即可切换"),
     ).not.toBeInTheDocument();
   });
+
+  it("tells of a login that goes through after the page was left", async () => {
+    const user = userEvent.setup();
+    await mount();
+    await user.click(screen.getByRole("button", { name: "添加账号" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加账号" });
+    emitLogin({ phase: "waiting", message: "等待授权" });
+    await user.click(within(dialog).getByRole("button", { name: "关闭对话框" }));
+    await user.click(screen.getByRole("button", { name: "总览" }));
+    expect(
+      screen.queryByRole("heading", { name: "账号", level: 1 }),
+    ).not.toBeInTheDocument();
+    emitLogin({ phase: "success", message: "账号已添加，选择后即可切换" });
+    expect(
+      await screen.findByText("账号已添加，选择后即可切换"),
+    ).toBeInTheDocument();
+  });
 });
