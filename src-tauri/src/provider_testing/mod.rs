@@ -460,7 +460,7 @@ impl Service {
     pub fn start(&self, request: Request) -> Result<Job> {
         // The fingerprint bank holds no Gemini model.
         if request.client_id == ClientId::Agy && request.kind == Kind::Fingerprint {
-            return Err(failure("Antigravity 支持连接测试"));
+            return Err(failure("Antigravity 仅支持连接测试"));
         }
         if request.kind == Kind::Fingerprint
             && self
@@ -538,7 +538,14 @@ impl Service {
         // Remembered as picked, before the default choice resolves to a model.
         let selected = request.model.clone();
         if request.kind == Kind::Connection && request.model.is_empty() {
-            request.model = self.default_connection_model(&target);
+            request.model = self.default_connection_model(
+                target.client_id,
+                &target.provider_id,
+                &target.base_url,
+            )?;
+            if request.model.is_empty() {
+                return Err(failure("没有可用的默认模型，请选择或填写测试模型"));
+            }
         }
         self.validate(&request)?;
         if request.kind == Kind::Fingerprint {
@@ -617,6 +624,8 @@ impl Service {
             elapsed_ms: 0,
             first_byte_ms: None,
             error: None,
+            http_status: None,
+            error_basis: None,
             report: None,
             groups: challenges
                 .iter()

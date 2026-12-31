@@ -332,6 +332,19 @@ impl Gateway {
             .map(|url| url.trim_end_matches('/').to_owned())
             .ok_or_else(|| AppError::new(code::PROVIDER, "测试端点未配置或已删除，请重新选择"))
     }
+    /// The models a provider is sent and no others; none where it is sent any.
+    pub(crate) fn test_whitelist(&self, id: &str) -> Result<Vec<String>> {
+        Ok(self
+            .request_state()
+            .store
+            .providers
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| AppError::new(code::PROVIDER, "供应商已删除，请刷新列表"))?
+            .allowed_models
+            .clone()
+            .unwrap_or_default())
+    }
     /// Whether a provider of pi's speaks Gemini's protocol, which no
     /// fingerprint bank holds a model of.
     pub(crate) fn pi_gemini_provider(&self, id: &str) -> bool {

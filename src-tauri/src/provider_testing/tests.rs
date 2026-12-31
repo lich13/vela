@@ -489,6 +489,80 @@ async fn claude_on_vertex_is_tested_at_the_model_address_with_a_google_key() {
         Some("Vertex AI 没有模型目录接口，请在白名单填写模型 ID")
     );
     assert_eq!(seen.lock().len(), 1);
+    // It has names of its own for them, and the platform's default is none.
+    assert_eq!(models.connection_model.as_deref(), Some(""));
+    let mut default = request(&service, ClientId::Claude, &id);
+    default.model.clear();
+    assert_eq!(
+        service.start(default.clone()).err().unwrap().message,
+        "没有可用的默认模型，请选择或填写测试模型"
+    );
+    whitelist(
+        &service,
+        dir.path(),
+        ClientId::Claude,
+        &id,
+        &["fixture-allowed"],
+    );
+    default.expected_revision = gateway.view().revision;
+    assert_eq!(
+        service.start(default).unwrap().requested_model,
+        "fixture-allowed"
+    );
+}
+fn whitelist(service: &Service, home: &Path, client: ClientId, id: &str, models: &[&str]) {
+    let gateway = service.gateway(client).unwrap();
+    gateway
+        .edit(
+            Edit::ModelsProvider {
+                id: id.into(),
+                allowed_models: Some(models.iter().map(|m| (*m).into()).collect()),
+            },
+            &gateway.view().revision,
+            home,
+        )
+        .unwrap();
+}
+#[tokio::test]
+async fn a_test_with_no_model_picked_tells_beforehand_what_it_asks_for() {
+    let port =
+        server(|_| async { response(200, "application/json", r#"{"output_text":"ok"}"#) }).await;
+    let (dir, service) = fixture();
+    let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
+    ua(&service, ClientId::Codex);
+    let told_and_asked = || async {
+        let mut r = request(&service, ClientId::Codex, &id);
+        r.model.clear();
+        let told = service
+            .models(ClientId::Codex, &id, &r.expected_revision, None, false)
+            .await
+            .unwrap()
+            .connection_model;
+        let job = service.start(r).unwrap();
+        completed(&service, &job.id).await;
+        assert_eq!(told.as_deref(), Some(job.requested_model.as_str()));
+        job.requested_model
+    };
+    assert_eq!(
+        told_and_asked().await,
+        connection::default_model(ClientId::Codex)
+    );
+    // The first it is sent that holds a conversation.
+    whitelist(
+        &service,
+        dir.path(),
+        ClientId::Codex,
+        &id,
+        &["fixture-image", "fixture-chat"],
+    );
+    assert_eq!(told_and_asked().await, "fixture-chat");
+    seed_catalog(&service, &id, &["fixture-listed"]);
+    assert_eq!(told_and_asked().await, "fixture-listed");
+    assert!(
+        !std::fs::read_to_string(dir.path().join("provider-tests.json"))
+            .unwrap()
+            .contains("connectionModel")
+    );
 }
 #[tokio::test]
 async fn a_gemini_relay_with_no_list_of_its_own_is_asked_for_the_one_under_v1() {
@@ -2388,11 +2462,12 @@ async fn endpoint_selection_is_fixed_and_catalogs_are_isolated() {
 }
 #[tokio::test]
 async fn connection_errors_keep_complete_body_for_all_protocols_and_do_not_persist_it() {
-    for (client, protocol, status, mime, body) in [
-        (ClientId::Codex, "responses", 400, "application/json", json!({"error":{"message":format!("fixture detail {} end-marker fixture-test-token", "x".repeat(40_000)),"code":"bad_model","api_key":"fixture-secret"}}).to_string()),
-        (ClientId::Claude, "messages", 200, "text/event-stream", "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"fixture messages failure end-marker\"}}\n\n".into()),
-        (ClientId::Grok, "chat_completions", 503, "text/html", "<h1>fixture upstream failed end-marker</h1>".into()),
-        (ClientId::Dsh, "chat_completions", 200, "application/json", "{\"error\":{\"message\":\"fixture embedded failure end-marker\"}}".into()),
+    use crate::events::ErrorBasis;
+    for (client, protocol, status, basis, mime, body) in [
+        (ClientId::Codex, "responses", 400, Some(ErrorBasis::InvalidRequest), "application/json", json!({"error":{"message":format!("fixture detail {} end-marker fixture-test-token", "x".repeat(40_000)),"code":"bad_model","api_key":"fixture-secret"}}).to_string()),
+        (ClientId::Claude, "messages", 200, Some(ErrorBasis::Capacity), "text/event-stream", "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"fixture messages failure end-marker\"}}\n\n".into()),
+        (ClientId::Grok, "chat_completions", 503, None, "text/html", "<h1>fixture upstream failed end-marker</h1>".into()),
+        (ClientId::Dsh, "chat_completions", 200, None, "application/json", "{\"error\":{\"message\":\"fixture embedded failure end-marker\"}}".into()),
     ] {
         let port = server(move |_| { let body = body.clone(); async move { response(status, mime, body) }}).await;
         let (dir, service) = fixture(); let id = add(&service, dir.path(), client, port, protocol); ua(&service, client);
@@ -2403,6 +2478,12 @@ async fn connection_errors_keep_complete_body_for_all_protocols_and_do_not_persi
         assert_eq!(detail.http_status, Some(status)); assert!(detail.body.contains("end-marker")); assert!(!detail.truncated);
         assert!(!detail.body.contains("fixture-test-token")); assert!(!detail.body.contains("fixture-secret"));
         let saved = std::fs::read_to_string(dir.path().join("provider-tests.json")).unwrap(); assert!(!saved.contains("end-marker"));
+        assert_eq!(detail.error_basis, basis);
+        // What it was refused with outlives what was answered.
+        let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        let kept = restarted.detail(&job.id).unwrap();
+        assert!(kept.output.is_none());
+        assert_eq!((kept.job.http_status, kept.job.error_basis), (Some(status), basis));
     }
 }
 #[tokio::test]
@@ -3603,6 +3684,8 @@ fn caps_retained_terminal_outputs_and_retry_contexts_while_preserving_job_summar
             completed_at: Some(index as i64 + 1),
             elapsed_ms: 10,
             first_byte_ms: Some(5),
+            http_status: None,
+            error_basis: None,
             error: None,
             report: None,
             groups: vec![],
@@ -3646,6 +3729,8 @@ fn caps_retained_terminal_outputs_and_retry_contexts_while_preserving_job_summar
         completed_at: None,
         elapsed_ms: 0,
         first_byte_ms: None,
+        http_status: None,
+        error_basis: None,
         error: None,
         report: None,
         groups: vec![],
@@ -3752,6 +3837,8 @@ fn caps_retained_terminal_outputs_and_retry_contexts_while_preserving_job_summar
         completed_at: Some(401),
         elapsed_ms: 10,
         first_byte_ms: Some(5),
+        http_status: None,
+        error_basis: None,
         error: None,
         report: None,
         groups: vec![],
@@ -3795,6 +3882,8 @@ fn caps_retained_terminal_outputs_and_retry_contexts_while_preserving_job_summar
             completed_at: Some(501 + index as i64),
             elapsed_ms: 10,
             first_byte_ms: Some(5),
+            http_status: None,
+            error_basis: None,
             error: None,
             report: None,
             groups: vec![],

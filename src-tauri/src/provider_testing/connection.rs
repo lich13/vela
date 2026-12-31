@@ -61,6 +61,10 @@ pub fn default_model(client: ClientId) -> &'static str {
         ClientId::Pi => "",
     }
 }
+/// Whether an endpoint is Vertex AI's, for either publisher's models.
+fn on_vertex(endpoint: &str) -> bool {
+    crate::gateway::gemini::vertex(endpoint) || crate::gateway::vertex::anthropic(endpoint)
+}
 impl Service {
     pub(super) fn models_key(client: ClientId, provider: &str, endpoint: &str) -> String {
         format!(
@@ -96,22 +100,54 @@ impl Service {
             model,
         )
     }
-    pub(super) fn default_connection_model(&self, target: &Target) -> String {
-        self.0
+    /// The model a connection test is made of where none is picked: what the
+    /// endpoint's own list has for it, else the first of the provider's
+    /// whitelist that holds a conversation, else the platform's. "" where none
+    /// of them names one: pi's providers have no model in common, and Vertex
+    /// AI has names of its own for them.
+    pub(super) fn default_connection_model(
+        &self,
+        client: ClientId,
+        provider: &str,
+        endpoint: &str,
+    ) -> Result<String> {
+        let listed = self
+            .0
             .data
             .lock()
             .saved
             .models
-            .get(&Self::models_key(
-                target.client_id,
-                &target.provider_id,
-                &target.base_url,
-            ))
-            .filter(|models| !models.default_model.is_empty())
+            .get(&Self::models_key(client, provider, endpoint))
             .map(|models| models.default_model.clone())
-            .unwrap_or_else(|| default_model(target.client_id).into())
+            .filter(|model| !model.is_empty());
+        if let Some(model) = listed {
+            return Ok(model);
+        }
+        let allowed = self.gateway(client)?.test_whitelist(provider)?;
+        Ok(match allowed.into_iter().find(|model| text_model(model)) {
+            Some(model) => model,
+            None if on_vertex(endpoint) => String::new(),
+            None => default_model(client).into(),
+        })
     }
     pub async fn models(
+        &self,
+        client_id: ClientId,
+        provider: &str,
+        expected: &str,
+        endpoint: Option<&str>,
+        force_refresh: bool,
+    ) -> Result<Models> {
+        let models = self
+            .read_models(client_id, provider, expected, endpoint, force_refresh)
+            .await?;
+        let endpoint = self.gateway(client_id)?.test_endpoint(provider, endpoint)?;
+        Ok(Models {
+            connection_model: Some(self.default_connection_model(client_id, provider, &endpoint)?),
+            ..models
+        })
+    }
+    async fn read_models(
         &self,
         client_id: ClientId,
         provider: &str,
@@ -140,9 +176,7 @@ impl Service {
             let client = client()?;
             // Gemini lists models under their own name, a page at a time.
             let gemini = target.gemini();
-            if (gemini && crate::gateway::gemini::vertex(&target.base_url))
-                || target.vertex().is_some()
-            {
+            if on_vertex(&target.base_url) {
                 return Err(failure("Vertex AI 没有模型目录接口，请在白名单填写模型 ID"));
             }
             let mut url = url::Url::parse(&target.url(if gemini {
@@ -323,8 +357,7 @@ impl Service {
                 models,
                 default_model,
                 fetched_at: Some(self.now()),
-                error: None,
-                error_detail: None,
+                ..Default::default()
             })
         }
         .await;
@@ -454,20 +487,24 @@ impl Service {
         let result = failure(if restricted {
             errors::CLIENT_RESTRICTED
         } else if detail.http_status.is_some() {
-            "上游返回错误，详见完整错误信息"
+            "上游返回错误"
         } else {
-            "测试连接失败，详见完整错误信息"
+            "连接失败"
         });
-        self.progress(id, |_, output| output.error = Some(detail));
+        self.progress(id, |job, output| {
+            job.http_status = detail.http_status;
+            job.error_basis = detail.error_basis;
+            output.error = Some(detail);
+        });
         result
     }
     fn reject_error(&self, id: &str, value: &Value, status: u16, target: &Target) -> Result<()> {
         if is_error(value) {
-            return Err(self.connection_error(
-                id,
-                errors::body(Some(status), &value.to_string(), false),
-                target,
-            ));
+            let text = value.to_string();
+            let mut detail = errors::body(Some(status), &text, false);
+            // An error in an answer that began well is one all the same.
+            detail.error_basis = errors::basis(Some(status), &text);
+            return Err(self.connection_error(id, detail, target));
         }
         Ok(())
     }
